@@ -143,6 +143,7 @@ fn fill_session(conn: &Connection, rng: &mut Rng, index: usize, total: i64) -> R
             last_seq: 0,
             row_count: 0,
             updated_at: 0,
+            live: false,
         },
     };
     // Each session ends about 40 minutes before the previous one.

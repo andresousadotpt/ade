@@ -35,6 +35,30 @@ describe("folding events into rows", () => {
     expect(state.row(2)).toMatchObject({ type: "tool", state: "failed", result: "exit 1", outputBytes: 9 });
   });
 
+  it("builds approvals and notices, and changes the target of a tool", () => {
+    const { state } = empty();
+    const options = [{ id: "y", name: "Yes", kind: "allow_once" as const }];
+    const ask = { kind: "ask", title: "Run a command", detail: "ls", detailBytes: 2, options } as const;
+    const events: AdeEvent[] = [
+      { seq: 1, ts: 0, kind: "tool_start", rowId: "t", verb: "Use", target: "Terminal" },
+      { seq: 2, ts: 0, kind: "tool_update", rowId: "t", verb: "Run", target: "ls" },
+      { seq: 3, ts: 0, rowId: "a", ...ask },
+      { seq: 4, ts: 0, rowId: "b", ...ask },
+      { seq: 5, ts: 0, kind: "ask_end", rowId: "a", answer: "y" },
+      { seq: 6, ts: 0, kind: "ask_end", rowId: "b", answer: null },
+      { seq: 7, ts: 0, kind: "notice", rowId: "n", level: "info", text: "Stopped" },
+      { seq: 8, ts: 0, rowId: "c", ...ask },
+    ];
+    for (const event of events) state.apply(event);
+    expect(state.row(0)).toMatchObject({ verb: "Run", target: "ls", state: "running" });
+    expect(state.row(1)).toMatchObject({ state: "answered", answer: "y", options });
+    expect(state.row(2)).toMatchObject({ state: "cancelled", answer: null });
+    expect(state.row(3)).toMatchObject({ type: "notice", level: "info", text: "Stopped" });
+    // After a reset, only the open approval may have changed.
+    state.loadTail({ rows: [], seq: 20, rowCount: 5 });
+    expect([1, 2, 3, 4].map((i) => state.row(i) !== undefined)).toEqual([true, true, true, false]);
+  });
+
   it("makes a new object only for the row that changed", () => {
     const { state } = empty();
     state.apply({ seq: 1, ts: 0, kind: "user", rowId: "a", text: "x" });

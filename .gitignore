@@ -4,3 +4,4 @@ target/
 dist/
 out/
 .claude/.cc-writes
+agents/agents.json

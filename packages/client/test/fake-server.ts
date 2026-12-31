@@ -1,11 +1,11 @@
 import { createServer, type Server } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
-import type { AdeEvent, ClientMessage, Row, ServerMessage, Session } from "../src/protocol.ts";
+import type { AdeEvent, ClientMessage, NewSession, Row, ServerMessage, Session } from "../src/protocol.ts";
 
 type NewEvent = AdeEvent extends infer E ? (E extends unknown ? Omit<E, "seq" | "ts"> : never) : never;
 
-/** The contract from docs/speed-test.md, kept in memory, with ways to misbehave. */
+/** The contracts from docs/speed-test.md and docs/real-agent.md, kept in memory, with ways to misbehave. */
 export class FakeServer {
   readonly token = "test-token";
   url = "";
@@ -14,6 +14,13 @@ export class FakeServer {
   tamper: (events: AdeEvent[]) => AdeEvent[] = (events) => events;
   /** Runs before rows are answered, after they were read. */
   beforeRows: () => Promise<void> = async () => {};
+  /** Refuses the next messages of this type, as when the agent is still working. */
+  refuse: ClientMessage["type"] | undefined;
+  /** Loses messages of this type without a word. */
+  lose: ClientMessage["type"] | undefined;
+  agents = [{ id: "claude", name: "Claude" }];
+  /** Full texts by row, for approvals that are too long for one event. */
+  readonly texts = new Map<string, string>();
   readonly requests: string[] = [];
   readonly received: ClientMessage[] = [];
 
@@ -27,6 +34,17 @@ export class FakeServer {
       const url = new URL(req.url!, "http://127.0.0.1");
       this.requests.push(url.pathname + url.search);
       if (req.headers.authorization !== `Bearer ${this.token}`) return void res.writeHead(401).end();
+      const json = (status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+      if (url.pathname === "/agents") return json(200, { agents: this.agents });
+      if (url.pathname === "/sessions" && req.method === "POST") {
+        const { folder, text } = JSON.parse(Buffer.concat(await req.toArray()).toString()) as NewSession;
+        if (folder !== "/work") return json(400, { error: "This folder does not exist" });
+        const id = `new${this.#events.size}`;
+        this.add(id, { kind: "user", rowId: "u1", text });
+        return json(200, { session: this.session(id) });
+      }
+      const output = /^\/sessions\/[^/]+\/rows\/([^/]+)\/output$/.exec(url.pathname);
+      if (output && this.texts.has(output[1]!)) return void res.writeHead(200).end(this.texts.get(output[1]!));
       const match = /^\/sessions\/([^/]+)\/rows$/.exec(url.pathname);
       if (!match) return void res.writeHead(404).end();
       const id = match[1]!;
@@ -101,11 +119,16 @@ export class FakeServer {
       else if (e.kind === "text_start") rows.push({ ...base, type: "text", text: "", done: false });
       else if (e.kind === "tool_start")
         rows.push({ ...base, type: "tool", verb: e.verb, target: e.target, state: "running", result: "", preview: "", outputBytes: 0 });
+      else if (e.kind === "ask")
+        rows.push({ ...base, type: "ask", title: e.title, detail: e.detail, detailBytes: e.detailBytes, options: e.options, state: "open", answer: null });
+      else if (e.kind === "notice") rows.push({ ...base, type: "notice", level: e.level, text: e.text });
       else {
         const row = find(e.rowId);
         row.lastSeq = e.seq;
         if (e.kind === "text_delta" && row.type === "text") row.text += e.text;
         if (e.kind === "text_end" && row.type === "text") row.done = true;
+        if (e.kind === "tool_update" && row.type === "tool") Object.assign(row, { verb: e.verb, target: e.target });
+        if (e.kind === "ask_end" && row.type === "ask") Object.assign(row, { state: e.answer === null ? "cancelled" : "answered", answer: e.answer });
         if (e.kind === "tool_end" && row.type === "tool")
           Object.assign(row, { state: e.ok ? "ok" : "failed", result: e.result, preview: e.preview, outputBytes: e.outputBytes });
       }
@@ -116,7 +139,7 @@ export class FakeServer {
   session(id: string): Session {
     return {
       id, title: id, project: "demo", agent: "claude", status: "running",
-      lastSeq: this.lastSeq(id), rowCount: this.rows(id).length, updatedAt: 0,
+      lastSeq: this.lastSeq(id), rowCount: this.rows(id).length, updatedAt: 0, live: true,
     };
   }
 
@@ -134,6 +157,10 @@ export class FakeServer {
       socket.send(JSON.stringify({ type: "ready", sessions: [...this.#events.keys()].map((id) => this.session(id)) }));
     } else if (!subscribed) {
       socket.terminate();
+    } else if (message.type === this.lose) {
+      // Lost.
+    } else if (message.type === this.refuse && "sessionId" in message) {
+      socket.send(JSON.stringify({ type: "error", message: "The agent is still working", sessionId: message.sessionId } satisfies ServerMessage));
     } else if (message.type === "subscribe") {
       const { sessionId, afterSeq } = message;
       const last = this.lastSeq(sessionId);
@@ -147,6 +174,12 @@ export class FakeServer {
       subscribed.delete(message.sessionId);
     } else if (message.type === "prompt") {
       this.add(message.sessionId, { kind: "user", rowId: `u${this.lastSeq(message.sessionId) + 1}`, text: message.text });
+    } else if (message.type === "answer") {
+      this.add(message.sessionId, { kind: "ask_end", rowId: message.rowId, answer: message.optionId });
+    } else if (message.type === "stop") {
+      for (const row of this.rows(message.sessionId)) {
+        if (row.type === "ask" && row.state === "open") this.add(message.sessionId, { kind: "ask_end", rowId: row.id, answer: null });
+      }
     }
   }
 }

@@ -1,7 +1,9 @@
 import type { Row, SessionView } from "@ade/client";
 import { memo, useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { client, list } from "./app.ts";
+import { Ask } from "./ask.tsx";
 import { probe } from "./bench.ts";
+import { showHidden } from "./hidden-characters.ts";
 import { Markdown } from "./markdown.tsx";
 
 export const Transcript = memo(function Transcript() {
@@ -45,7 +47,10 @@ const RowView = memo(function RowView({ view, index }: { view: SessionView; inde
     <div ref={element} className={`row ${row.type}`} data-testid="row" data-index={index}>
       {row.type === "user" ? <div className="bubble">{row.text}</div>
         : row.type === "text" ? <Markdown text={row.text} />
-        : <Tool sessionId={view.id} row={row} />}
+        : row.type === "tool" ? <Tool sessionId={view.id} row={row} />
+        // The key keeps a click for one approval from ever reaching another.
+        : row.type === "ask" ? <Ask key={row.id} sessionId={view.id} row={row} />
+        : <div className={`status ${row.level}`}><span>{row.text}</span></div>}
     </div>
   );
 });
@@ -81,7 +86,7 @@ function Tool({ sessionId, row }: { sessionId: string; row: ToolRow }) {
     <>
       <button type="button" className="tool-line" aria-expanded={open} onClick={toggle}>
         <span className="verb">{row.verb}</span>
-        <span className="target">{row.target}</span>
+        <span className="target code-order">{showHidden(row.target).text}</span>
         <span className={`result ${row.state}`}>{result}</span>
       </button>
       {open && <pre className="output">{output ?? row.preview}</pre>}

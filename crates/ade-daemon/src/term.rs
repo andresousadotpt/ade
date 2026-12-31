@@ -19,6 +19,7 @@ use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use crate::log;
+use crate::process::own_variables;
 
 /// How much output may wait for `term_ack`.
 const WINDOW: usize = 1024 * 1024;
@@ -129,8 +130,9 @@ impl Terminal {
         };
         command.env("TERM", "xterm-256color");
         command.env("COLORTERM", "truecolor");
-        // Programs in the terminal have no use for it.
-        command.env_remove("ADE_TOKEN");
+        for variable in own_variables() {
+            command.env_remove(variable);
+        }
 
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;

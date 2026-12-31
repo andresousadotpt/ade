@@ -1,9 +1,8 @@
 //! The safety rules of the contract.
 
-use std::path::Path;
 use std::time::{Duration, Instant};
 
-use crate::support::{Server, Socket, TOKEN, seed};
+use crate::support::{Server, Socket, TOKEN, folder_contains, seed};
 use serde_json::json;
 
 const HOST: (&str, &str) = ("Host", "127.0.0.1");
@@ -142,15 +141,6 @@ fn a_made_token_should_be_new_each_time_and_never_be_saved() {
     assert_eq!(tokens[0].len(), 64);
     assert_ne!(tokens[0], tokens[1]);
     assert!(!folder_contains(folder.path(), &tokens[1]));
-}
-
-fn folder_contains(folder: &Path, text: &str) -> bool {
-    std::fs::read_dir(folder).unwrap().any(|file| {
-        std::fs::read(file.unwrap().path())
-            .unwrap()
-            .windows(text.len())
-            .any(|part| part == text.as_bytes())
-    })
 }
 
 #[test]

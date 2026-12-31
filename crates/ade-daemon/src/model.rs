@@ -1,4 +1,4 @@
-//! The data types of the contract in `docs/speed-test.md`.
+//! The data types of the contracts in `docs/speed-test.md` and `docs/real-agent.md`.
 
 use serde::{Deserialize, Serialize};
 
@@ -21,6 +21,32 @@ pub struct Session {
     pub last_seq: i64,
     pub row_count: i64,
     pub updated_at: i64,
+    /// Belongs to a real agent, and is not made up.
+    pub live: bool,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum OptionKind {
+    AllowOnce,
+    AllowAlways,
+    RejectOnce,
+    RejectAlways,
+}
+
+/// One way to answer an approval, in the agent's words. `Option` in the contract.
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct Choice {
+    pub id: String,
+    pub name: String,
+    pub kind: OptionKind,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Level {
+    Info,
+    Error,
 }
 
 #[derive(Debug, Serialize)]
@@ -64,6 +90,28 @@ pub enum EventBody {
         preview: String,
         output_bytes: i64,
     },
+    ToolUpdate {
+        row_id: String,
+        verb: String,
+        target: String,
+    },
+    Ask {
+        row_id: String,
+        title: String,
+        detail: String,
+        detail_bytes: i64,
+        options: Vec<Choice>,
+    },
+    AskEnd {
+        row_id: String,
+        /// The id of the chosen option. Nothing means cancelled.
+        answer: Option<String>,
+    },
+    Notice {
+        row_id: String,
+        level: Level,
+        text: String,
+    },
     Status {
         status: Status,
     },
@@ -103,6 +151,26 @@ pub enum RowBody {
         preview: String,
         output_bytes: i64,
     },
+    Ask {
+        title: String,
+        detail: String,
+        detail_bytes: i64,
+        options: Vec<Choice>,
+        state: AskState,
+        answer: Option<String>,
+    },
+    Notice {
+        level: Level,
+        text: String,
+    },
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum AskState {
+    Open,
+    Answered,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

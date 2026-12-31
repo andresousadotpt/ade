@@ -3,13 +3,14 @@ import type { Session } from "@ade/client";
 import { memo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { client, getScreen, loadPanels, MAX_TERMINALS, openSession, openTerminal, panels, start, subscribeScreen, toggleDiff } from "./app.ts";
+import { client, getScreen, loadPanels, MAX_TERMINALS, newSessionForm, openSession, openTerminal, panels, start, subscribeScreen, toggleDiff } from "./app.ts";
 import { Composer } from "./composer.tsx";
+import { NewSession } from "./new-session.tsx";
 import { Transcript } from "./transcript.tsx";
 
 const STATUS = { running: "Running", needs_you: "Needs you", done: "Done" } as const;
 
-const SessionItem = memo(function SessionItem({ session, open }: { session: Session; open: boolean }) {
+const SessionItem = memo(function SessionItem({ session, agent, open }: { session: Session; agent: string; open: boolean }) {
   return (
     <button
       type="button" className="session" data-testid={`session-${session.id}`} aria-current={open || undefined}
@@ -18,20 +19,29 @@ const SessionItem = memo(function SessionItem({ session, open }: { session: Sess
       <span className="project">{session.project}</span>
       <span className={`status ${session.status}`}>{STATUS[session.status]}</span>
       <span className="title">{session.title}</span>
-      <span className="agent">{session.agent}</span>
+      <span className="agent">{agent}</span>
     </button>
   );
 }, (a, b) => {
   // Counts change up to four times a second and are not shown.
   const [x, y] = [a.session, b.session];
-  return a.open === b.open && x.id === y.id && x.title === y.title && x.project === y.project && x.agent === y.agent && x.status === y.status;
+  return a.open === b.open && x.id === y.id && x.title === y.title && x.project === y.project && a.agent === b.agent && x.status === y.status;
 });
 
-function Sessions({ openId }: { openId: string | undefined }) {
+function Sessions({ openId, creating }: { openId: string | undefined; creating: boolean }) {
   const sessions = useSyncExternalStore(client.subscribeSessions, client.sessions);
+  const agents = useSyncExternalStore(client.subscribeAgents, client.agents);
+  const names = new Map(agents?.map(({ id, name }) => [id, name]));
+  const waiting = sessions.filter((s) => s.status === "needs_you").length;
   return (
     <nav className="sessions" aria-label="Sessions">
-      {sessions.map((s) => <SessionItem key={s.id} session={s} open={s.id === openId} />)}
+      <div className="sessions-header">
+        <button type="button" className="secondary" data-testid="new-session" aria-pressed={creating} onClick={newSessionForm}>New session</button>
+        {waiting > 0 && <span className="status needs_you" data-testid="needs-you">{waiting} {waiting === 1 ? "needs" : "need"} you</span>}
+      </div>
+      <div className="session-list">
+        {sessions.map((s) => <SessionItem key={s.id} session={s} agent={names.get(s.agent) ?? s.agent} open={s.id === openId && !creating} />)}
+      </div>
     </nav>
   );
 }
@@ -42,14 +52,14 @@ function Title({ sessionId }: { sessionId: string | undefined }) {
 }
 
 function App() {
-  const { sessionId, diff, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
+  const { sessionId, creating, diff, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
   const side = diff || terminals.length > 0;
   const { Diff, Terminal } = panels;
   const full = terminals.length >= MAX_TERMINALS;
   return (
     <main className={side ? "app with-side" : "app"}>
-      <Sessions openId={sessionId} />
-      <section className="chat">
+      <Sessions openId={sessionId} creating={creating} />
+      {creating ? <NewSession canClose={sessionId !== undefined} /> : <section className="chat">
         <header className="chat-header">
           <Title sessionId={sessionId} />
           <button type="button" data-testid="open-diff" aria-pressed={diff} onClick={toggleDiff}>Changes</button>
@@ -58,7 +68,7 @@ function App() {
         </header>
         <Transcript />
         {sessionId && <Composer sessionId={sessionId} />}
-      </section>
+      </section>}
       {side && (
         <aside className="side">
           {diff && Diff && <Diff />}

@@ -5,6 +5,16 @@ export const PAGE_SIZE = 100;
 /** The newest rows always stay in memory: they grow, they are cached, and "go to the end" needs them. */
 export const TAIL_ROWS = 100;
 
+/** Nothing can change this row any more. */
+function finished(row: Row): boolean {
+  switch (row.type) {
+    case "text": return row.done;
+    case "tool": return row.state !== "running";
+    case "ask": return row.state !== "open";
+    default: return true;
+  }
+}
+
 export type ApplyResult = "applied" | "ignored" | "gap";
 
 /** A saved copy of the end of a session. Rows, number and count always belong together. */
@@ -78,6 +88,19 @@ export class SessionState {
       return;
     }
 
+    if (event.kind === "ask") {
+      const { title, detail, detailBytes, options } = event;
+      this.#append({
+        id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts,
+        type: "ask", title, detail, detailBytes, options, state: "open", answer: null,
+      });
+      return;
+    }
+    if (event.kind === "notice") {
+      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "notice", level: event.level, text: event.text });
+      return;
+    }
+
     const index = this.#indexById.get(rowId);
     const row = index === undefined ? undefined : this.#rows.get(index);
     if (index === undefined || !row) {
@@ -90,7 +113,10 @@ export class SessionState {
     let next: Row | undefined;
     if (event.kind === "text_delta" && row.type === "text") next = { ...row, text: row.text + event.text, lastSeq: seq };
     else if (event.kind === "text_end" && row.type === "text") next = { ...row, done: true, lastSeq: seq };
-    else if (event.kind === "tool_end" && row.type === "tool") {
+    else if (event.kind === "tool_update" && row.type === "tool") next = { ...row, verb: event.verb, target: event.target, lastSeq: seq };
+    else if (event.kind === "ask_end" && row.type === "ask") {
+      next = { ...row, state: event.answer === null ? "cancelled" : "answered", answer: event.answer, lastSeq: seq };
+    } else if (event.kind === "tool_end" && row.type === "tool") {
       next = {
         ...row, state: event.ok ? "ok" : "failed", result: event.result,
         preview: event.preview, outputBytes: event.outputBytes, lastSeq: seq,
@@ -126,8 +152,7 @@ export class SessionState {
     const older = this.loaded && snapshot.seq >= this.lastSeq && snapshot.rowCount >= this.rowCount;
     for (const [index, row] of [...this.#rows]) {
       // Finished rows never change, so keep them for a reader who scrolled up.
-      const finished = row.type === "user" || (row.type === "text" ? row.done : row.state !== "running");
-      if (!older || !finished) {
+      if (!older || !finished(row)) {
         this.#drop(index);
         this.dirtyRows.add(index);
       }

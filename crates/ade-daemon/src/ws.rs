@@ -18,9 +18,10 @@ use axum::extract::ws::{CloseFrame, Message, WebSocket, close_code};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
 use serde::{Deserialize, Serialize};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
 
+use crate::agents::{Command, Reply};
 use crate::model::{EventBody, Session};
 use crate::store::{self, Pull};
 use crate::term::{Mode, Output, Screen, Terminal};
@@ -53,6 +54,14 @@ enum FromApp {
     Prompt {
         session_id: String,
         text: String,
+    },
+    Answer {
+        session_id: String,
+        row_id: String,
+        option_id: String,
+    },
+    Stop {
+        session_id: String,
     },
     TermOpen {
         term_id: u32,
@@ -236,10 +245,42 @@ async fn read_loop(
                 after: after_seq.max(0),
             }),
             FromApp::Unsubscribe { session_id } => Some(Task::Unsubscribe { session_id }),
+            FromApp::Prompt { session_id, text } if app.agents.is_live(&session_id) => {
+                let received = std::time::Instant::now();
+                ask_agent(app, tasks, session_id, |reply| Command::Prompt {
+                    text,
+                    received,
+                    reply,
+                });
+                None
+            }
             FromApp::Prompt { session_id, text } => {
                 prompt(app, tasks, session_id, text)?;
                 None
             }
+            FromApp::Answer { session_id, .. } | FromApp::Stop { session_id }
+                if !app.agents.is_live(&session_id) =>
+            {
+                let error = ToApp::session_error(session_id, "this session has no agent");
+                Some(Task::Send(error))
+            }
+            FromApp::Answer {
+                session_id,
+                row_id,
+                option_id,
+            } => {
+                ask_agent(app, tasks, session_id, |reply| Command::Answer {
+                    row_id,
+                    option_id,
+                    reply,
+                });
+                None
+            }
+            FromApp::Stop { session_id } => app
+                .agents
+                .send(&session_id, Command::Stop)
+                .err()
+                .map(|error| Task::Send(ToApp::session_error(session_id, error.to_string()))),
             FromApp::TermOpen {
                 term_id,
                 cols,
@@ -343,6 +384,32 @@ fn prompt(
         }
     });
     Ok(())
+}
+
+/// Passes a command to the agent of a session now, so that commands keep their order, and
+/// reports a refusal later.
+fn ask_agent(
+    app: &Arc<App>,
+    tasks: &mpsc::Sender<Task>,
+    session_id: String,
+    command: impl FnOnce(Reply) -> Command,
+) {
+    let (reply, answer) = oneshot::channel();
+    let sent = app.agents.send(&session_id, command(reply));
+    let tasks = tasks.clone();
+    app.tasks.spawn(async move {
+        let result = match sent {
+            Ok(()) => answer
+                .await
+                .unwrap_or_else(|_| Err("the server is stopping".into())),
+            Err(error) => Err(error.to_string()),
+        };
+        if let Err(message) = result {
+            // The socket may have closed since. Then there is nobody to tell.
+            let error = ToApp::session_error(session_id, message);
+            let _ = tasks.send(Task::Send(error)).await;
+        }
+    });
 }
 
 // ---- Sending ----
@@ -566,6 +633,10 @@ impl Sender<'_> {
         let mut changed = Vec::new();
         for (id, entry) in commits.borrow().iter() {
             let Some((last, at)) = self.announced.get_mut(id) else {
+                let session = entry.session.clone();
+                self.announced
+                    .insert(id.clone(), (session.clone(), Some(now)));
+                changed.push(session);
                 continue;
             };
             if *last == entry.session {

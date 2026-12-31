@@ -1,4 +1,5 @@
 import type { Row, SessionView } from "@ade/client";
+import { askHeight, wrappedLines } from "./approval.ts";
 import { HeightIndex } from "./height-index.ts";
 import { ScrollPulse } from "./scroll-pulse.ts";
 
@@ -31,16 +32,10 @@ const PREFETCH_ROWS = 100;
 export function estimateHeight(row: Row | undefined, width: number): number {
   if (!row) return UNKNOWN_HEIGHT;
   if (row.type === "tool") return 34;
+  if (row.type === "ask") return askHeight(row, width);
+  if (row.type === "notice") return wrappedLines(row.text, Math.max(20, (width - 14) / 7.2)) * 22 + 12;
   const perLine = Math.max(20, (row.type === "user" ? width * 0.75 : width) / 7.2);
-  let lines = 0;
-  let start = 0;
-  while (start <= row.text.length && lines < 2_000) {
-    let end = row.text.indexOf("\n", start);
-    if (end < 0) end = row.text.length;
-    lines += Math.max(1, Math.ceil((end - start) / perLine));
-    start = end + 1;
-  }
-  return lines * 22 + (row.type === "user" ? 44 : 20);
+  return wrappedLines(row.text, perLine) * 22 + (row.type === "user" ? 44 : 20);
 }
 
 /**
@@ -55,6 +50,7 @@ export class ChatList {
   #need: (view: SessionView, start: number, end: number) => void;
   #requestFrame: () => void;
   #listeners = new Set<() => void>();
+  #moveListeners = new Set<() => void>();
   #places = new WeakMap<SessionView, Place>();
   #view: SessionView | undefined;
 
@@ -84,6 +80,12 @@ export class ChatList {
     return () => void this.#listeners.delete(listener);
   };
   getRange = (): ListRange => this.range;
+
+  /** Runs each time that rows may be at another place on screen. */
+  onMoved(listener: () => void): () => void {
+    this.#moveListeners.add(listener);
+    return () => void this.#moveListeners.delete(listener);
+  }
 
   // Commands
 
@@ -118,6 +120,7 @@ export class ChatList {
     this.#sizer = sizer;
     this.#block = block;
     this.#drawnTotal = this.#drawnOffset = -1;
+    this.#top = scroller.scrollTop;
     this.#pulse = new ScrollPulse(scroller.parentElement!);
     this.#observer = new ResizeObserver((entries) => this.#resized(entries));
     this.#observer.observe(scroller);
@@ -191,6 +194,7 @@ export class ChatList {
       // The target is drawn and real. If it ended up at the bottom, follow new text from here.
       if (this.#end(place) <= place.heights.offset(anchor.index) + PADDING) place.anchor = { kind: "end" };
     }
+    for (const listener of this.#moveListeners) listener();
   }
 
   #publish(range: ListRange): void {
@@ -260,6 +264,7 @@ export class ChatList {
     this.#speed = Math.abs(moved);
     const left = this.#end(place) - top;
     place.anchor = left < (moved < 0 ? 1 : STICKY) ? { kind: "end" } : this.#anchorAt(place, top);
+    for (const listener of this.#moveListeners) listener();
     this.#requestFrame();
   };
 

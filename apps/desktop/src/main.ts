@@ -1,4 +1,4 @@
-import { app, BrowserWindow, ipcMain, Menu, protocol, session } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, type IpcMainInvokeEvent } from "electron";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
@@ -43,14 +43,35 @@ if (given) {
   daemon = new Daemon({
     program: process.env.ADE_DAEMON ?? built ?? join(ROOT, "target/release/ade-daemon"),
     data: process.env.ADE_DATA ?? join(app.getPath("userData"), "server"),
+    agents: process.env.ADE_AGENTS ? resolve(process.env.ADE_AGENTS) : undefined,
     bench,
   });
   endpoint = () => daemon!.endpoint();
 }
 
+/** Only our own page may ask, and not a frame inside it. */
+function checkSender({ senderFrame }: IpcMainInvokeEvent): void {
+  if (senderFrame?.origin !== ORIGIN || senderFrame.parent) throw new Error("refused");
+}
+
 ipcMain.handle("ade:connection", (event) => {
-  if (event.senderFrame?.origin !== ORIGIN || event.senderFrame.parent) throw new Error("refused");
+  checkSender(event);
   return endpoint();
+});
+
+let picking = false;
+/** Opens the system's folder dialog. The page gets the path that the user chose, and nothing else. */
+ipcMain.handle("ade:pick-folder", async (event): Promise<string | null> => {
+  checkSender(event);
+  const window = BrowserWindow.fromWebContents(event.sender);
+  if (!window || picking) return null;
+  picking = true;
+  try {
+    const { canceled, filePaths } = await dialog.showOpenDialog(window, { properties: ["openDirectory", "createDirectory"] });
+    return canceled ? null : (filePaths[0] ?? null);
+  } finally {
+    picking = false;
+  }
 });
 
 app.on("web-contents-created", (_event, contents) => {

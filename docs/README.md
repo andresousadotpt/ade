@@ -28,6 +28,7 @@ This is a personal app for running coding agents on your own machines, from a Ma
 | Onboarding | The app has one. For permissions, it opens the right page of System Settings and shows what to do there | [20](research/20-onboarding.md) |
 | Role names | "Run agents here" (server and client) and "Only control other computers" (client only) | [20](research/20-onboarding.md) |
 | Screen access | A step in the onboarding. People can skip it, and it says they can turn it on later in Settings | [20](research/20-onboarding.md) |
+| Signing in to agents | One flow for all agents, from the ACP standard. The agent lists its sign-in methods, and ADE shows them. The agent opens the browser, or its login runs in a terminal inside ADE. ADE never reads the credentials | [Real agents](real-agent.md#part-two-signing-in-for-every-agent) |
 | macOS versions | Current and older ones. The permission helper has two versions: drag the app up to macOS 27.2, click + from 27.3 | [20](research/20-onboarding.md) |
 | Servers | Every server runs the same program. You can remove any of them without losing configuration | [18](research/18-shared-configuration.md) |
 | Shared settings | Settings that affect other machines are always shared. Any server can read and change them | [18](research/18-shared-configuration.md) |
@@ -126,7 +127,7 @@ Four rules do most of the work:
 
 ## Build order
 
-1. The speed test above, with one real agent. The part with made-up sessions is done, and [every measure passed](speed-test.md#results-of-step-1).
+1. The speed test above, with one real agent. The part with made-up sessions is done, and [every measure passed](speed-test.md#results-of-step-1). [Claude, Codex and OpenCode work](real-agent.md#results) through the server. Next: signing in from the app.
 2. Sessions on one machine: chat, approvals, changes and terminal.
 3. Environment variables on one machine: the agent's request, approved commands and hidden output.
 4. A second machine over Tailscale, with shared settings and variables, backup and restore.
@@ -142,6 +143,7 @@ Four rules do most of the work:
 - **Server port or Tailscale Serve.** The mockups show a port open only to your tailnet. Report 15 suggests Tailscale Serve, which adds HTTPS but publishes machine names in a public certificate list.
 - **Without an Apple account.** The Home Screen web app has no Live Activities, and the desktop app can't update itself on a Mac. Still to check: whether web notifications on iPhone can have a **Reject** button.
 - **Saved sign-ins for scheduled runs.** Until these exist, a run that meets a sign-in page stops and waits for you.
+- **Claude subscriptions in the public version.** Anthropic allows signing in to the unmodified Claude Code, but says that other developers may not [offer Claude.ai login in their own applications](https://code.claude.com/docs/en/legal-and-compliance). T3 Code and OpenBot start Claude Code's login from their app. In ADE, Claude's own adapter offers its login through ACP, like every other agent. [OpenBot's page](https://github.com/openbot-hub/openbot/blob/HEAD/docs/provider-terms.md) calls this "not clear" for your own work and says Anthropic has not confirmed it. Ask Anthropic before a public release.
 - **Permissions after an update.** Does macOS keep them with a self-made certificate? Not tested.
 
 ## Mockups
@@ -167,6 +169,7 @@ The design file is [design/ade.figcraft](design/ade.figcraft).
 | 37, 38 | Permission helper for macOS; first run on a phone |
 | 39 | First run: the step for screen access |
 | 40, 41 | Settings, and searching them |
+| 42 | Signing in to any agent: its own methods, the browser, a terminal, and problems |
 
 ## Research
 

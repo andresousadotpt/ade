@@ -1,0 +1,561 @@
+//! The messages of the Agent Client Protocol, version 1, that this server uses: one JSON-RPC
+//! message on each line. The names come from the official schema:
+//! <https://agentclientprotocol.com/protocol/v1/schema>.
+//!
+//! This is written by hand. The `agent-client-protocol` crate (5.10.0) reads lines and queues
+//! messages without any limit, and it had several breaking releases in 2026. This server needs
+//! strict limits and a small part of the protocol.
+//!
+//! Everything here comes from the agent, so nothing here is trusted.
+
+use serde::Deserialize;
+use serde::de::IgnoredAny;
+use serde_json::value::RawValue;
+use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+
+/// The longest message that an agent may send.
+const MAX_MESSAGE: usize = 32 * 1024 * 1024;
+
+pub const AUTH_REQUIRED: i64 = -32_000;
+pub const INVALID_PARAMS: i64 = -32_602;
+pub const METHOD_NOT_FOUND: i64 = -32_601;
+
+/// Why no more messages can be read from an agent.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Broken {
+    /// The process has ended, or closed its output.
+    Gone,
+    TooLarge,
+    Unreadable,
+}
+
+/// Splits output into lines, with a limit on the length of each.
+pub struct Lines<R> {
+    reader: BufReader<R>,
+    line: Vec<u8>,
+}
+
+impl<R: AsyncRead + Unpin> Lines<R> {
+    pub fn new(reader: R) -> Self {
+        Self {
+            reader: BufReader::with_capacity(64 * 1024, reader),
+            line: Vec::new(),
+        }
+    }
+
+    /// The next line. Nothing is lost when the caller stops waiting and calls again.
+    pub async fn next(&mut self) -> Result<Vec<u8>, Broken> {
+        loop {
+            let bytes = self.reader.fill_buf().await.map_err(|_| Broken::Gone)?;
+            if bytes.is_empty() {
+                return Err(Broken::Gone);
+            }
+            let end = bytes.iter().position(|&byte| byte == b'\n');
+            let part = &bytes[..end.unwrap_or(bytes.len())];
+            if self.line.len() + part.len() > MAX_MESSAGE {
+                return Err(Broken::TooLarge);
+            }
+            self.line.extend_from_slice(part);
+            let used = part.len() + usize::from(end.is_some());
+            self.reader.consume(used);
+            if end.is_some() {
+                return Ok(std::mem::take(&mut self.line));
+            }
+        }
+    }
+}
+
+#[derive(Debug)]
+pub enum Message {
+    Response {
+        id: i64,
+        result: Result<Box<RawValue>, RpcError>,
+    },
+    /// Something that happened in a session.
+    Update { session: String, update: Update },
+    /// `session/request_permission`.
+    Permission { id: Box<RawValue>, ask: Permission },
+    /// The agent no longer needs the answer to this request.
+    Withdrawn { id: Box<RawValue> },
+    /// A request that gets an error as its answer.
+    Refused { id: Box<RawValue>, code: i64 },
+    /// Something that this server does not use.
+    Other,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct RpcError {
+    pub code: i64,
+    #[serde(default)]
+    pub message: String,
+}
+
+#[derive(Debug)]
+pub enum Update {
+    Text {
+        text: String,
+        message_id: Option<String>,
+    },
+    /// `new` for `tool_call`, otherwise `tool_call_update`.
+    Tool {
+        patch: ToolPatch,
+        new: bool,
+    },
+    Mode(String),
+    Other,
+}
+
+/// The parts of a tool call that a message sets. Missing parts stay as they were.
+#[derive(Debug, Default)]
+pub struct ToolPatch {
+    pub id: String,
+    pub title: Option<String>,
+    pub kind: Option<String>,
+    pub status: Option<String>,
+    pub content: Option<Vec<ToolContent>>,
+    pub paths: Option<Vec<String>>,
+    pub input: Option<Box<RawValue>>,
+    /// More output of a command. This is not in ACP, but a common habit: some agents send command
+    /// output only this way, in `_meta`, even to a client that did not ask for it.
+    pub streamed: Option<String>,
+    /// The exit code of a command, from the same place.
+    pub exit_code: Option<i64>,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum ToolContent {
+    Text(String),
+    Diff {
+        path: String,
+        old: Option<String>,
+        new: String,
+    },
+}
+
+#[derive(Debug)]
+pub struct Permission {
+    pub session: String,
+    pub tool: ToolPatch,
+    pub options: Vec<PermissionOption>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct PermissionOption {
+    pub option_id: String,
+    pub name: String,
+    pub kind: crate::model::OptionKind,
+}
+
+/// Reads one line. An error means that it is not a JSON-RPC message at all. Contents that are
+/// new or wrong inside a good message do no harm: updates are skipped and requests are refused.
+pub fn read(line: &mut [u8]) -> Result<Message, Broken> {
+    #[derive(Deserialize)]
+    struct Envelope<'a> {
+        id: Option<Box<RawValue>>,
+        method: Option<String>,
+        #[serde(borrow)]
+        params: Option<&'a RawValue>,
+        result: Option<Box<RawValue>>,
+        error: Option<RpcError>,
+    }
+    replace_lone_surrogates(line);
+    let message: Envelope = serde_json::from_slice(line).map_err(|_| Broken::Unreadable)?;
+    let params = message.params.map_or("null", RawValue::get);
+
+    Ok(match (message.method.as_deref(), message.id) {
+        (Some("session/request_permission"), Some(id)) => match permission(params) {
+            Ok(ask) => Message::Permission { id, ask },
+            Err(_) => Message::Refused {
+                id,
+                code: INVALID_PARAMS,
+            },
+        },
+        (Some(_), Some(id)) => Message::Refused {
+            id,
+            code: METHOD_NOT_FOUND,
+        },
+        (Some("session/update"), None) => update(params).unwrap_or(Message::Other),
+        (Some("$/cancel_request"), None) => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Cancel {
+                request_id: Box<RawValue>,
+            }
+            serde_json::from_str(params).map_or(Message::Other, |cancel: Cancel| {
+                Message::Withdrawn {
+                    id: cancel.request_id,
+                }
+            })
+        }
+        (Some(_), None) => Message::Other,
+        (None, id) => {
+            // An answer. This server numbers its requests, so any other id is not for it.
+            let Some(id) = id.and_then(|id| id.get().parse().ok()) else {
+                return Ok(Message::Other);
+            };
+            let result = match (message.error, message.result) {
+                (Some(error), _) => Err(error),
+                (None, Some(result)) => Ok(result),
+                (None, None) => Ok(RawValue::NULL.to_owned()),
+            };
+            Message::Response { id, result }
+        }
+    })
+}
+
+fn update(params: &str) -> serde_json::Result<Message> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Params<'a> {
+        session_id: String,
+        #[serde(borrow)]
+        update: &'a RawValue,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Kind {
+        session_update: String,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Chunk {
+        content: Block,
+        message_id: Option<String>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Mode {
+        current_mode_id: String,
+    }
+
+    let Params { session_id, update } = serde_json::from_str(params)?;
+    let update = update.get();
+    let kind: Kind = serde_json::from_str(update)?;
+    let update = match kind.session_update.as_str() {
+        "agent_message_chunk" => {
+            let chunk: Chunk = serde_json::from_str(update)?;
+            Update::Text {
+                text: chunk.content.into_text(),
+                message_id: chunk.message_id,
+            }
+        }
+        "tool_call" | "tool_call_update" => Update::Tool {
+            patch: tool(update)?,
+            new: kind.session_update == "tool_call",
+        },
+        "current_mode_update" => {
+            Update::Mode(serde_json::from_str::<Mode>(update)?.current_mode_id)
+        }
+        "config_option_update" => serde_json::from_str::<Settings>(update)?
+            .mode_option()
+            .map_or(Update::Other, |option| Update::Mode(option.current)),
+        _ => Update::Other,
+    };
+    Ok(Message::Update {
+        session: session_id,
+        update,
+    })
+}
+
+fn permission(params: &str) -> serde_json::Result<Permission> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Params<'a> {
+        session_id: String,
+        #[serde(borrow)]
+        tool_call: &'a RawValue,
+        options: Vec<PermissionOption>,
+    }
+    let params: Params = serde_json::from_str(params)?;
+    Ok(Permission {
+        session: params.session_id,
+        tool: tool(params.tool_call.get())?,
+        options: params.options,
+    })
+}
+
+fn tool(json: &str) -> serde_json::Result<ToolPatch> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Raw<'a> {
+        tool_call_id: String,
+        title: Option<String>,
+        kind: Option<String>,
+        status: Option<String>,
+        #[serde(borrow)]
+        content: Option<Vec<&'a RawValue>>,
+        locations: Option<Vec<Location>>,
+        raw_input: Option<Box<RawValue>>,
+        #[serde(rename = "_meta", borrow)]
+        meta: Option<&'a RawValue>,
+    }
+    #[derive(Deserialize)]
+    struct Location {
+        path: String,
+    }
+    #[derive(Default, Deserialize)]
+    struct Meta {
+        terminal_output: Option<Output>,
+        terminal_output_delta: Option<Output>,
+        terminal_exit: Option<Exit>,
+    }
+    #[derive(Deserialize)]
+    struct Output {
+        data: String,
+    }
+    #[derive(Deserialize)]
+    struct Exit {
+        exit_code: Option<i64>,
+    }
+    let raw: Raw = serde_json::from_str(json)?;
+    // Its shape is free, so a surprise there is no error.
+    let meta: Meta = raw
+        .meta
+        .and_then(|meta| serde_json::from_str(meta.get()).ok())
+        .unwrap_or_default();
+    let content = raw.content.map(|items| {
+        items
+            .into_iter()
+            .filter_map(|item| tool_content(item.get()))
+            .collect()
+    });
+    Ok(ToolPatch {
+        id: raw.tool_call_id,
+        title: raw.title,
+        kind: raw.kind,
+        status: raw.status,
+        content,
+        paths: raw
+            .locations
+            .map(|places| places.into_iter().map(|place| place.path).collect()),
+        input: raw.raw_input,
+        streamed: meta
+            .terminal_output_delta
+            .or(meta.terminal_output)
+            .map(|output| output.data),
+        exit_code: meta.terminal_exit.and_then(|exit| exit.exit_code),
+    })
+}
+
+/// Skips kinds that this server does not show.
+fn tool_content(json: &str) -> Option<ToolContent> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Raw {
+        #[serde(rename = "type")]
+        kind: String,
+        content: Option<Block>,
+        path: Option<String>,
+        old_text: Option<String>,
+        new_text: Option<String>,
+    }
+    let raw: Raw = serde_json::from_str(json).ok()?;
+    match raw.kind.as_str() {
+        "content" => Some(ToolContent::Text(raw.content?.into_text())),
+        "diff" => Some(ToolContent::Diff {
+            path: raw.path?,
+            old: raw.old_text,
+            new: raw.new_text.unwrap_or_default(),
+        }),
+        _ => None,
+    }
+}
+
+/// A piece of content.
+#[derive(Deserialize)]
+struct Block {
+    #[serde(rename = "type")]
+    kind: String,
+    text: Option<String>,
+    uri: Option<String>,
+}
+
+impl Block {
+    fn into_text(self) -> String {
+        match (self.kind.as_str(), self.text, self.uri) {
+            ("text", Some(text), _) => text,
+            ("resource_link", _, Some(uri)) => uri,
+            (kind, ..) => format!("[{kind}: ADE cannot show this yet]"),
+        }
+    }
+}
+
+// ---- Answers of the agent to this server ----
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Initialized {
+    pub protocol_version: i64,
+    #[serde(default)]
+    pub agent_capabilities: Capabilities,
+    /// The ways to sign in, as the agent describes them.
+    pub auth_methods: Option<Box<RawValue>>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Capabilities {
+    pub load_session: bool,
+    pub session_capabilities: SessionCapabilities,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct SessionCapabilities {
+    pub resume: Option<IgnoredAny>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Prompted {
+    pub stop_reason: String,
+}
+
+/// The settings of a session: in the answer that makes or continues it, and in later updates.
+#[derive(Debug, Default, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Settings {
+    /// Only for a new session.
+    pub session_id: Option<String>,
+    pub modes: Option<Modes>,
+    config_options: Option<Vec<ConfigOption>>,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Modes {
+    pub current_mode_id: String,
+}
+
+#[derive(Debug, Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct ConfigOption {
+    id: String,
+    category: Option<String>,
+    current_value: serde_json::Value,
+}
+
+/// The option that holds the mode.
+#[derive(Debug, PartialEq, Eq)]
+pub struct ModeOption {
+    pub id: String,
+    pub current: String,
+}
+
+impl Settings {
+    pub fn mode_option(&self) -> Option<ModeOption> {
+        let options = self.config_options.as_deref().unwrap_or_default();
+        options
+            .iter()
+            .find(|option| option.category.as_deref() == Some("mode"))
+            .or_else(|| options.iter().find(|option| option.id == "mode"))
+            .and_then(|option| {
+                Some(ModeOption {
+                    id: option.id.clone(),
+                    current: option.current_value.as_str()?.to_owned(),
+                })
+            })
+    }
+}
+
+/// JavaScript can cut a text in the middle of an emoji, and then writes half of a pair, such as
+/// `\ud83d`. That is not text, and the JSON reader refuses the whole message. This puts `\ufffd`
+/// in its place, which has the same length.
+fn replace_lone_surrogates(line: &mut [u8]) {
+    let unit = |line: &[u8], at: usize| -> Option<u16> {
+        let digits = line.get(at..at + 6)?.strip_prefix(b"\\u")?;
+        u16::from_str_radix(std::str::from_utf8(digits).ok()?, 16).ok()
+    };
+    let mut at = 0;
+    while let Some(next) = line[at..].iter().position(|&byte| byte == b'\\') {
+        at += next;
+        at += match unit(line, at) {
+            Some(0xd800..=0xdbff) if matches!(unit(line, at + 6), Some(0xdc00..=0xdfff)) => 12,
+            Some(0xd800..=0xdfff) => {
+                line[at..at + 6].copy_from_slice(b"\\ufffd");
+                6
+            }
+            Some(_) => 6,
+            // Another escape, such as `\\` or `\n`.
+            None => 2,
+        };
+        at = at.min(line.len());
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn parse(line: &str) -> Result<Message, Broken> {
+        read(&mut line.as_bytes().to_vec())
+    }
+
+    fn chunk(text: &str) -> String {
+        format!(
+            r#"{{"jsonrpc":"2.0","method":"session/update","params":{{"sessionId":"a","update":{{"sessionUpdate":"agent_message_chunk","content":{{"type":"text","text":"{text}"}}}}}}}}"#
+        )
+    }
+
+    fn text_of(line: &str) -> String {
+        match parse(line) {
+            Ok(Message::Update {
+                update: Update::Text { text, .. },
+                ..
+            }) => text,
+            other => panic!("not text: {other:?}"),
+        }
+    }
+
+    #[test]
+    fn read_should_keep_text_with_half_an_emoji() {
+        assert_eq!(text_of(&chunk(r"a\ud83d")), "a\u{fffd}");
+        assert_eq!(text_of(&chunk(r"\ude00b")), "\u{fffd}b");
+        assert_eq!(text_of(&chunk(r"\ud83d\ud83d\ude00")), "\u{fffd}😀");
+        // An escaped backslash, and then plain letters.
+        assert_eq!(text_of(&chunk(r"\\ud83d")), r"\ud83d");
+    }
+
+    #[test]
+    fn read_should_refuse_only_what_is_not_a_message() {
+        for bad in ["", "hello", "[]", "{\"id\":1", "\"text\""] {
+            assert!(matches!(parse(bad), Err(Broken::Unreadable)), "{bad}");
+        }
+        for unknown in [
+            r#"{"jsonrpc":"2.0","method":"_new/thing","params":{"a":1}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"a","update":{"sessionUpdate":"plan","entries":[]}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":7}"#,
+        ] {
+            assert!(!matches!(
+                parse(unknown),
+                Err(_) | Ok(Message::Refused { .. })
+            ));
+        }
+        assert!(matches!(
+            parse(r#"{"jsonrpc":"2.0","id":"x","method":"fs/read_text_file","params":{}}"#),
+            Ok(Message::Refused {
+                code: METHOD_NOT_FOUND,
+                ..
+            })
+        ));
+        assert!(matches!(
+            parse(r#"{"jsonrpc":"2.0","id":3,"method":"session/request_permission","params":{}}"#),
+            Ok(Message::Refused {
+                code: INVALID_PARAMS,
+                ..
+            })
+        ));
+    }
+
+    #[tokio::test]
+    async fn lines_should_end_at_the_limit() {
+        let mut lines = Lines::new(&b"one\ntwo\nrest"[..]);
+        assert_eq!(lines.next().await.unwrap(), b"one");
+        assert_eq!(lines.next().await.unwrap(), b"two");
+        assert_eq!(lines.next().await, Err(Broken::Gone));
+
+        let long = vec![b'x'; MAX_MESSAGE + 1];
+        assert_eq!(Lines::new(&long[..]).next().await, Err(Broken::TooLarge));
+    }
+}

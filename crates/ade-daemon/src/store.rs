@@ -24,7 +24,8 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::{oneshot, watch};
 
 use crate::log;
-use crate::model::{Event, EventBody, Row, RowBody, Session, Status, ToolState};
+use crate::model::{AskState, Event, EventBody, Level, Row, RowBody, Session, Status, ToolState};
+use crate::transcript::row_id;
 
 pub const DB_FILE: &str = "ade.sqlite3";
 
@@ -38,6 +39,8 @@ const MAX_WAITING_BYTES: i64 = 4 * 1024 * 1024;
 const CHUNK_EVENTS: i64 = 500;
 const CHUNK_BYTES: usize = 256 * 1024;
 const MAX_IDLE_READERS: usize = 4;
+/// The longest event that is made by joining pieces of text.
+const MAX_JOINED: usize = 64 * 1024;
 
 const SCHEMA: &str = "
 CREATE TABLE IF NOT EXISTS sessions (
@@ -76,6 +79,12 @@ CREATE TABLE IF NOT EXISTS outputs (
     text    TEXT NOT NULL,
     PRIMARY KEY (session, row_id)
 );
+-- Sessions with a real agent. agent_session is the agent's own id, needed to continue it.
+CREATE TABLE IF NOT EXISTS live (
+    session       INTEGER PRIMARY KEY,
+    folder        TEXT NOT NULL,
+    agent_session TEXT
+);
 ";
 
 /// A session and its number in the database.
@@ -88,10 +97,54 @@ pub struct Entry {
 /// The committed state of every session, by id.
 pub type Sessions = HashMap<String, Entry>;
 
+/// The answer after a commit: the number of the last event.
+pub type Saved = oneshot::Receiver<Result<i64, String>>;
+
+/// What a real agent adds to its session, in one transaction.
+#[derive(Default)]
+pub struct Work {
+    pub create: Option<NewSession>,
+    pub agent_session: Option<String>,
+    /// The full texts of rows, by row id.
+    pub outputs: Vec<(String, String)>,
+    pub bodies: Vec<EventBody>,
+}
+
+impl Work {
+    /// About how much memory this needs.
+    pub fn size(&self) -> usize {
+        let outputs: usize = self.outputs.iter().map(|(_, text)| text.len()).sum();
+        let texts: usize = self
+            .bodies
+            .iter()
+            .map(|body| match body {
+                EventBody::TextDelta { text, .. } => text.len(),
+                _ => 0,
+            })
+            .sum();
+        outputs + texts
+    }
+}
+
+pub struct NewSession {
+    pub title: String,
+    pub project: String,
+    pub agent: String,
+    pub folder: String,
+}
+
+/// What the server must know to continue a session with a real agent.
+pub struct LiveSession {
+    pub folder: String,
+    pub agent_session: Option<String>,
+}
+
 struct Append {
     session: String,
-    bodies: Vec<EventBody>,
-    reply: oneshot::Sender<Result<i64, String>>,
+    work: Work,
+    /// Pieces of text that arrive together may become one event.
+    join: bool,
+    replies: Vec<oneshot::Sender<Result<i64, String>>>,
 }
 
 pub struct Store {
@@ -119,7 +172,7 @@ pub enum Pull {
 impl Store {
     pub fn open(folder: &Path) -> Result<Arc<Self>> {
         let path = folder.join(DB_FILE);
-        let conn = Connection::open(&path).context("cannot open the database")?;
+        let mut conn = Connection::open(&path).context("cannot open the database")?;
         conn.pragma_update(None, "journal_mode", "WAL")?;
         // FULL syncs the log at each commit, before readers can see it. NORMAL would survive a
         // crash of this process, but not one of the whole machine. On a Mac, only `fullfsync`
@@ -129,7 +182,8 @@ impl Store {
         conn.pragma_update(None, "fullfsync", true)?;
         conn.execute_batch(SCHEMA)?;
 
-        let sessions = load_sessions(&conn)?;
+        let mut sessions = load_sessions(&conn)?;
+        end_interrupted(&mut conn, &mut sessions)?;
         let (publish, committed) = watch::channel(sessions.clone());
         let (writer, jobs) = sync_channel(1024);
         std::thread::Builder::new()
@@ -159,17 +213,27 @@ impl Store {
 
     /// Queues events. The order of calls is the order of numbers. The answer arrives after the
     /// commit, with the number of the last event.
-    pub fn append(
-        &self,
-        session: &str,
-        bodies: Vec<EventBody>,
-    ) -> Result<oneshot::Receiver<Result<i64, String>>> {
+    pub fn append(&self, session: &str, bodies: Vec<EventBody>) -> Result<Saved> {
+        let work = Work {
+            bodies,
+            ..Work::default()
+        };
+        self.queue(session, work, false)
+    }
+
+    /// Like `append`, for a session with a real agent.
+    pub fn save(&self, session: &str, work: Work) -> Result<Saved> {
+        self.queue(session, work, true)
+    }
+
+    fn queue(&self, session: &str, work: Work, join: bool) -> Result<Saved> {
         let (reply, answer) = oneshot::channel();
         self.writer
             .try_send(Append {
                 session: session.to_owned(),
-                bodies,
-                reply,
+                work,
+                join,
+                replies: vec![reply],
             })
             .map_err(|_| anyhow!("the server is too busy to save this"))?;
         Ok(answer)
@@ -233,7 +297,7 @@ fn write_loop(
                 at.saturating_duration_since(Instant::now())
             });
             match jobs.recv_timeout(wait) {
-                Ok(job) => batch.push(job),
+                Ok(job) => add_to_batch(&mut batch, job),
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
             }
             if batch.len() >= 1024 {
@@ -253,18 +317,40 @@ fn write_loop(
                         .get(&job.session)
                         .map(|entry| entry.session.last_seq)
                         .ok_or_else(|| "unknown session".to_owned());
-                    // The caller may have gone. The events are saved either way.
-                    let _ = job.reply.send(answer);
+                    for reply in job.replies {
+                        // The caller may have gone. The events are saved either way.
+                        let _ = reply.send(answer.clone());
+                    }
                 }
             }
             // Nothing was committed and `sessions` is unchanged, so the numbers are free again.
             Err(error) => {
                 log(format_args!("saving failed: {error:#}"));
-                for job in batch {
-                    let _ = job.reply.send(Err("saving failed".to_owned()));
+                for reply in batch.into_iter().flat_map(|job| job.replies) {
+                    let _ = reply.send(Err("saving failed".to_owned()));
                 }
             }
         }
+    }
+}
+
+/// Adds a job, or joins its piece of text to the previous one of the same row.
+fn add_to_batch(batch: &mut Vec<Append>, job: Append) {
+    if job.join
+        && job.work.agent_session.is_none()
+        && let [EventBody::TextDelta { row_id, text }] = job.work.bodies.as_slice()
+        && let Some(before) = batch.iter_mut().rev().find(|j| j.session == job.session)
+        && let Some(EventBody::TextDelta {
+            row_id: same,
+            text: start,
+        }) = before.work.bodies.last_mut()
+        && same == row_id
+        && start.len() + text.len() <= MAX_JOINED
+    {
+        start.push_str(text);
+        before.replies.extend(job.replies);
+    } else {
+        batch.push(job);
     }
 }
 
@@ -274,14 +360,24 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
     let mut changed = Sessions::new();
     let now = now_ms();
     for job in batch {
-        if !changed.contains_key(&job.session) {
+        if let Some(new) = &job.work.create {
+            let entry = create_session(&tx, &job.session, new, sessions, &changed)?;
+            changed.insert(job.session.clone(), entry);
+        } else if !changed.contains_key(&job.session) {
             let Some(entry) = sessions.get(&job.session) else {
                 continue;
             };
             changed.insert(job.session.clone(), entry.clone());
         }
         if let Some(entry) = changed.get_mut(&job.session) {
-            for body in &job.bodies {
+            if let Some(agent_session) = &job.work.agent_session {
+                tx.prepare_cached("UPDATE live SET agent_session = ?2 WHERE session = ?1")?
+                    .execute(params![entry.num, agent_session])?;
+            }
+            for (row_id, text) in &job.work.outputs {
+                save_output(&tx, entry.num, row_id, text)?;
+            }
+            for body in &job.work.bodies {
                 apply(&tx, entry, now, body.clone())?;
             }
         }
@@ -291,6 +387,81 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
     }
     tx.commit()?;
     Ok(changed)
+}
+
+fn create_session(
+    conn: &Connection,
+    id: &str,
+    new: &NewSession,
+    sessions: &Sessions,
+    changed: &Sessions,
+) -> Result<Entry> {
+    let used = sessions.values().chain(changed.values()).map(|e| e.num);
+    let num = used.max().unwrap_or(0) + 1;
+    conn.execute(
+        "INSERT INTO live (session, folder) VALUES (?1, ?2)",
+        params![num, new.folder],
+    )?;
+    Ok(Entry {
+        num,
+        session: Session {
+            id: id.to_owned(),
+            title: new.title.clone(),
+            project: new.project.clone(),
+            agent: new.agent.clone(),
+            status: Status::Running,
+            last_seq: 0,
+            row_count: 0,
+            updated_at: 0,
+            live: true,
+        },
+    })
+}
+
+/// Ends the turns that a previous server left open. Made-up sessions are left alone.
+fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions) -> Result<()> {
+    let tx = conn.transaction()?;
+    let working = |entry: &&mut Entry| entry.session.live && entry.session.status != Status::Done;
+    for entry in sessions.values_mut().filter(working) {
+        let open: Vec<(String, String)> = tx
+            .prepare(
+                "SELECT id, body ->> 'type' FROM rows WHERE session = ?1
+                   AND (body ->> 'done' = 0 OR body ->> 'state' IN ('running', 'open'))
+                 ORDER BY idx",
+            )?
+            .query_map([entry.num], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .collect::<rusqlite::Result<_>>()?;
+        let mut bodies: Vec<EventBody> = open
+            .into_iter()
+            .map(|(row_id, kind)| match kind.as_str() {
+                "text" => EventBody::TextEnd { row_id },
+                "ask" => EventBody::AskEnd {
+                    row_id,
+                    answer: None,
+                },
+                _ => EventBody::ToolEnd {
+                    row_id,
+                    ok: false,
+                    result: "failed".to_owned(),
+                    preview: String::new(),
+                    output_bytes: 0,
+                },
+            })
+            .collect();
+        bodies.push(EventBody::Notice {
+            row_id: row_id("notice"),
+            level: Level::Error,
+            text: "ADE stopped while the agent was working".to_owned(),
+        });
+        bodies.push(EventBody::Status {
+            status: Status::Done,
+        });
+        for body in bodies {
+            apply(&tx, entry, now_ms(), body)?;
+        }
+        save_session(&tx, entry)?;
+    }
+    Ok(tx.commit()?)
 }
 
 /// Saves one event, and updates its row and `entry`. The caller saves `entry` and commits.
@@ -352,10 +523,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, body: EventBody) -> 
             preview,
             output_bytes,
         } => {
-            let started: String = conn
-                .prepare_cached("SELECT body FROM rows WHERE session = ?1 AND id = ?2")?
-                .query_row(params![num, row_id], |row| row.get(0))?;
-            let RowBody::Tool { verb, target, .. } = serde_json::from_str(&started)? else {
+            let RowBody::Tool { verb, target, .. } = read_body(conn, num, row_id)? else {
                 bail!("a tool ended in a row that is not a tool");
             };
             let row = RowBody::Tool {
@@ -371,6 +539,69 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, body: EventBody) -> 
                 output_bytes: *output_bytes,
             };
             finish_row(conn, num, row_id, seq, &row)?;
+        }
+        EventBody::ToolUpdate {
+            row_id,
+            verb,
+            target,
+        } => {
+            let mut row = read_body(conn, num, row_id)?;
+            let RowBody::Tool {
+                verb: old_verb,
+                target: old_target,
+                ..
+            } = &mut row
+            else {
+                bail!("a tool changed in a row that is not a tool");
+            };
+            old_verb.clone_from(verb);
+            old_target.clone_from(target);
+            finish_row(conn, num, row_id, seq, &row)?;
+        }
+        EventBody::Ask {
+            row_id,
+            title,
+            detail,
+            detail_bytes,
+            options,
+        } => {
+            let row = RowBody::Ask {
+                title: title.clone(),
+                detail: detail.clone(),
+                detail_bytes: *detail_bytes,
+                options: options.clone(),
+                state: AskState::Open,
+                answer: None,
+            };
+            insert_row(conn, num, session, row_id, seq, ts, &row)?;
+        }
+        EventBody::AskEnd { row_id, answer } => {
+            let mut row = read_body(conn, num, row_id)?;
+            let RowBody::Ask {
+                state,
+                answer: chosen,
+                ..
+            } = &mut row
+            else {
+                bail!("an answer in a row that is not an approval");
+            };
+            *state = match answer {
+                Some(_) => AskState::Answered,
+                None => AskState::Cancelled,
+            };
+            chosen.clone_from(answer);
+            finish_row(conn, num, row_id, seq, &row)?;
+        }
+        EventBody::Notice {
+            row_id,
+            level,
+            text,
+        } => {
+            let row = RowBody::Notice {
+                level: *level,
+                text: text.clone(),
+            };
+            insert_row(conn, num, session, row_id, seq, ts, &row)?;
         }
         EventBody::Status { status } => session.status = *status,
     }
@@ -406,6 +637,13 @@ fn insert_row(
     ])?;
     session.row_count += 1;
     Ok(())
+}
+
+fn read_body(conn: &Connection, num: i64, row_id: &str) -> Result<RowBody> {
+    let body: String = conn
+        .prepare_cached("SELECT body FROM rows WHERE session = ?1 AND id = ?2")?
+        .query_row(params![num, row_id], |row| row.get(0))?;
+    Ok(serde_json::from_str(&body)?)
 }
 
 fn finish_row(conn: &Connection, num: i64, id: &str, seq: i64, body: &RowBody) -> Result<()> {
@@ -466,7 +704,8 @@ fn now_ms() -> i64 {
 // ---- Reading ----
 
 const SESSION_COLUMNS: &str =
-    "num, id, title, project, agent, status, last_seq, row_count, updated_at";
+    "num, id, title, project, agent, status, last_seq, row_count, updated_at,
+     EXISTS (SELECT 1 FROM live WHERE live.session = sessions.num)";
 
 fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let status: String = row.get(5)?;
@@ -485,6 +724,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
             last_seq: row.get(6)?,
             row_count: row.get(7)?,
             updated_at: row.get(8)?,
+            live: row.get(9)?,
         },
     })
 }
@@ -557,6 +797,19 @@ pub fn read_output(conn: &Connection, num: i64, row_id: &str) -> Result<Option<S
     Ok(conn
         .prepare_cached("SELECT text FROM outputs WHERE session = ?1 AND row_id = ?2")?
         .query_row(params![num, row_id], |row| row.get(0))
+        .optional()?)
+}
+
+/// What is needed to continue a session. Nothing for a made-up one.
+pub fn read_live(conn: &Connection, num: i64) -> Result<Option<LiveSession>> {
+    Ok(conn
+        .prepare_cached("SELECT folder, agent_session FROM live WHERE session = ?1")?
+        .query_row([num], |row| {
+            Ok(LiveSession {
+                folder: row.get(0)?,
+                agent_session: row.get(1)?,
+            })
+        })
         .optional()?)
 }
 

@@ -1,7 +1,7 @@
 // Imported before react-dom, because React looks for the hook below only once, when it loads.
 import type { Endpoint, Row } from "@ade/client";
 
-export type Shell = { bench: boolean; connection: () => Promise<Endpoint> };
+export type Shell = { bench: boolean; connection: () => Promise<Endpoint>; pickFolder: () => Promise<string | null> };
 declare global {
   interface Window {
     /** Put here by Electron's preload script. */

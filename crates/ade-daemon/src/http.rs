@@ -3,6 +3,7 @@
 use std::sync::Arc;
 
 use anyhow::anyhow;
+use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, Request, State, WebSocketUpgrade};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
@@ -29,7 +30,8 @@ const MAX_MESSAGE: usize = 1024 * 1024;
 pub fn router(app: &Arc<App>) -> Router {
     let mut router = Router::new()
         .route("/health", get(async || Json(json!({ "ok": true }))))
-        .route("/sessions", get(sessions))
+        .route("/agents", get(agents))
+        .route("/sessions", get(sessions).post(create_session))
         .route("/sessions/{id}/rows", get(rows))
         .route("/sessions/{id}/rows/{row_id}/output", get(output))
         .route("/diff/bench", get(diff))
@@ -143,6 +145,36 @@ async fn web_socket(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> R
 
 async fn sessions(State(app): State<Arc<App>>) -> Json<Value> {
     Json(json!({ "sessions": app.store.list() }))
+}
+
+async fn agents(State(app): State<Arc<App>>) -> Json<Value> {
+    let agents: Vec<_> = app
+        .agents
+        .list()
+        .map(|(id, name)| json!({ "id": id, "name": name }))
+        .collect();
+    Json(json!({ "agents": agents }))
+}
+
+#[derive(Deserialize)]
+struct NewSession {
+    agent: String,
+    folder: String,
+    text: String,
+}
+
+async fn create_session(
+    State(app): State<Arc<App>>,
+    request: Result<Json<NewSession>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    let bad = |message: String| Failure(StatusCode::BAD_REQUEST, message);
+    let Json(request) = request.map_err(|error| bad(error.body_text()))?;
+    let session = app
+        .agents
+        .create(&request.agent, &request.folder, request.text)
+        .await?
+        .map_err(bad)?;
+    Ok(Json(json!({ "session": session })))
 }
 
 #[derive(Deserialize)]

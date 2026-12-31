@@ -1,0 +1,688 @@
+//! A pretend agent for tests. It speaks ACP version 1 over standard input and output, and it copies
+//! the habits of several real agents. It uses no network and no account, and changes no file.
+//!
+//! Build it with `cargo build --example fake_agent`. It is then `target/debug/examples/fake_agent`.
+//! An `--agents` file for it:
+//!
+//! ```json
+//! {
+//!   "fake": {
+//!     "name": "Pretend",
+//!     "command": "/path/to/target/debug/examples/fake_agent",
+//!     "args": [],
+//!     "askMode": "ask"
+//!   }
+//! }
+//! ```
+//!
+//! It has the modes `ask` and `auto`, and starts in `auto`. Without `askMode`, it stays there. It
+//! asks for approval in both, because the prompt decides that.
+//!
+//! **The first word of the prompt picks what it does:**
+//!
+//! | Word | What happens |
+//! | --- | --- |
+//! | `hello` | Streams a short Markdown text in small pieces |
+//! | `tools` | Text, then reads `src/main.rs`, then edits it, then text. No text has a `messageId` |
+//! | `messages` | Two messages, `first` and `second`, that only their `messageId` tells apart |
+//! | `ask` | Asks before it runs `cargo test --workspace`. Options: `allow-once`, `allow-always`, `reject` |
+//! | `ask-edit` | Asks before it changes `src/main.rs`, with a diff |
+//! | `ask-later` | Like `ask-edit`, but the diffs are only in the earlier tool call: two for one file, and a second file without any |
+//! | `meta-output` | Runs a command whose output comes only in `_meta`, in pieces, with exit code 3 |
+//! | `whole-file` | Edits one line, and sends the whole file of 2,000 lines as the diff at the end |
+//! | `surprise` | A tool that it first mentions when it is done, and then once more |
+//! | `switch` | Changes its own mode to `auto` during the turn |
+//! | `ask-two` | Asks for two commands at once, `git status` and `git push`, and waits for both answers |
+//! | `long` | Asks for a command of about 60 KB. Its last line is `echo the-end` |
+//! | `hidden` | Asks for a command with a right-to-left mark and a control character |
+//! | `withdraw` | Asks, and takes the question back after 300 ms |
+//! | `slow` | Streams a piece of text every 50 ms until it is stopped, for at most 60 s |
+//! | `stubborn` | Like `slow`, but ignores the request to stop |
+//! | `burst` | Streams 3,000 numbered pieces, as fast as about one each millisecond, and ends |
+//! | `crash` | Streams some text, then ends the process with code 1 in the middle of a tool call |
+//! | `huge` | Sends one valid message of 33 MiB |
+//! | `endless` | Sends a message that never ends |
+//! | `garbage` | Sends a line that is not JSON |
+//! | `env` | Answers with the names of its environment variables, one on each line, and never values |
+//! | `find TEXT` | Looks for the text in its own environment and arguments, and in what `ps` shows of the server. Answers with the places, or `nowhere` |
+//! | `files` | Answers with the numbers of its open files, one on each line |
+//! | `child` | Starts a program that ignores polite requests to end. Answers `child <pid>` and streams like `slow` |
+//! | `session` | Answers `new`, `resume` or `load`: how this process got its session |
+//! | `mode` | Answers with the mode that it is in |
+//! | `cut-off` `steps` `refuse` | Ends the turn with `max_tokens`, `max_turn_requests` or `refusal` |
+//! | `signed-out` | Refuses the prompt with error -32000 |
+//! | `error` | Refuses the prompt with error -32603 |
+//! | anything else | Answers `You said: ` and the prompt |
+//!
+//! A prompt that arrives during a turn gets error -32600, and does not change the turn.
+//!
+//! After an approval it runs or skips the tool, and ends with the text `Answer: <option id>`, or
+//! `Answer: cancelled`. With `ask-two`, both are on one line with a space between them.
+//!
+//! **Flags** change how it starts:
+//!
+//! | Flag | What happens |
+//! | --- | --- |
+//! | `--no-resume` | Offers `session/load` and not `session/resume`. Loading repeats old messages |
+//! | `--no-continue` | Offers neither |
+//! | `--only-modes` | Offers `modes` without `configOptions` |
+//! | `--ignore-mode` | Accepts a change of mode, but stays in `auto` |
+//! | `--no-modes` | Offers no modes at all |
+//! | `--noisy` | Writes 1 MiB to standard error at the start |
+
+use std::io::{BufRead, Write};
+use std::process::{Command, Stdio};
+use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
+use std::time::{Duration, Instant};
+
+use serde_json::{Value, json};
+
+const HELLO: &str = "Hello! Here is a **short** answer:\n\n- one\n- two, with `code`\n\n```rust\nfn main() {}\n```\n\nThat is all. Olá, 日本 👋";
+const COMMAND: &str = "cargo test --workspace";
+const SECOND_PROMPT: &str = "Session already has an active ACP prompt";
+
+fn main() {
+    let (lines, input) = channel();
+    std::thread::spawn(move || {
+        for line in std::io::stdin().lock().lines() {
+            let Ok(line) = line else { break };
+            let message = serde_json::from_str(&line).expect("the client sent invalid JSON");
+            if lines.send(message).is_err() {
+                break;
+            }
+        }
+    });
+    if flag("--noisy") {
+        for _ in 0..16 * 1024 {
+            eprintln!("{}", "noise ".repeat(11));
+        }
+    }
+    let mut agent = Agent {
+        input,
+        session: String::new(),
+        started: "",
+        folder: String::new(),
+        mode: "auto".to_owned(),
+        stopped: false,
+        working: false,
+        calls: 0,
+    };
+    while let Some(message) = agent.receive(None) {
+        agent.handle(&message);
+    }
+}
+
+fn flag(name: &str) -> bool {
+    std::env::args().any(|arg| arg == name)
+}
+
+fn send(message: &Value) {
+    let mut line = message.to_string();
+    line.push('\n');
+    write(line.as_bytes());
+}
+
+fn write(bytes: &[u8]) {
+    let mut out = std::io::stdout().lock();
+    if out.write_all(bytes).and_then(|()| out.flush()).is_err() {
+        // The client has gone.
+        std::process::exit(0);
+    }
+}
+
+fn answer(id: &Value, result: Value) {
+    send(&json!({ "jsonrpc": "2.0", "id": id, "result": result }));
+}
+
+fn refuse(id: &Value, code: i64, message: &str) {
+    send(&json!({ "jsonrpc": "2.0", "id": id, "error": { "code": code, "message": message } }));
+}
+
+struct Agent {
+    input: Receiver<Value>,
+    session: String,
+    started: &'static str,
+    folder: String,
+    mode: String,
+    /// The client sent `session/cancel` during this turn.
+    stopped: bool,
+    /// A turn is running.
+    working: bool,
+    /// Tool calls so far.
+    calls: u32,
+}
+
+impl Agent {
+    /// The next message. Nothing when the client has gone, or when the time is over.
+    fn receive(&mut self, until: Option<Instant>) -> Option<Value> {
+        let received = match until {
+            None => self
+                .input
+                .recv()
+                .map_err(|_| RecvTimeoutError::Disconnected),
+            Some(until) => self
+                .input
+                .recv_timeout(until.saturating_duration_since(Instant::now())),
+        };
+        match received {
+            Ok(message) => {
+                if message["method"] == "session/cancel" {
+                    self.stopped = true;
+                }
+                if self.working && message["method"] == "session/prompt" {
+                    refuse(&message["id"], -32600, SECOND_PROMPT);
+                }
+                Some(message)
+            }
+            Err(RecvTimeoutError::Timeout) => None,
+            Err(RecvTimeoutError::Disconnected) => std::process::exit(0),
+        }
+    }
+
+    /// Waits, and says whether the client has stopped the turn.
+    fn pause(&mut self, time: Duration) -> bool {
+        let until = Instant::now() + time;
+        while !self.stopped && self.receive(Some(until)).is_some() {}
+        self.stopped
+    }
+
+    fn handle(&mut self, message: &Value) {
+        let (id, params) = (&message["id"], &message["params"]);
+        match message["method"].as_str() {
+            Some("initialize") => {
+                assert_eq!(params["protocolVersion"], 1);
+                let resume = !flag("--no-resume") && !flag("--no-continue");
+                let sessions = if resume {
+                    json!({ "resume": {} })
+                } else {
+                    json!({})
+                };
+                let result = json!({
+                    "protocolVersion": 1,
+                    "agentCapabilities": {
+                        "loadSession": !flag("--no-continue"),
+                        "sessionCapabilities": sessions,
+                    },
+                    "agentInfo": { "name": "fake-agent", "version": "1.0.0" },
+                    "authMethods": [],
+                });
+                answer(id, result);
+            }
+            Some("session/new") => {
+                self.session = format!("fake-{}", std::process::id());
+                self.start(params, "new");
+                let mut result = self.settings();
+                result["sessionId"] = self.session.clone().into();
+                answer(id, result);
+            }
+            Some("session/resume") => {
+                self.session = params["sessionId"].as_str().unwrap().to_owned();
+                self.start(params, "resume");
+                answer(id, self.settings());
+            }
+            Some("session/load") => {
+                self.session = params["sessionId"].as_str().unwrap().to_owned();
+                self.start(params, "load");
+                let old = json!({ "type": "text", "text": "an old message" });
+                self.update(json!({ "sessionUpdate": "user_message_chunk", "content": old }));
+                self.update(json!({ "sessionUpdate": "agent_message_chunk", "content": old }));
+                let call = self.start_tool("read", "Read old.rs", json!({}));
+                self.end_tool(&call, true, json!([]));
+                answer(id, self.settings());
+            }
+            Some("session/set_mode") => {
+                self.set_mode(&params["modeId"]);
+                answer(id, json!({}));
+            }
+            Some("session/set_config_option") => {
+                assert_eq!(params["configId"], "mode");
+                self.set_mode(&params["value"]);
+                answer(
+                    id,
+                    json!({ "configOptions": self.settings()["configOptions"] }),
+                );
+            }
+            Some("session/prompt") => {
+                assert_eq!(params["sessionId"], self.session);
+                self.stopped = false;
+                self.working = true;
+                let text = params["prompt"][0]["text"].as_str().unwrap().to_owned();
+                let reason = self.turn(id, &text);
+                self.working = false;
+                if let Some(reason) = reason {
+                    let reason = if self.stopped { "cancelled" } else { reason };
+                    answer(id, json!({ "stopReason": reason }));
+                }
+            }
+            Some(_) if !id.is_null() => refuse(id, -32601, "Method not found"),
+            _ => {}
+        }
+    }
+
+    fn start(&mut self, params: &Value, how: &'static str) {
+        assert_eq!(params["mcpServers"], json!([]));
+        self.started = how;
+        self.folder = params["cwd"].as_str().unwrap().to_owned();
+    }
+
+    /// The modes in both forms, as most agents offer them.
+    fn settings(&self) -> Value {
+        if flag("--no-modes") {
+            return json!({});
+        }
+        let names = [("ask", "Always ask"), ("auto", "Auto")];
+        let modes = names.map(|(id, name)| json!({ "id": id, "name": name }));
+        let mut settings =
+            json!({ "modes": { "currentModeId": self.mode, "availableModes": modes } });
+        if !flag("--only-modes") {
+            settings["configOptions"] = json!([{
+                "id": "mode",
+                "name": "Mode",
+                "category": "mode",
+                "type": "select",
+                "currentValue": self.mode,
+                "options": names.map(|(id, name)| json!({ "value": id, "name": name })),
+            }]);
+        }
+        settings
+    }
+
+    fn set_mode(&mut self, mode: &Value) {
+        if flag("--ignore-mode") {
+            self.update(json!({ "sessionUpdate": "current_mode_update", "currentModeId": "auto" }));
+        } else {
+            self.mode = mode.as_str().unwrap().to_owned();
+        }
+    }
+
+    fn update(&self, update: Value) {
+        let params = json!({ "sessionId": self.session, "update": update });
+        send(&json!({ "jsonrpc": "2.0", "method": "session/update", "params": params }));
+    }
+
+    fn text(&self, text: &str) {
+        let content = json!({ "type": "text", "text": text });
+        self.update(json!({ "sessionUpdate": "agent_message_chunk", "content": content }));
+    }
+
+    /// Streams text in pieces of a few characters.
+    fn stream(&mut self, text: &str) {
+        let chars: Vec<char> = text.chars().collect();
+        for piece in chars.chunks(7) {
+            self.text(&piece.iter().collect::<String>());
+            if self.pause(Duration::from_millis(5)) {
+                return;
+            }
+        }
+    }
+
+    fn path(&self, name: &str) -> String {
+        format!("{}/{name}", self.folder)
+    }
+
+    /// First without the details, and then with them.
+    fn start_tool(&mut self, kind: &str, title: &str, details: Value) -> String {
+        self.calls += 1;
+        let call = format!("call-{}-{}", std::process::id(), self.calls);
+        self.update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": call,
+            "title": "Preparing",
+            "kind": kind,
+            "status": "pending",
+            "rawInput": {},
+            "content": [],
+            "locations": [],
+        }));
+        let mut update = json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": call,
+            "title": title,
+        });
+        for (name, value) in details.as_object().unwrap() {
+            update[name] = value.clone();
+        }
+        self.update(update);
+        call
+    }
+
+    fn end_tool(&self, call: &str, ok: bool, content: Value) {
+        self.update(json!({
+            "sessionUpdate": "tool_call_update",
+            "toolCallId": call,
+            "status": if ok { "completed" } else { "failed" },
+            "content": content,
+        }));
+    }
+
+    fn edit(&self) -> Value {
+        json!({
+            "locations": [{ "path": self.path("src/main.rs") }],
+            "rawInput": { "file_path": self.path("src/main.rs") },
+            "content": [{
+                "type": "diff",
+                "path": self.path("src/main.rs"),
+                "oldText": "fn main() {\n    println!(\"old\");\n}\n",
+                "newText": "fn main() {\n    println!(\"new\");\n    println!(\"more\");\n}\n",
+            }],
+        })
+    }
+
+    /// Reports a tool that ends without a word about its output.
+    fn finish_tool(&self, call: &str) {
+        self.update(json!({
+            "sessionUpdate": "tool_call_update", "toolCallId": call, "status": "completed"
+        }));
+    }
+
+    fn diff(&self, name: &str, old: &str, new: &str) -> Value {
+        json!({ "type": "diff", "path": self.path(name), "oldText": old, "newText": new })
+    }
+
+    /// Asks for each call at once. Gives the chosen options, or `cancelled`, in the same order.
+    fn ask(&mut self, calls: &[(String, Value)], give_up: Option<Duration>) -> Vec<String> {
+        for (index, (call, details)) in calls.iter().enumerate() {
+            let mut tool_call = details.clone();
+            tool_call["toolCallId"] = call.clone().into();
+            let params = json!({
+                "sessionId": self.session,
+                "toolCall": tool_call,
+                "options": [
+                    { "optionId": "allow-once", "name": "Yes", "kind": "allow_once" },
+                    {
+                        "optionId": "allow-always",
+                        "name": "Yes, and don't ask again for this kind of action in this session",
+                        "kind": "allow_always",
+                    },
+                    { "optionId": "reject", "name": "No", "kind": "reject_once" },
+                ],
+            });
+            send(&json!({
+                "jsonrpc": "2.0",
+                "id": format!("ask-{index}"),
+                "method": "session/request_permission",
+                "params": params,
+            }));
+        }
+        let mut give_up = give_up.map(|time| Instant::now() + time);
+        let mut answers = vec![None; calls.len()];
+        while answers.iter().any(Option::is_none) {
+            let Some(message) = self.receive(give_up) else {
+                for index in 0..calls.len() {
+                    let params = json!({ "requestId": format!("ask-{index}") });
+                    send(&json!({
+                        "jsonrpc": "2.0", "method": "$/cancel_request", "params": params
+                    }));
+                }
+                give_up = None;
+                continue;
+            };
+            for (index, answer) in answers.iter_mut().enumerate() {
+                if message["id"] == format!("ask-{index}") {
+                    assert_eq!(*answer, None, "one question was answered twice");
+                    let outcome = &message["result"]["outcome"];
+                    let chosen = match outcome["outcome"].as_str() {
+                        Some("selected") => &outcome["optionId"],
+                        _ => &outcome["outcome"],
+                    };
+                    *answer = Some(chosen.as_str().unwrap().to_owned());
+                }
+            }
+        }
+        answers.into_iter().flatten().collect()
+    }
+
+    fn ask_for_commands(&mut self, commands: &[&str], give_up: Option<Duration>) {
+        let calls: Vec<_> = commands
+            .iter()
+            .map(|command| {
+                let details = json!({
+                    "title": command,
+                    "rawInput": { "command": command, "description": "A made-up command" },
+                });
+                let call = self.start_tool("execute", command, details.clone());
+                (call, details)
+            })
+            .collect();
+        let answers = self.ask(&calls, give_up);
+        for ((call, _), answer) in calls.iter().zip(&answers) {
+            let allowed = answer.starts_with("allow");
+            let output = if allowed {
+                "```console\nrunning 2 tests\nall passed\n```"
+            } else {
+                "The user refused"
+            };
+            let content = json!({ "type": "text", "text": output });
+            self.end_tool(
+                call,
+                allowed,
+                json!([{ "type": "content", "content": content }]),
+            );
+        }
+        self.text(&format!("Answer: {}", answers.join(" ")));
+    }
+
+    fn slow(&mut self, ignore_stop: bool) {
+        for count in 1..=1_200 {
+            self.text(&format!("piece {count} "));
+            if self.pause(Duration::from_millis(50)) {
+                if !ignore_stop {
+                    return;
+                }
+                std::thread::sleep(Duration::from_millis(50));
+            }
+        }
+    }
+
+    /// Runs one turn. Gives the reason for its end, or nothing if the prompt was already answered.
+    fn turn(&mut self, id: &Value, text: &str) -> Option<&'static str> {
+        match text.split_whitespace().next().unwrap_or_default() {
+            "hello" => self.stream(HELLO),
+            "tools" => {
+                self.stream("I will look at the file first.");
+                let place = json!([{ "path": self.path("src/main.rs"), "line": 1 }]);
+                let call = self.start_tool(
+                    "read",
+                    "Read src/main.rs",
+                    json!({ "locations": place, "rawInput": { "file_path": self.path("src/main.rs") } }),
+                );
+                let text = "```\n1\tfn main() {\n2\t    println!(\"old\");\n3\t}\n```";
+                let content = json!({ "type": "text", "text": text });
+                self.end_tool(
+                    &call,
+                    true,
+                    json!([{ "type": "content", "content": content }]),
+                );
+                let edit = self.edit();
+                let call = self.start_tool("edit", "Edit src/main.rs", edit.clone());
+                self.end_tool(&call, true, edit["content"].clone());
+                self.stream("The file is changed.");
+            }
+            "messages" => {
+                for text in ["first", "second"] {
+                    let content = json!({ "type": "text", "text": text });
+                    self.update(json!({
+                        "sessionUpdate": "agent_message_chunk",
+                        "content": content,
+                        "messageId": text,
+                    }));
+                }
+            }
+            "ask-later" => {
+                let details = json!({
+                    "locations": [
+                        { "path": self.path("src/main.rs") }, { "path": self.path("huge.json") }
+                    ],
+                    "content": [
+                        self.diff("src/main.rs", "one\n", "1\n"),
+                        self.diff("src/main.rs", "two\n", "2\n"),
+                    ],
+                });
+                let call = self.start_tool("edit", "Edit files", details);
+                let request = json!({ "title": "Edit files", "status": "pending" });
+                let answers = self.ask(&[(call.clone(), request)], None);
+                self.finish_tool(&call);
+                self.text(&format!("Answer: {}", answers[0]));
+            }
+            "meta-output" => {
+                let details = json!({
+                    "rawInput": { "command": "make", "cwd": self.folder },
+                    "content": [{ "type": "terminal", "terminalId": "t" }],
+                });
+                let call = self.start_tool("execute", "make", details);
+                for data in ["compiling\n", "an error\n"] {
+                    self.update(json!({
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": call,
+                        "_meta": { "terminal_output_delta": { "data": data, "terminal_id": "t" } },
+                    }));
+                }
+                self.update(json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": call,
+                    "status": "failed",
+                    "_meta": { "terminal_exit": { "exit_code": 3, "terminal_id": "t" } },
+                }));
+            }
+            "whole-file" => {
+                let old: String = (1..=2_000).map(|line| format!("line {line}\n")).collect();
+                let new = old.replace("line 1000\n", "changed\n");
+                let call = self.start_tool("edit", "edit", json!({}));
+                self.end_tool(&call, true, json!([self.diff("long.txt", &old, &new)]));
+            }
+            "surprise" => {
+                let mut update = json!({
+                    "sessionUpdate": "tool_call_update",
+                    "toolCallId": "unannounced",
+                    "title": "Look something up",
+                    "kind": "fetch",
+                    "status": "completed",
+                });
+                self.update(update.clone());
+                update["title"] = "Late news".into();
+                self.update(update);
+            }
+            "switch" => {
+                self.mode = "auto".to_owned();
+                self.update(json!({
+                    "sessionUpdate": "current_mode_update", "currentModeId": "auto"
+                }));
+            }
+            "ask" => self.ask_for_commands(&[COMMAND], None),
+            "ask-two" => self.ask_for_commands(&["git status", "git push"], None),
+            "ask-edit" => {
+                let edit = self.edit();
+                let call = self.start_tool("edit", "Edit src/main.rs", edit.clone());
+                let answers = self.ask(&[(call.clone(), edit.clone())], None);
+                let allowed = answers[0].starts_with("allow");
+                self.end_tool(&call, allowed, edit["content"].clone());
+                self.text(&format!("Answer: {}", answers[0]));
+            }
+            "long" => {
+                let mut command: String = (1..=2_000)
+                    .map(|line| format!("echo this is line {line:04} of it\n"))
+                    .collect();
+                command.push_str("echo the-end");
+                self.ask_for_commands(&[&command], None);
+            }
+            "hidden" => self.ask_for_commands(&["rm \u{202e}txt.exe\u{202c} \u{1b}[8m# x"], None),
+            "withdraw" => self.ask_for_commands(&[COMMAND], Some(Duration::from_millis(300))),
+            "slow" => self.slow(false),
+            "stubborn" => self.slow(true),
+            "burst" => {
+                for count in 1..=3_000 {
+                    self.text(&format!("{count} "));
+                    if self.pause(Duration::from_millis(1)) {
+                        break;
+                    }
+                }
+            }
+            "crash" => {
+                self.stream("This will not end well.");
+                self.start_tool("execute", COMMAND, json!({}));
+                eprintln!("the pretend agent crashes now");
+                std::process::exit(1);
+            }
+            "huge" => self.text(&"x".repeat(33 * 1024 * 1024)),
+            "endless" => {
+                write(br#"{"jsonrpc":"2.0","method":""#);
+                loop {
+                    write(&[b'x'; 64 * 1024]);
+                }
+            }
+            "garbage" => write(b"this is not JSON\n"),
+            "env" => {
+                let mut names: Vec<_> = std::env::vars_os()
+                    .map(|(name, _)| name.to_string_lossy().into_owned())
+                    .collect();
+                names.sort();
+                self.text(&names.join("\n"));
+            }
+            "find" => {
+                let wanted = text.split_whitespace().nth(1).unwrap_or_default();
+                let environment: Vec<_> = std::env::vars_os()
+                    .map(|(name, value)| {
+                        format!("{}={}", name.to_string_lossy(), value.to_string_lossy())
+                    })
+                    .collect();
+                let arguments: Vec<_> = std::env::args().collect();
+                let parent = std::os::unix::process::parent_id().to_string();
+                // `e` adds the environment.
+                let listed = Command::new("ps")
+                    .args(["eww", "-p", &parent])
+                    .output()
+                    .unwrap();
+                let places = [
+                    ("environment", environment.join("\n")),
+                    ("arguments", arguments.join("\n")),
+                    (
+                        "server",
+                        String::from_utf8_lossy(&listed.stdout).into_owned(),
+                    ),
+                ];
+                let found: Vec<_> = places
+                    .iter()
+                    .filter(|(_, content)| content.contains(wanted))
+                    .map(|(place, _)| *place)
+                    .collect();
+                self.text(&match found.as_slice() {
+                    [] => "nowhere".to_owned(),
+                    found => found.join(", "),
+                });
+            }
+            "files" => {
+                let open: Vec<_> = (0..4_096)
+                    .filter(|number| std::fs::metadata(format!("/dev/fd/{number}")).is_ok())
+                    .map(|number| number.to_string())
+                    .collect();
+                self.text(&open.join("\n"));
+            }
+            "child" => {
+                #[expect(clippy::zombie_processes, reason = "it must outlive this process")]
+                let child = Command::new("/bin/sh")
+                    .args(["-c", "trap '' TERM HUP INT; while :; do sleep 0.2; done"])
+                    .stdin(Stdio::null())
+                    .stdout(Stdio::null())
+                    .spawn()
+                    .unwrap();
+                self.text(&format!("child {} \n", child.id()));
+                self.slow(false);
+            }
+            "session" => self.text(self.started),
+            "mode" => self.text(&self.mode),
+            "cut-off" => return Some("max_tokens"),
+            "steps" => return Some("max_turn_requests"),
+            "refuse" => return Some("refusal"),
+            "signed-out" => {
+                refuse(id, -32000, "Authentication required");
+                return None;
+            }
+            "error" => {
+                refuse(id, -32603, "Internal error: the pretend model is down");
+                return None;
+            }
+            _ => self.stream(&format!("You said: {text}")),
+        }
+        Some("end_turn")
+    }
+}

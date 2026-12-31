@@ -1,13 +1,20 @@
-//! The server of the speed test. `docs/speed-test.md` is the contract.
+//! The server of the speed test, with real agents. `docs/speed-test.md` and
+//! `docs/real-agent.md` are the contracts.
 
+mod acp;
+mod agents;
 mod content;
+mod conversation;
+mod describe;
 mod http;
 mod load;
 mod memory;
 mod model;
+mod process;
 mod seed;
 mod store;
 mod term;
+mod transcript;
 mod ws;
 
 use std::fs::File;
@@ -26,6 +33,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::agents::Agents;
 use crate::load::Load;
 use crate::store::Store;
 
@@ -35,7 +43,7 @@ const STOP_TIME: Duration = Duration::from_secs(3);
 const LOCK_TIME: Duration = Duration::from_secs(2);
 
 #[derive(Parser)]
-#[command(about = "Speed test server", args_conflicts_with_subcommands = true)]
+#[command(about = "ADE server", args_conflicts_with_subcommands = true)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -54,6 +62,9 @@ struct ServeArgs {
     /// Add /bench/* and the flood terminal
     #[arg(long)]
     bench: bool,
+    /// File that says how to start each agent. Without it, no agent can start
+    #[arg(long, conflicts_with = "bench")]
+    agents: Option<PathBuf>,
 }
 
 #[derive(Subcommand)]
@@ -73,10 +84,11 @@ enum Command {
 /// What every request can use.
 pub struct App {
     store: Arc<Store>,
+    agents: Arc<Agents>,
     token: String,
     bench: bool,
     load: tokio::sync::Mutex<Option<Load>>,
-    /// Sockets and terminals that must end before the server does.
+    /// Sockets, terminals and agents that must end before the server does.
     tasks: TaskTracker,
     stop: CancellationToken,
     /// Cuts the sockets that are open now. Replaced after each use.
@@ -130,6 +142,12 @@ fn main() -> Result<()> {
 }
 
 async fn serve(args: ServeArgs) -> Result<()> {
+    if args.agents.is_some() && std::env::var_os("ADE_TOKEN").is_some() {
+        bail!(
+            "ADE_TOKEN cannot be used with --agents, because an agent could read it from this \
+             process. Unset it. The server then makes a token and prints it in its ready line"
+        );
+    }
     let _lock = lock_folder(&args.data)?;
     let given = std::env::var("ADE_TOKEN").ok().filter(|t| !t.is_empty());
     let made = match given {
@@ -141,12 +159,21 @@ async fn serve(args: ServeArgs) -> Result<()> {
         .context("no token was made")?;
 
     let stop = CancellationToken::new();
+    let tasks = TaskTracker::new();
+    let store = Store::open(&args.data)?;
+    let agents = Agents::new(
+        args.agents.as_deref(),
+        Arc::clone(&store),
+        tasks.clone(),
+        stop.clone(),
+    )?;
     let app = Arc::new(App {
-        store: Store::open(&args.data)?,
+        store,
+        agents: Arc::new(agents),
         token,
         bench: args.bench,
         load: tokio::sync::Mutex::default(),
-        tasks: TaskTracker::new(),
+        tasks,
         cut: Mutex::new(stop.child_token()),
         stop: stop.clone(),
     });
@@ -178,7 +205,9 @@ async fn serve(args: ServeArgs) -> Result<()> {
     };
     match tokio::time::timeout(STOP_TIME, all).await {
         Ok(result) => Ok(result??),
-        Err(_) => Err(anyhow!("some requests or terminals did not end in time")),
+        Err(_) => Err(anyhow!(
+            "some requests, terminals or agents did not end in time"
+        )),
     }
 }
 
@@ -216,6 +245,12 @@ fn random_hex<const N: usize>() -> Result<String> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).map_err(|error| anyhow!("no random numbers: {error}"))?;
     Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Short, but unlikely to repeat. It needs no secrecy.
+fn random_id() -> String {
+    // The system gives random numbers on every platform that this server runs on.
+    random_hex::<8>().expect("random numbers from the system")
 }
 
 /// Writes to standard error. Unlike `eprintln!`, it does not panic when nobody reads it.

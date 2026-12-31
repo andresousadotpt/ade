@@ -1,0 +1,528 @@
+//! Turns what an agent reports about a tool call into words that a user can trust.
+//!
+//! Commands and paths come from the agent. Characters that hide or reorder text become visible,
+//! such as `<U+202E>`. The heading of an approval is made here, never taken from the agent.
+
+use std::borrow::Cow;
+use std::collections::BTreeMap;
+use std::path::{Component, Path};
+use std::time::{Duration, Instant};
+
+use serde_json::value::RawValue;
+use similar::{ChangeTag, TextDiff};
+
+use crate::acp::{ToolContent, ToolPatch};
+
+/// The longest `target` or heading, in characters. The detail of an approval has no such limit.
+const MAX_TARGET: usize = 1_000;
+/// After this, a comparison gives a longer but still correct diff.
+const DIFF_TIME: Duration = Duration::from_millis(200);
+
+/// The most command output that is kept while a command runs.
+const MAX_STREAMED: usize = 4 * 1024 * 1024;
+
+/// What the agent has said about one tool call so far.
+#[derive(Default)]
+pub struct Tool {
+    title: String,
+    kind: String,
+    paths: Vec<String>,
+    content: Vec<ToolContent>,
+    input: Option<Box<RawValue>>,
+    /// Output that came in pieces, apart from the content.
+    streamed: String,
+    streamed_cut: bool,
+    exit_code: Option<i64>,
+}
+
+/// The parts of a tool's input that many agents share. ACP leaves the input to the agent.
+#[derive(Default)]
+struct Input {
+    command: Option<String>,
+    cwd: Option<String>,
+    /// The names of the settings that are on, such as one that leaves the sandbox.
+    on: Vec<String>,
+}
+
+/// Changes as a unified diff.
+struct Change {
+    text: String,
+    added: usize,
+    removed: usize,
+}
+
+impl Tool {
+    pub fn change(&mut self, patch: ToolPatch) {
+        fn set<T>(old: &mut T, new: Option<T>) {
+            if let Some(new) = new {
+                *old = new;
+            }
+        }
+        set(&mut self.title, patch.title);
+        set(&mut self.kind, patch.kind);
+        set(&mut self.paths, patch.paths);
+        set(&mut self.content, patch.content);
+        self.input = patch.input.or_else(|| self.input.take());
+        self.exit_code = patch.exit_code.or(self.exit_code);
+        if let Some(more) = patch.streamed {
+            let room = MAX_STREAMED.saturating_sub(self.streamed.len());
+            let kept = start_of(&more, room);
+            self.streamed.push_str(kept);
+            self.streamed_cut |= kept.len() < more.len();
+        }
+    }
+
+    /// The size of the output that came in pieces.
+    pub fn streamed_bytes(&self) -> usize {
+        self.streamed.len()
+    }
+
+    fn input(&self) -> Input {
+        let fields: Option<BTreeMap<String, &RawValue>> = self
+            .input
+            .as_ref()
+            .and_then(|input| serde_json::from_str(input.get()).ok());
+        let mut input = Input::default();
+        for (name, value) in fields.unwrap_or_default() {
+            let text = || serde_json::from_str(value.get()).ok();
+            match (name.as_str(), value.get()) {
+                ("command", _) => input.command = text(),
+                ("cwd", _) => input.cwd = text(),
+                (_, "true") => input.on.push(visible_line(&name).into_owned()),
+                _ => {}
+            }
+        }
+        input
+    }
+
+    pub fn verb(&self) -> &'static str {
+        match self.kind.as_str() {
+            "read" => "Read",
+            "edit" => "Edit",
+            "delete" => "Delete",
+            "move" => "Move",
+            "search" => "Search",
+            "execute" => "Run",
+            "think" => "Think",
+            "fetch" => "Fetch",
+            _ => "Use",
+        }
+    }
+
+    /// The path inside the folder, the command, or the agent's title.
+    pub fn target(&self, folder: &str) -> String {
+        let target = match (self.kind.as_str(), self.paths.as_slice()) {
+            ("read" | "edit" | "delete" | "move", [path, ..]) => shown_path(path, folder),
+            ("execute", _) => match self.input().command {
+                Some(command) => visible_text(&command).into_owned(),
+                None => visible_line(&self.title).into_owned(),
+            },
+            _ => visible_line(&self.title).into_owned(),
+        };
+        shorten(target)
+    }
+
+    /// The heading of an approval.
+    pub fn heading(&self, folder: &str) -> String {
+        let input = self.input();
+        let mut paths: Vec<_> = self.diffs().map(|(path, ..)| path).collect();
+        paths.extend(self.paths.iter().map(String::as_str));
+        paths.sort_unstable();
+        paths.dedup();
+        let what = match paths.as_slice() {
+            [] => "a file".to_owned(),
+            [path] => shown_path(path, folder),
+            more => format!("{} files", more.len()),
+        };
+        let mut heading = match self.kind.as_str() {
+            _ if input.command.is_some() => "Run a command".to_owned(),
+            "execute" => "Run a command".to_owned(),
+            "edit" => format!("Change {what}"),
+            "delete" => format!("Delete {what}"),
+            "move" => format!("Move {what}"),
+            "read" => format!("Read {what}"),
+            "search" => "Search files".to_owned(),
+            "fetch" => "Open a web address".to_owned(),
+            "switch_mode" => "Change how the agent works".to_owned(),
+            _ if self.diffs().next().is_some() => format!("Change {what}"),
+            _ => "Use a tool".to_owned(),
+        };
+        if let Some(cwd) = input.cwd.filter(|cwd| cwd != folder) {
+            heading.push_str(&format!(" in {}", shown_path(&cwd, folder)));
+        }
+        if !input.on.is_empty() {
+            heading.push_str(&format!(" ({})", input.on.join(", ")));
+        }
+        shorten(heading)
+    }
+
+    /// The full command or change, with the agent's explanation if there is one. If the agent
+    /// gave neither, everything that it did give.
+    pub fn detail(&self, folder: &str) -> String {
+        let mut parts = Vec::new();
+        if let Some(command) = self.input().command.filter(|command| !command.is_empty()) {
+            parts.push(visible_text(&command).into_owned());
+        }
+        let change = self.diff(folder).text;
+        if !change.is_empty() {
+            parts.push(change);
+        }
+        let explained = !parts.is_empty();
+        if !explained {
+            parts.push(visible_text(&self.title).into_owned());
+        }
+        parts.extend(self.texts().map(|text| visible_text(text).into_owned()));
+        // Some agents leave out the change of a very large file.
+        if matches!(self.kind.as_str(), "edit" | "delete" | "move") {
+            let without = self
+                .paths
+                .iter()
+                .filter(|path| !self.diffs().any(|(changed, ..)| changed == *path))
+                .map(|path| {
+                    format!(
+                        "The agent sent no details about {}",
+                        shown_path(path, folder)
+                    )
+                });
+            parts.extend(without);
+        }
+        if !explained && let Some(input) = &self.input {
+            let pretty = serde_json::from_str::<serde_json::Value>(input.get())
+                .and_then(|value| serde_json::to_string_pretty(&value));
+            let pretty = pretty.unwrap_or_else(|_| input.get().to_owned());
+            parts.push(visible_text(&pretty).into_owned());
+        }
+        parts.join("\n\n")
+    }
+
+    /// The output of a tool that has ended, and a few words about it for its row. `last_content`
+    /// says whether the last message had content: then it is complete, and replaces the pieces.
+    pub fn end(&self, folder: &str, ok: bool, last_content: bool) -> (String, String) {
+        let change = self.diff(folder);
+        let mut parts: Vec<Cow<str>> = Vec::new();
+        if self.streamed.is_empty() || last_content && self.texts().next().is_some() {
+            parts.extend(self.texts().map(|text| Cow::from(unfenced(text))));
+        } else {
+            parts.push(self.streamed.as_str().into());
+            if self.streamed_cut {
+                parts.push("[ADE kept only the first 4 MiB of this output]".into());
+            }
+        }
+        if !change.text.is_empty() {
+            parts.push(change.text.into());
+        }
+        let output = parts.join("\n");
+        let result = match (ok, self.exit_code, output.lines().count()) {
+            (_, Some(code), _) => format!("exit {code}"),
+            (false, ..) => "failed".to_owned(),
+            _ if change.added + change.removed > 0 => {
+                format!("+{} \u{2212}{}", change.added, change.removed)
+            }
+            (.., 0) => String::new(),
+            (.., 1) => "1 line".to_owned(),
+            (.., lines) => format!("{lines} lines"),
+        };
+        (output, result)
+    }
+
+    fn texts(&self) -> impl Iterator<Item = &str> {
+        self.content.iter().filter_map(|content| match content {
+            ToolContent::Text(text) => Some(text.as_str()),
+            ToolContent::Diff { .. } => None,
+        })
+    }
+
+    fn diffs(&self) -> impl Iterator<Item = (&str, &str, &str)> {
+        self.content.iter().filter_map(|content| match content {
+            ToolContent::Diff { path, old, new } => {
+                Some((path.as_str(), old.as_deref().unwrap_or_default(), &**new))
+            }
+            ToolContent::Text(_) => None,
+        })
+    }
+
+    /// Every change. There are no line numbers, because an agent may send only the changed part
+    /// of a file, in one piece or in several. Others send whole files, and then only the changed
+    /// lines and three lines around them are shown.
+    fn diff(&self, folder: &str) -> Change {
+        let mut change = Change {
+            text: String::new(),
+            added: 0,
+            removed: 0,
+        };
+        let deadline = Instant::now() + DIFF_TIME;
+        let mut last_path = None;
+        for (path, old, new) in self.diffs() {
+            let compared = TextDiff::configure()
+                .deadline(deadline)
+                .diff_lines(old, new);
+            let groups = compared.grouped_ops(3);
+            if groups.is_empty() {
+                continue;
+            }
+            if last_path.replace(path) != Some(path) {
+                let path = shown_path(path, folder);
+                change.text.push_str(&format!("--- {path}\n+++ {path}\n"));
+            }
+            for group in groups {
+                change.text.push_str("@@\n");
+                for line in group.iter().flat_map(|op| compared.iter_changes(op)) {
+                    let sign = match line.tag() {
+                        ChangeTag::Insert => {
+                            change.added += 1;
+                            '+'
+                        }
+                        ChangeTag::Delete => {
+                            change.removed += 1;
+                            '-'
+                        }
+                        ChangeTag::Equal => ' ',
+                    };
+                    change.text.push(sign);
+                    let line = line.value();
+                    let line = line.strip_suffix('\n').unwrap_or(line);
+                    change.text.push_str(&visible_text(line));
+                    change.text.push('\n');
+                }
+            }
+        }
+        change
+    }
+}
+
+/// The start of a text: at most `max` bytes, without half a character.
+pub fn start_of(text: &str, max: usize) -> &str {
+    let mut end = max.min(text.len());
+    while !text.is_char_boundary(end) {
+        end -= 1;
+    }
+    &text[..end]
+}
+
+/// Cuts a text that is only a label.
+fn shorten(text: String) -> String {
+    match text.char_indices().nth(MAX_TARGET) {
+        Some((end, _)) => format!("{}…", &text[..end]),
+        None => text,
+    }
+}
+
+/// The path inside the folder, or the full path if it is outside or tries to look inside.
+fn shown_path(path: &str, folder: &str) -> String {
+    let climbs = Path::new(path)
+        .components()
+        .any(|part| part == Component::ParentDir);
+    let inside = path
+        .strip_prefix(folder)
+        .and_then(|rest| rest.strip_prefix('/'))
+        .filter(|rest| !climbs && !rest.is_empty());
+    visible_line(inside.unwrap_or(path)).into_owned()
+}
+
+/// Agents put output in a Markdown code block. The app shows output as it is, so remove that.
+fn unfenced(text: &str) -> &str {
+    let inside = || {
+        let fence = &text[..text.len() - text.trim_start_matches('`').len()];
+        let (_, rest) = text.split_once('\n')?;
+        let rest = rest.trim_end().strip_suffix(fence)?;
+        (fence.len() >= 3).then(|| rest.strip_suffix('\n').unwrap_or(rest))
+    };
+    inside().unwrap_or(text)
+}
+
+/// Makes hidden characters visible, for text that can have several lines.
+pub fn visible_text(text: &str) -> Cow<'_, str> {
+    make_visible(text, |c| c != '\n' && c != '\t' && is_hidden(c))
+}
+
+/// Makes hidden characters visible, for text on one line.
+pub fn visible_line(text: &str) -> Cow<'_, str> {
+    make_visible(text, is_hidden)
+}
+
+fn make_visible(text: &str, hidden: impl Fn(char) -> bool) -> Cow<'_, str> {
+    if !text.contains(&hidden) {
+        return text.into();
+    }
+    let mut shown = String::with_capacity(text.len() + 16);
+    for c in text.chars() {
+        if hidden(c) {
+            shown.push_str(&format!("<U+{:04X}>", u32::from(c)));
+        } else {
+            shown.push(c);
+        }
+    }
+    shown.into()
+}
+
+/// Control characters, and characters that change the order of text or have no width.
+fn is_hidden(c: char) -> bool {
+    c.is_control()
+        || matches!(c,
+            '\u{ad}' | '\u{61c}' | '\u{180e}'
+            | '\u{200b}'..='\u{200f}'
+            | '\u{2028}'..='\u{202e}'
+            | '\u{2060}'..='\u{206f}'
+            | '\u{feff}'
+            | '\u{e0000}'..='\u{e007f}')
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn tool(kind: &str, input: serde_json::Value, content: Vec<ToolContent>) -> Tool {
+        let mut tool = Tool::default();
+        tool.change(ToolPatch {
+            title: Some("The agent's title".into()),
+            kind: Some(kind.into()),
+            input: Some(serde_json::value::to_raw_value(&input).unwrap()),
+            content: Some(content),
+            ..ToolPatch::default()
+        });
+        tool
+    }
+
+    fn diff(path: &str, old: Option<&str>, new: &str) -> ToolContent {
+        ToolContent::Diff {
+            path: path.into(),
+            old: old.map(str::to_owned),
+            new: new.into(),
+        }
+    }
+
+    #[test]
+    fn detail_should_hold_the_whole_command_with_hidden_characters_shown() {
+        let command = format!("echo 1\n{}\u{202e}\u{1b}[8m\r", "x".repeat(100_000));
+        let tool = tool("execute", serde_json::json!({ "command": command }), vec![]);
+        assert_eq!(tool.heading("/p"), "Run a command");
+        let expected = format!("echo 1\n{}<U+202E><U+001B>[8m<U+000D>", "x".repeat(100_000));
+        assert_eq!(tool.detail("/p"), expected);
+        assert_eq!(tool.target("/p").chars().count(), MAX_TARGET + 1);
+    }
+
+    #[test]
+    fn detail_should_show_every_change() {
+        let content = vec![
+            diff("/p/src/a.rs", Some("one\ntwo\nthree\n"), "one\n2\nthree\n"),
+            diff("/other/b.rs", None, "new\n"),
+        ];
+        let tool = tool("edit", serde_json::json!({}), content);
+        assert_eq!(tool.heading("/p"), "Change 2 files");
+        assert_eq!(
+            tool.detail("/p"),
+            "--- src/a.rs\n+++ src/a.rs\n@@\n one\n-two\n+2\n three\n\
+             --- /other/b.rs\n+++ /other/b.rs\n@@\n+new\n"
+        );
+        assert_eq!(tool.end("/p", true, true).1, "+2 \u{2212}1");
+    }
+
+    #[test]
+    fn detail_should_give_everything_when_there_is_no_command_or_change() {
+        let tool = tool("other", serde_json::json!({ "key": "value" }), vec![]);
+        assert_eq!(tool.heading("/p"), "Use a tool");
+        assert_eq!(
+            tool.detail("/p"),
+            "The agent's title\n\n{\n  \"key\": \"value\"\n}"
+        );
+    }
+
+    #[test]
+    fn heading_should_name_what_changes_the_meaning() {
+        let command = serde_json::json!({
+            "command": "ls", "cwd": "/p/sub", "leaveSandbox": true, "background": false
+        });
+        assert_eq!(
+            tool("read", command, vec![]).heading("/p"),
+            "Run a command in sub (leaveSandbox)"
+        );
+        let every = serde_json::json!({ "cwd": "/p", "replace_all": true });
+        let content = vec![diff("/p/a", Some("x"), "y")];
+        assert_eq!(
+            tool("edit", every, content).heading("/p"),
+            "Change a (replace_all)"
+        );
+    }
+
+    #[test]
+    fn detail_should_include_explanations_and_say_when_a_change_is_missing() {
+        let input = serde_json::json!({ "command": "curl example.com" });
+        let content = vec![ToolContent::Text("https access to example.com".into())];
+        assert_eq!(
+            tool("execute", input, content).detail("/p"),
+            "curl example.com\n\nhttps access to example.com"
+        );
+
+        let mut two = tool(
+            "edit",
+            serde_json::json!({}),
+            vec![diff("/p/a", None, "x\n")],
+        );
+        two.paths = vec!["/p/a".into(), "/p/huge".into()];
+        assert_eq!(two.heading("/p"), "Change 2 files");
+        assert_eq!(
+            two.detail("/p"),
+            "--- a\n+++ a\n@@\n+x\n\n\nThe agent sent no details about huge"
+        );
+    }
+
+    #[test]
+    fn several_changes_of_one_file_should_have_one_header() {
+        let content = vec![
+            diff("/p/a", Some("1\n"), "2\n"),
+            diff("/p/a", Some("8\n"), "9\n"),
+        ];
+        let (output, result) = tool("edit", serde_json::json!({}), content).end("/p", true, true);
+        assert_eq!(output, "--- a\n+++ a\n@@\n-1\n+2\n@@\n-8\n+9\n");
+        assert_eq!(result, "+2 \u{2212}2");
+    }
+
+    #[test]
+    fn streamed_output_should_be_kept_unless_the_end_repeats_it() {
+        let text = |text: &str| vec![ToolContent::Text(text.into())];
+        let mut command = tool("execute", serde_json::json!({}), text("an explanation"));
+        for piece in ["one\n", "two\n"] {
+            command.change(ToolPatch {
+                streamed: Some(piece.into()),
+                exit_code: Some(3),
+                ..ToolPatch::default()
+            });
+        }
+        let end = command.end("/p", false, false);
+        assert_eq!(end, ("one\ntwo\n".to_owned(), "exit 3".to_owned()));
+        command.change(ToolPatch {
+            content: Some(text("everything")),
+            streamed: Some("é".repeat(MAX_STREAMED)),
+            ..ToolPatch::default()
+        });
+        assert_eq!(command.end("/p", true, true).0, "everything");
+        assert!(command.streamed_bytes() <= MAX_STREAMED && command.streamed_cut);
+    }
+
+    #[test]
+    fn shown_path_should_be_short_only_inside_the_folder() {
+        for (path, shown) in [
+            ("/p/src/a.rs", "src/a.rs"),
+            ("/p", "/p"),
+            ("/pp/a.rs", "/pp/a.rs"),
+            ("/p/../etc/passwd", "/p/../etc/passwd"),
+            ("/p/a\nb", "a<U+000A>b"),
+        ] {
+            assert_eq!(shown_path(path, "/p"), shown);
+        }
+    }
+
+    #[test]
+    fn unfenced_should_remove_only_a_whole_code_block() {
+        for (text, plain) in [
+            ("```console\none\ntwo\n```", "one\ntwo"),
+            ("````\n```\n````", "```"),
+            ("```\n```", ""),
+            ("plain ``` text", "plain ``` text"),
+            ("```\nopen", "```\nopen"),
+            ("", ""),
+        ] {
+            assert_eq!(unfenced(text), plain, "{text:?}");
+        }
+    }
+}

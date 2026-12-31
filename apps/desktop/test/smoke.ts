@@ -1,5 +1,5 @@
 // Runs the built app against the real server and checks what the contract promises.
-// Usage: pnpm build && pnpm smoke [--shots <folder>]
+// Usage: pnpm build && pnpm smoke [--target <cargo target folder>] [--shots <folder>]
 import { execFileSync } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -19,7 +19,9 @@ declare global {
 }
 
 const root = resolve(import.meta.dirname, "../../..");
-const daemon = ["release", "debug"].map((kind) => join(root, "target", kind, "ade-daemon")).find(existsSync);
+const targetAt = process.argv.indexOf("--target");
+const target = targetAt > 0 ? resolve(process.argv[targetAt + 1]!) : join(root, "target");
+const daemon = ["release", "debug"].map((kind) => join(target, kind, "ade-daemon")).find(existsSync);
 if (!daemon) throw new Error("Build the server first: cargo build --release");
 const shotsAt = process.argv.indexOf("--shots");
 const shots = shotsAt > 0 ? resolve(process.argv[shotsAt + 1]!) : undefined;
@@ -36,7 +38,7 @@ const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
   const electron = (await import("electron")).default as unknown as string;
-  const { ADE_URL, ADE_TOKEN, ...env } = process.env;
+  const { ADE_URL, ADE_TOKEN, ADE_AGENTS, ...env } = process.env;
   const app = await _electron.launch({
     executablePath: electron, args: [join(root, "apps/desktop")],
     env: { ...(env as Record<string, string>), ADE_BENCH: "1", ADE_DAEMON: daemon!, ADE_DATA: data, ADE_USER_DATA: join(folder, "user") },
@@ -244,6 +246,7 @@ try {
   const { lastSeq } = await post(page, "/bench/stop");
   await page.waitForFunction((want) => ["s1", "s2"].every((id) => window.__adeBench.stats().lastSeq[id] === want[id]), lastSeq, { timeout: 10_000 }).catch(() => {});
   const after = await stats(page);
+  check("a drop makes no extra updates", after.maxCommitsPerFrame === 1, after.maxCommitsPerFrame);
   check("30 drops lose and repeat nothing", after.gaps === 0 && after.duplicates === 0 && after.lastSeq.s1 === lastSeq.s1 && after.lastSeq.s2 === lastSeq.s2, { ...after, want: lastSeq });
 
   // Every row at the end shows what the server has
@@ -318,6 +321,7 @@ try {
     return { stayed: location.href === before, popup: popup === null, remote, node: typeof (window as any).require, keys: Object.keys(window.ade) };
   });
   check("no navigation, windows, remote requests or Node", safe.stayed && safe.popup && safe.remote === "blocked" && safe.node === "undefined", safe);
+  check("the page gets exactly these from the shell", safe.keys.sort().join() === "bench,connection,pickFolder", safe.keys);
 
   // Start again from the cache
   await sleep(2_200);

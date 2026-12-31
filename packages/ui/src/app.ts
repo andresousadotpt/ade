@@ -1,10 +1,10 @@
-import { AdeClient, IndexedDbCache } from "@ade/client";
+import { AdeClient, IndexedDbCache, type PromptResult } from "@ade/client";
 import type { ComponentType } from "react";
 import { flushSync } from "react-dom";
 import { countRows, markPainted, probe } from "./bench.ts";
 import { ChatList } from "./chat-list.ts";
 
-export type Screen = { sessionId: string | undefined; diff: boolean; terminals: { id: number; flood: boolean }[] };
+export type Screen = { sessionId: string | undefined; creating: boolean; diff: boolean; terminals: { id: number; flood: boolean }[] };
 export const MAX_TERMINALS = 4;
 const LAST_SESSION = "ade:last-session";
 
@@ -27,7 +27,7 @@ export const list = new ChatList(
 
 // Which screens are open. Changes wait for the next frame, like everything else.
 
-let screen: Screen = { sessionId: undefined, diff: false, terminals: [] };
+let screen: Screen = { sessionId: undefined, creating: false, diff: false, terminals: [] };
 let nextScreen = screen;
 const screenListeners = new Set<() => void>();
 export const getScreen = (): Screen => screen;
@@ -51,8 +51,11 @@ export function openSession(sessionId: string): void {
   markedLoads = view.loads;
   list.show(view);
   localStorage.setItem(LAST_SESSION, sessionId);
-  change({ sessionId });
+  change({ sessionId, creating: false });
 }
+
+export const newSessionForm = (): void => change({ creating: true });
+export const closeNewSession = (): void => change({ creating: false });
 
 function markRows(): void {
   const { view } = list.range;
@@ -96,15 +99,18 @@ export function closeTerminal(id: number): void {
   change({ terminals: nextScreen.terminals.filter((t) => t.id !== id) });
 }
 
-export function sendPrompt(sessionId: string, text: string): boolean {
-  const sent = client.prompt(sessionId, text);
-  if (sent) list.scrollToEnd();
-  return sent;
+export function sendPrompt(sessionId: string, text: string): Promise<PromptResult> {
+  const result = client.prompt(sessionId, text);
+  if (client.isSending(sessionId)) list.scrollToEnd();
+  return result;
 }
 
 client.onFrame((changed) => {
   const first = client.sessions()[0];
-  if (!nextScreen.sessionId && first) openSession(first.id);
+  if (!nextScreen.sessionId && !nextScreen.creating) {
+    if (first) openSession(first.id);
+    else if (client.connected) newSessionForm();
+  }
   if (screen !== nextScreen) {
     screen = nextScreen;
     for (const listener of screenListeners) listener();
@@ -119,6 +125,10 @@ export function start(): void {
   });
   window.addEventListener("pagehide", () => void client.save());
   window.addEventListener("online", () => client.wake());
+  // A server that comes back may have another list.
+  client.subscribeConnected(() => {
+    if (client.isConnected()) void client.loadAgents();
+  });
   const last = localStorage.getItem(LAST_SESSION);
   if (last) openSession(last);
   client.start();

@@ -9,7 +9,8 @@
     "build": "tsc -p tsconfig.build.json",
     "typecheck": "tsc -p .",
     "start": "electron .",
-    "smoke": "node test/smoke.ts"
+    "smoke": "node test/smoke.ts",
+    "agent-check": "node test/agent.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

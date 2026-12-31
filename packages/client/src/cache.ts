@@ -13,6 +13,8 @@ export interface Cache {
 }
 
 const MAX_CACHED_SESSIONS = 30;
+/** Raise this when the saved shape changes. Everything saved in an older shape is then thrown away. */
+const VERSION = 2;
 
 function done<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {
@@ -25,9 +27,10 @@ export class IndexedDbCache implements Cache {
   #db: Promise<IDBDatabase>;
 
   constructor(name = "ade-cache", factory: IDBFactory = indexedDB) {
-    const request = factory.open(name, 1);
+    const request = factory.open(name, VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
+      for (const store of [...db.objectStoreNames]) db.deleteObjectStore(store);
       db.createObjectStore("meta");
       db.createObjectStore("rows", { keyPath: "sessionId" }).createIndex("savedAt", "savedAt");
     };

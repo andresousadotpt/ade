@@ -31,6 +31,7 @@ pub struct Server {
     pub child: Child,
     pub port: u16,
     pub ready: Value,
+    pub token: String,
 }
 
 impl Drop for Server {
@@ -58,6 +59,11 @@ impl Server {
     }
 
     pub fn start_with(folder: &Path, flags: &[&str], token: Option<&str>) -> Self {
+        Self::start_to(folder, flags, token, Stdio::inherit())
+    }
+
+    /// Like `start_with`, with a place for the logs.
+    pub fn start_to(folder: &Path, flags: &[&str], token: Option<&str>, logs: Stdio) -> Self {
         let mut command = Command::new(PROGRAM);
         command
             .args(["--port", "0", "--data"])
@@ -69,7 +75,10 @@ impl Server {
             .env("PS1", "$ ")
             .env_remove("ENV")
             .env_remove("ADE_TOKEN")
-            .stdout(Stdio::piped());
+            // No program that the server starts may get this.
+            .env("ADE_EXTRA", "made-up")
+            .stdout(Stdio::piped())
+            .stderr(logs);
         if let Some(token) = token {
             command.env("ADE_TOKEN", token);
         }
@@ -80,7 +89,13 @@ impl Server {
             .unwrap();
         let ready: Value = serde_json::from_str(&line).expect("no ready line");
         let port = ready["port"].as_u64().unwrap().try_into().unwrap();
-        Self { child, port, ready }
+        let token = token.or(ready["token"].as_str()).unwrap().to_owned();
+        Self {
+            child,
+            port,
+            ready,
+            token,
+        }
     }
 
     /// Sends `headers` and nothing else, so that a test can leave out or change any of them.
@@ -103,7 +118,7 @@ impl Server {
     }
 
     pub fn get(&self, path: &str) -> Answer {
-        let auth = format!("Bearer {TOKEN}");
+        let auth = format!("Bearer {}", self.token);
         self.raw(
             "GET",
             path,
@@ -113,15 +128,19 @@ impl Server {
     }
 
     pub fn post(&self, path: &str, body: &Value) -> Answer {
-        let auth = format!("Bearer {TOKEN}");
+        let answer = self.try_post(path, body);
+        assert_eq!(answer.status, 200, "{path}: {}", answer.body);
+        answer
+    }
+
+    pub fn try_post(&self, path: &str, body: &Value) -> Answer {
+        let auth = format!("Bearer {}", self.token);
         let headers = [
             ("Host", "127.0.0.1"),
             ("Authorization", auth.as_str()),
             ("Content-Type", "application/json"),
         ];
-        let answer = self.raw("POST", path, &headers, &body.to_string());
-        assert_eq!(answer.status, 200, "{path}: {}", answer.body);
-        answer
+        self.raw("POST", path, &headers, &body.to_string())
     }
 
     pub fn load(&self, sessions: &[&str], rate: u32) {
@@ -139,7 +158,7 @@ impl Server {
     pub async fn connect(&self) -> Socket {
         let mut socket = Socket::open(self.port, None).await.unwrap();
         socket
-            .send(json!({ "type": "hello", "token": TOKEN }))
+            .send(json!({ "type": "hello", "token": self.token }))
             .await;
         assert_eq!(socket.next().await.unwrap()["type"], "ready");
         socket
@@ -150,6 +169,47 @@ impl Server {
         let sent = Command::new("kill").args([name, &pid]).status().unwrap();
         assert!(sent.success());
     }
+}
+
+/// Whether any file in the folder, at any depth, has this text.
+pub fn folder_contains(folder: &Path, text: &str) -> bool {
+    std::fs::read_dir(folder).unwrap().any(|entry| {
+        let path = entry.unwrap().path();
+        if path.is_dir() {
+            return folder_contains(&path, text);
+        }
+        let bytes = std::fs::read(path).unwrap();
+        bytes
+            .windows(text.len())
+            .any(|part| part == text.as_bytes())
+    })
+}
+
+pub fn is_alive(pid: &str) -> bool {
+    Command::new("kill")
+        .args(["-0", pid])
+        .stderr(Stdio::null())
+        .status()
+        .unwrap()
+        .success()
+}
+
+pub async fn assert_ends(pid: &str) {
+    for _ in 0..100 {
+        if !is_alive(pid) {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(30)).await;
+    }
+    panic!("still running: {pid} {}", command_of(pid));
+}
+
+pub fn command_of(pid: &str) -> String {
+    let listed = Command::new("ps")
+        .args(["-o", "command=", "-p", pid])
+        .output()
+        .unwrap();
+    String::from_utf8(listed.stdout).unwrap()
 }
 
 pub struct Socket(WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>);

@@ -1,41 +1,13 @@
 //! Real terminals with real programs.
 
 use std::path::Path;
-use std::process::Command;
 use std::time::Duration;
 
-use crate::support::{Server, Socket};
+use crate::support::{Server, Socket, assert_ends, command_of, is_alive};
 use serde_json::json;
 use tokio_tungstenite::tungstenite::Message;
 
 const WINDOW: usize = 1024 * 1024;
-
-fn is_alive(pid: &str) -> bool {
-    Command::new("kill")
-        .args(["-0", pid])
-        .stderr(std::process::Stdio::null())
-        .status()
-        .unwrap()
-        .success()
-}
-
-async fn assert_ends(pid: &str) {
-    for _ in 0..100 {
-        if !is_alive(pid) {
-            return;
-        }
-        tokio::time::sleep(Duration::from_millis(30)).await;
-    }
-    panic!("still running: {pid} {}", command_of(pid));
-}
-
-fn command_of(pid: &str) -> String {
-    let listed = Command::new("ps")
-        .args(["-o", "command=", "-p", pid])
-        .output()
-        .unwrap();
-    String::from_utf8(listed.stdout).unwrap()
-}
 
 /// Starts a background program that ignores a polite request to end, and returns its number.
 async fn start_stubborn_program(socket: &mut Socket, folder: &Path) -> String {
@@ -69,8 +41,10 @@ async fn shell_should_echo_run_commands_resize_and_exit() {
     socket.type_text(1, "stty size\r").await;
     socket.read_until(1, "50 132").await;
 
-    socket.type_text(1, "echo \"token=[$ADE_TOKEN]\"\r").await;
-    socket.read_until(1, "token=[]").await;
+    socket
+        .type_text(1, "echo \"own=[$(env | grep -c ^ADE_)]\"\r")
+        .await;
+    socket.read_until(1, "own=[0]").await;
 
     socket.type_text(1, "exit 7\r").await;
     let exit = socket.next_of("term_exit").await;

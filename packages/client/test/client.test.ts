@@ -1,7 +1,7 @@
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { backoff } from "../src/connection.ts";
-import { AdeClient, IndexedDbCache, type ClientOptions } from "../src/index.ts";
+import { AdeClient, IndexedDbCache, type ClientOptions, type Option } from "../src/index.ts";
 import { FakeServer } from "./fake-server.ts";
 
 let server: FakeServer;
@@ -285,11 +285,165 @@ describe("cache", () => {
     expectSameRows(second, "s1");
   });
 
+  it("throws away what an older version saved", async () => {
+    const factory = new IDBFactory();
+    await new Promise<void>((resolve) => {
+      const request = factory.open("test", 1);
+      request.onupgradeneeded = () => {
+        request.result.createObjectStore("meta").put([{ id: "old" }], "sessions");
+        request.result.createObjectStore("rows", { keyPath: "sessionId" });
+      };
+      request.onsuccess = () => { request.result.close(); resolve(); };
+    });
+    const cache = new IndexedDbCache("test", factory);
+    expect(await cache.sessions()).toBeUndefined();
+    await cache.saveRows({ sessionId: "s1", rows: [], seq: 0, rowCount: 0, savedAt: 1 });
+    expect(await cache.rows("s1")).toBeDefined();
+  });
+
   it("keeps a limited number of sessions", async () => {
     const cache = new IndexedDbCache("limit", new IDBFactory());
     for (let i = 0; i < 40; i++) await cache.saveRows({ sessionId: `s${i}`, rows: [], seq: 0, rowCount: 0, savedAt: i });
     expect(await cache.rows("s0")).toBeUndefined();
     expect(await cache.rows("s39")).toBeDefined();
+  });
+});
+
+const options: Option[] = [
+  { id: "yes", name: "Yes", kind: "allow_once" },
+  { id: "no", name: "No", kind: "reject_once" },
+];
+const ask = (rowId: string, detail = "ls") =>
+  server.add("s1", { kind: "ask", rowId, title: "Run a command", detail, detailBytes: detail.length, options });
+const answers = () => server.received.filter((m) => m.type === "answer");
+
+describe("sending a message", () => {
+  it("ends when the message is in the session", async () => {
+    const client = connect();
+    client.open("s1");
+    await until(() => client.canAnswer("s1"));
+    const sent = client.prompt("s1", "go on");
+    expect(client.isSending("s1")).toBe(true);
+    expect(await client.prompt("s1", "again")).toMatchObject({ ok: false });
+    expect(await sent).toEqual({ ok: true });
+    expect(client.isSending("s1")).toBe(false);
+  });
+
+  it("says why the server refused it", async () => {
+    const client = connect();
+    client.open("s1");
+    await until(() => client.canAnswer("s1"));
+    server.refuse = "prompt";
+    expect(await client.prompt("s1", "go on")).toEqual({ ok: false, message: "The agent is still working" });
+    expect(client.problem("s1")).toBe("The agent is still working");
+    server.refuse = undefined;
+    expect(await client.prompt("s1", "go on")).toEqual({ ok: true });
+    expect(client.problem("s1")).toBe("");
+  });
+
+  it("knows after a drop whether it arrived", async () => {
+    const client = connect();
+    client.open("s1");
+    await until(() => client.canAnswer("s1"));
+    // The same words earlier in the session do not count.
+    expect(await client.prompt("s1", "same words")).toEqual({ ok: true });
+    server.lose = "prompt";
+    const never = client.prompt("s1", "same words");
+    server.drop();
+    expect(await never).toEqual({ ok: false, message: "Not sent. The connection was lost" });
+    server.lose = undefined;
+
+    server.tamper = () => [];
+    const arrived = client.prompt("s1", "saved, but nobody was told");
+    await until(() => server.rows("s1").at(-1)!.type === "user" && server.lastSeq("s1") > client.lastSeqs().s1!);
+    server.tamper = (events) => events;
+    server.drop();
+    expect(await arrived).toEqual({ ok: true });
+    await caughtUp(client, "s1");
+    expectSameRows(client, "s1");
+  });
+
+  it("refuses at once without a connection", async () => {
+    const client = connect({ endpoint: () => new Promise(() => {}) });
+    client.open("s1");
+    expect(await client.prompt("s1", "hi")).toMatchObject({ ok: false });
+    expect(client.problem("s1")).toBe("Not sent. Reconnecting");
+    expect(client.stopTurn("s1")).toBe(false);
+  });
+});
+
+describe("approvals", () => {
+  it("answers once, and waits for the server", async () => {
+    const client = connect();
+    const view = client.open("s1");
+    ask("a1");
+    ask("a2");
+    await until(() => view.state.rowCount === 32 && client.canAnswer("s1"));
+    expect(client.answer("s1", "a1", "yes")).toBe(true);
+    expect(client.answer("s1", "a1", "no")).toBe(false);
+    expect([client.picked("s1", "a1"), client.picked("s1", "a2")]).toEqual(["yes", undefined]);
+    await until(() => client.picked("s1", "a1") === undefined);
+    expect(view.state.row(30)).toMatchObject({ state: "answered", answer: "yes" });
+    expect(view.state.row(31)).toMatchObject({ state: "open", answer: null });
+    expect(answers()).toHaveLength(1);
+    client.stopTurn("s1");
+    await until(() => (view.state.row(31) as { state: string }).state === "cancelled");
+    expectSameRows(client, "s1");
+  });
+
+  it("can be answered again after the server refused", async () => {
+    const client = connect();
+    const view = client.open("s1");
+    ask("a1");
+    await until(() => view.state.rowCount === 31 && client.canAnswer("s1"));
+    server.refuse = "answer";
+    client.answer("s1", "a1", "yes");
+    await until(() => client.problem("s1") !== "");
+    expect(client.picked("s1", "a1")).toBeUndefined();
+    server.refuse = undefined;
+    expect(client.answer("s1", "a1", "no")).toBe(true);
+  });
+
+  it("never sends an answer later, and is possible again after a drop", async () => {
+    const client = connect();
+    const view = client.open("s1");
+    ask("a1");
+    await until(() => view.state.rowCount === 31 && client.canAnswer("s1"));
+    server.lose = "answer";
+    client.answer("s1", "a1", "yes");
+    await until(() => answers().length === 1);
+    server.lose = undefined;
+    server.drop();
+    await until(() => !client.connected);
+    expect(client.answer("s1", "a1", "yes")).toBe(false);
+    await until(() => client.canAnswer("s1"));
+    expect(client.picked("s1", "a1")).toBeUndefined();
+    expect(answers()).toHaveLength(1);
+    expect(view.state.row(30)).toMatchObject({ state: "open" });
+  });
+
+  it("gives the full text with its size in bytes", async () => {
+    const client = connect();
+    await until(() => client.connected);
+    server.texts.set("a1", "\ufeffecho olá");
+    expect(await client.fullText("s1", "a1")).toEqual({ text: "\ufeffecho olá", bytes: 12 });
+    await expect(client.fullText("s1", "nothing")).rejects.toThrow("404");
+  });
+});
+
+describe("new sessions", () => {
+  it("makes one, or says why not", async () => {
+    const client = connect();
+    await until(() => client.connected);
+    expect(client.agents()).toBeUndefined();
+    await client.loadAgents();
+    expect(client.agents()).toEqual([{ id: "claude", name: "Claude" }]);
+    await expect(client.createSession({ agent: "claude", folder: "/none", text: "hi" })).rejects.toThrow("This folder does not exist");
+    const session = await client.createSession({ agent: "claude", folder: "/work", text: "hi" });
+    expect(client.sessions()[0]).toEqual(session);
+    client.open(session.id);
+    await caughtUp(client, session.id);
+    expectSameRows(client, session.id);
   });
 });
 

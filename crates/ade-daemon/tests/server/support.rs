@@ -1,0 +1,244 @@
+//! Starts the real program on a free port, and talks to it like the app does.
+
+use std::io::{BufRead, BufReader, Read, Write};
+use std::net::TcpStream;
+use std::path::Path;
+use std::process::{Child, Command, Stdio};
+use std::time::Duration;
+
+use futures_util::{SinkExt, StreamExt};
+use serde_json::{Value, json};
+use tokio_tungstenite::tungstenite::client::IntoClientRequest;
+use tokio_tungstenite::tungstenite::{Error, Message};
+use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
+
+pub const TOKEN: &str = "made-up-token-for-tests";
+const PROGRAM: &str = env!("CARGO_BIN_EXE_ade-daemon");
+const PATIENCE: Duration = Duration::from_secs(20);
+
+pub fn seed(folder: &Path, sessions: usize, events: usize) {
+    let status = Command::new(PROGRAM)
+        .args(["seed", "--sessions", &sessions.to_string()])
+        .args(["--events", &events.to_string(), "--data"])
+        .arg(folder)
+        .stderr(Stdio::null())
+        .status()
+        .unwrap();
+    assert!(status.success());
+}
+
+pub struct Server {
+    pub child: Child,
+    pub port: u16,
+    pub ready: Value,
+}
+
+impl Drop for Server {
+    fn drop(&mut self) {
+        let _ = self.child.kill();
+        let _ = self.child.wait();
+    }
+}
+
+pub struct Answer {
+    pub status: u16,
+    pub head: String,
+    pub body: String,
+}
+
+impl Answer {
+    pub fn json(&self) -> Value {
+        serde_json::from_str(&self.body).unwrap()
+    }
+}
+
+impl Server {
+    pub fn start(folder: &Path) -> Self {
+        Self::start_with(folder, &["--bench"], Some(TOKEN))
+    }
+
+    pub fn start_with(folder: &Path, flags: &[&str], token: Option<&str>) -> Self {
+        let mut command = Command::new(PROGRAM);
+        command
+            .args(["--port", "0", "--data"])
+            .arg(folder)
+            .args(flags)
+            // A plain shell without anyone's settings.
+            .env("SHELL", "/bin/sh")
+            .env("HOME", folder)
+            .env("PS1", "$ ")
+            .env_remove("ENV")
+            .env_remove("ADE_TOKEN")
+            .stdout(Stdio::piped());
+        if let Some(token) = token {
+            command.env("ADE_TOKEN", token);
+        }
+        let mut child = command.spawn().unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let ready: Value = serde_json::from_str(&line).expect("no ready line");
+        let port = ready["port"].as_u64().unwrap().try_into().unwrap();
+        Self { child, port, ready }
+    }
+
+    /// Sends `headers` and nothing else, so that a test can leave out or change any of them.
+    pub fn raw(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Answer {
+        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
+        let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+        for (name, value) in headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        request.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+        stream.write_all(request.as_bytes()).unwrap();
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer).unwrap();
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+        Answer {
+            status: head.split(' ').nth(1).unwrap().parse().unwrap(),
+            head: head.to_ascii_lowercase(),
+            body: body.to_owned(),
+        }
+    }
+
+    pub fn get(&self, path: &str) -> Answer {
+        let auth = format!("Bearer {TOKEN}");
+        self.raw(
+            "GET",
+            path,
+            &[("Host", "localhost"), ("Authorization", &auth)],
+            "",
+        )
+    }
+
+    pub fn post(&self, path: &str, body: &Value) -> Answer {
+        let auth = format!("Bearer {TOKEN}");
+        let headers = [
+            ("Host", "127.0.0.1"),
+            ("Authorization", auth.as_str()),
+            ("Content-Type", "application/json"),
+        ];
+        let answer = self.raw("POST", path, &headers, &body.to_string());
+        assert_eq!(answer.status, 200, "{path}: {}", answer.body);
+        answer
+    }
+
+    pub fn load(&self, sessions: &[&str], rate: u32) {
+        let body = json!({ "sessions": sessions, "updatesPerSecond": rate });
+        self.post("/bench/load", &body);
+    }
+
+    pub fn last_seq(&self, session: &str) -> i64 {
+        self.get(&format!("/sessions/{session}/rows?limit=1"))
+            .json()["seq"]
+            .as_i64()
+            .unwrap()
+    }
+
+    pub async fn connect(&self) -> Socket {
+        let mut socket = Socket::open(self.port, None).await.unwrap();
+        socket
+            .send(json!({ "type": "hello", "token": TOKEN }))
+            .await;
+        assert_eq!(socket.next().await.unwrap()["type"], "ready");
+        socket
+    }
+
+    pub fn signal(&self, name: &str) {
+        let pid = self.child.id().to_string();
+        let sent = Command::new("kill").args([name, &pid]).status().unwrap();
+        assert!(sent.success());
+    }
+}
+
+pub struct Socket(WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>);
+
+impl Socket {
+    pub async fn open(port: u16, origin: Option<&str>) -> Result<Self, Box<Error>> {
+        let mut request = format!("ws://127.0.0.1:{port}/ws")
+            .into_client_request()
+            .unwrap();
+        if let Some(origin) = origin {
+            request
+                .headers_mut()
+                .insert("Origin", origin.parse().unwrap());
+        }
+        let (stream, _) = tokio_tungstenite::connect_async(request).await?;
+        Ok(Self(stream))
+    }
+
+    pub async fn send(&mut self, message: Value) {
+        // The server may have cut the connection. The next read shows it.
+        let _ = self.0.send(Message::text(message.to_string())).await;
+    }
+
+    pub async fn subscribe(&mut self, session: &str, after: i64) {
+        self.send(json!({ "type": "subscribe", "sessionId": session, "afterSeq": after }))
+            .await;
+    }
+
+    /// The next message of any kind, or nothing when the connection has ended.
+    pub async fn message(&mut self) -> Option<Message> {
+        tokio::time::timeout(PATIENCE, self.0.next())
+            .await
+            .expect("no message in time")
+            .and_then(Result::ok)
+    }
+
+    /// The next JSON message, or nothing when the connection has ended.
+    pub async fn next(&mut self) -> Option<Value> {
+        loop {
+            match self.message().await? {
+                Message::Text(text) => return Some(serde_json::from_str(&text).unwrap()),
+                Message::Close(_) => return None,
+                _ => {}
+            }
+        }
+    }
+
+    /// The next JSON message of type `kind`. Skips others.
+    pub async fn next_of(&mut self, kind: &str) -> Value {
+        loop {
+            let message = self.next().await.expect("the connection ended");
+            if message["type"] == kind {
+                return message;
+            }
+        }
+    }
+
+    pub async fn open_terminal(&mut self, id: u32, mode: &str) {
+        self.send(json!({
+            "type": "term_open", "termId": id, "cols": 80, "rows": 24, "mode": mode
+        }))
+        .await;
+    }
+
+    pub async fn type_text(&mut self, id: u32, data: &str) {
+        self.send(json!({ "type": "term_input", "termId": id, "data": data }))
+            .await;
+    }
+
+    /// Reads output of terminal `id` until it contains `text`, and returns all of it.
+    pub async fn read_until(&mut self, id: u32, text: &str) -> String {
+        let mut seen = String::new();
+        while !seen.contains(text) {
+            if let Message::Binary(bytes) = self.message().await.expect("the connection ended") {
+                assert_eq!(bytes[..4], id.to_le_bytes());
+                seen.push_str(&String::from_utf8_lossy(&bytes[4..]));
+            }
+        }
+        seen
+    }
+
+    /// Counts output bytes until none arrives for `quiet`.
+    pub async fn count_output(&mut self, quiet: Duration) -> usize {
+        let mut count = 0;
+        while let Ok(Some(Ok(message))) = tokio::time::timeout(quiet, self.0.next()).await {
+            if let Message::Binary(bytes) = message {
+                count += bytes.len() - 4;
+            }
+        }
+        count
+    }
+}

@@ -1,0 +1,588 @@
+//! One WebSocket: a loop that reads commands and a loop that sends.
+//!
+//! **No gap and no repeat.** A subscription is only the number of the last event sent. Whenever a
+//! commit happens, the sending loop reads the events after that number from the database. A replay
+//! and live events are the same read, so there is no border between them where an event could be
+//! lost or sent twice.
+//!
+//! **Slow apps.** Events for a slow app wait in the database, not in memory. When the app is ready
+//! again, the read finds out how much it missed, and answers with a reset if that is too much.
+
+use std::collections::{BTreeMap, HashMap};
+use std::ops::ControlFlow;
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Result, anyhow};
+use axum::extract::ws::{CloseFrame, Message, WebSocket, close_code};
+use futures_util::stream::{SplitSink, SplitStream};
+use futures_util::{SinkExt, StreamExt};
+use serde::{Deserialize, Serialize};
+use tokio::sync::{Notify, mpsc};
+use tokio::time::Instant;
+
+use crate::model::{EventBody, Session};
+use crate::store::{self, Pull};
+use crate::term::{Mode, Output, Screen, Terminal};
+use crate::{App, log};
+
+const HELLO_TIME: Duration = Duration::from_secs(5);
+/// At most 4 `session` messages a second for each session.
+const SESSION_PAUSE: Duration = Duration::from_millis(250);
+/// Collects terminal output into fewer messages. The first output after a pause goes at once.
+const TERMINAL_PAUSE: Duration = Duration::from_millis(4);
+const MAX_TERMINALS: usize = 16;
+
+#[derive(Deserialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+enum FromApp {
+    Hello {
+        token: String,
+    },
+    Subscribe {
+        session_id: String,
+        after_seq: i64,
+    },
+    Unsubscribe {
+        session_id: String,
+    },
+    Prompt {
+        session_id: String,
+        text: String,
+    },
+    TermOpen {
+        term_id: u32,
+        cols: u16,
+        rows: u16,
+        mode: Mode,
+    },
+    TermInput {
+        term_id: u32,
+        data: String,
+    },
+    TermResize {
+        term_id: u32,
+        cols: u16,
+        rows: u16,
+    },
+    TermAck {
+        term_id: u32,
+        bytes: usize,
+    },
+    TermClose {
+        term_id: u32,
+    },
+    Ping {
+        id: serde_json::Value,
+    },
+}
+
+#[derive(Serialize)]
+#[serde(
+    tag = "type",
+    rename_all = "snake_case",
+    rename_all_fields = "camelCase"
+)]
+enum ToApp {
+    Ready {
+        sessions: Vec<Session>,
+    },
+    Reset {
+        session_id: String,
+        seq: i64,
+    },
+    Session {
+        session: Session,
+    },
+    TermExit {
+        term_id: u32,
+        code: u32,
+    },
+    Error {
+        message: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        session_id: Option<String>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        term_id: Option<u32>,
+    },
+    Pong {
+        id: serde_json::Value,
+    },
+}
+
+impl ToApp {
+    fn error(message: impl Into<String>) -> Self {
+        Self::Error {
+            message: message.into(),
+            session_id: None,
+            term_id: None,
+        }
+    }
+
+    fn session_error(session_id: String, message: impl Into<String>) -> Self {
+        Self::Error {
+            message: message.into(),
+            session_id: Some(session_id),
+            term_id: None,
+        }
+    }
+
+    fn term_error(term_id: u32, message: impl Into<String>) -> Self {
+        Self::Error {
+            message: message.into(),
+            session_id: None,
+            term_id: Some(term_id),
+        }
+    }
+}
+
+/// What the reading loop asks of the sending loop.
+enum Task {
+    Send(ToApp),
+    Subscribe { session_id: String, after: i64 },
+    Unsubscribe { session_id: String },
+    ShowTerminal { term_id: u32, screen: Arc<Screen> },
+    HideTerminal { term_id: u32 },
+}
+
+type Sink = SplitSink<WebSocket, Message>;
+
+/// Serves one WebSocket until it ends, or until it is cut.
+pub async fn run(socket: WebSocket, app: Arc<App>) {
+    let cut = app.cut_signal();
+    tokio::select! {
+        biased;
+        // Leaving here drops the socket, which closes the connection without a goodbye,
+        // and the terminals, which ends their programs.
+        () = cut.cancelled() => {}
+        () = serve(socket, app) => {}
+    }
+}
+
+async fn serve(socket: WebSocket, app: Arc<App>) {
+    let (mut sink, mut stream) = socket.split();
+    if !matches!(
+        tokio::time::timeout(HELLO_TIME, said_hello(&mut stream, &app)).await,
+        Ok(true)
+    ) {
+        let refusal = "the first message must be hello with the right token";
+        let close = Message::Close(Some(CloseFrame {
+            code: close_code::POLICY,
+            reason: refusal.into(),
+        }));
+        // The app may be gone already.
+        let _ = send(&mut sink, &ToApp::error(refusal)).await;
+        let _ = sink.send(close).await;
+        return;
+    }
+
+    // Bounded: if the app sends commands but does not read answers, the server stops reading.
+    let (tasks, queue) = mpsc::channel(256);
+    let output_ready = Arc::new(Notify::new());
+    tokio::select! {
+        // An error means that the connection is gone, and there is nobody left to tell.
+        _ = read_loop(stream, &app, &tasks, &output_ready) => {}
+        _ = send_loop(sink, &app, queue, &output_ready) => {}
+    }
+}
+
+async fn said_hello(stream: &mut SplitStream<WebSocket>, app: &App) -> bool {
+    let Some(Ok(Message::Text(text))) = stream.next().await else {
+        return false;
+    };
+    matches!(
+        serde_json::from_str(&text),
+        Ok(FromApp::Hello { token }) if app.token_matches(token.as_bytes())
+    )
+}
+
+async fn send(sink: &mut Sink, message: &ToApp) -> Result<()> {
+    let text = serde_json::to_string(message)?;
+    Ok(sink.send(Message::Text(text.into())).await?)
+}
+
+// ---- Reading ----
+
+async fn read_loop(
+    mut stream: SplitStream<WebSocket>,
+    app: &Arc<App>,
+    tasks: &mpsc::Sender<Task>,
+    output_ready: &Arc<Notify>,
+) -> Result<()> {
+    let mut terminals: HashMap<u32, Terminal> = HashMap::new();
+    while let Some(message) = stream.next().await {
+        let Message::Text(text) = message? else {
+            continue;
+        };
+        let command = match serde_json::from_str(&text) {
+            Ok(command) => command,
+            Err(error) => {
+                let error = ToApp::error(format!("cannot read this message: {error}"));
+                tasks.send(Task::Send(error)).await?;
+                continue;
+            }
+        };
+        let task = match command {
+            FromApp::Hello { .. } => Some(Task::Send(ToApp::error("hello was already sent"))),
+            FromApp::Subscribe {
+                session_id,
+                after_seq,
+            } => Some(Task::Subscribe {
+                session_id,
+                after: after_seq.max(0),
+            }),
+            FromApp::Unsubscribe { session_id } => Some(Task::Unsubscribe { session_id }),
+            FromApp::Prompt { session_id, text } => {
+                prompt(app, tasks, session_id, text)?;
+                None
+            }
+            FromApp::TermOpen {
+                term_id,
+                cols,
+                rows,
+                mode,
+            } => {
+                terminals.retain(|_, terminal| !terminal.is_finished());
+                if terminals.contains_key(&term_id) {
+                    Some(term_error(term_id, "this terminal is already open"))
+                } else if terminals.len() >= MAX_TERMINALS {
+                    Some(term_error(term_id, "too many terminals are open"))
+                } else if mode == Mode::Flood && !app.bench {
+                    Some(term_error(term_id, "flood needs a server with --bench"))
+                } else {
+                    let (ready, tracker) = (Arc::clone(output_ready), app.tasks.clone());
+                    // Starting a program blocks for a few milliseconds.
+                    let opened = tokio::task::spawn_blocking(move || {
+                        Terminal::open(mode, cols, rows, ready, &tracker)
+                    })
+                    .await?;
+                    Some(match opened {
+                        Ok(terminal) => {
+                            let screen = terminal.screen();
+                            terminals.insert(term_id, terminal);
+                            Task::ShowTerminal { term_id, screen }
+                        }
+                        Err(error) => term_error(term_id, format!("cannot open: {error:#}")),
+                    })
+                }
+            }
+            FromApp::TermInput { term_id, data } => {
+                with_terminal(&terminals, term_id, |terminal| terminal.input(&data))
+            }
+            FromApp::TermResize {
+                term_id,
+                cols,
+                rows,
+            } => with_terminal(&terminals, term_id, |terminal| terminal.resize(cols, rows)),
+            FromApp::TermAck { term_id, bytes } => {
+                if let Some(terminal) = terminals.get(&term_id) {
+                    terminal.ack(bytes);
+                }
+                None
+            }
+            FromApp::TermClose { term_id } => terminals
+                .remove(&term_id)
+                .map(|_| Task::HideTerminal { term_id }),
+            FromApp::Ping { id } => Some(Task::Send(ToApp::Pong { id })),
+        };
+        if let Some(task) = task {
+            tasks.send(task).await?;
+        }
+    }
+    Ok(())
+}
+
+fn term_error(term_id: u32, message: impl Into<String>) -> Task {
+    Task::Send(ToApp::term_error(term_id, message))
+}
+
+/// Runs `action`, and gives the error to send if it fails.
+fn with_terminal(
+    terminals: &HashMap<u32, Terminal>,
+    term_id: u32,
+    action: impl FnOnce(&Terminal) -> Result<()>,
+) -> Option<Task> {
+    let result = match terminals.get(&term_id) {
+        // Its `term_exit` may still be on the way, so this is not a mistake of the app.
+        Some(terminal) if terminal.has_exited() => Ok(()),
+        Some(terminal) => action(terminal),
+        None => Err(anyhow!("this terminal is not open")),
+    };
+    result
+        .err()
+        .map(|error| term_error(term_id, error.to_string()))
+}
+
+/// Queues a prompt now, so that prompts keep their order, and reports a failure later.
+fn prompt(
+    app: &Arc<App>,
+    tasks: &mpsc::Sender<Task>,
+    session_id: String,
+    text: String,
+) -> Result<()> {
+    let row_id = format!("user-{}", crate::random_hex::<8>()?);
+    let queued = app
+        .store
+        .append(&session_id, vec![EventBody::User { row_id, text }]);
+    let tasks = tasks.clone();
+    app.tasks.spawn(async move {
+        let result = match queued {
+            Ok(answer) => answer
+                .await
+                .unwrap_or_else(|_| Err("the server is stopping".into())),
+            Err(error) => Err(error.to_string()),
+        };
+        if let Err(message) = result {
+            // The socket may have closed since. Then there is nobody to tell.
+            let error = ToApp::session_error(session_id, message);
+            let _ = tasks.send(Task::Send(error)).await;
+        }
+    });
+    Ok(())
+}
+
+// ---- Sending ----
+
+struct Subscription {
+    num: i64,
+    /// The number of the last event sent.
+    sent: i64,
+    /// Not yet compared with the database.
+    new: bool,
+}
+
+struct Shown {
+    screen: Arc<Screen>,
+    last_sent: Option<Instant>,
+}
+
+struct Sender<'a> {
+    sink: Sink,
+    app: &'a App,
+    subscriptions: HashMap<String, Subscription>,
+    terminals: BTreeMap<u32, Shown>,
+    /// The last `session` message for each session.
+    announced: HashMap<String, (Session, Option<Instant>)>,
+}
+
+/// When the sending loop must look again without being woken.
+enum Next {
+    Now,
+    At(Instant),
+    WhenWoken,
+}
+
+impl Next {
+    fn sooner(&mut self, other: Instant) {
+        match self {
+            Self::Now => {}
+            Self::At(at) => *at = other.min(*at),
+            Self::WhenWoken => *self = Self::At(other),
+        }
+    }
+}
+
+async fn send_loop(
+    sink: Sink,
+    app: &App,
+    mut queue: mpsc::Receiver<Task>,
+    output_ready: &Notify,
+) -> Result<()> {
+    let mut commits = app.store.sessions();
+    let mut sender = Sender {
+        sink,
+        app,
+        subscriptions: HashMap::new(),
+        terminals: BTreeMap::new(),
+        announced: HashMap::new(),
+    };
+    let sessions = store::newest_first(&commits.borrow_and_update());
+    for session in &sessions {
+        let id = session.id.clone();
+        sender.announced.insert(id, (session.clone(), None));
+    }
+    send(&mut sender.sink, &ToApp::Ready { sessions }).await?;
+
+    let mut next = Next::WhenWoken;
+    loop {
+        let (now, at) = match next {
+            Next::Now => (true, None),
+            Next::At(at) => (false, Some(at)),
+            Next::WhenWoken => (false, None),
+        };
+        tokio::select! {
+            // Commands first, so that a long replay does not delay them.
+            biased;
+            Some(task) = queue.recv() => {
+                if sender.handle(task).await?.is_break() {
+                    // Nothing new to look for. Keep the time that was already set.
+                    continue;
+                }
+            }
+            () = std::future::ready(()), if now => {}
+            () = output_ready.notified() => {}
+            changed = commits.changed() => changed?,
+            () = tokio::time::sleep_until(at.unwrap_or_else(Instant::now)), if at.is_some() => {}
+        }
+        next = Next::WhenWoken;
+        // Terminals first: typing must not wait for chat.
+        sender.send_terminals(&mut next).await?;
+        sender.send_events(&mut commits, &mut next).await?;
+        sender.send_sessions(&commits, &mut next).await?;
+    }
+}
+
+impl Sender<'_> {
+    /// Breaks when the task was only a message to send.
+    async fn handle(&mut self, task: Task) -> Result<ControlFlow<()>> {
+        match task {
+            Task::Send(message) => {
+                send(&mut self.sink, &message).await?;
+                return Ok(ControlFlow::Break(()));
+            }
+            Task::Subscribe { session_id, after } => {
+                match self.app.store.session_num(&session_id) {
+                    Some(num) => {
+                        let subscription = Subscription {
+                            num,
+                            sent: after,
+                            new: true,
+                        };
+                        self.subscriptions.insert(session_id, subscription);
+                    }
+                    None => {
+                        let error = ToApp::session_error(session_id, "unknown session");
+                        send(&mut self.sink, &error).await?;
+                    }
+                }
+            }
+            Task::Unsubscribe { session_id } => {
+                self.subscriptions.remove(&session_id);
+            }
+            Task::ShowTerminal { term_id, screen } => {
+                let shown = Shown {
+                    screen,
+                    last_sent: None,
+                };
+                self.terminals.insert(term_id, shown);
+            }
+            Task::HideTerminal { term_id } => {
+                self.terminals.remove(&term_id);
+            }
+        }
+        Ok(ControlFlow::Continue(()))
+    }
+
+    async fn send_terminals(&mut self, next: &mut Next) -> Result<()> {
+        let mut exited = Vec::new();
+        for (&term_id, shown) in &mut self.terminals {
+            let pause_ends = shown.last_sent.map(|at| at + TERMINAL_PAUSE);
+            let now = Instant::now();
+            match shown.screen.take(pause_ends.is_none_or(|at| at <= now)) {
+                Output::Nothing => {}
+                Output::Waiting => next.sooner(pause_ends.unwrap_or(now)),
+                Output::Bytes(bytes) => {
+                    let mut message = Vec::with_capacity(4 + bytes.len());
+                    message.extend_from_slice(&term_id.to_le_bytes());
+                    message.extend_from_slice(&bytes);
+                    self.sink.send(Message::Binary(message.into())).await?;
+                    shown.last_sent = Some(Instant::now());
+                    // More may have arrived during the send, or the program may have ended.
+                    next.sooner(Instant::now() + TERMINAL_PAUSE);
+                }
+                Output::Exited(code) => exited.push((term_id, code)),
+            }
+        }
+        for (term_id, code) in exited {
+            self.terminals.remove(&term_id);
+            send(&mut self.sink, &ToApp::TermExit { term_id, code }).await?;
+        }
+        Ok(())
+    }
+
+    /// Sends one message of events for each session that has new ones.
+    async fn send_events(
+        &mut self,
+        commits: &mut tokio::sync::watch::Receiver<store::Sessions>,
+        next: &mut Next,
+    ) -> Result<()> {
+        let mut behind = Vec::new();
+        {
+            let committed = commits.borrow_and_update();
+            for (id, subscription) in &self.subscriptions {
+                let newest = committed.get(id).map_or(0, |e| e.session.last_seq);
+                if subscription.new || newest > subscription.sent {
+                    behind.push(id.clone());
+                }
+            }
+        }
+        for id in behind {
+            let Some(subscription) = self.subscriptions.get_mut(&id) else {
+                continue;
+            };
+            let (num, sent) = (subscription.num, subscription.sent);
+            let pulled = self
+                .app
+                .store
+                .read(move |conn| store::pull(conn, num, sent))
+                .await
+                .inspect_err(|error| log(format_args!("cannot read events of {id}: {error:#}")))?;
+            subscription.new = false;
+            match pulled {
+                Pull::UpToDate => {}
+                Pull::Events { json, last, more } => {
+                    subscription.sent = last;
+                    let id = serde_json::to_string(&id)?;
+                    let message =
+                        format!(r#"{{"type":"events","sessionId":{id},"events":{json}}}"#);
+                    self.sink.send(Message::Text(message.into())).await?;
+                    if more {
+                        *next = Next::Now;
+                    }
+                }
+                Pull::Reset { seq } => {
+                    self.subscriptions.remove(&id);
+                    let reset = ToApp::Reset {
+                        session_id: id,
+                        seq,
+                    };
+                    send(&mut self.sink, &reset).await?;
+                }
+            }
+        }
+        Ok(())
+    }
+
+    async fn send_sessions(
+        &mut self,
+        commits: &tokio::sync::watch::Receiver<store::Sessions>,
+        next: &mut Next,
+    ) -> Result<()> {
+        let now = Instant::now();
+        let mut changed = Vec::new();
+        for (id, entry) in commits.borrow().iter() {
+            let Some((last, at)) = self.announced.get_mut(id) else {
+                continue;
+            };
+            if *last == entry.session {
+                continue;
+            }
+            match at.map(|at| at + SESSION_PAUSE) {
+                Some(due) if due > now => next.sooner(due),
+                _ => {
+                    *last = entry.session.clone();
+                    *at = Some(now);
+                    changed.push(entry.session.clone());
+                }
+            }
+        }
+        for session in changed {
+            send(&mut self.sink, &ToApp::Session { session }).await?;
+        }
+        Ok(())
+    }
+}

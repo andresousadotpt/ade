@@ -1,0 +1,14 @@
+{
+  "name": "ade",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "engines": { "node": ">=22.12" },
+  "scripts": {
+    "build": "pnpm --filter @ade/ui build && pnpm --filter @ade/desktop build",
+    "typecheck": "pnpm -r typecheck",
+    "test": "pnpm -r test",
+    "start": "pnpm --filter @ade/desktop start",
+    "smoke": "pnpm --filter @ade/desktop smoke"
+  }
+}

@@ -1,0 +1,16 @@
+{
+  "source": "docs/speed-test.md, Pass marks on the Mac. Change the contract first.",
+  "marks": {
+    "keyToScreen": { "title": "Key to screen", "unit": "ms", "judge": "p95", "better": "lower", "pass": 33, "fail": 50 },
+    "framesOnTime": { "title": "Frames on time while scrolling", "unit": "%", "judge": "pooled", "better": "higher", "pass": 99, "fail": 97 },
+    "switchSession": { "title": "Switch between cached sessions", "unit": "ms", "judge": "p95", "better": "lower", "pass": 100, "fail": 200 },
+    "diff": { "title": "10,000-line diff readable", "unit": "ms", "judge": "p95", "better": "lower", "pass": 200, "fail": 500 },
+    "coldStart": { "title": "Cold start to cached session", "unit": "ms", "judge": "p95", "better": "lower", "pass": 1000, "fail": 2000 },
+    "desktopMemory": { "title": "Desktop memory, 20 sessions", "unit": "MB", "judge": "worst", "better": "lower", "pass": 600, "fail": 800 },
+    "serverMemory": { "title": "Server memory, 20 sessions", "unit": "MB", "judge": "worst", "better": "lower", "pass": 150, "fail": 300 },
+    "forcedDrops": { "title": "Lost or repeated events after 100 forced drops", "unit": "", "judge": "worst", "better": "lower", "pass": 0, "fail": 0 },
+    "rowsInPage": { "title": "Rows in the page", "unit": "", "judge": "worst", "better": "lower", "pass": 150, "fail": 150 },
+    "textToScreen": { "title": "New text to screen", "unit": "ms", "judge": "p95", "better": "lower", "pass": 33, "fail": 50 },
+    "longestBlank": { "title": "Longest blank area while scrolling", "unit": "ms", "judge": "worst", "better": "lower", "pass": 100, "fail": 100 }
+  }
+}

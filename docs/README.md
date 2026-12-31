@@ -23,8 +23,13 @@ This is a personal app for running coding agents on your own machines, from a Ma
 | Links between servers | Each link has its own permissions, shown on a map | [14](research/14-cross-machine-use-cases.md) |
 | Code hosts | GitHub and GitLab, with access tokens as well as browser sign-in | [09](research/09-github-gitlab.md) |
 | Phone | A phone app is part of the product | [16](research/16-phone-app.md) |
-| Desktop app | Electron with TypeScript and React. The speed test still comes first | [15](research/15-multiplatform-and-speed.md) |
-| Machines | Every machine runs the same ADE server. You can remove any of them without losing configuration | [18](research/18-shared-configuration.md) |
+| Desktop app | Electron with TypeScript and React. It passed the first speed test | [15](research/15-multiplatform-and-speed.md) |
+| Roles | On first run, a computer becomes a server and client, or a client only. Any computer can be a server. Phones are always clients, and run no agents | [20](research/20-onboarding.md) |
+| Onboarding | The app has one. For permissions, it opens the right page of System Settings and shows what to do there | [20](research/20-onboarding.md) |
+| Role names | "Run agents here" (server and client) and "Only control other computers" (client only) | [20](research/20-onboarding.md) |
+| Screen access | A step in the onboarding. People can skip it, and it says they can turn it on later in Settings | [20](research/20-onboarding.md) |
+| macOS versions | Current and older ones. The permission helper has two versions: drag the app up to macOS 27.2, click + from 27.3 | [20](research/20-onboarding.md) |
+| Servers | Every server runs the same program. You can remove any of them without losing configuration | [18](research/18-shared-configuration.md) |
 | Shared settings | Settings that affect other machines are always shared. Any server can read and change them | [18](research/18-shared-configuration.md) |
 | Other settings | Settings that don't affect other machines, such as appearance, stay on each one. You can choose to sync any of them | [18](research/18-shared-configuration.md) |
 | Backup | Optional, and set up by the user: an encrypted file saved anywhere, or a Git repository | [18](research/18-shared-configuration.md) |
@@ -39,11 +44,12 @@ This is a personal app for running coding agents on your own machines, from a Ma
 
 | Topic | Proposal | Main reason | Report |
 | --- | --- | --- | --- |
-| Sharing configuration | Every machine keeps a full copy. The machine that makes a change signs it. No leader | A leader needs most machines awake. Signatures show where each change came from | [18](research/18-shared-configuration.md) |
+| Sharing configuration | Every server keeps a full copy. Clients read it from a server. The machine that makes a change signs it. No leader | A leader needs most machines awake. Signatures show where each change came from | [18](research/18-shared-configuration.md) |
 | Giving a machine more access | The machine that would be opened up asks you first, whichever server the change came from | Any server can change settings, so a hacked one could otherwise give itself access to your Macs | [18](research/18-shared-configuration.md) |
 | Using a secret | The server runs commands you approve with the value, and removes it from the output | The agent is not shown the value. Code that the command runs could still reveal it | [19](research/19-environment-and-secrets.md) |
 | Storing secrets | Encrypted for the machines you choose. Other machines can't open them or see their names | A hacked server exposes only its own secrets | [19](research/19-environment-and-secrets.md) |
 | Protecting web keys further | Add them to requests through a local proxy | The agent's code never holds the key | [19](research/19-environment-and-secrets.md) |
+| Signing on the Mac | One free, self-made certificate from the first build | macOS can forget permissions when the signature changes | [20](research/20-onboarding.md) |
 | Program on each machine (the daemon) | Rust, one file, with SQLite | Installs easily and leaves memory to the agents | [15](research/15-multiplatform-and-speed.md) |
 | Phone app, first version | A web app added to the Home Screen | Needs no Apple account, and can receive notifications | [15](research/15-multiplatform-and-speed.md) |
 | Phone app, later | The same interface code in a Capacitor shell | One codebase for one developer | [15](research/15-multiplatform-and-speed.md) |
@@ -87,7 +93,7 @@ Desktop app          Phone app
 
 ## Speed targets
 
-These are targets. Nothing has been measured.
+These are targets. With made-up sessions, a Mac met all of them except "Live again after sleep", which is not measured yet. See the [results](speed-test.md#results-of-step-1).
 
 | Action | Target |
 | --- | --- |
@@ -112,22 +118,22 @@ Four rules do most of the work:
 
 | Test | Why it comes first |
 | --- | --- |
-| Replay a session of 50,000 events on a Mac and an iPhone | It decides whether Electron and the phone shell are fast enough. If not, try the same test with a Rust interface |
-| Cua Driver on a Mac mini with no monitor, after a restart | Mac mini support depends on it |
+| Replay a session of 50,000 events on an iPhone | It decides whether the phone version is fast enough. The Mac passed, so Electron stays |
+| Cua Driver on a Mac with no monitor, after a restart | Using a Mac as a server without a screen depends on it. Needs a spare Mac, so it comes later |
 | Type on a Mac while two agents use other windows | It shows whether agents can share the Mac you work on |
 | Cua Driver on Ubuntu 24.04 in a TigerVNC desktop | Only the version in Ubuntu 26.04 has a published test |
 | A Home Screen web app that gets notifications and talks to several servers | The first phone version depends on it. A web app belongs to one address, but you have several servers |
 
 ## Build order
 
-1. The speed test above, with one real agent.
+1. The speed test above, with one real agent. The part with made-up sessions is done, and [every measure passed](speed-test.md#results-of-step-1).
 2. Sessions on one machine: chat, approvals, changes and terminal.
 3. Environment variables on one machine: the agent's request, approved commands and hidden output.
 4. A second machine over Tailscale, with shared settings and variables, backup and restore.
 5. Phone: session list, approvals, questions and results.
 6. GitHub and GitLab, connected apps, and the marketplace.
 7. Links between servers, starting with "build and test on another machine".
-8. Computer use on Ubuntu, then on the Mac mini with iPhone simulators.
+8. Computer use on Ubuntu, then on a Mac with iPhone simulators.
 9. Saved setups, then schedules together with their limits.
 
 ## Still open
@@ -136,6 +142,7 @@ Four rules do most of the work:
 - **Server port or Tailscale Serve.** The mockups show a port open only to your tailnet. Report 15 suggests Tailscale Serve, which adds HTTPS but publishes machine names in a public certificate list.
 - **Without an Apple account.** The Home Screen web app has no Live Activities, and the desktop app can't update itself on a Mac. Still to check: whether web notifications on iPhone can have a **Reject** button.
 - **Saved sign-ins for scheduled runs.** Until these exist, a run that meets a sign-in page stops and waits for you.
+- **Permissions after an update.** Does macOS keep them with a self-made certificate? Not tested.
 
 ## Mockups
 
@@ -156,6 +163,10 @@ The design file is [design/ade.figcraft](design/ade.figcraft).
 | 27, 28 | Phone |
 | 29, 30 | Shared settings; adding, removing or losing a machine |
 | 31, 32, 33 | An agent asks for a variable; the list of variables; creating, using and replacing them |
+| 34, 35, 36 | First run: choosing the role, the first task, and client only, joining and changing the role |
+| 37, 38 | Permission helper for macOS; first run on a phone |
+| 39 | First run: the step for screen access |
+| 40, 41 | Settings, and searching them |
 
 ## Research
 
@@ -180,3 +191,4 @@ The design file is [design/ade.figcraft](design/ade.figcraft).
 | [17](research/17-bots.md) | What should we take from OpenBot's bots? |
 | [18](research/18-shared-configuration.md) | How do machines share configuration without a main one? |
 | [19](research/19-environment-and-secrets.md) | How do agents and servers share secrets safely? |
+| [20](research/20-onboarding.md) | What happens on first run, and how do we ask for permissions? |

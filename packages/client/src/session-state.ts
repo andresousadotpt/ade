@@ -1,0 +1,212 @@
+import type { AdeEvent, Row, RowsPage } from "./protocol.ts";
+import type { Ledger } from "./stats.ts";
+
+export const PAGE_SIZE = 100;
+/** The newest rows always stay in memory: they grow, they are cached, and "go to the end" needs them. */
+export const TAIL_ROWS = 100;
+
+export type ApplyResult = "applied" | "ignored" | "gap";
+
+/** A saved copy of the end of a session. Rows, number and count always belong together. */
+export type Snapshot = { rows: Row[]; seq: number; rowCount: number };
+
+/**
+ * The rows of one session that are in memory, by index. Most of a long session is missing.
+ *
+ * Row objects are never changed in place. A row that changes gets a new object, so "same object"
+ * means "nothing to draw".
+ */
+export class SessionState {
+  readonly id: string;
+  /** Last event folded into this state. The resume point. */
+  lastSeq = 0;
+  rowCount = 0;
+  /** False until a snapshot arrives from the cache or the server. */
+  loaded = false;
+
+  /** Changed since the last takeChanges(). */
+  readonly dirtyRows = new Set<number>();
+  countChanged = false;
+
+  #rows = new Map<number, Row>();
+  #indexById = new Map<string, number>();
+  #maxRows: number;
+  #ledger: Ledger | undefined;
+  /** Rows that got an event while they were not in memory and a page request was on its way. */
+  #touched = new Map<string, number>();
+  #requests = 0;
+
+  constructor(id: string, maxRows: number, ledger?: Ledger) {
+    this.id = id;
+    this.#maxRows = Math.max(maxRows, TAIL_ROWS * 2);
+    this.#ledger = ledger;
+  }
+
+  get rowsInMemory(): number {
+    return this.#rows.size;
+  }
+
+  row(index: number): Row | undefined {
+    return this.#rows.get(index);
+  }
+
+  apply(event: AdeEvent): ApplyResult {
+    if (event.seq <= this.lastSeq) return "ignored";
+    if (event.seq !== this.lastSeq + 1) return "gap";
+    this.lastSeq = event.seq;
+    this.#ledger?.folded(this.id, event.seq);
+    this.#fold(event);
+    return "applied";
+  }
+
+  #fold(event: AdeEvent): void {
+    if (event.kind === "status") return;
+    const { seq, ts, rowId } = event;
+    if (event.kind === "user") {
+      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "user", text: event.text });
+      return;
+    }
+    if (event.kind === "text_start") {
+      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "text", text: "", done: false });
+      return;
+    }
+    if (event.kind === "tool_start") {
+      this.#append({
+        id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts,
+        type: "tool", verb: event.verb, target: event.target, state: "running", result: "", preview: "", outputBytes: 0,
+      });
+      return;
+    }
+
+    const index = this.#indexById.get(rowId);
+    const row = index === undefined ? undefined : this.#rows.get(index);
+    if (index === undefined || !row) {
+      if (this.#requests > 0) this.#touched.set(rowId, seq);
+      return;
+    }
+    // A page can be newer than this state. Its rows then already contain this event.
+    if (row.lastSeq >= seq) return;
+
+    let next: Row | undefined;
+    if (event.kind === "text_delta" && row.type === "text") next = { ...row, text: row.text + event.text, lastSeq: seq };
+    else if (event.kind === "text_end" && row.type === "text") next = { ...row, done: true, lastSeq: seq };
+    else if (event.kind === "tool_end" && row.type === "tool") {
+      next = {
+        ...row, state: event.ok ? "ok" : "failed", result: event.result,
+        preview: event.preview, outputBytes: event.outputBytes, lastSeq: seq,
+      };
+    }
+    if (next) {
+      this.#rows.set(index, next);
+      this.dirtyRows.add(index);
+    }
+  }
+
+  #append(row: Row): void {
+    row.index = this.rowCount++;
+    this.countChanged = true;
+    this.#put(row);
+  }
+
+  #put(row: Row): void {
+    this.#rows.set(row.index, row);
+    this.#indexById.set(row.id, row.index);
+    this.dirtyRows.add(row.index);
+  }
+
+  #drop(index: number): void {
+    const row = this.#rows.get(index);
+    if (!row) return;
+    this.#rows.delete(index);
+    this.#indexById.delete(row.id);
+  }
+
+  /** Start from the last rows of a session. Used for the cache, the first load and after `reset`. */
+  loadTail(snapshot: Snapshot): void {
+    const older = this.loaded && snapshot.seq >= this.lastSeq && snapshot.rowCount >= this.rowCount;
+    for (const [index, row] of [...this.#rows]) {
+      // Finished rows never change, so keep them for a reader who scrolled up.
+      const finished = row.type === "user" || (row.type === "text" ? row.done : row.state !== "running");
+      if (!older || !finished) {
+        this.#drop(index);
+        this.dirtyRows.add(index);
+      }
+    }
+    this.lastSeq = snapshot.seq;
+    this.rowCount = snapshot.rowCount;
+    this.loaded = true;
+    this.countChanged = true;
+    this.#touched.clear();
+    this.#ledger?.rebase(this.id, snapshot.seq);
+    for (const row of snapshot.rows) this.#put(row);
+  }
+
+  /** Call when a page request starts, and call the returned function when it ends. */
+  beginRequest(): () => void {
+    this.#requests++;
+    let ended = false;
+    return () => {
+      if (ended) return;
+      ended = true;
+      if (--this.#requests === 0) this.#touched.clear();
+    };
+  }
+
+  /**
+   * Add a page of older rows. Call before the function from beginRequest().
+   * Returns false when a row missed an event on the way and the page must be fetched again.
+   */
+  addPage(page: Pick<RowsPage, "rows">): boolean {
+    let fresh = true;
+    for (const row of page.rows) {
+      // Rows this state has not reached yet are created by their own events.
+      if (row.index >= this.rowCount) continue;
+      const have = this.#rows.get(row.index);
+      if (have && have.lastSeq >= row.lastSeq) continue;
+      if ((this.#touched.get(row.id) ?? 0) > row.lastSeq) {
+        fresh = false;
+        continue;
+      }
+      this.#put(row);
+    }
+    return fresh;
+  }
+
+  /** Forget the rows furthest from `center`, a page at a time, until the limit holds. */
+  trim(center: number, maxRows = this.#maxRows): void {
+    if (this.#rows.size <= maxRows) return;
+    const pages = new Map<number, number[]>();
+    for (const index of this.#rows.keys()) {
+      if (index >= this.rowCount - TAIL_ROWS) continue;
+      const page = Math.floor(index / PAGE_SIZE);
+      const list = pages.get(page);
+      if (list) list.push(index);
+      else pages.set(page, [index]);
+    }
+    const middle = center / PAGE_SIZE - 0.5;
+    const far = [...pages.keys()].sort((a, b) => Math.abs(b - middle) - Math.abs(a - middle));
+    for (const page of far) {
+      if (this.#rows.size <= maxRows) return;
+      for (const index of pages.get(page)!) this.#drop(index);
+    }
+  }
+
+  tail(limit = TAIL_ROWS): Snapshot {
+    const rows: Row[] = [];
+    // Only an unbroken run up to the end is worth saving.
+    for (let i = this.rowCount - 1; i >= 0 && rows.length < limit; i--) {
+      const row = this.#rows.get(i);
+      if (!row) break;
+      rows.push(row);
+    }
+    rows.reverse();
+    return { rows, seq: this.lastSeq, rowCount: this.rowCount };
+  }
+
+  takeChanges(): { rows: number[]; count: boolean } {
+    const changes = { rows: [...this.dirtyRows], count: this.countChanged };
+    this.dirtyRows.clear();
+    this.countChanged = false;
+    return changes;
+  }
+}

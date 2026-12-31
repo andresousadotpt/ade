@@ -1,0 +1,224 @@
+//! The server of the speed test. `docs/speed-test.md` is the contract.
+
+mod content;
+mod http;
+mod load;
+mod memory;
+mod model;
+mod seed;
+mod store;
+mod term;
+mod ws;
+
+use std::fs::File;
+use std::io::Write;
+use std::net::Ipv4Addr;
+use std::path::{Path, PathBuf};
+use std::sync::{Arc, Mutex, PoisonError};
+use std::time::{Duration, Instant};
+
+use anyhow::{Context, Result, anyhow, bail};
+use axum::serve::ListenerExt;
+use clap::{Args, Parser, Subcommand};
+use subtle::ConstantTimeEq;
+use tokio::net::TcpListener;
+use tokio::signal::unix::{SignalKind, signal};
+use tokio_util::sync::CancellationToken;
+use tokio_util::task::TaskTracker;
+
+use crate::load::Load;
+use crate::store::Store;
+
+/// How long open requests and terminals get to end when the server stops.
+const STOP_TIME: Duration = Duration::from_secs(3);
+/// How long to wait for a previous server to let go of the folder.
+const LOCK_TIME: Duration = Duration::from_secs(2);
+
+#[derive(Parser)]
+#[command(about = "Speed test server", args_conflicts_with_subcommands = true)]
+struct Cli {
+    #[command(subcommand)]
+    command: Option<Command>,
+    #[command(flatten)]
+    serve: Option<ServeArgs>,
+}
+
+#[derive(Args)]
+struct ServeArgs {
+    /// Port on 127.0.0.1. 0 picks a free one
+    #[arg(long)]
+    port: u16,
+    /// Folder of the database
+    #[arg(long)]
+    data: PathBuf,
+    /// Add /bench/* and the flood terminal
+    #[arg(long)]
+    bench: bool,
+}
+
+#[derive(Subcommand)]
+enum Command {
+    /// Replace the database with made-up sessions
+    Seed {
+        #[arg(long)]
+        data: PathBuf,
+        #[arg(long, default_value_t = 20)]
+        sessions: usize,
+        /// Events of session s1
+        #[arg(long, default_value_t = 50_000)]
+        events: i64,
+    },
+}
+
+/// What every request can use.
+pub struct App {
+    store: Arc<Store>,
+    token: String,
+    bench: bool,
+    load: tokio::sync::Mutex<Option<Load>>,
+    /// Sockets and terminals that must end before the server does.
+    tasks: TaskTracker,
+    stop: CancellationToken,
+    /// Cuts the sockets that are open now. Replaced after each use.
+    cut: Mutex<CancellationToken>,
+}
+
+impl App {
+    fn token_matches(&self, token: &[u8]) -> bool {
+        self.token.as_bytes().ct_eq(token).into()
+    }
+
+    fn cut_signal(&self) -> CancellationToken {
+        let cut = self.cut.lock().unwrap_or_else(PoisonError::into_inner);
+        cut.clone()
+    }
+
+    fn cut_sockets(&self) {
+        let mut cut = self.cut.lock().unwrap_or_else(PoisonError::into_inner);
+        std::mem::replace(&mut *cut, self.stop.child_token()).cancel();
+    }
+}
+
+fn main() -> Result<()> {
+    let cli = Cli::parse();
+    match (cli.command, cli.serve) {
+        (
+            Some(Command::Seed {
+                data,
+                sessions,
+                events,
+            }),
+            _,
+        ) => {
+            let _lock = lock_folder(&data)?;
+            for s in seed::seed(&data, sessions, events)? {
+                log(format_args!(
+                    "{}: {} events, {} rows",
+                    s.id, s.last_seq, s.row_count
+                ));
+            }
+            Ok(())
+        }
+        (None, Some(args)) => tokio::runtime::Builder::new_multi_thread()
+            .worker_threads(4)
+            .max_blocking_threads(8)
+            .enable_all()
+            .build()?
+            .block_on(serve(args)),
+        (None, None) => bail!("--port and --data are needed. See --help"),
+    }
+}
+
+async fn serve(args: ServeArgs) -> Result<()> {
+    let _lock = lock_folder(&args.data)?;
+    let given = std::env::var("ADE_TOKEN").ok().filter(|t| !t.is_empty());
+    let made = match given {
+        Some(_) => None,
+        None => Some(random_hex::<32>()?),
+    };
+    let token = given
+        .or_else(|| made.clone())
+        .context("no token was made")?;
+
+    let stop = CancellationToken::new();
+    let app = Arc::new(App {
+        store: Store::open(&args.data)?,
+        token,
+        bench: args.bench,
+        load: tokio::sync::Mutex::default(),
+        tasks: TaskTracker::new(),
+        cut: Mutex::new(stop.child_token()),
+        stop: stop.clone(),
+    });
+
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, args.port)).await?;
+    let mut ready = serde_json::json!({ "ready": true, "port": listener.local_addr()?.port() });
+    if let Some(made) = made {
+        ready["token"] = made.into();
+    }
+    // Small messages must not wait for the previous one to be confirmed.
+    let listener = listener.tap_io(|stream| {
+        if let Err(error) = stream.set_nodelay(true) {
+            log(format_args!("cannot turn off send delay: {error}"));
+        }
+    });
+    let server = axum::serve(listener, http::router(&app))
+        .with_graceful_shutdown(stop.clone().cancelled_owned());
+    let server = tokio::spawn(server.into_future());
+    let ended = wait_for_signal()?;
+    writeln!(std::io::stdout(), "{ready}")?;
+
+    ended.await;
+    stop.cancel();
+    app.tasks.close();
+    // The store needs no closing: everything that an app has seen is on disk.
+    let all = async {
+        app.tasks.wait().await;
+        server.await
+    };
+    match tokio::time::timeout(STOP_TIME, all).await {
+        Ok(result) => Ok(result??),
+        Err(_) => Err(anyhow!("some requests or terminals did not end in time")),
+    }
+}
+
+/// Listens from the moment of the call, and ends at the first request to stop.
+fn wait_for_signal() -> Result<impl Future<Output = ()>> {
+    let mut terminate = signal(SignalKind::terminate())?;
+    let mut interrupt = signal(SignalKind::interrupt())?;
+    let mut hangup = signal(SignalKind::hangup())?;
+    Ok(async move {
+        tokio::select! {
+            _ = terminate.recv() => {}
+            _ = interrupt.recv() => {}
+            _ = hangup.recv() => {}
+        }
+    })
+}
+
+/// Makes sure that one process at a time uses the folder: event numbers have a single author.
+fn lock_folder(folder: &Path) -> Result<File> {
+    std::fs::create_dir_all(folder)?;
+    let lock = File::create(folder.join("lock"))?;
+    // A server that was just killed keeps its lock until its last write to disk ends.
+    let deadline = Instant::now() + LOCK_TIME;
+    while lock.try_lock().is_err() {
+        if Instant::now() > deadline {
+            bail!("another ade-daemon uses {}", folder.display());
+        }
+        std::thread::sleep(Duration::from_millis(10));
+    }
+    Ok(lock)
+}
+
+/// `N` random bytes from the system, as hexadecimal text.
+fn random_hex<const N: usize>() -> Result<String> {
+    let mut bytes = [0; N];
+    getrandom::fill(&mut bytes).map_err(|error| anyhow!("no random numbers: {error}"))?;
+    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+}
+
+/// Writes to standard error. Unlike `eprintln!`, it does not panic when nobody reads it.
+fn log(message: std::fmt::Arguments<'_>) {
+    let _ = writeln!(std::io::stderr(), "{message}");
+}

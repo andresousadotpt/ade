@@ -1,0 +1,13 @@
+<!doctype html><meta charset="utf-8"><title>Fake ADE</title>
+<style>
+  body { margin: 0; font: 14px system-ui; display: grid; grid-template-columns: 200px 1fr; height: 100vh; overflow: hidden }
+  #list { overflow: auto } #list button { display: block; width: 100% }
+  #right { display: grid; grid-template-rows: 1fr auto auto; min-height: 0 }
+  #transcript { overflow: auto; position: relative; overflow-anchor: none }
+  .row { position: absolute; left: 0; right: 0; height: 59px; overflow: hidden; border-bottom: 1px solid #888; white-space: pre-wrap }
+  #diff { position: fixed; inset: 0 0 0 200px; background: #fff; overflow: auto; white-space: pre } #term { height: 40px; overflow: hidden }
+</style>
+<div id="list"></div>
+<div id="right"><div id="transcript" data-testid="transcript"><div id="space"></div></div>
+<div><textarea data-testid="composer" rows="2" cols="60"></textarea><button data-testid="open-diff">Diff</button><button data-testid="open-terminal">Terminal</button></div><div id="term"></div></div>
+<script src="page.js"></script>

@@ -1,0 +1,107 @@
+:root {
+  --background: #0d0d0d; --surface: #141414; --raised: #1a1a1a; --control: #222222; --selected: #242424; --border: #2a2a2a;
+  --text: #ededed; --dim: #9a9a9a;
+  --ok: #4cc38a; --warning: #e2a336; --error: #f2777a; --info: #6ea8fe;
+  --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
+  color-scheme: dark;
+  font: 14px/22px system-ui, sans-serif;
+  color: var(--text);
+  background: var(--background);
+}
+* { box-sizing: border-box; scrollbar-width: thin; scrollbar-color: #3a3a3a transparent; }
+html, body, #root { height: 100%; margin: 0; overflow: hidden; }
+button { font: inherit; color: inherit; background: none; border: 0; padding: 0; text-align: left; }
+:focus-visible { outline: 1px solid var(--dim); outline-offset: -1px; }
+
+.app { display: grid; grid-template-columns: 280px minmax(0, 1fr); height: 100%; padding: 38px 8px 8px; -webkit-app-region: drag; }
+.app.with-side { grid-template-columns: 280px minmax(0, 1fr) minmax(0, 0.8fr); }
+.app > * { background: var(--surface); border: 1px solid var(--border); border-left-width: 0; min-height: 0; contain: strict; -webkit-app-region: no-drag; }
+.app > :first-child { border-left-width: 1px; border-radius: 10px 0 0 10px; }
+.app > :last-child { border-radius: 0 10px 10px 0; }
+
+.sessions { overflow-y: auto; padding: 8px; }
+.session { display: grid; grid-template-columns: 1fr auto; width: 100%; padding: 8px 10px; border-radius: 8px; contain: content; }
+.session:hover { background: var(--raised); }
+.session[aria-current] { background: var(--selected); }
+.session .project, .session .agent { color: var(--dim); }
+.session .title { grid-column: 1 / 3; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.session .agent { font-size: 12px; }
+.status.running { color: var(--info); }
+.status.needs_you { color: var(--warning); }
+.status.done { color: var(--ok); }
+
+.chat { display: grid; grid-template-rows: auto minmax(0, 1fr) auto; }
+.chat-header { display: flex; align-items: center; gap: 8px; height: 48px; padding: 0 12px 0 24px; border-bottom: 1px solid var(--border); }
+.chat-header h1 { flex: 1; margin: 0; font-size: 14px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat-header h1 span { margin-left: 10px; font-weight: 400; color: var(--dim); }
+.chat-header button, .composer button { padding: 3px 12px; border-radius: 6px; background: var(--control); }
+.chat-header button[aria-pressed="true"] { background: var(--border); }
+.chat-header button:disabled { opacity: 0.4; }
+
+/* The list keeps the reading position itself. The browser must not correct it a second time. */
+.transcript { overflow-x: hidden; overflow-y: scroll; overflow-anchor: none; contain: strict; }
+.scroll-pulse { position: absolute; width: 1px; height: 1px; pointer-events: none; will-change: transform; }
+.sizer { position: relative; contain: layout; }
+.rows { position: absolute; top: 0; left: 0; right: 0; }
+/* Padding, not margin: the measured heights must add up to the height of the list. */
+.row { max-width: 808px; margin: 0 auto; padding: 0 24px; contain: content; overflow-wrap: anywhere; }
+.row.user { padding-block: 10px; }
+.row.text { padding-block: 5px; }
+.bubble { width: fit-content; max-width: 75%; margin-left: auto; padding: 10px 14px; border-radius: 10px; background: var(--control); white-space: pre-wrap; }
+.placeholder { width: 45%; height: 12px; max-height: 50%; margin-top: 10px; border-radius: 4px; background: var(--raised); }
+
+.row.text > * { margin: 5px 0; }
+.row.text p { white-space: pre-wrap; margin: 5px 0; }
+.row.text .h1 { font-size: 16px; font-weight: 600; }
+.row.text .h2 { font-weight: 600; }
+.row.text ul, .row.text ol { padding-left: 24px; }
+.row.text blockquote { padding-left: 12px; border-left: 2px solid var(--border); color: var(--dim); }
+.row.text hr { height: 0; border: 0; border-top: 1px solid var(--border); }
+.row.text table { border-collapse: collapse; }
+.row.text th, .row.text td { padding: 3px 10px; border: 1px solid var(--border); text-align: left; }
+.row.text .link { text-decoration: underline; text-decoration-color: var(--dim); }
+.row.text code { font: 12.5px/20px var(--mono); }
+.row.text :not(pre) > code { padding: 1px 4px; border-radius: 4px; background: var(--control); }
+.row.text pre, .output { margin: 5px 0; padding: 10px 12px; border-radius: 8px; background: var(--background); white-space: pre-wrap; }
+.row.text pre code { display: block; }
+
+.tool-line { display: flex; gap: 8px; align-items: center; width: 100%; height: 34px; white-space: nowrap; }
+.tool-line .verb, .tool-line .result { color: var(--dim); }
+.tool-line .target { flex: 1; font: 12.5px/20px var(--mono); overflow: hidden; text-overflow: ellipsis; }
+.tool-line .result { max-width: 45%; overflow: hidden; text-overflow: ellipsis; }
+.tool-line .result.running { color: var(--info); }
+.tool-line .result.failed { color: var(--error); }
+.output { max-height: 320px; margin-top: 0; overflow: auto; font: 12px/18px var(--mono); color: var(--dim); }
+
+.composer { width: calc(100% - 48px); max-width: 760px; margin: 8px auto 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--raised); contain: layout style; }
+.composer textarea { display: block; width: 100%; min-height: 44px; max-height: 200px; padding: 0; border: 0; outline: 0; resize: none; field-sizing: content; font: inherit; color: inherit; background: none; }
+.composer:focus-within { border-color: #444444; }
+.composer-bar { display: flex; justify-content: space-between; align-items: center; color: var(--warning); }
+.composer-bar button { color: var(--text); }
+
+.side { display: flex; flex-direction: column; }
+.side > * { flex: 1; min-height: 0; }
+.panel-header { padding: 12px 16px; font-weight: 600; }
+.panel-header span { margin-left: 8px; font-weight: 400; color: var(--dim); }
+.note { padding: 0 16px; color: var(--dim); }
+.diff { display: flex; flex-direction: column; contain: strict; }
+.files { flex: none; max-height: 120px; margin: 0; padding: 0 16px 8px; overflow-y: auto; list-style: none; border-bottom: 1px solid var(--border); }
+.files button { display: flex; gap: 8px; width: 100%; font: 12px/22px var(--mono); }
+.files .path { flex: 1; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.added, .line.add .sign { color: var(--ok); }
+.removed, .line.del .sign { color: var(--error); }
+.lines { flex: 1; min-height: 0; overflow: auto; contain: strict; font: 12px/20px var(--mono); }
+.line { display: flex; height: 20px; white-space: pre; contain: layout style; }
+.line .number { flex: none; width: 48px; padding-right: 8px; text-align: right; color: var(--dim); user-select: none; }
+.line .sign { flex: none; width: 20px; text-align: center; user-select: none; }
+.line.add { background: #1b2a22; }
+.line.del { background: #2f1e1f; }
+.line.hunk { color: var(--dim); }
+.line.file { font-weight: 600; background: var(--raised); }
+
+.terminals { display: grid; grid-auto-rows: minmax(0, 1fr); gap: 1px; background: var(--border); }
+.terminals.many { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+/* Not "terminal": xterm.js uses that class for its own element. */
+.pty { position: relative; min-width: 0; min-height: 0; background: var(--background); contain: strict; }
+.pty-screen { position: absolute; inset: 8px 4px 4px 10px; }
+.pty > button { position: absolute; top: 4px; right: 18px; z-index: 10; width: 22px; text-align: center; color: var(--dim); }

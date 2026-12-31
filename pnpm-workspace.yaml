@@ -1,0 +1,9 @@
+packages:
+  - packages/*
+  - apps/*
+
+# pnpm blocks install scripts by default, and no package here needs one.
+# Electron's program is downloaded by `pnpm --filter @ade/desktop exec install-electron`.
+
+# Running a script must not install packages by itself. Run `pnpm install` for that.
+verifyDepsBeforeRun: false

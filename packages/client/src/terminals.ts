@@ -1,0 +1,74 @@
+import type { ClientMessage, TermMode } from "./protocol.ts";
+
+export type TerminalHandlers = {
+  data: (bytes: Uint8Array) => void;
+  exit: (code: number | null) => void;
+  /** The old terminal died with its connection and a new one was opened in its place. */
+  restarted: () => void;
+};
+
+type Entry = { handlers: TerminalHandlers; mode: TermMode; cols: number; rows: number; opened: boolean; exited: boolean };
+
+export class Terminals {
+  #send: (message: ClientMessage) => boolean;
+  #entries = new Map<number, Entry>();
+  // Never reused, so late output cannot end up in a newer terminal.
+  #nextId = 1;
+
+  constructor(send: (message: ClientMessage) => boolean) {
+    this.#send = send;
+  }
+
+  nextId(): number {
+    return this.#nextId++;
+  }
+
+  open(termId: number, mode: TermMode, cols: number, rows: number, handlers: TerminalHandlers): void {
+    const entry: Entry = { handlers, mode, cols, rows, opened: false, exited: false };
+    this.#entries.set(termId, entry);
+    entry.opened = this.#send({ type: "term_open", termId, cols, rows, mode });
+  }
+
+  input(termId: number, data: string): void {
+    this.#send({ type: "term_input", termId, data });
+  }
+
+  resize(termId: number, cols: number, rows: number): void {
+    const entry = this.#entries.get(termId);
+    if (!entry || (entry.cols === cols && entry.rows === rows)) return;
+    entry.cols = cols;
+    entry.rows = rows;
+    this.#send({ type: "term_resize", termId, cols, rows });
+  }
+
+  ack(termId: number, bytes: number): void {
+    this.#send({ type: "term_ack", termId, bytes });
+  }
+
+  close(termId: number): void {
+    if (this.#entries.delete(termId)) this.#send({ type: "term_close", termId });
+  }
+
+  /** The socket signed in. Terminals belong to a socket, so all of them have to be opened again. */
+  connected(): void {
+    for (const [termId, entry] of this.#entries) {
+      if (entry.exited) continue;
+      if (entry.opened) entry.handlers.restarted();
+      const { cols, rows, mode } = entry;
+      entry.opened = this.#send({ type: "term_open", termId, cols, rows, mode });
+    }
+  }
+
+  received(data: ArrayBuffer): void {
+    if (data.byteLength < 4) return;
+    const termId = new DataView(data).getUint32(0, true);
+    this.#entries.get(termId)?.handlers.data(new Uint8Array(data, 4));
+  }
+
+  exited(termId: number, code: number | null): void {
+    const entry = this.#entries.get(termId);
+    if (!entry) return;
+    entry.exited = true;
+    entry.handlers.exit(code);
+  }
+}

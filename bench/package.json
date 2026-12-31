@@ -1,0 +1,22 @@
+{
+  "name": "@ade/bench",
+  "version": "0.0.0",
+  "private": true,
+  "license": "MIT",
+  "type": "module",
+  "description": "Speed test for the ADE server and desktop app",
+  "scripts": {
+    "bench": "node src/cli.ts",
+    "test": "node --test \"test/unit/*.test.ts\"",
+    "test:fake": "node --test --test-concurrency=1 \"test/fake/*.test.ts\"",
+    "typecheck": "tsc --noEmit"
+  },
+  "engines": { "node": ">=24" },
+  "dependencies": { "ws": "8.23.4" },
+  "devDependencies": {
+    "@types/node": "26.6.12",
+    "@types/ws": "8.18.2",
+    "electron": "45.8.3",
+    "typescript": "7.1.2"
+  }
+}

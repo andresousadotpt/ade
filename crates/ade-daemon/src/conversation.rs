@@ -15,11 +15,11 @@ use tokio::sync::mpsc;
 use tokio::time::Instant;
 
 use crate::acp::{self, Broken, Message, Settings, Update};
-use crate::agents::{Agents, Command, lock};
+use crate::agents::{Agents, Command, FULL, lock};
 use crate::describe::visible_line;
 use crate::log;
-use crate::model::Level;
-use crate::process::Process;
+use crate::model::{Action, Level};
+use crate::process::{Errors, Process};
 use crate::store::{self, Saved, Work};
 use crate::transcript::{TooMuch, Transcript};
 
@@ -118,6 +118,8 @@ pub struct Conversation {
     /// The agent has done something in its session. Before that, many agents have nothing on disk
     /// that they could continue.
     worked: bool,
+    /// The next start of the agent is for a message that waited for a sign-in.
+    after_sign_in: bool,
 }
 
 impl Conversation {
@@ -137,6 +139,7 @@ impl Conversation {
             unsaved: VecDeque::new(),
             remember: None,
             worked: false,
+            after_sign_in: false,
         }
     }
 
@@ -169,6 +172,24 @@ impl Conversation {
                         self.turn(&text, received).await
                     } else {
                         Ok(())
+                    }
+                }
+                Ok(Next::Command(Command::Retry { received, reply })) => {
+                    *lock(&self.idle) = None;
+                    let (accepted, text) = match self.accept_again().await {
+                        Ok(text) => (Ok(()), Some(text)),
+                        Err(problem) => (Err(problem), None),
+                    };
+                    let _ = reply.send(accepted);
+                    match text {
+                        Some(text) => {
+                            // The user may have signed in without ADE. A process that started
+                            // before that can still hold the old state.
+                            self.end_agent().await;
+                            self.after_sign_in = true;
+                            self.turn(&text, received).await
+                        }
+                        None => Ok(()),
                     }
                 }
                 Ok(Next::Command(Command::Release)) => {
@@ -211,6 +232,25 @@ impl Conversation {
             return Err("write a message first".to_owned());
         }
         self.transcript.user(text);
+        self.save_now().await
+    }
+
+    /// Finds the message that waits for a sign-in, and saves that it goes to the agent again.
+    async fn accept_again(&mut self) -> Result<String, String> {
+        let num = self.agents.store.session_num(&self.id).unwrap_or_default();
+        let refused = self
+            .agents
+            .store
+            .read(move |conn| store::read_refused_message(conn, num))
+            .await
+            .map_err(|_| "ADE cannot read this session")?;
+        let text = refused.ok_or("no message waits for a sign-in")?;
+        self.transcript.begin();
+        self.save_now().await?;
+        Ok(text)
+    }
+
+    async fn save_now(&mut self) -> Result<(), String> {
         let saved = self
             .agents
             .store
@@ -259,14 +299,15 @@ impl Conversation {
 
     /// Closes the turn, with a notice if the user should know why it ended.
     fn finish(&mut self, end: &End) {
-        let error = |text: &str| Some((Level::Error, text.to_owned()));
-        let info = |text: &str| Some((Level::Info, text.to_owned()));
+        let error = |text: &str| Some((Level::Error, text.to_owned(), None));
+        let info = |text: &str| Some((Level::Info, text.to_owned(), None));
         let notice = match end {
             End::Closing => None,
             End::Stopped => info("Stopped"),
             End::Failed(text) => error(text),
             End::Refused(problem) if problem.code == acp::AUTH_REQUIRED => {
-                error(&format!("{} is not signed in", self.agent_name()))
+                let text = format!("{} is not signed in", self.agent_name());
+                Some((Level::Error, text, Some(Action::SignIn)))
             }
             End::Refused(problem) => error(&format!(
                 "{} reported an error: {}",
@@ -393,10 +434,13 @@ impl Conversation {
         }
         self.transcript.set_folder(live.folder.clone());
 
-        let place = agents.room().await.ok_or_else(|| {
-            failed("4 agents are already working. Stop one, or wait until one is done")
-        })?;
-        let process = Process::start(program, Path::new(&live.folder), place)
+        let place = if std::mem::take(&mut self.after_sign_in) {
+            agents.room_after_sign_in(&agent_id).await
+        } else {
+            agents.room().await
+        };
+        let place = place.ok_or_else(|| failed(FULL))?;
+        let process = Process::start(program, Path::new(&live.folder), place, Errors::Log)
             .map_err(|error| End::Failed(format!("{} cannot start: {error}", program.name)))?;
         self.agent = Some(Agent {
             process,
@@ -406,16 +450,9 @@ impl Conversation {
             mode_option: None,
         });
 
-        // Only what this server supports. Everything that is missing counts as not supported.
-        let params = json!({
-            "protocolVersion": 1,
-            "clientCapabilities": {},
-            "clientInfo": { "name": "ade", "title": "ADE", "version": env!("CARGO_PKG_VERSION") },
-        });
+        // A session supports nothing extra. Signing in has a process of its own.
+        let params = acp::initialize(&json!({}));
         let started: acp::Initialized = self.call("initialize", params).await?;
-        if let Some(methods) = started.auth_methods {
-            agents.keep_auth_methods(&agent_id, methods);
-        }
         if started.protocol_version != 1 {
             return Err(failed("This agent speaks another version of the protocol"));
         }
@@ -593,11 +630,17 @@ impl Conversation {
                 }
             }
             Message::Refused { id, code } => {
-                let error = json!({ "code": code, "message": "ADE does not support this" });
-                let message = json!({ "jsonrpc": "2.0", "id": id, "error": error });
+                self.agent()?.process.send(&acp::refusal(&id, code))?;
+            }
+            Message::Elicitation { id, .. } => {
+                let message = acp::refusal(&id, acp::METHOD_NOT_FOUND);
                 self.agent()?.process.send(&message)?;
             }
-            Message::Update { .. } | Message::Response { .. } | Message::Other => {}
+            Message::Update { .. }
+            | Message::Response { .. }
+            | Message::LinkDone { .. }
+            | Message::AuthStatus(_)
+            | Message::Other => {}
         }
         self.save();
         Ok(())
@@ -606,7 +649,7 @@ impl Conversation {
     /// Handles a command that does not start or stop a turn.
     fn obey(&mut self, command: Command) -> Result<(), End> {
         match command {
-            Command::Prompt { reply, .. } => {
+            Command::Prompt { reply, .. } | Command::Retry { reply, .. } => {
                 let _ = reply.send(Err(BUSY.to_owned()));
             }
             Command::Answer {

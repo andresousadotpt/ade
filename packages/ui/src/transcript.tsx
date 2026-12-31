@@ -1,6 +1,6 @@
 import type { Row, SessionView } from "@ade/client";
 import { memo, useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { client, list } from "./app.ts";
+import { client, list, openSignIn } from "./app.ts";
 import { Ask } from "./ask.tsx";
 import { probe } from "./bench.ts";
 import { showHidden } from "./hidden-characters.ts";
@@ -50,10 +50,30 @@ const RowView = memo(function RowView({ view, index }: { view: SessionView; inde
         : row.type === "tool" ? <Tool sessionId={view.id} row={row} />
         // The key keeps a click for one approval from ever reaching another.
         : row.type === "ask" ? <Ask key={row.id} sessionId={view.id} row={row} />
-        : <div className={`status ${row.level}`}><span>{row.text}</span></div>}
+        : <Notice view={view} row={row} />}
     </div>
   );
 });
+
+type NoticeRow = Extract<Row, { type: "notice" }>;
+
+function Notice({ view, row }: { view: SessionView; row: NoticeRow }) {
+  return (
+    <div className={`status ${row.level}`}>
+      <span>{row.text}</span>
+      {row.action === "sign_in" && <SignInButton view={view} row={row} />}
+    </div>
+  );
+}
+
+/** Only for the last thing that happened. After that, the session has moved on. */
+function SignInButton({ view, row }: { view: SessionView; row: NoticeRow }) {
+  const last = useSyncExternalStore(client.onFrame, () => view.state.rowCount === row.index + 1);
+  const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
+  const agent = client.sessions().find((session) => session.id === view.id)?.agent;
+  if (!last || agent === undefined) return null;
+  return <button type="button" className="secondary" data-testid="notice-sign-in" disabled={!connected} onClick={() => openSignIn(agent, view.id)}>Sign in</button>;
+}
 
 type ToolRow = Extract<Row, { type: "tool" }>;
 const LONGEST_OUTPUT = 200_000;

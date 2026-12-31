@@ -4,6 +4,8 @@
 //! the reader stops while [`WINDOW`] bytes wait for the app, the writer types what the app sent,
 //! and the waiter notices when the shell ends.
 
+use std::collections::BTreeMap;
+use std::ffi::OsString;
 use std::io::{ErrorKind, Read, Write};
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -14,12 +16,12 @@ use anyhow::{Context, Result, bail};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rustix::process::{Pid, Signal, kill_process};
 use serde::Deserialize;
-use tokio::sync::Notify;
+use tokio::sync::{Notify, watch};
 use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
 use crate::log;
-use crate::process::own_variables;
+use crate::process::{end_group_after, own_variables};
 
 /// How much output may wait for `term_ack`.
 const WINDOW: usize = 1024 * 1024;
@@ -38,6 +40,58 @@ const FLOOD: &str = r#"BEGIN { for (;;) printf "\033[32m%09d\033[0m \033[1mbuoy:
 pub enum Mode {
     Shell,
     Flood,
+}
+
+impl Mode {
+    pub fn command(self) -> CommandBuilder {
+        let command = match self {
+            Self::Shell => CommandBuilder::new_default_prog(),
+            Self::Flood => {
+                let mut command = CommandBuilder::new("awk");
+                command.arg(FLOOD);
+                command
+            }
+        };
+        prepared(command)
+    }
+}
+
+/// A program with its arguments, without a shell. `env` is added to this server's own variables.
+pub fn program(
+    command: &[String],
+    env: &BTreeMap<String, String>,
+    folder: &Path,
+) -> CommandBuilder {
+    let command = command.iter().map(OsString::from).collect();
+    let mut command = prepared(CommandBuilder::from_argv(command));
+    command.cwd(folder);
+    command.env("PWD", folder);
+    for (name, value) in env {
+        command.env(name, value);
+    }
+    command
+}
+
+fn prepared(mut command: CommandBuilder) -> CommandBuilder {
+    command.env("TERM", "xterm-256color");
+    command.env("COLORTERM", "truecolor");
+    for variable in own_variables() {
+        command.env_remove(variable);
+    }
+    command
+}
+
+/// What has ended in a terminal.
+#[derive(Clone, Copy, Default)]
+pub struct Ended {
+    /// Every program in it.
+    pub dead: bool,
+    /// The program that it was opened for, with this exit code, before anyone closed the terminal.
+    pub code: Option<u32>,
+    /// The socket took the exit code, after all of the output.
+    pub reported: bool,
+    /// Someone closed the terminal.
+    pub closed: bool,
 }
 
 #[derive(Default)]
@@ -60,6 +114,7 @@ pub struct Screen {
     changed: Condvar,
     /// Tells the socket that there is something to send.
     ready: Arc<Notify>,
+    ended: watch::Sender<Ended>,
 }
 
 /// What the socket should do for a terminal now.
@@ -82,12 +137,22 @@ impl Screen {
             .unwrap_or_else(PoisonError::into_inner)
     }
 
+    /// Follows how the terminal ends. The first change comes at once.
+    pub fn watch(&self) -> watch::Receiver<Ended> {
+        let mut ended = self.ended.subscribe();
+        ended.mark_changed();
+        ended
+    }
+
     /// Takes the waiting output. `pause_over` says whether a small message may go now.
     pub fn take(&self, pause_over: bool) -> Output {
         let mut state = self.lock();
         if state.output.is_empty() {
             return match state.exit_code {
-                Some(code) if state.end_of_output => Output::Exited(code),
+                Some(code) if state.end_of_output => {
+                    self.ended.send_modify(|ended| ended.reported = true);
+                    Output::Exited(code)
+                }
                 _ => Output::Nothing,
             };
         }
@@ -111,7 +176,7 @@ pub struct Terminal {
 
 impl Terminal {
     pub fn open(
-        mode: Mode,
+        command: CommandBuilder,
         cols: u16,
         rows: u16,
         ready: Arc<Notify>,
@@ -119,20 +184,6 @@ impl Terminal {
     ) -> Result<Self> {
         let pair = native_pty_system().openpty(size(cols, rows)?)?;
         let tty = pair.master.tty_name().context("the terminal has no name")?;
-
-        let mut command = match mode {
-            Mode::Shell => CommandBuilder::new_default_prog(),
-            Mode::Flood => {
-                let mut command = CommandBuilder::new("awk");
-                command.arg(FLOOD);
-                command
-            }
-        };
-        command.env("TERM", "xterm-256color");
-        command.env("COLORTERM", "truecolor");
-        for variable in own_variables() {
-            command.env_remove(variable);
-        }
 
         let mut reader = pair.master.try_clone_reader()?;
         let mut writer = pair.master.take_writer()?;
@@ -144,15 +195,17 @@ impl Terminal {
             state: Mutex::default(),
             changed: Condvar::new(),
             ready,
+            ended: watch::Sender::default(),
         });
+        let shell = child
+            .process_id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(Pid::from_raw);
         let terminal = Self {
             screen: Arc::clone(&screen),
             master: Some(pair.master),
             tty: tty.clone(),
-            shell: child
-                .process_id()
-                .and_then(|id| i32::try_from(id).ok())
-                .and_then(Pid::from_raw),
+            shell,
             clean_up: Some(tasks.token()),
         };
 
@@ -176,11 +229,25 @@ impl Terminal {
         })?;
 
         spawn("term-wait", move || {
+            // A Mac takes the terminal away from all programs when the first one ends. After that,
+            // `end_programs` cannot find them.
+            if let Some(shell) = shell {
+                end_group_after(shell);
+            }
             let code = child.wait().map_or(1, |status| status.exit_code());
             // Set first: from here on, the number of the shell process may be used again.
             screen.lock().exit_code = Some(code);
             end_programs(&tty, None);
-            screen.lock().dead = true;
+            let closing = {
+                let mut state = screen.lock();
+                state.dead = true;
+                state.closing
+            };
+            screen.ended.send_modify(|ended| {
+                // If someone closes the terminal, that thread may still wait for some programs.
+                ended.dead |= !closing;
+                ended.code = Some(code);
+            });
             screen.changed.notify_all();
             screen.ready.notify_one();
         })?;
@@ -229,6 +296,7 @@ impl Terminal {
 impl Drop for Terminal {
     fn drop(&mut self) {
         self.screen.lock().closing = true;
+        self.screen.ended.send_modify(|ended| ended.closed = true);
         self.screen.changed.notify_all();
 
         let screen = Arc::clone(&self.screen);
@@ -238,6 +306,7 @@ impl Drop for Terminal {
             let shell = shell.filter(|_| screen.lock().exit_code.is_none());
             end_programs(&tty, shell);
             screen.lock().dead = true;
+            screen.ended.send_modify(|ended| ended.dead = true);
             screen.changed.notify_all();
             drop(master);
             drop(clean_up);

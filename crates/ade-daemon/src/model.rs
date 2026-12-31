@@ -49,6 +49,13 @@ pub enum Level {
     Error,
 }
 
+/// What the user can do about a notice.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Action {
+    SignIn,
+}
+
 #[derive(Debug, Serialize)]
 pub struct Event {
     pub seq: i64,
@@ -111,6 +118,8 @@ pub enum EventBody {
         row_id: String,
         level: Level,
         text: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        action: Option<Action>,
     },
     Status {
         status: Status,
@@ -162,6 +171,8 @@ pub enum RowBody {
     Notice {
         level: Level,
         text: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        action: Option<Action>,
     },
 }
 
@@ -179,4 +190,17 @@ pub enum ToolState {
     Running,
     Ok,
     Failed,
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn notices_from_before_actions_should_still_be_read() {
+        let old = r#"{"type":"notice","level":"error","text":"x"}"#;
+        let row: RowBody = serde_json::from_str(old).unwrap();
+        assert!(matches!(row, RowBody::Notice { action: None, .. }));
+        assert_eq!(serde_json::to_string(&row).unwrap(), old);
+    }
 }

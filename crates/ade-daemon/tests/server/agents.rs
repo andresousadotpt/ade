@@ -10,9 +10,10 @@ use crate::support::{Server, Socket, assert_ends, folder_contains, is_alive, see
 use serde_json::{Value, json};
 
 /// A server with the pretend agent, and a project folder.
-struct Home {
-    folder: tempfile::TempDir,
-    server: Server,
+pub struct Home {
+    pub folder: tempfile::TempDir,
+    pub server: Server,
+    server_flags: &'static [&'static str],
 }
 
 /// The pretend agent. Cargo builds examples together with the tests.
@@ -26,44 +27,58 @@ fn fake_agent() -> PathBuf {
 
 impl Home {
     fn new(flags: &[&str]) -> Self {
+        Self::with(flags, &[])
+    }
+
+    /// `FILE` in a flag of the agent becomes the path of `signed-in` in the folder.
+    pub fn with(flags: &[&str], server_flags: &'static [&'static str]) -> Self {
         let folder = tempfile::tempdir().unwrap();
+        let file = folder.path().join("signed-in");
+        let flags = flags
+            .iter()
+            .map(|flag| flag.replace("FILE", file.to_str().unwrap()));
+        let flags: Vec<_> = flags.collect();
         std::fs::create_dir(folder.path().join("project")).unwrap();
         let agent = json!({ "name": "Pretend", "command": fake_agent(), "args": flags });
         let mut asking = agent.clone();
         asking["askMode"] = "ask".into();
         let file = json!({ "fake": asking, "plain": agent });
         std::fs::write(folder.path().join("agents.json"), file.to_string()).unwrap();
-        let server = Self::serve(folder.path());
-        Self { folder, server }
+        let server = Self::serve(folder.path(), server_flags);
+        Self {
+            folder,
+            server,
+            server_flags,
+        }
     }
 
-    fn serve(folder: &Path) -> Server {
+    fn serve(folder: &Path, more: &[&str]) -> Server {
         let agents = folder.join("agents.json");
         let logs = File::options()
             .create(true)
             .append(true)
             .open(folder.join("logs"))
             .unwrap();
-        let flags = ["--agents", agents.to_str().unwrap()];
+        let flags = [&["--agents", agents.to_str().unwrap()], more].concat();
         Server::start_to(folder, &flags, None, logs.into())
     }
 
-    fn restart(&mut self) {
+    pub fn restart(&mut self) {
         let _ = self.server.child.kill();
         let _ = self.server.child.wait();
-        self.server = Self::serve(self.folder.path());
+        self.server = Self::serve(self.folder.path(), self.server_flags);
     }
 
     fn project(&self) -> PathBuf {
         self.folder.path().join("project").canonicalize().unwrap()
     }
 
-    fn logs(&self) -> String {
+    pub fn logs(&self) -> String {
         std::fs::read_to_string(self.folder.path().join("logs")).unwrap()
     }
 
     /// Starts a session, and watches it from its first event.
-    async fn start(&self, text: &str) -> Chat<'_> {
+    pub async fn start(&self, text: &str) -> Chat<'_> {
         self.start_with("fake", text).await
     }
 
@@ -73,7 +88,7 @@ impl Home {
         self.watch(session["id"].as_str().unwrap()).await
     }
 
-    async fn watch(&self, id: &str) -> Chat<'_> {
+    pub async fn watch(&self, id: &str) -> Chat<'_> {
         let mut socket = self.server.connect().await;
         socket.subscribe(id, 0).await;
         Chat {
@@ -86,16 +101,16 @@ impl Home {
 }
 
 /// One app that watches one session.
-struct Chat<'a> {
+pub struct Chat<'a> {
     server: &'a Server,
-    socket: Socket,
-    id: String,
-    events: Vec<Value>,
+    pub socket: Socket,
+    pub id: String,
+    pub events: Vec<Value>,
 }
 
 impl Chat<'_> {
     /// Reads until `wanted` is true for a new event, and gives the new events.
-    async fn until(&mut self, wanted: impl Fn(&Value) -> bool) -> Vec<Value> {
+    pub async fn until(&mut self, wanted: impl Fn(&Value) -> bool) -> Vec<Value> {
         let start = self.events.len();
         loop {
             let message = self.socket.next().await.expect("the connection ended");
@@ -115,7 +130,7 @@ impl Chat<'_> {
     }
 
     /// Reads to the end of the turn.
-    async fn done(&mut self) -> Vec<Value> {
+    pub async fn done(&mut self) -> Vec<Value> {
         self.until(|event| event["status"] == "done").await
     }
 
@@ -134,7 +149,7 @@ impl Chat<'_> {
     }
 
     /// Sends a message and reads its whole turn.
-    async fn say(&mut self, text: &str) -> Vec<Value> {
+    pub async fn say(&mut self, text: &str) -> Vec<Value> {
         self.send(text).await;
         self.done().await
     }
@@ -148,24 +163,24 @@ impl Chat<'_> {
         self.command(json!({ "type": "stop" })).await;
     }
 
-    async fn command(&mut self, mut command: Value) {
+    pub async fn command(&mut self, mut command: Value) {
         command["sessionId"] = self.id.clone().into();
         self.socket.send(command).await;
     }
 
-    async fn error(&mut self) -> String {
+    pub async fn error(&mut self) -> String {
         let error = self.socket.next_of("error").await;
         assert_eq!(error["sessionId"], self.id);
         error["message"].as_str().unwrap().to_owned()
     }
 
-    fn page(&self) -> Value {
+    pub fn page(&self) -> Value {
         let path = format!("/sessions/{}/rows?limit=200", self.id);
         self.server.get(&path).json()
     }
 
     /// The rows, and checks that nothing is still open.
-    fn closed_rows(&self) -> Vec<Value> {
+    pub fn closed_rows(&self) -> Vec<Value> {
         let page = self.page();
         assert_eq!(page["session"]["status"], "done");
         let rows = page["rows"].as_array().unwrap().clone();
@@ -187,7 +202,7 @@ impl Chat<'_> {
 }
 
 /// The text of these events, with a line between rows.
-fn text(events: &[Value]) -> String {
+pub fn text(events: &[Value]) -> String {
     let mut text = String::new();
     for event in events {
         match event["kind"].as_str().unwrap() {
@@ -199,7 +214,7 @@ fn text(events: &[Value]) -> String {
     text.trim_end().to_owned()
 }
 
-fn notices(events: &[Value]) -> Vec<&str> {
+pub fn notices(events: &[Value]) -> Vec<&str> {
     events
         .iter()
         .filter(|event| event["kind"] == "notice")
@@ -207,7 +222,7 @@ fn notices(events: &[Value]) -> Vec<&str> {
         .collect()
 }
 
-fn statuses(events: &[Value]) -> Vec<&str> {
+pub fn statuses(events: &[Value]) -> Vec<&str> {
     events
         .iter()
         .filter_map(|event| event["status"].as_str())
@@ -215,7 +230,7 @@ fn statuses(events: &[Value]) -> Vec<&str> {
 }
 
 /// The processes that this server has started.
-fn agents_of(server: &Server) -> Vec<String> {
+pub fn agents_of(server: &Server) -> Vec<String> {
     let parent = server.child.id().to_string();
     let listed = std::process::Command::new("ps")
         .args(["-axo", "pid=,ppid=,command="])

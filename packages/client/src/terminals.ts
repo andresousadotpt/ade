@@ -7,7 +7,8 @@ export type TerminalHandlers = {
   restarted: () => void;
 };
 
-type Entry = { handlers: TerminalHandlers; mode: TermMode; cols: number; rows: number; opened: boolean; exited: boolean };
+/** Without a mode it belongs to a sign-in, which opens and ends it with its own messages. */
+type Entry = { handlers: TerminalHandlers; mode: TermMode | undefined; cols: number; rows: number; opened: boolean; exited: boolean };
 
 export class Terminals {
   #send: (message: ClientMessage) => boolean;
@@ -29,6 +30,13 @@ export class Terminals {
     entry.opened = this.#send({ type: "term_open", termId, cols, rows, mode });
   }
 
+  /** For a terminal that the server opens as a part of a sign-in. Returns its number. */
+  adopt(cols: number, rows: number, handlers: TerminalHandlers): number {
+    const termId = this.nextId();
+    this.#entries.set(termId, { handlers, mode: undefined, cols, rows, opened: true, exited: false });
+    return termId;
+  }
+
   input(termId: number, data: string): void {
     this.#send({ type: "term_input", termId, data });
   }
@@ -46,13 +54,20 @@ export class Terminals {
   }
 
   close(termId: number): void {
-    if (this.#entries.delete(termId)) this.#send({ type: "term_close", termId });
+    const entry = this.#entries.get(termId);
+    this.#entries.delete(termId);
+    if (entry?.mode) this.#send({ type: "term_close", termId });
   }
 
   /** The socket signed in. Terminals belong to a socket, so all of them have to be opened again. */
   connected(): void {
     for (const [termId, entry] of this.#entries) {
       if (entry.exited) continue;
+      if (!entry.mode) {
+        // The login ended with its connection. Only the user may start it again.
+        this.#entries.delete(termId);
+        continue;
+      }
       if (entry.opened) entry.handlers.restarted();
       const { cols, rows, mode } = entry;
       entry.opened = this.#send({ type: "term_open", termId, cols, rows, mode });

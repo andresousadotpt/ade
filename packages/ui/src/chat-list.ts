@@ -33,7 +33,7 @@ export function estimateHeight(row: Row | undefined, width: number): number {
   if (!row) return UNKNOWN_HEIGHT;
   if (row.type === "tool") return 34;
   if (row.type === "ask") return askHeight(row, width);
-  if (row.type === "notice") return wrappedLines(row.text, Math.max(20, (width - 14) / 7.2)) * 22 + 12;
+  if (row.type === "notice") return wrappedLines(row.text, Math.max(20, (width - 14) / 7.2)) * 22 + (row.action ? 20 : 12);
   const perLine = Math.max(20, (row.type === "user" ? width * 0.75 : width) / 7.2);
   return wrappedLines(row.text, perLine) * 22 + (row.type === "user" ? 44 : 20);
 }

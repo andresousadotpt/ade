@@ -18,6 +18,7 @@ export class FakeServer {
   refuse: ClientMessage["type"] | undefined;
   /** Loses messages of this type without a word. */
   lose: ClientMessage["type"] | undefined;
+  status: Session["status"] = "running";
   agents = [{ id: "claude", name: "Claude" }];
   /** Full texts by row, for approvals that are too long for one event. */
   readonly texts = new Map<string, string>();
@@ -32,6 +33,9 @@ export class FakeServer {
   constructor() {
     this.#http = createServer(async (req, res) => {
       const url = new URL(req.url!, "http://127.0.0.1");
+      // For the real app, which is a page with another origin.
+      for (const name of ["origin", "headers"]) res.setHeader(`access-control-allow-${name}`, name === "origin" ? "*" : "authorization, content-type");
+      if (req.method === "OPTIONS") return void res.writeHead(204).end();
       this.requests.push(url.pathname + url.search);
       if (req.headers.authorization !== `Bearer ${this.token}`) return void res.writeHead(401).end();
       const json = (status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
@@ -104,6 +108,12 @@ export class FakeServer {
     for (const socket of this.#sockets.keys()) socket.send(JSON.stringify(message));
   }
 
+  print(termId: number, text: string): void {
+    const id = Buffer.alloc(4);
+    id.writeUInt32LE(termId);
+    for (const socket of this.#sockets.keys()) socket.send(Buffer.concat([id, Buffer.from(text)]));
+  }
+
   lastSeq(id: string): number {
     return this.#events.get(id)?.length ?? 0;
   }
@@ -121,7 +131,7 @@ export class FakeServer {
         rows.push({ ...base, type: "tool", verb: e.verb, target: e.target, state: "running", result: "", preview: "", outputBytes: 0 });
       else if (e.kind === "ask")
         rows.push({ ...base, type: "ask", title: e.title, detail: e.detail, detailBytes: e.detailBytes, options: e.options, state: "open", answer: null });
-      else if (e.kind === "notice") rows.push({ ...base, type: "notice", level: e.level, text: e.text });
+      else if (e.kind === "notice") rows.push({ ...base, type: "notice", level: e.level, text: e.text, ...(e.action ? { action: e.action } : {}) });
       else {
         const row = find(e.rowId);
         row.lastSeq = e.seq;
@@ -138,7 +148,7 @@ export class FakeServer {
 
   session(id: string): Session {
     return {
-      id, title: id, project: "demo", agent: "claude", status: "running",
+      id, title: id, project: "demo", agent: this.agents[0]!.id, status: this.status,
       lastSeq: this.lastSeq(id), rowCount: this.rows(id).length, updatedAt: 0, live: true,
     };
   }
@@ -159,8 +169,10 @@ export class FakeServer {
       socket.terminate();
     } else if (message.type === this.lose) {
       // Lost.
-    } else if (message.type === this.refuse && "sessionId" in message) {
-      socket.send(JSON.stringify({ type: "error", message: "The agent is still working", sessionId: message.sessionId } satisfies ServerMessage));
+    } else if (message.type === this.refuse) {
+      // Says what it is about: a session, or a sign-in and its terminal.
+      const { sessionId, agent, termId } = message as { sessionId?: string; agent?: string; termId?: number };
+      socket.send(JSON.stringify({ type: "error", message: "The agent is still working", sessionId, agent, termId } satisfies ServerMessage));
     } else if (message.type === "subscribe") {
       const { sessionId, afterSeq } = message;
       const last = this.lastSeq(sessionId);

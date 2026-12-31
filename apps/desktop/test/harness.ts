@@ -1,0 +1,57 @@
+// What the end-to-end checks with an agent share.
+import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join, resolve } from "node:path";
+import { _electron, type ElectronApplication, type Page } from "playwright-core";
+
+export const root = resolve(import.meta.dirname, "../../..");
+const argument = (name: string) => {
+  const at = process.argv.indexOf(name);
+  return at > 0 ? resolve(process.argv[at + 1]!) : undefined;
+};
+const target = argument("--target") ?? join(root, "target");
+export const built = (name: string) => {
+  const file = ["release", "debug"].map((kind) => join(target, kind, name)).find(existsSync);
+  if (!file) throw new Error(`Build ${name} first`);
+  return file;
+};
+export const shots = argument("--shots");
+if (shots) mkdirSync(shots, { recursive: true });
+
+/** Everything that a run writes. Remove it at the end. */
+export const folder = mkdtempSync(join(tmpdir(), "ade-agent-"));
+let failures = 0;
+export function check(name: string, ok: boolean, detail: unknown = ""): void {
+  if (!ok) failures++;
+  console.log(`${ok ? "ok  " : "FAIL"} ${name} ${ok ? "" : typeof detail === "string" ? detail : JSON.stringify(detail)}`);
+}
+export const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+export async function until(what: string, test: () => Promise<boolean>, timeout = 10_000): Promise<boolean> {
+  const end = Date.now() + timeout;
+  while (Date.now() < end) {
+    if (await test()) return true;
+    await sleep(25);
+  }
+  check(what, false, "it did not happen in time");
+  return false;
+}
+
+export async function launch(env: Record<string, string>): Promise<{ app: ElectronApplication; page: Page }> {
+  const electron = (await import("electron")).default as unknown as string;
+  const { ADE_URL, ADE_TOKEN, ADE_AGENTS, ...rest } = process.env;
+  const app = await _electron.launch({
+    executablePath: electron, args: [join(root, "apps/desktop")],
+    env: { ...(rest as Record<string, string>), ADE_BENCH: "1", ADE_USER_DATA: join(folder, "user"), ...env },
+  });
+  const page = await app.firstWindow();
+  page.setDefaultTimeout(10_000);
+  page.on("pageerror", (e) => check("no page errors", false, String(e)));
+  await page.waitForFunction(() => window.__adeBench?.stats().connected, null, { timeout: 15_000 });
+  return { app, page };
+}
+export const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
+
+export function finish(): never {
+  console.log(failures === 0 ? "All checks passed" : `${failures} checks failed`);
+  process.exit(failures === 0 ? 0 : 1);
+}

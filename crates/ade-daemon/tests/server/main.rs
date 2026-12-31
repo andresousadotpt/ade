@@ -3,5 +3,6 @@
 mod agents;
 mod events;
 mod safety;
+mod signin;
 mod support;
 mod terminals;

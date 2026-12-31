@@ -31,7 +31,18 @@ The protocol is [ACP v1](https://agentclientprotocol.com). Reports [01](research
 - **Agents are heavy.** They need far more memory than ADE itself, so the limit of 4 at a time matters.
 - **An agent can add its own text.** With Claude's Remote Control turned on in its settings, each session starts with a link to claude.ai, and the session can also be followed there.
 
-Not tested with real agents: the app's own screens, several approvals at once, long sessions, and being signed out. The pretend agent covers the first two.
+**Signing in** (31 December 2026): ADE reads the real sign-in methods of all three agents, in 0.2 to 0.3 seconds. No real login was started.
+
+| | Claude | Codex | OpenCode |
+| --- | --- | --- | --- |
+| Methods | Claude Subscription, Anthropic Console | API Key, ChatGPT, ChatGPT (device code) | Login with opencode |
+| Type | `terminal` | `agent` | `terminal` |
+| Tells ADE whether you are signed in | Yes | Gave no answer that ADE can use | Gave no answer that ADE can use |
+| Can sign out through ADE | Yes | Yes | No |
+
+Codex's **API Key** method needs `CODEX_API_KEY` or `OPENAI_API_KEY` in the server's environment. Without it, Codex reports an error.
+
+Not tested with real agents: the app's own screens, several approvals at once, long sessions, and a login from start to finish. The pretend agent covers all but the long sessions.
 
 ## Included
 
@@ -144,7 +155,7 @@ New rows:
 
 ## Part two: signing in, for every agent
 
-**Built after the parts above work.** One flow works for all agents, because it uses only what ACP defines ([authentication](https://agentclientprotocol.com/protocol/v1/authentication)). There is no code for one particular agent. All 41 agents that the ACP registry could check on 31 December 2026 offer at least one of these two types:
+One flow works for all agents, because it uses only what ACP defines ([authentication](https://agentclientprotocol.com/protocol/v1/authentication)). There is no code for one particular agent. All 41 agents that the ACP registry could check on 31 December 2026 offer at least one of these two types:
 
 | Type | Examples | What ADE does |
 | --- | --- | --- |
@@ -166,13 +177,58 @@ New rows:
 - ADE never reads, stores or sends an agent's credentials. It doesn't open the Keychain or credential files.
 - Sign-in starts only after a click in the app.
 - The method can't choose the program. ADE uses the command from its own agents file, passes `args` one by one, and never uses a shell.
-- Show `args` and `env` before running a terminal method. Refuse variables that change how programs load or connect, such as `PATH`, `DYLD_*`, `LD_*`, `NODE_OPTIONS` and `HTTPS_PROXY`.
+- Show `args` and `env` before running a terminal method. Refuse variables that change how programs load or connect, such as `PATH`, `HOME`, `DYLD_*`, `LD_*`, `NODE_*` and `HTTPS_PROXY`. The full list is in `crates/ade-daemon/src/methods.rs`.
 - What the user types in the sign-in terminal is never logged or saved, and neither is its output.
 - Account names from `auth/status` are for display only. Never log them.
 - Open a link only when it is `https`, and show its address first.
 - One sign-in at a time for each agent. Cancel, 10 minutes without success, and closing the app stop the whole process group.
+- An open dialog that nobody uses for 10 minutes closes too, because it holds one of the 4 places.
+- After a declined link, the agent has 10 seconds to end the method by itself. Then ADE stops it and shows why.
+- The error output of the sign-in process is thrown away, because it can hold links and names. This makes a failed login harder to investigate.
 - `env_var` is not part of the standard any more. Ignore unknown types. API keys belong to the environment variables feature.
 - Automatic tests use the pretend agent. They never sign in anywhere.
+
+**Its own process.** Sign-in never uses the process of a session. The server starts the agent once more for it, in an empty folder of its own, and ends it when the sign-in closes. This process counts towards the limit of 4. Only this process gets `auth.terminal` and `elicitation.url` in `clientCapabilities`, so an agent in a session still can't ask for things that sessions don't support. After a success or a sign-out, idle processes of that agent end, because they may still hold the old state. Working ones are left alone.
+
+**Messages.** A sign-in belongs to its WebSocket and ends with it.
+
+| From the app | Meaning |
+| --- | --- |
+| `{type:"sign_in_open", agent}` | Starts the agent and reads its methods. An `error` if a sign-in for this agent is already open |
+| `{type:"sign_in_start", agent, methodId, termId?, cols?, rows?}` | Starts a method. A terminal method needs the last three. From then on, the terminal is an ordinary one: `term_input`, `term_resize`, `term_ack`, binary output and `term_exit` |
+| `{type:"sign_in_link", agent, linkId, accept}` | The user opened the link, or refused it |
+| `{type:"sign_out", agent}` | Sends `logout`, then reads the status again |
+| `{type:"sign_in_cancel", agent}` | Stops the method that runs, and goes back to `choose` |
+| `{type:"sign_in_close", agent}` | Ends everything |
+| `{type:"retry", sessionId}` | Sends the last message of this session to the agent again, without a new `user` row. Only when its last turn ended with "not signed in" |
+
+The server answers with `{type:"sign_in", agent, state}` after each change:
+
+```ts
+type SignIn =
+  | { step: "starting" }
+  | { step: "choose"; status: "signed_in" | "signed_out" | "not_needed" | "unknown"; accounts: string[]; methods: Method[]; canSignOut: boolean; error: string | null }
+  | { step: "working"; methodId: string; link: { id: string; url: string; message: string } | null }
+  | { step: "done" } // the method succeeded. The process has ended
+  | { step: "closed"; error: string | null }
+
+type Method = { id: string; name: string; description: string; type: "agent" | "terminal"; command: string[]; env: Record<string, string>; refused: string | null }
+```
+
+- `command` is the whole command of a terminal method, with the program first. It is empty for `agent` methods. `refused` says in plain words why ADE won't run this method.
+- A `link` is only sent when it is a valid `https` address without a user name or password in it. Any other link is declined, and `error` says so.
+- `accept` means that the user opened the page, not that the login finished. The method ends when `authenticate` answers. An accepted link stays in the state, because its message can hold a code.
+- `term_exit` always comes before the `sign_in` state that ends `working`.
+- When an `agent` method is cancelled, the app sees `starting` and then `choose`, because the agent needs a new process.
+- `retry` can take the place of an idle sign-in of the same agent, but never of one where a method runs. If there is still no free place, the user has to send the message again.
+- The `notice` event and row get a new optional field: `action: "sign_in"`. The app shows **Sign in** next to it.
+- After `done`, the app sends `retry` for the session where the user pressed **Sign in**. If the dialog finds that the agent is already signed in, or needs no sign-in, it offers **Send message again**, which sends `retry` and closes the dialog.
+- An `error` about a sign-in has the field `agent`. One about its terminal also has `termId`.
+- The app ends a sign-in terminal with `sign_in_cancel` or `sign_in_close`, never with `term_close`.
+
+**Screens.** One dialog, as in mockup 42, opened from the notice or from the agent choice in the new-session form. It shows the methods, the command of a terminal method before it runs, the terminal, and a link with its full address and a button to open it. The shell opens links through the preload script (`openLink`), only for `https`, and only from our own page.
+
+**The pretend agent** gets options in its `args`, so that each test can choose what it offers: which methods, whether it supports `auth/status` and `logout`, and a file that stands for "signed in".
 
 [T3 Code's flow for ACP agents](https://github.com/pingdotgg/t3code/blob/HEAD/packages/provider-acp-registry/src/server/auth.ts) works the same way and is MIT licensed. If we adapt its code, keep the licence notice.
 
@@ -183,5 +239,8 @@ New rows:
 3. A connection that drops during a real turn loses and repeats nothing.
 4. The speed test still passes.
 5. By hand, with real agents in an empty folder and small tasks, first Claude, then Codex and OpenCode: read a file, change a file with approval, refuse a command, stop, restart and continue.
+
+6. Signing in, with the pretend agent: both types, success, failure, cancel, the time limit, a dropped connection, a link that is accepted, refused or not `https`, a method with a refused variable, no `auth/status`, sign-out, and `retry` after success. Nothing typed or shown in the sign-in terminal is in the logs or the data folder, and no process stays behind.
+7. By hand: open the dialog for Claude, Codex and OpenCode and compare the methods with this page. Only the user signs in or out.
 
 **Honest numbers:** record the time from sending the task to the first text, split between our code and the agent, and the memory of the agent's process.

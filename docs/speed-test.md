@@ -6,27 +6,27 @@ The reasons and pass marks come from [report 15](research/15-multiplatform-and-s
 
 ## Results of step 1
 
-**Yes. Every measure passed** on 31 December 2026, on an Apple M4 Pro with 24 GB, macOS 26.5.1 and a 144 Hz display.
+**Yes. Every measure passed** in one full run on 31 December 2026, with the app that also runs real agents. The Mac was an Apple M4 Pro with 24 GB, macOS 26.5.1 and a 144 Hz display.
 
 | Measure | Result | Pass mark | Runs |
 | --- | --- | --- | --- |
-| Key to screen | 23.1 ms | 33 ms | 200 keys |
-| New text arrives to text shown | 23.0 ms | 33 ms | 50 |
+| Key to screen | 23.2 ms | 33 ms | 200 keys |
+| New text arrives to text shown | 22.6 ms | 33 ms | 50 |
 | Frames on time while scrolling | 100% | 99% | 20 |
 | Longest blank area while scrolling | 0 ms | 100 ms | 20 |
 | Rows in the page | 70 | 150 | 21 |
-| Switch between cached sessions | 21.6 ms | 100 ms | 20 |
-| 10,000-line diff readable | 28.3 ms | 200 ms | 20 |
-| Cold start to cached session | 322 ms | 1 s | 20 |
-| Desktop memory, 20 sessions | 516.7 MB | 600 MB | Before the scrolling fix |
-| Server memory, 20 sessions | 9.8 MB | 150 MB | Before the scrolling fix |
-| Lost or repeated events | 0 | 0 | 100 drops, before the scrolling fix |
+| Switch between cached sessions | 21.9 ms | 100 ms | 20 |
+| 10,000-line diff readable | 27.1 ms | 200 ms | 20 |
+| Cold start to cached session | 298 ms | 1 s | 20 |
+| Desktop memory, 20 sessions | 495.3 MB | 600 MB | 1, after 10 minutes of load |
+| Server memory, 20 sessions | 10.3 MB | 150 MB | 1, after 10 minutes of load |
+| Lost or repeated events | 0 | 0 | 100 drops |
 
 **Scrolling failed its mark at first.** The first run had 97.06% of frames on time. Chromium skipped the page when a scroll event came late and the page's previous frame had changed nothing. Now one invisible pixel moves while the user scrolls (`packages/ui/src/scroll-pulse.ts`). The delay between a scroll event and the screen stayed at about 18 ms. Measure `frames` again after every Electron upgrade.
 
 **Limits of these numbers**
 
-- The sessions are made up. No real agent has run yet.
+- The sessions are made up. For real agents, see [Real agents](real-agent.md#results).
 - The test makes its own key and scroll events. Nobody has checked with a real mouse, trackpad or high-speed camera.
 - With 20 runs, the 95th percentile is only a rough value.
 - A cold start right after the Mac restarts is slower, because macOS keeps program files in memory.

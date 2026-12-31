@@ -111,25 +111,54 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .ask-options button[aria-disabled] { opacity: 0.4; }
 .row.notice { padding-block: 6px; }
 .row.notice .status { display: flex; white-space: pre-wrap; }
+.row.notice .status > button { flex: none; align-self: start; margin-left: 12px; padding: 3px 12px; color: var(--text); }
+.row.notice .status:has(button) > span { padding-top: 3px; }
+.row.notice .status:has(button)::before { margin-top: 11px; }
 .row.notice .status::before { margin-top: 8px; margin-right: 8px; }
 .row.notice .status.error span { color: var(--text); }
 
 .chat.new { display: block; overflow-y: auto; }
 .new-session { display: grid; gap: 16px; max-width: 728px; margin: 0 auto; padding: 96px 24px 24px; }
 .new-session h1 { margin: 0; font-size: 22px; line-height: 28px; font-weight: 600; }
-.new-session label { display: grid; gap: 6px; }
-.new-session label > span:first-child { font-weight: 500; }
+.new-session label, .field { display: grid; gap: 6px; }
+.new-session label > span:first-child, .field > label { font-weight: 500; }
 .new-session :is(input, textarea, select) { width: 100%; min-width: 0; padding: 6px 10px; border: 1px solid var(--border); border-radius: 8px; outline: 0; font: inherit; color: inherit; background: var(--raised); }
 .new-session :is(input, textarea, select):focus { border-color: #444444; }
 .new-session textarea { min-height: 112px; max-height: 320px; padding: 10px 12px; border-radius: 10px; resize: none; field-sizing: content; }
 .new-session input { font: 12.5px/22px var(--mono); }
 .new-session select { width: auto; min-width: 180px; justify-self: start; }
-.with-button { display: flex; gap: 8px; }
+.with-button { display: flex; align-items: center; gap: 8px; }
 .form-note { margin: 0; font-size: 13px; line-height: 18px; color: var(--dim); }
 .form-note.warning { color: var(--warning); }
 .form-note.error { color: var(--error); }
 .form-note:empty { display: none; }
 .form-actions { display: flex; align-items: center; gap: 8px; }
+
+.sign-in { width: 560px; max-width: calc(100% - 48px); max-height: calc(100% - 48px); padding: 20px; overflow-y: auto; border: 1px solid var(--border); border-radius: 12px; outline: 0; color: var(--text); background: var(--raised); -webkit-app-region: no-drag; }
+.sign-in.wide { width: 700px; }
+.sign-in::backdrop { background: rgb(0 0 0 / 60%); }
+.sign-in[open] { display: grid; gap: 14px; }
+.sign-in p, .sign-in h2 { margin: 0; overflow-wrap: anywhere; }
+.sign-in header { display: flex; gap: 16px; justify-content: space-between; align-items: start; }
+.sign-in header p { color: var(--dim); }
+.sign-in h2 { font-size: 16px; line-height: 24px; font-weight: 600; }
+.quiet-button { padding: 5px 10px; border-radius: 8px; color: var(--dim); }
+.quiet-button:hover { color: var(--text); background: var(--control); }
+.sign-in-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.sign-in-actions .apart { margin-right: auto; }
+.sign-in-status { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.sign-in-error { color: var(--error); white-space: pre-wrap; }
+.methods { display: grid; gap: 10px; }
+.methods:empty { display: none; }
+.method { display: flex; gap: 12px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; }
+.method:has(:checked) { border-color: #707070; background: var(--control); }
+.method input { flex: none; width: 14px; height: 14px; margin: 4px 0 0; accent-color: var(--text); }
+.method > span { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
+.sign-in-terminal { position: relative; height: 340px; border-radius: 8px; overflow: hidden; background: var(--background); }
+.link-message { white-space: pre-wrap; user-select: text; }
+.link-message code { padding: 2px 8px; border-radius: 6px; font: 600 16px/26px var(--mono); background: var(--background); user-select: all; }
+.sign-in .address { margin-top: 4px; padding: 10px 12px; max-height: 140px; overflow-y: auto; border-radius: 8px; font: 12px/18px var(--mono); color: var(--dim); background: var(--background); user-select: text; }
+.address strong { color: var(--text); }
 
 .composer { width: calc(100% - 48px); max-width: 760px; margin: 8px auto 16px; padding: 10px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--raised); contain: layout style; }
 .composer textarea { display: block; width: 100%; min-height: 44px; max-height: 200px; padding: 0; border: 0; outline: 0; resize: none; field-sizing: content; font: inherit; color: inherit; background: none; }

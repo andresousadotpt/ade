@@ -4,7 +4,17 @@ import { flushSync } from "react-dom";
 import { countRows, markPainted, probe } from "./bench.ts";
 import { ChatList } from "./chat-list.ts";
 
-export type Screen = { sessionId: string | undefined; creating: boolean; diff: boolean; terminals: { id: number; flood: boolean }[] };
+/** A sign-in dialog. The session is the one that waits for it, if there is one. */
+export type SignInScreen = { agent: string; sessionId: string | undefined };
+export type Screen = {
+  signIn: SignInScreen | undefined;
+  /** The agent of the last sign-in from the form that succeeded. */
+  signedIn: string | undefined;
+  sessionId: string | undefined;
+  creating: boolean;
+  diff: boolean;
+  terminals: { id: number; flood: boolean }[];
+};
 export const MAX_TERMINALS = 4;
 const LAST_SESSION = "ade:last-session";
 
@@ -27,7 +37,7 @@ export const list = new ChatList(
 
 // Which screens are open. Changes wait for the next frame, like everything else.
 
-let screen: Screen = { sessionId: undefined, creating: false, diff: false, terminals: [] };
+let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, diff: false, terminals: [] };
 let nextScreen = screen;
 const screenListeners = new Set<() => void>();
 export const getScreen = (): Screen => screen;
@@ -73,12 +83,13 @@ function markRows(): void {
  * Panels are not needed for the first screen, so they load when the page has nothing to do.
  * React's lazy() is no help: it holds a panel back for 300 ms when it appears for the first time.
  */
-export const panels: { Diff?: ComponentType; Terminal?: ComponentType<{ id: number; flood: boolean }> } = {};
+export const panels: { Diff?: ComponentType; Terminal?: ComponentType<{ id: number; flood: boolean }>; SignIn?: ComponentType<{ agent: string; sessionId: string | undefined }> } = {};
 let loading: Promise<void> | undefined;
 export function loadPanels(): Promise<void> {
-  loading ??= Promise.all([import("./diff.tsx"), import("./terminal.tsx")]).then(([diff, terminal]) => {
+  loading ??= Promise.all([import("./diff.tsx"), import("./terminal.tsx"), import("./sign-in.tsx")]).then(([diff, terminal, signIn]) => {
     panels.Diff = diff.default;
     panels.Terminal = terminal.default;
+    panels.SignIn = signIn.default;
   });
   return loading;
 }
@@ -97,6 +108,28 @@ function addTerminal(flood: boolean): void {
 }
 export function closeTerminal(id: number): void {
   change({ terminals: nextScreen.terminals.filter((t) => t.id !== id) });
+}
+
+export const agentName = (id: string): string => client.agents()?.find((agent) => agent.id === id)?.name ?? id;
+
+/** Only for a click of the user: this starts the agent on the server. */
+export const openSignIn = (agent: string, sessionId?: string): void => withPanels(() => {
+  if (nextScreen.signIn) return;
+  client.signIns.open(agent);
+  change({ signIn: { agent, sessionId }, signedIn: undefined });
+});
+export function closeSignIn(): void {
+  const { signIn } = nextScreen;
+  if (signIn) client.signIns.close(signIn.agent);
+  change({ signIn: undefined });
+}
+/** The agent can be used. The session where the user asked for it can go on. */
+export function finishSignIn(): void {
+  const { signIn } = nextScreen;
+  if (!signIn) return;
+  if (signIn.sessionId === undefined) change({ signedIn: signIn.agent });
+  else if (client.retry(signIn.sessionId)) list.scrollToEnd();
+  closeSignIn();
 }
 
 export function sendPrompt(sessionId: string, text: string): Promise<PromptResult> {

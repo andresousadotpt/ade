@@ -51,6 +51,7 @@
 //! | `mode` | Answers with the mode that it is in |
 //! | `cut-off` `steps` `refuse` | Ends the turn with `max_tokens`, `max_turn_requests` or `refusal` |
 //! | `signed-out` | Refuses the prompt with error -32000 |
+//! | `client` | Answers with the `clientCapabilities` that it got, as JSON |
 //! | `error` | Refuses the prompt with error -32603 |
 //! | anything else | Answers `You said: ` and the prompt |
 //!
@@ -69,8 +70,40 @@
 //! | `--ignore-mode` | Accepts a change of mode, but stays in `auto` |
 //! | `--no-modes` | Offers no modes at all |
 //! | `--noisy` | Writes 1 MiB to standard error at the start |
+//!
+//! **Signing in.** Without these options it offers no methods and is always signed in. Nothing here
+//! is a real login. The options go in `args`, each as one argument:
+//!
+//! | Option | What happens |
+//! | --- | --- |
+//! | `--signed-in=FILE` | It is signed in when this file exists. It looks only once, when it starts, and after its own login or logout. Signed out, it refuses every prompt with error -32000 |
+//! | `--refuse-session` | Signed out, it already refuses `session/new` with error -32000 |
+//! | `--methods=LIST` | The methods that it offers, by the names below, with commas between them |
+//! | `--status` | Supports `auth/status`. The account is `Pretend Plan`, `person@example.com`, `Example Org` |
+//! | `--status=STATE` | Supports `auth/status`, and always answers with this state and no accounts |
+//! | `--logout` | Supports `logout`, which removes the file |
+//!
+//! | Method | Type | What happens |
+//! | --- | --- | --- |
+//! | `browser` | none given | Succeeds after 300 ms |
+//! | `link` | `agent` | Sends the link `https://example.com/device?from=ade` with the message `Enter the code ABCD-1234`. Succeeds 300 ms after it is accepted, and fails when it is refused. Offered only to a client that supports links |
+//! | `bad-link` | `agent` | Like `link`, with an `http` address |
+//! | `wait` | `agent` | Never answers. Starts a program that ignores polite requests to end, and writes its number to `FILE.child` |
+//! | `fail` | `agent` | Fails with `The pretend login failed` |
+//! | `crash` | `agent` | Ends the process |
+//! | `terminal` | `terminal` | Adds the argument `--sign-in` and the variable `FAKE_SIGN_IN=1`. See below |
+//! | `proxy` | `terminal` | Like `terminal`, with the variable `https_proxy`, which the client must refuse |
+//! | `hidden` | `terminal` | Like `terminal`, with hidden characters in its name and in an argument |
+//! | `unknown` | `env_var` | A type that the client must ignore |
+//!
+//! Terminal methods are offered only to a client that supports them. The terminal shows
+//! `Paste the code:` and reads a line. `good` signs in, shows `Signed in`, and ends with code 0. `env`
+//! shows `own variables: ` and how many start with `ADE_`, and asks again. `child` starts a program like
+//! the one of `wait`, shows `child <pid>`, and asks again. Anything else shows `Wrong code` and ends
+//! with code 1.
 
-use std::io::{BufRead, Write};
+use std::io::{BufRead, IsTerminal, Write};
+use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
@@ -82,6 +115,9 @@ const COMMAND: &str = "cargo test --workspace";
 const SECOND_PROMPT: &str = "Session already has an active ACP prompt";
 
 fn main() {
+    if flag("--sign-in") {
+        sign_in_terminal();
+    }
     let (lines, input) = channel();
     std::thread::spawn(move || {
         for line in std::io::stdin().lock().lines() {
@@ -106,6 +142,8 @@ fn main() {
         stopped: false,
         working: false,
         calls: 0,
+        signed_in: option("--signed-in=").is_none_or(|file| Path::new(&file).exists()),
+        client: Value::Null,
     };
     while let Some(message) = agent.receive(None) {
         agent.handle(&message);
@@ -114,6 +152,56 @@ fn main() {
 
 fn flag(name: &str) -> bool {
     std::env::args().any(|arg| arg == name)
+}
+
+/// The rest of the argument that starts with `name`.
+fn option(name: &str) -> Option<String> {
+    std::env::args().find_map(|arg| arg.strip_prefix(name).map(str::to_owned))
+}
+
+fn remember_sign_in() {
+    if let Some(file) = option("--signed-in=") {
+        std::fs::write(file, "yes").unwrap();
+    }
+}
+
+/// Starts a program that ignores polite requests to end.
+fn stubborn_child() -> u32 {
+    Command::new("/bin/sh")
+        .args(["-c", "trap '' TERM HUP INT; while :; do sleep 0.2; done"])
+        .stdin(Stdio::null())
+        .stdout(Stdio::null())
+        .spawn()
+        .unwrap()
+        .id()
+}
+
+/// The login of a terminal method.
+fn sign_in_terminal() -> ! {
+    assert!(std::io::stdin().is_terminal() && std::io::stdout().is_terminal());
+    assert_eq!(std::env::var("FAKE_SIGN_IN").as_deref(), Ok("1"));
+    loop {
+        println!("Paste the code:");
+        let mut line = String::new();
+        std::io::stdin().read_line(&mut line).unwrap();
+        match line.trim() {
+            "good" => {
+                remember_sign_in();
+                println!("Signed in");
+                std::process::exit(0);
+            }
+            "env" => {
+                let own = std::env::vars_os()
+                    .filter(|(name, _)| name.to_string_lossy().starts_with("ADE_"));
+                println!("own variables: {}", own.count());
+            }
+            "child" => println!("child {}", stubborn_child()),
+            _ => {
+                println!("Wrong code");
+                std::process::exit(1);
+            }
+        }
+    }
 }
 
 fn send(message: &Value) {
@@ -150,6 +238,9 @@ struct Agent {
     working: bool,
     /// Tool calls so far.
     calls: u32,
+    signed_in: bool,
+    /// The `clientCapabilities`.
+    client: Value,
 }
 
 impl Agent {
@@ -197,16 +288,37 @@ impl Agent {
                 } else {
                     json!({})
                 };
+                self.client = params["clientCapabilities"].clone();
+                let mut auth = json!({});
+                if flag("--status") || option("--status=").is_some() {
+                    auth["status"] = json!({});
+                }
+                if flag("--logout") {
+                    auth["logout"] = json!({});
+                }
                 let result = json!({
                     "protocolVersion": 1,
                     "agentCapabilities": {
                         "loadSession": !flag("--no-continue"),
                         "sessionCapabilities": sessions,
+                        "auth": auth,
                     },
                     "agentInfo": { "name": "fake-agent", "version": "1.0.0" },
-                    "authMethods": [],
+                    "authMethods": self.methods(),
                 });
                 answer(id, result);
+            }
+            Some("auth/status") => answer(id, self.status()),
+            Some("authenticate") => self.authenticate(id, params["methodId"].as_str().unwrap()),
+            Some("logout") => {
+                if let Some(file) = option("--signed-in=") {
+                    let _ = std::fs::remove_file(file);
+                }
+                self.signed_in = false;
+                answer(id, json!({}));
+            }
+            Some("session/new") if !self.signed_in && flag("--refuse-session") => {
+                refuse(id, -32000, "Authentication required");
             }
             Some("session/new") => {
                 self.session = format!("fake-{}", std::process::id());
@@ -257,6 +369,110 @@ impl Agent {
             Some(_) if !id.is_null() => refuse(id, -32601, "Method not found"),
             _ => {}
         }
+    }
+
+    fn methods(&self) -> Vec<Value> {
+        let terminal = self.client["auth"]["terminal"] == true;
+        let links = !self.client["elicitation"]["url"].is_null();
+        let list = option("--methods=").unwrap_or_default();
+        list.split(',')
+            .filter(|id| !id.is_empty())
+            .filter_map(|id| {
+                let mut method = json!({
+                    "id": id,
+                    "name": format!("Pretend {id}"),
+                    "description": format!("Signs in with {id}"),
+                });
+                let kind = match id {
+                    "browser" => None,
+                    "unknown" => Some("env_var"),
+                    "terminal" | "proxy" | "hidden" => Some("terminal"),
+                    _ => Some("agent"),
+                };
+                if let Some(kind) = kind {
+                    method["type"] = kind.into();
+                }
+                if kind == Some("terminal") {
+                    method["args"] = json!(["--sign-in"]);
+                    method["env"] = json!({ "FAKE_SIGN_IN": "1" });
+                }
+                match id {
+                    "proxy" => method["env"]["https_proxy"] = "http://127.0.0.1:9".into(),
+                    "hidden" => {
+                        method["name"] = "Pretend \u{202e}neddih".into();
+                        method["args"] = json!(["--sign-in", "\u{1b}[8m"]);
+                    }
+                    _ => {}
+                }
+                let offered = (terminal || kind != Some("terminal")) && (links || id != "link");
+                offered.then_some(method)
+            })
+            .collect()
+    }
+
+    fn status(&self) -> Value {
+        if let Some(state) = option("--status=") {
+            return json!({ "state": state });
+        }
+        if !self.signed_in {
+            return json!({ "state": "unauthenticated" });
+        }
+        let account = json!({
+            "label": "Pretend Plan",
+            "email": "person@example.com",
+            "organization": "Example Org",
+            "active": true,
+        });
+        json!({ "state": "authenticated", "accounts": [account] })
+    }
+
+    fn authenticate(&mut self, id: &Value, method: &str) {
+        const FAILED: &str = "Sign-in did not complete";
+        match method {
+            "browser" => {}
+            "link" | "bad-link" => {
+                let scheme = if method == "link" { "https" } else { "http" };
+                send(&json!({
+                    "jsonrpc": "2.0",
+                    "id": "link",
+                    "method": "elicitation/create",
+                    "params": {
+                        "mode": "url",
+                        "requestId": id,
+                        "elicitationId": "device",
+                        "url": format!("{scheme}://example.com/device?from=ade"),
+                        "message": "Enter the code ABCD-1234",
+                    },
+                }));
+                while let Some(message) = self.receive(None) {
+                    if message["id"] != "link" {
+                        continue;
+                    }
+                    if message["result"]["action"] != "accept" {
+                        return refuse(id, -32000, FAILED);
+                    }
+                    break;
+                }
+            }
+            "wait" => {
+                let file = option("--signed-in=").expect("wait needs --signed-in");
+                std::fs::write(format!("{file}.child"), stubborn_child().to_string()).unwrap();
+                while self.receive(None).is_some() {}
+            }
+            "fail" => return refuse(id, -32000, "The pretend login failed"),
+            "crash" => std::process::exit(1),
+            _ => return refuse(id, -32602, "Unknown method"),
+        }
+        self.pause(Duration::from_millis(300));
+        if method == "link" {
+            let params = json!({ "elicitationId": "device" });
+            send(&json!({
+                "jsonrpc": "2.0", "method": "elicitation/complete", "params": params
+            }));
+        }
+        remember_sign_in();
+        self.signed_in = true;
+        answer(id, json!({}));
     }
 
     fn start(&mut self, params: &Value, how: &'static str) {
@@ -476,6 +692,10 @@ impl Agent {
 
     /// Runs one turn. Gives the reason for its end, or nothing if the prompt was already answered.
     fn turn(&mut self, id: &Value, text: &str) -> Option<&'static str> {
+        if !self.signed_in {
+            refuse(id, -32000, "Authentication required");
+            return None;
+        }
         match text.split_whitespace().next().unwrap_or_default() {
             "hello" => self.stream(HELLO),
             "tools" => {
@@ -611,6 +831,7 @@ impl Agent {
                 }
             }
             "garbage" => write(b"this is not JSON\n"),
+            "client" => self.text(&self.client.to_string()),
             "env" => {
                 let mut names: Vec<_> = std::env::vars_os()
                     .map(|(name, _)| name.to_string_lossy().into_owned())
@@ -658,14 +879,7 @@ impl Agent {
                 self.text(&open.join("\n"));
             }
             "child" => {
-                #[expect(clippy::zombie_processes, reason = "it must outlive this process")]
-                let child = Command::new("/bin/sh")
-                    .args(["-c", "trap '' TERM HUP INT; while :; do sleep 0.2; done"])
-                    .stdin(Stdio::null())
-                    .stdout(Stdio::null())
-                    .spawn()
-                    .unwrap();
-                self.text(&format!("child {} \n", child.id()));
+                self.text(&format!("child {} \n", stubborn_child()));
                 self.slow(false);
             }
             "session" => self.text(self.started),

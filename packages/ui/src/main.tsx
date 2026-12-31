@@ -52,34 +52,37 @@ function Title({ sessionId }: { sessionId: string | undefined }) {
 }
 
 function App() {
-  const { sessionId, creating, diff, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
+  const { sessionId, creating, signIn, diff, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
   const side = diff || terminals.length > 0;
-  const { Diff, Terminal } = panels;
+  const { Diff, Terminal, SignIn } = panels;
   const full = terminals.length >= MAX_TERMINALS;
   return (
-    <main className={side ? "app with-side" : "app"}>
-      <Sessions openId={sessionId} creating={creating} />
-      {creating ? <NewSession canClose={sessionId !== undefined} /> : <section className="chat">
-        <header className="chat-header">
-          <Title sessionId={sessionId} />
-          <button type="button" data-testid="open-diff" aria-pressed={diff} onClick={toggleDiff}>Changes</button>
-          <button type="button" data-testid="open-terminal" disabled={full} onClick={() => openTerminal()}>Terminal</button>
-          {probe && <button type="button" data-testid="open-flood" disabled={full} onClick={() => openTerminal(true)}>Flood</button>}
-        </header>
-        <Transcript />
-        {sessionId && <Composer sessionId={sessionId} />}
-      </section>}
-      {side && (
-        <aside className="side">
-          {diff && Diff && <Diff />}
-          {terminals.length > 0 && Terminal && (
-            <div className={terminals.length > 2 ? "terminals many" : "terminals"}>
-              {terminals.map((t) => <Terminal key={t.id} id={t.id} flood={t.flood} />)}
-            </div>
-          )}
-        </aside>
-      )}
-    </main>
+    <>
+      <main className={side ? "app with-side" : "app"}>
+        <Sessions openId={sessionId} creating={creating} />
+        {creating ? <NewSession canClose={sessionId !== undefined} /> : <section className="chat">
+          <header className="chat-header">
+            <Title sessionId={sessionId} />
+            <button type="button" data-testid="open-diff" aria-pressed={diff} onClick={toggleDiff}>Changes</button>
+            <button type="button" data-testid="open-terminal" disabled={full} onClick={() => openTerminal()}>Terminal</button>
+            {probe && <button type="button" data-testid="open-flood" disabled={full} onClick={() => openTerminal(true)}>Flood</button>}
+          </header>
+          <Transcript />
+          {sessionId && <Composer sessionId={sessionId} />}
+        </section>}
+        {side && (
+          <aside className="side">
+            {diff && Diff && <Diff />}
+            {terminals.length > 0 && Terminal && (
+              <div className={terminals.length > 2 ? "terminals many" : "terminals"}>
+                {terminals.map((t) => <Terminal key={t.id} id={t.id} flood={t.flood} />)}
+              </div>
+            )}
+          </aside>
+        )}
+      </main>
+      {signIn && SignIn && <SignIn key={signIn.agent} agent={signIn.agent} sessionId={signIn.sessionId} />}
+    </>
   );
 }
 

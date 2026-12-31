@@ -3,6 +3,7 @@ import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, type FrameHost } from "./frame.ts";
 import type { AdeEvent, Agent, DiffFile, Endpoint, NewSession, Row, RowsPage, ServerMessage, Session } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS } from "./session-state.ts";
+import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
 import { Terminals } from "./terminals.ts";
 
@@ -109,6 +110,7 @@ export class SessionView {
 export class AdeClient {
   readonly ledger = new Ledger();
   readonly terminals: Terminals;
+  readonly signIns: SignIns;
   readonly requestFrame: () => void;
 
   #options: ClientOptions;
@@ -151,6 +153,7 @@ export class AdeClient {
       onClose: () => this.#disconnected(),
     });
     this.terminals = new Terminals((message) => this.#connection.send(message));
+    this.signIns = new SignIns((message) => this.#connection.send(message), () => this.#requestChange());
     this.#loop = new FrameLoop(() => this.#frame(), options.frameHost);
     this.requestFrame = this.#loop.request;
   }
@@ -214,10 +217,10 @@ export class AdeClient {
   canAnswer = (sessionId: string): boolean => this.connected && this.#views.get(sessionId)?.current === true;
 
   /** Runs inside the one screen update of each frame, after rows were told about changes. */
-  onFrame(listener: (changed: { sessionId: string; rows: number[] }) => void): () => void {
+  onFrame = (listener: (changed: { sessionId: string; rows: number[] }) => void): (() => void) => {
     this.#frameListeners.add(listener);
     return () => void this.#frameListeners.delete(listener);
-  }
+  };
 
   // Sessions
 
@@ -304,6 +307,14 @@ export class AdeClient {
     const view = this.#views.get(sessionId);
     if (view) this.#setProblem(view, "");
     return this.#connection.send({ type: "stop", sessionId });
+  }
+
+  /** After a sign-in: sends the last message to the agent again. The server knows if there is one to send. */
+  retry(sessionId: string): boolean {
+    const view = this.#views.get(sessionId);
+    const sent = this.#connection.send({ type: "retry", sessionId });
+    if (view) this.#setProblem(view, sent ? "" : OFFLINE);
+    return sent;
   }
 
   #requestChange(): void {
@@ -534,7 +545,15 @@ export class AdeClient {
       case "term_exit":
         this.terminals.exited(message.termId, message.code);
         break;
+      case "sign_in":
+        this.signIns.received(message.agent, message.state);
+        break;
       case "error":
+        // It can hold the agent's words about an account, so it is never logged, also when it comes too late.
+        if (message.agent !== undefined) {
+          this.signIns.refused(message.agent, message.message, message.termId);
+          break;
+        }
         console.warn("server", message.message, message.sessionId ?? message.termId ?? "");
         // First what came before it: that can already confirm what the user asked.
         this.#drain();
@@ -554,6 +573,7 @@ export class AdeClient {
       if (view.sending) view.sending.lost = true;
       view.answersLost = view.answering.size > 0;
     }
+    this.signIns.disconnected();
     this.#requestsChanged = true;
     this.requestFrame();
   }

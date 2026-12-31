@@ -6,4 +6,6 @@ electron.contextBridge.exposeInMainWorld("ade", {
   connection: (): Promise<{ url: string; token: string }> => electron.ipcRenderer.invoke("ade:connection"),
   /** Opens the system's folder dialog. Gives the path that the user chose, or null. */
   pickFolder: (): Promise<string | null> => electron.ipcRenderer.invoke("ade:pick-folder"),
+  /** Opens an https page in the user's browser. False when the address is not allowed, or did not open. */
+  openLink: (address: string): Promise<boolean> => electron.ipcRenderer.invoke("ade:open-link", address),
 });

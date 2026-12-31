@@ -80,6 +80,14 @@ To make OpenCode ask, add rules to its own settings in `opencode.jsonc`. See its
 }
 ```
 
+## Signing in
+
+ADE offers the ways to sign in that the agent itself describes. It never reads or saves your login: the agent keeps it where it always does, and other programs that use the same agent share it. **If you sign out in ADE, you may be signed out there too.**
+
+- The login runs on the computer that runs the agent. A page that returns to `localhost` can't finish from another computer. Use a device code if the agent offers one.
+- Before a login runs in a terminal, ADE shows the whole command. That includes the `args` from your agents file, so don't put keys there.
+- ADE refuses a login that sets variables such as `PATH`, `NODE_OPTIONS` or `HTTPS_PROXY`. If you need a proxy, set it for the server.
+
 ## What ADE can't promise
 
 - **Rules saved in an agent's own settings still apply.** If you allowed a command there, or chose "don't ask again", the agent runs it without asking ADE.

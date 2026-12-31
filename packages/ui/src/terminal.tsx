@@ -1,3 +1,4 @@
+import type { TerminalHandlers } from "@ade/client";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal as Xterm } from "@xterm/xterm";
@@ -11,8 +12,13 @@ const THEME = {
   black: "#222222", red: "#f2777a", green: "#4cc38a", yellow: "#e2a336", blue: "#6ea8fe", magenta: "#c39ae8", cyan: "#6cc7c7", white: "#d8d8d8",
 };
 
-export default function Terminal({ id, flood }: { id: number; flood: boolean }) {
+/** `connect` runs once, when the size is known. It opens the terminal on the server and returns its number. */
+export type Connect = (cols: number, rows: number, handlers: TerminalHandlers) => number;
+
+/** Draws one terminal of the server. What is in it lives in memory only. */
+export function TerminalScreen({ connect }: { connect: Connect }) {
   const holder = useRef<HTMLDivElement>(null);
+  const first = useRef(connect);
   useEffect(() => {
     const xterm = new Xterm({
       fontFamily: "Menlo, Consolas, 'DejaVu Sans Mono', monospace", fontSize: 12, scrollback: 2_000, theme: THEME, cursorBlink: false,
@@ -32,9 +38,9 @@ export default function Terminal({ id, flood }: { id: number; flood: boolean }) 
 
     const { terminals } = client;
     const writer = new TerminalWriter((data, done) => xterm.write(data, done), (bytes) => terminals.ack(id, bytes));
-    terminals.open(id, flood ? "flood" : "shell", xterm.cols, xterm.rows, {
+    const id = first.current(xterm.cols, xterm.rows, {
       data: (bytes) => writer.push(bytes),
-      exit: (code) => xterm.write(`\r\n[ended${code === null ? "" : ` with code ${code}`}]\r\n`),
+      exit: (code) => writer.afterwards(() => xterm.write(`\r\n[ended${code === null ? "" : ` with code ${code}`}]\r\n`)),
       restarted: () => {
         writer.restart();
         xterm.write("\x1bc[The connection was lost and ended this terminal. This is a new one.]\r\n");
@@ -51,10 +57,18 @@ export default function Terminal({ id, flood }: { id: number; flood: boolean }) 
       terminals.close(id);
       xterm.dispose();
     };
-  }, [id, flood]);
+  }, []);
+  return <div ref={holder} className="pty-screen" />;
+}
+
+export default function Terminal({ id, flood }: { id: number; flood: boolean }) {
+  const connect: Connect = (cols, rows, handlers) => {
+    client.terminals.open(id, flood ? "flood" : "shell", cols, rows, handlers);
+    return id;
+  };
   return (
     <section className="pty" data-testid={`terminal-${id}`} aria-label={`Terminal ${id}`}>
-      <div ref={holder} className="pty-screen" />
+      <TerminalScreen connect={connect} />
       <button type="button" aria-label={`Close terminal ${id}`} onClick={() => closeTerminal(id)}>×</button>
     </section>
   );

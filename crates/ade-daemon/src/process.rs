@@ -36,9 +36,9 @@ const MAX_WAITING: usize = 64;
 pub struct Program {
     /// How the agent is called in the app.
     pub name: String,
-    command: String,
+    pub command: String,
     #[serde(default)]
-    args: Vec<String>,
+    pub args: Vec<String>,
     /// The id of the agent's mode that asks for approval.
     pub ask_mode: Option<String>,
 }
@@ -48,6 +48,14 @@ pub fn own_variables() -> impl Iterator<Item = OsString> {
     std::env::vars_os()
         .map(|(name, _)| name)
         .filter(|name| name.as_encoded_bytes().starts_with(b"ADE_"))
+}
+
+/// What happens to the text that an agent writes to standard error.
+pub enum Errors {
+    /// The start of it goes to this server's standard error.
+    Log,
+    /// Nobody sees it.
+    Hide,
 }
 
 /// A running agent. Dropping it ends its process group at once.
@@ -62,7 +70,12 @@ pub struct Process {
 }
 
 impl Process {
-    pub fn start(program: &Program, folder: &Path, slot: OwnedSemaphorePermit) -> io::Result<Self> {
+    pub fn start(
+        program: &Program,
+        folder: &Path,
+        slot: OwnedSemaphorePermit,
+        errors: Errors,
+    ) -> io::Result<Self> {
         let mut command = std::process::Command::new(&program.command);
         command
             .args(&program.args)
@@ -71,7 +84,10 @@ impl Process {
             .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
-            .stderr(Stdio::piped());
+            .stderr(match errors {
+                Errors::Log => Stdio::piped(),
+                Errors::Hide => Stdio::null(),
+            });
         for variable in own_variables() {
             command.env_remove(variable);
         }
@@ -89,18 +105,7 @@ impl Process {
             .name("agent-wait".into())
             .stack_size(256 * 1024)
             .spawn(move || {
-                // NOWAIT: only looks, so that the number of the group stays reserved.
-                let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
-                let ended = loop {
-                    match waitid(WaitId::Pid(group), options) {
-                        Err(Errno::INTR) => {}
-                        ended => break ended,
-                    }
-                };
-                if ended.is_ok() {
-                    // What the agent started must not outlive it.
-                    let _ = kill_process_group(group, Signal::KILL);
-                }
+                end_group_after(group);
                 let _ = tell.send(true);
             })
             .inspect_err(|_| {
@@ -118,8 +123,9 @@ impl Process {
             }
         });
         let stdout = child.stdout.take().ok_or_else(missing)?;
-        let stderr = child.stderr.take().ok_or_else(missing)?;
-        tokio::spawn(copy_errors(program.name.clone(), stderr));
+        if let Some(stderr) = child.stderr.take() {
+            tokio::spawn(copy_errors(program.name.clone(), stderr));
+        }
         Ok(Self {
             child,
             group,
@@ -181,6 +187,22 @@ impl Drop for Process {
         if !*self.exited.borrow() {
             let _ = kill_process_group(self.group, Signal::KILL);
         }
+    }
+}
+
+/// Waits until the leader of a group exits, and ends what it started, which must not outlive it.
+/// Call this before the leader is collected.
+pub fn end_group_after(leader: Pid) {
+    // NOWAIT: only looks, so that the number of the group stays reserved.
+    let options = WaitIdOptions::EXITED | WaitIdOptions::NOWAIT;
+    let ended = loop {
+        match waitid(WaitId::Pid(leader), options) {
+            Err(Errno::INTR) => {}
+            ended => break ended,
+        }
+    };
+    if ended.is_ok() {
+        let _ = kill_process_group(leader, Signal::KILL);
     }
 }
 

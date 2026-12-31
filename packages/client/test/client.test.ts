@@ -1,7 +1,7 @@
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { backoff } from "../src/connection.ts";
-import { AdeClient, IndexedDbCache, type ClientOptions, type Option } from "../src/index.ts";
+import { AdeClient, IndexedDbCache, type ClientOptions, type Option, type SignInMethod, type SignInState } from "../src/index.ts";
 import { FakeServer } from "./fake-server.ts";
 
 let server: FakeServer;
@@ -428,6 +428,153 @@ describe("approvals", () => {
     server.texts.set("a1", "\ufeffecho olá");
     expect(await client.fullText("s1", "a1")).toEqual({ text: "\ufeffecho olá", bytes: 12 });
     await expect(client.fullText("s1", "nothing")).rejects.toThrow("404");
+  });
+});
+
+describe("signing in", () => {
+  const terminalMethod: SignInMethod = { id: "cli", name: "Terminal", description: "", type: "terminal", command: ["agent", "login"], env: {}, refused: null };
+  const agentMethod: SignInMethod = { ...terminalMethod, id: "web", type: "agent", command: [] };
+  const choose: SignInState = { step: "choose", status: "signed_out", accounts: [], methods: [terminalMethod, agentMethod], canSignOut: false, error: null };
+  const say = (state: SignInState, agent = "one") => server.send({ type: "sign_in", agent, state });
+  const sent = (type: string) => server.received.filter((m) => m.type === type);
+  const step = (client: AdeClient) => client.signIns.get("one")?.state.step;
+
+  async function opened() {
+    const client = connect();
+    await until(() => client.connected);
+    client.signIns.open("one");
+    expect(step(client)).toBe("starting");
+    say(choose);
+    await until(() => step(client) === "choose");
+    return client;
+  }
+
+  it("goes through a link to the end, and can then retry", async () => {
+    const client = await opened();
+    client.signIns.start("one", agentMethod);
+    expect(client.signIns.get("one")).toMatchObject({ waiting: true, state: { step: "choose" } });
+    say({ step: "working", methodId: "web", link: { id: "l1", url: "https://example.com/", message: "" } });
+    await until(() => step(client) === "working");
+    client.signIns.answerLink("one", "another", true);
+    client.signIns.answerLink("one", "l1", true);
+    say({ step: "done" });
+    await until(() => step(client) === "done");
+    client.signIns.close("one");
+    client.open("s1");
+    expect(client.retry("s1")).toBe(true);
+    await until(() => sent("retry").length === 1);
+    expect(sent("sign_in_start")).toEqual([{ type: "sign_in_start", agent: "one", methodId: "web" }]);
+    expect(sent("sign_in_link")).toEqual([{ type: "sign_in_link", agent: "one", linkId: "l1", accept: true }]);
+    // The server ended it already.
+    expect(sent("sign_in_close")).toEqual([]);
+  });
+
+  it("never starts a refused method, or a terminal method without its terminal", async () => {
+    const client = await opened();
+    client.signIns.start("one", { ...agentMethod, refused: "It sets PATH" });
+    client.signIns.start("one", terminalMethod);
+    client.signIns.signOut("one");
+    await until(() => sent("sign_out").length === 1);
+    expect(sent("sign_in_start")).toEqual([]);
+  });
+
+  it("does not open its terminal again after a drop", async () => {
+    const client = await opened();
+    const got: string[] = [];
+    const handlers = { data: (b: Uint8Array) => got.push(new TextDecoder().decode(b)), exit: vi.fn(), restarted: vi.fn() };
+    const termId = client.terminals.adopt(80, 24, handlers);
+    client.signIns.start("one", terminalMethod, { termId, cols: 80, rows: 24 });
+    client.terminals.received(new Uint8Array([termId, 0, 0, 0, 104, 105]).buffer);
+    client.terminals.input(termId, "x");
+    await until(() => sent("term_input").length === 1);
+    expect(got).toEqual(["hi"]);
+    server.drop();
+    await until(() => client.reconnects === 1);
+    expect(client.signIns.get("one")!.state).toMatchObject({ step: "closed", error: expect.stringContaining("connection was lost") });
+    client.terminals.close(termId);
+    await client.loadAgents();
+    expect([sent("term_open"), sent("term_close"), sent("sign_in_open").length, sent("sign_in_start").length]).toEqual([[], [], 1, 1]);
+    expect(handlers.restarted).not.toHaveBeenCalled();
+    client.signIns.open("one");
+    expect(step(client)).toBe("starting");
+  });
+
+  it("does not mix up the last one with the next one", async () => {
+    const client = await opened();
+    client.signIns.close("one");
+    client.signIns.open("one");
+    say({ ...choose, error: "old" } as SignInState);
+    say({ step: "closed", error: null });
+    say({ step: "starting" });
+    say({ ...choose, error: "new" } as SignInState);
+    say(choose, "nobody asked");
+    await until(() => step(client) === "choose");
+    expect(client.signIns.get("one")!.state).toMatchObject({ error: "new" });
+    expect(client.signIns.get("nobody asked")).toBeUndefined();
+  });
+
+  it("shows an error that is about it, and logs and saves nothing", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const factory = new IDBFactory();
+    const cache = new IndexedDbCache("secret", factory);
+    const client = connect({ cache });
+    await until(() => client.connected);
+    client.signIns.open("one");
+    server.send({ type: "error", agent: "one", message: "secret-in-an-error" });
+    await until(() => step(client) === "closed");
+    expect(client.signIns.get("one")!.state).toEqual({ step: "closed", error: "secret-in-an-error" });
+    client.signIns.open("one");
+    say({ ...choose, accounts: ["secret-account"], error: "secret-reason" } as SignInState);
+    await until(() => step(client) === "choose");
+    client.signIns.close("one");
+    server.send({ type: "error", agent: "one", message: "secret-that-came-late" });
+    client.open("s1");
+    await caughtUp(client, "s1");
+    await client.save();
+    expect(JSON.stringify([warn.mock.calls, await cache.rows("s1"), await cache.sessions()])).not.toContain("secret");
+    warn.mockRestore();
+  });
+
+  it("gives an error to the sign-in that it is about", async () => {
+    const client = await opened();
+    const get = (agent: string) => client.signIns.get(agent)!;
+    client.signIns.open("two");
+    server.refuse = "sign_in_start";
+    client.signIns.start("one", terminalMethod, { termId: 7, cols: 80, rows: 24 });
+    await until(() => get("one").problem !== "");
+    expect(get("one")).toMatchObject({ waiting: false, problem: "The agent is still working", state: { step: "choose" } });
+    expect(get("two")).toMatchObject({ waiting: true, problem: "", state: { step: "starting" } });
+    server.refuse = undefined;
+
+    // About a terminal of an earlier attempt, or when nothing was asked: the user sees nothing new.
+    client.signIns.start("one", terminalMethod, { termId: 8, cols: 80, rows: 24 });
+    server.send({ type: "error", agent: "one", termId: 7, message: "old terminal" });
+    server.send({ type: "error", agent: "three", message: "nobody asked" });
+    say({ step: "starting" }, "two");
+    await until(() => !get("two").waiting);
+    expect(get("one")).toMatchObject({ waiting: true, problem: "" });
+    say({ ...choose, error: "The login failed" } as SignInState);
+    await until(() => !get("one").waiting);
+    server.send({ type: "error", agent: "one", termId: 8, message: "too late" });
+    say(choose, "two");
+    await until(() => get("two").state.step === "choose");
+    expect(get("one")).toMatchObject({ problem: "", state: { error: "The login failed" } });
+    expect(client.signIns.get("three")).toBeUndefined();
+  });
+
+  it("says so without a connection", () => {
+    const client = connect({ endpoint: () => new Promise(() => {}) });
+    client.signIns.open("one");
+    expect(step(client)).toBe("closed");
+  });
+
+  it("keeps the action of a notice", async () => {
+    const client = connect();
+    const view = client.open("s1");
+    server.add("s1", { kind: "notice", rowId: "n", level: "error", text: "Not signed in", action: "sign_in" });
+    await caughtUp(client, "s1");
+    expect(view.state.row(30)).toMatchObject({ type: "notice", action: "sign_in" });
+    expectSameRows(client, "s1");
   });
 });
 

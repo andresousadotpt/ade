@@ -1,11 +1,12 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
-import { client, closeNewSession, openSession } from "./app.ts";
+import { client, closeNewSession, getScreen, openSession, openSignIn, subscribeScreen } from "./app.ts";
 import { newSession, rememberChoices, restoreChoices } from "./drafts.ts";
 
 /** Agent, folder and task. The server checks all three, because the page can't read folders. */
 export function NewSession({ canClose }: { canClose: boolean }) {
   const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
   const agents = useSyncExternalStore(client.subscribeAgents, client.agents);
+  const signedIn = useSyncExternalStore(subscribeScreen, () => getScreen().signedIn);
   const [fields, setFields] = useState(() => {
     restoreChoices();
     return { ...newSession };
@@ -71,14 +72,23 @@ export function NewSession({ canClose }: { canClose: boolean }) {
             <button type="button" className="secondary" data-testid="new-session-choose" disabled={starting} onClick={choose}>Choose</button>
           </span>
         </label>
-        <label>
-          <span>Agent</span>
-          <select data-testid="new-session-agent" disabled={starting || !agents?.length} value={fields.agent} onChange={(e) => change({ agent: e.target.value })}>
-            {agents?.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-            {!agents?.length ? <option value={fields.agent}>{none ? "None" : "Loading"}</option>
-              : fields.agent === "" && <option value="" disabled>Choose an agent</option>}
-          </select>
-        </label>
+        <div className="field">
+          <label htmlFor="new-session-agent">Agent</label>
+          <span className="with-button">
+            <select id="new-session-agent" data-testid="new-session-agent" disabled={starting || !agents?.length} value={fields.agent} onChange={(e) => change({ agent: e.target.value })}>
+              {agents?.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+              {!agents?.length ? <option value={fields.agent}>{none ? "None" : "Loading"}</option>
+                : fields.agent === "" && <option value="" disabled>Choose an agent</option>}
+            </select>
+            <button
+              type="button" className="secondary" data-testid="new-session-sign-in" disabled={!connected || starting || !agents?.some(({ id }) => id === fields.agent)}
+              onClick={() => openSignIn(fields.agent)}
+            >
+              Sign in
+            </button>
+            {signedIn !== undefined && signedIn === fields.agent && <span className="status allowed" data-testid="signed-in">Signed in</span>}
+          </span>
+        </div>
         <p className="form-note">The agent works with the rights of your account. What it does without asking also depends on its own settings.</p>
         {none && <p className="form-note warning">The server has no agents. Start ADE with ADE_AGENTS set to the path of your agents file.</p>}
         <p className="form-note error" role="alert" data-testid="new-session-error">{error}</p>

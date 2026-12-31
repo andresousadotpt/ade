@@ -452,6 +452,7 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions) -> Result<()>
             row_id: row_id("notice"),
             level: Level::Error,
             text: "ADE stopped while the agent was working".to_owned(),
+            action: None,
         });
         bodies.push(EventBody::Status {
             status: Status::Done,
@@ -596,10 +597,12 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, body: EventBody) -> 
             row_id,
             level,
             text,
+            action,
         } => {
             let row = RowBody::Notice {
                 level: *level,
                 text: text.clone(),
+                action: *action,
             };
             insert_row(conn, num, session, row_id, seq, ts, &row)?;
         }
@@ -810,6 +813,35 @@ pub fn read_live(conn: &Connection, num: i64) -> Result<Option<LiveSession>> {
                 agent_session: row.get(1)?,
             })
         })
+        .optional()?)
+}
+
+/// The last message of the user, if the agent refused it because nobody was signed in. This looks
+/// at how the last turn ended, so it also works after a restart, and only once.
+pub fn read_refused_message(conn: &Connection, num: i64) -> Result<Option<String>> {
+    let refused: bool = conn.query_row(
+        "SELECT EXISTS (
+           SELECT 1
+             FROM (SELECT seq, json FROM events
+                    WHERE session = ?1 AND json ->> 'kind' = 'status'
+                    ORDER BY seq DESC LIMIT 1) AS ended
+             JOIN events AS reason ON reason.session = ?1 AND reason.seq = ended.seq - 1
+            WHERE ended.json ->> 'status' = 'done'
+              AND reason.json ->> 'kind' = 'notice'
+              AND reason.json ->> 'action' = 'sign_in')",
+        [num],
+        |row| row.get(0),
+    )?;
+    if !refused {
+        return Ok(None);
+    }
+    Ok(conn
+        .query_row(
+            "SELECT body ->> 'text' FROM rows WHERE session = ?1 AND body ->> 'type' = 'user'
+              ORDER BY idx DESC LIMIT 1",
+            [num],
+            |row| row.get(0),
+        )
         .optional()?)
 }
 

@@ -97,7 +97,7 @@ export class SessionState {
       return;
     }
     if (event.kind === "notice") {
-      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "notice", level: event.level, text: event.text });
+      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "notice", level: event.level, text: event.text, action: event.action });
       return;
     }
 

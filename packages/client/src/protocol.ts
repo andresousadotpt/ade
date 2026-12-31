@@ -20,6 +20,8 @@ export type OptionKind = "allow_once" | "allow_always" | "reject_once" | "reject
 /** One way to answer an approval. The name is the agent's own text, the kind is what it does. */
 export type Option = { id: string; name: string; kind: OptionKind };
 export type NoticeLevel = "info" | "error";
+/** What the user can do about a notice. */
+export type NoticeAction = "sign_in";
 
 export type AdeEvent = { seq: number; ts: number } & (
   | { kind: "user"; rowId: string; text: string }
@@ -31,7 +33,7 @@ export type AdeEvent = { seq: number; ts: number } & (
   | { kind: "tool_end"; rowId: string; ok: boolean; result: string; preview: string; outputBytes: number }
   | { kind: "ask"; rowId: string; title: string; detail: string; detailBytes: number; options: Option[] }
   | { kind: "ask_end"; rowId: string; answer: string | null }
-  | { kind: "notice"; rowId: string; level: NoticeLevel; text: string }
+  | { kind: "notice"; rowId: string; level: NoticeLevel; text: string; action?: NoticeAction }
   | { kind: "status"; status: SessionStatus }
 );
 
@@ -57,12 +59,39 @@ export type Row = { id: string; index: number; firstSeq: number; lastSeq: number
       state: "open" | "answered" | "cancelled";
       answer: string | null;
     }
-  | { type: "notice"; level: NoticeLevel; text: string }
+  | { type: "notice"; level: NoticeLevel; text: string; action?: NoticeAction }
 );
 
 export type RowsPage = { session: Session; rows: Row[]; seq: number };
 /** An agent that the server can start. The name is for people. */
 export type Agent = { id: string; name: string };
+/** One way to sign in. Everything but `type` and `refused` is the agent's own text. */
+export type SignInMethod = {
+  id: string;
+  name: string;
+  description: string;
+  type: "agent" | "terminal";
+  /** The whole command of a terminal method, with the program first. */
+  command: string[];
+  env: Record<string, string>;
+  /** Why the server won't run this method. */
+  refused: string | null;
+};
+export type SignInLink = { id: string; url: string; message: string };
+export type SignInState =
+  | { step: "starting" }
+  | {
+      step: "choose";
+      status: "signed_in" | "signed_out" | "not_needed" | "unknown";
+      accounts: string[];
+      methods: SignInMethod[];
+      canSignOut: boolean;
+      error: string | null;
+    }
+  | { step: "working"; methodId: string; link: SignInLink | null }
+  | { step: "done" }
+  | { step: "closed"; error: string | null };
+
 export type NewSession = { agent: string; folder: string; text: string };
 export type DiffFile = { path: string; patch: string };
 
@@ -75,6 +104,13 @@ export type ClientMessage =
   | { type: "prompt"; sessionId: string; text: string }
   | { type: "answer"; sessionId: string; rowId: string; optionId: string }
   | { type: "stop"; sessionId: string }
+  | { type: "retry"; sessionId: string }
+  | { type: "sign_in_open"; agent: string }
+  | { type: "sign_in_start"; agent: string; methodId: string; termId?: number; cols?: number; rows?: number }
+  | { type: "sign_in_link"; agent: string; linkId: string; accept: boolean }
+  | { type: "sign_in_cancel"; agent: string }
+  | { type: "sign_in_close"; agent: string }
+  | { type: "sign_out"; agent: string }
   | { type: "term_open"; termId: number; cols: number; rows: number; mode: TermMode }
   | { type: "term_input"; termId: number; data: string }
   | { type: "term_resize"; termId: number; cols: number; rows: number }
@@ -87,8 +123,10 @@ export type ServerMessage =
   | { type: "events"; sessionId: string; events: AdeEvent[] }
   | { type: "reset"; sessionId: string; seq: number }
   | { type: "session"; session: Session }
+  | { type: "sign_in"; agent: string; state: SignInState }
   | { type: "term_exit"; termId: number; code: number | null }
-  | { type: "error"; message: string; sessionId?: string; termId?: number }
+  /** `agent` means that it is about a sign-in. With `termId`, it is about its terminal. */
+  | { type: "error"; message: string; sessionId?: string; agent?: string; termId?: number }
   | { type: "pong"; id: number };
 
 /** Where the server is. Asked again before each attempt, because a restarted server has a new port. */

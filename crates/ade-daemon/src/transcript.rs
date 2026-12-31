@@ -9,7 +9,7 @@ use serde_json::value::RawValue;
 use crate::acp::{Permission, ToolPatch};
 use crate::content::preview;
 use crate::describe::{Tool, start_of, visible_line};
-use crate::model::{Choice, EventBody, Level, Status};
+use crate::model::{Action, Choice, EventBody, Level, Status};
 use crate::store::Work;
 
 /// The longest `detail` in an event or a row. The full text is saved as the row's output.
@@ -87,9 +87,15 @@ impl Transcript {
 
     pub fn user(&mut self, text: String) {
         self.close_text();
-        self.working = true;
         let row_id = row_id("user");
         self.add(EventBody::User { row_id, text });
+        self.begin();
+    }
+
+    /// A turn starts.
+    pub fn begin(&mut self) {
+        self.close_text();
+        self.working = true;
         self.add(EventBody::Status {
             status: Status::Running,
         });
@@ -348,16 +354,21 @@ impl Transcript {
     }
 
     pub fn notice(&mut self, level: Level, text: impl Into<String>) {
+        self.notice_with(level, text, None);
+    }
+
+    fn notice_with(&mut self, level: Level, text: impl Into<String>, action: Option<Action>) {
         self.close_text();
         self.add(EventBody::Notice {
             row_id: row_id("notice"),
             level,
             text: text.into(),
+            action,
         });
     }
 
     /// Ends the turn: closes every open row, adds the notice, and sets the status to `done`.
-    pub fn finish(&mut self, notice: Option<(Level, String)>) {
+    pub fn finish(&mut self, notice: Option<(Level, String, Option<Action>)>) {
         self.close_text();
         for ask in std::mem::take(&mut self.asks) {
             self.add(EventBody::AskEnd {
@@ -368,8 +379,8 @@ impl Transcript {
         for open in std::mem::take(&mut self.tools) {
             self.end_tool(&open, false, false);
         }
-        if let Some((level, text)) = notice {
-            self.notice(level, text);
+        if let Some((level, text, action)) = notice {
+            self.notice_with(level, text, action);
         }
         self.working = false;
         self.add(EventBody::Status {

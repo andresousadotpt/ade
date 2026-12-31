@@ -73,6 +73,7 @@ impl Server {
             .env("SHELL", "/bin/sh")
             .env("HOME", folder)
             .env("PS1", "$ ")
+            .env("TMPDIR", folder)
             .env_remove("ENV")
             .env_remove("ADE_TOKEN")
             // No program that the server starts may get this.

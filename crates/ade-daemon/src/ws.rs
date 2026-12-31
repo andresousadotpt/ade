@@ -10,19 +10,23 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::ControlFlow;
-use std::sync::Arc;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
-use anyhow::{Result, anyhow};
+use anyhow::Result;
 use axum::extract::ws::{CloseFrame, Message, WebSocket, close_code};
 use futures_util::stream::{SplitSink, SplitStream};
 use futures_util::{SinkExt, StreamExt};
+use portable_pty::CommandBuilder;
 use serde::{Deserialize, Serialize};
 use tokio::sync::{Notify, mpsc, oneshot};
 use tokio::time::Instant;
+use tokio_util::sync::DropGuard;
+use tokio_util::task::TaskTracker;
 
-use crate::agents::{Command, Reply};
+use crate::agents::{Command, Reply, lock};
 use crate::model::{EventBody, Session};
+use crate::signin::{self, SignIn};
 use crate::store::{self, Pull};
 use crate::term::{Mode, Output, Screen, Terminal};
 use crate::{App, log};
@@ -33,6 +37,7 @@ const SESSION_PAUSE: Duration = Duration::from_millis(250);
 /// Collects terminal output into fewer messages. The first output after a pause goes at once.
 const TERMINAL_PAUSE: Duration = Duration::from_millis(4);
 const MAX_TERMINALS: usize = 16;
+const NO_SIGN_IN: &str = "no sign-in for this agent is open";
 
 #[derive(Deserialize)]
 #[serde(
@@ -62,6 +67,33 @@ enum FromApp {
     },
     Stop {
         session_id: String,
+    },
+    Retry {
+        session_id: String,
+    },
+    SignInOpen {
+        agent: String,
+    },
+    SignInStart {
+        agent: String,
+        method_id: String,
+        term_id: Option<u32>,
+        cols: Option<u16>,
+        rows: Option<u16>,
+    },
+    SignInLink {
+        agent: String,
+        link_id: String,
+        accept: bool,
+    },
+    SignInCancel {
+        agent: String,
+    },
+    SignInClose {
+        agent: String,
+    },
+    SignOut {
+        agent: String,
     },
     TermOpen {
         term_id: u32,
@@ -96,7 +128,7 @@ enum FromApp {
     rename_all = "snake_case",
     rename_all_fields = "camelCase"
 )]
-enum ToApp {
+pub enum ToApp {
     Ready {
         sessions: Vec<Session>,
     },
@@ -111,12 +143,19 @@ enum ToApp {
         term_id: u32,
         code: u32,
     },
+    SignIn {
+        agent: String,
+        state: signin::State,
+    },
     Error {
         message: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         session_id: Option<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         term_id: Option<u32>,
+        /// Only when it is about a sign-in.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        agent: Option<String>,
     },
     Pong {
         id: serde_json::Value,
@@ -129,6 +168,7 @@ impl ToApp {
             message: message.into(),
             session_id: None,
             term_id: None,
+            agent: None,
         }
     }
 
@@ -137,6 +177,7 @@ impl ToApp {
             message: message.into(),
             session_id: Some(session_id),
             term_id: None,
+            agent: None,
         }
     }
 
@@ -145,17 +186,125 @@ impl ToApp {
             message: message.into(),
             session_id: None,
             term_id: Some(term_id),
+            agent: None,
+        }
+    }
+
+    /// `term_id` when it is about the terminal of the sign-in.
+    pub fn sign_in_error(agent: String, term_id: Option<u32>, message: impl Into<String>) -> Self {
+        Self::Error {
+            message: message.into(),
+            session_id: None,
+            term_id,
+            agent: Some(agent),
         }
     }
 }
 
 /// What the reading loop asks of the sending loop.
-enum Task {
+pub enum Task {
     Send(ToApp),
-    Subscribe { session_id: String, after: i64 },
-    Unsubscribe { session_id: String },
-    ShowTerminal { term_id: u32, screen: Arc<Screen> },
-    HideTerminal { term_id: u32 },
+    Subscribe {
+        session_id: String,
+        after: i64,
+    },
+    Unsubscribe {
+        session_id: String,
+    },
+    ShowTerminal {
+        term_id: u32,
+        screen: Arc<Screen>,
+    },
+    HideTerminal {
+        term_id: u32,
+    },
+    /// Says that this terminal has ended, unless the app knows it already.
+    EndTerminal {
+        term_id: u32,
+        screen: Arc<Screen>,
+    },
+}
+
+struct OpenTerminal {
+    terminal: Terminal,
+    /// The agent, when it belongs to a sign-in.
+    agent: Option<String>,
+}
+
+/// The open terminals of one socket.
+pub struct Terminals {
+    open: Mutex<HashMap<u32, OpenTerminal>>,
+    ready: Arc<Notify>,
+    tasks: TaskTracker,
+}
+
+impl Terminals {
+    /// Starts a program in a new terminal. An error is for the user to read.
+    pub async fn open(
+        &self,
+        term_id: u32,
+        agent: Option<String>,
+        command: CommandBuilder,
+        cols: u16,
+        rows: u16,
+    ) -> Result<Arc<Screen>, String> {
+        let check = |open: &mut HashMap<u32, OpenTerminal>| {
+            open.retain(|_, open| !open.terminal.is_finished());
+            if open.contains_key(&term_id) {
+                Err("this terminal is already open".to_owned())
+            } else if open.len() >= MAX_TERMINALS {
+                Err("too many terminals are open".to_owned())
+            } else {
+                Ok(())
+            }
+        };
+        check(&mut lock(&self.open))?;
+        let (ready, tasks) = (Arc::clone(&self.ready), self.tasks.clone());
+        // Starting a program blocks for a few milliseconds.
+        let terminal =
+            tokio::task::spawn_blocking(move || Terminal::open(command, cols, rows, ready, &tasks))
+                .await
+                .map_err(|error| error.to_string())?
+                .map_err(|error| format!("cannot open: {error:#}"))?;
+        let screen = terminal.screen();
+        let mut open = lock(&self.open);
+        // A sign-in opens its terminal at the same time as the app opens others.
+        check(&mut open)?;
+        open.insert(term_id, OpenTerminal { terminal, agent });
+        Ok(screen)
+    }
+
+    /// Ends a terminal, but only if it has this screen, when one is given.
+    pub fn close(&self, term_id: u32, screen: Option<&Arc<Screen>>) -> bool {
+        let mut open = lock(&self.open);
+        let same = open
+            .get(&term_id)
+            .is_some_and(|t| screen.is_none_or(|screen| Arc::ptr_eq(&t.terminal.screen(), screen)));
+        same && open.remove(&term_id).is_some()
+    }
+
+    /// Runs `action`, and gives the error to send if it fails.
+    fn with(&self, term_id: u32, action: impl FnOnce(&Terminal) -> Result<()>) -> Option<Task> {
+        let open = lock(&self.open);
+        let Some(OpenTerminal { terminal, agent }) = open.get(&term_id) else {
+            return Some(term_error(term_id, "this terminal is not open"));
+        };
+        // Its `term_exit` may still be on the way, so this is not a mistake of the app.
+        if terminal.has_exited() {
+            return None;
+        }
+        let message = action(terminal).err()?.to_string();
+        Some(Task::Send(match agent {
+            Some(agent) => ToApp::sign_in_error(agent.clone(), Some(term_id), message),
+            None => ToApp::term_error(term_id, message),
+        }))
+    }
+}
+
+/// An open sign-in of this socket. Dropping it closes the sign-in.
+struct OpenSignIn {
+    commands: mpsc::Sender<signin::Command>,
+    _closing: DropGuard,
 }
 
 type Sink = SplitSink<WebSocket, Message>;
@@ -222,7 +371,12 @@ async fn read_loop(
     tasks: &mpsc::Sender<Task>,
     output_ready: &Arc<Notify>,
 ) -> Result<()> {
-    let mut terminals: HashMap<u32, Terminal> = HashMap::new();
+    let terminals = Arc::new(Terminals {
+        open: Mutex::default(),
+        ready: Arc::clone(output_ready),
+        tasks: app.tasks.clone(),
+    });
+    let mut sign_ins: HashMap<String, OpenSignIn> = HashMap::new();
     while let Some(message) = stream.next().await {
         let Message::Text(text) = message? else {
             continue;
@@ -258,7 +412,9 @@ async fn read_loop(
                 prompt(app, tasks, session_id, text)?;
                 None
             }
-            FromApp::Answer { session_id, .. } | FromApp::Stop { session_id }
+            FromApp::Answer { session_id, .. }
+            | FromApp::Stop { session_id }
+            | FromApp::Retry { session_id }
                 if !app.agents.is_live(&session_id) =>
             {
                 let error = ToApp::session_error(session_id, "this session has no agent");
@@ -281,53 +437,97 @@ async fn read_loop(
                 .send(&session_id, Command::Stop)
                 .err()
                 .map(|error| Task::Send(ToApp::session_error(session_id, error.to_string()))),
+            FromApp::Retry { session_id } => {
+                let received = std::time::Instant::now();
+                ask_agent(app, tasks, session_id, |reply| Command::Retry {
+                    received,
+                    reply,
+                });
+                None
+            }
+            FromApp::SignInOpen { agent } => match open_sign_in(app, tasks, &terminals, &agent) {
+                Ok(open) => {
+                    sign_ins.insert(agent, open);
+                    None
+                }
+                Err(message) => Some(Task::Send(ToApp::sign_in_error(agent, None, message))),
+            },
+            FromApp::SignInStart {
+                agent,
+                method_id,
+                term_id,
+                cols,
+                rows,
+            } => {
+                let terminal = match (term_id, cols, rows) {
+                    (Some(term_id), Some(cols), Some(rows)) => Some(signin::Place {
+                        term_id,
+                        cols,
+                        rows,
+                    }),
+                    _ => None,
+                };
+                let command = signin::Command::Start {
+                    method_id,
+                    terminal,
+                };
+                (!tell(&sign_ins, &agent, command))
+                    .then(|| Task::Send(ToApp::sign_in_error(agent, term_id, NO_SIGN_IN)))
+            }
+            FromApp::SignOut { agent } => (!tell(&sign_ins, &agent, signin::Command::SignOut))
+                .then(|| Task::Send(ToApp::sign_in_error(agent, None, NO_SIGN_IN))),
+            // The sign-in can end just before these arrive, so that is not a mistake of the app.
+            FromApp::SignInLink {
+                agent,
+                link_id,
+                accept,
+            } => {
+                tell(&sign_ins, &agent, signin::Command::Link { link_id, accept });
+                None
+            }
+            FromApp::SignInCancel { agent } => {
+                tell(&sign_ins, &agent, signin::Command::Cancel);
+                None
+            }
+            FromApp::SignInClose { agent } => {
+                sign_ins.remove(&agent);
+                None
+            }
             FromApp::TermOpen {
                 term_id,
                 cols,
                 rows,
                 mode,
             } => {
-                terminals.retain(|_, terminal| !terminal.is_finished());
-                if terminals.contains_key(&term_id) {
-                    Some(term_error(term_id, "this terminal is already open"))
-                } else if terminals.len() >= MAX_TERMINALS {
-                    Some(term_error(term_id, "too many terminals are open"))
-                } else if mode == Mode::Flood && !app.bench {
+                if mode == Mode::Flood && !app.bench {
                     Some(term_error(term_id, "flood needs a server with --bench"))
                 } else {
-                    let (ready, tracker) = (Arc::clone(output_ready), app.tasks.clone());
-                    // Starting a program blocks for a few milliseconds.
-                    let opened = tokio::task::spawn_blocking(move || {
-                        Terminal::open(mode, cols, rows, ready, &tracker)
-                    })
-                    .await?;
+                    let opened = terminals
+                        .open(term_id, None, mode.command(), cols, rows)
+                        .await;
                     Some(match opened {
-                        Ok(terminal) => {
-                            let screen = terminal.screen();
-                            terminals.insert(term_id, terminal);
-                            Task::ShowTerminal { term_id, screen }
-                        }
-                        Err(error) => term_error(term_id, format!("cannot open: {error:#}")),
+                        Ok(screen) => Task::ShowTerminal { term_id, screen },
+                        Err(error) => term_error(term_id, error),
                     })
                 }
             }
             FromApp::TermInput { term_id, data } => {
-                with_terminal(&terminals, term_id, |terminal| terminal.input(&data))
+                terminals.with(term_id, |terminal| terminal.input(&data))
             }
             FromApp::TermResize {
                 term_id,
                 cols,
                 rows,
-            } => with_terminal(&terminals, term_id, |terminal| terminal.resize(cols, rows)),
+            } => terminals.with(term_id, |terminal| terminal.resize(cols, rows)),
             FromApp::TermAck { term_id, bytes } => {
-                if let Some(terminal) = terminals.get(&term_id) {
-                    terminal.ack(bytes);
+                if let Some(open) = lock(&terminals.open).get(&term_id) {
+                    open.terminal.ack(bytes);
                 }
                 None
             }
             FromApp::TermClose { term_id } => terminals
-                .remove(&term_id)
-                .map(|_| Task::HideTerminal { term_id }),
+                .close(term_id, None)
+                .then_some(Task::HideTerminal { term_id }),
             FromApp::Ping { id } => Some(Task::Send(ToApp::Pong { id })),
         };
         if let Some(task) = task {
@@ -341,21 +541,42 @@ fn term_error(term_id: u32, message: impl Into<String>) -> Task {
     Task::Send(ToApp::term_error(term_id, message))
 }
 
-/// Runs `action`, and gives the error to send if it fails.
-fn with_terminal(
-    terminals: &HashMap<u32, Terminal>,
-    term_id: u32,
-    action: impl FnOnce(&Terminal) -> Result<()>,
-) -> Option<Task> {
-    let result = match terminals.get(&term_id) {
-        // Its `term_exit` may still be on the way, so this is not a mistake of the app.
-        Some(terminal) if terminal.has_exited() => Ok(()),
-        Some(terminal) => action(terminal),
-        None => Err(anyhow!("this terminal is not open")),
+/// Starts a sign-in, which reports to `tasks`. An error is for the user to read.
+fn open_sign_in(
+    app: &Arc<App>,
+    tasks: &mpsc::Sender<Task>,
+    terminals: &Arc<Terminals>,
+    agent: &str,
+) -> Result<OpenSignIn, String> {
+    if app.agents.program(agent).is_none() {
+        return Err(format!("this server has no agent \"{agent}\""));
+    }
+    let claim = app
+        .agents
+        .claim(agent)
+        .ok_or("a sign-in for this agent is already open")?;
+    let (commands, queue) = mpsc::channel(16);
+    let open = OpenSignIn {
+        commands,
+        _closing: claim.closing.clone().drop_guard(),
     };
-    result
-        .err()
-        .map(|error| term_error(term_id, error.to_string()))
+    let sign_in = SignIn::new(
+        Arc::clone(&app.agents),
+        claim,
+        queue,
+        tasks.clone(),
+        Arc::downgrade(terminals),
+    );
+    // Tracked, so that the server waits for its programs to end.
+    app.tasks.spawn(sign_in.run());
+    Ok(open)
+}
+
+/// Passes a command to an open sign-in. False when there is none.
+fn tell(sign_ins: &HashMap<String, OpenSignIn>, agent: &str, command: signin::Command) -> bool {
+    sign_ins
+        .get(agent)
+        .is_some_and(|open| open.commands.try_send(command).is_ok())
 }
 
 /// Queues a prompt now, so that prompts keep their order, and reports a failure later.
@@ -539,6 +760,13 @@ impl Sender<'_> {
             }
             Task::HideTerminal { term_id } => {
                 self.terminals.remove(&term_id);
+            }
+            Task::EndTerminal { term_id, screen } => {
+                let shown = self.terminals.get(&term_id);
+                if shown.is_some_and(|shown| Arc::ptr_eq(&shown.screen, &screen)) {
+                    self.terminals.remove(&term_id);
+                    send(&mut self.sink, &ToApp::TermExit { term_id, code: 1 }).await?;
+                }
             }
         }
         Ok(ControlFlow::Continue(()))

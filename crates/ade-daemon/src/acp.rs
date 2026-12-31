@@ -11,7 +11,10 @@
 use serde::Deserialize;
 use serde::de::IgnoredAny;
 use serde_json::value::RawValue;
+use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
+
+use crate::methods::{self, SignedIn};
 
 /// The longest message that an agent may send.
 const MAX_MESSAGE: usize = 32 * 1024 * 1024;
@@ -65,7 +68,7 @@ impl<R: AsyncRead + Unpin> Lines<R> {
     }
 }
 
-#[derive(Debug)]
+/// No `Debug`: some of these are private.
 pub enum Message {
     Response {
         id: i64,
@@ -75,6 +78,12 @@ pub enum Message {
     Update { session: String, update: Update },
     /// `session/request_permission`.
     Permission { id: Box<RawValue>, ask: Permission },
+    /// `elicitation/create`: a question for the user, such as to open a link.
+    Elicitation { id: Box<RawValue>, ask: Elicitation },
+    /// `elicitation/complete`, with the agent's id of the question.
+    LinkDone { id: String },
+    /// `auth/status_update`.
+    AuthStatus(SignedIn),
     /// The agent no longer needs the answer to this request.
     Withdrawn { id: Box<RawValue> },
     /// A request that gets an error as its answer.
@@ -147,6 +156,16 @@ pub struct PermissionOption {
     pub kind: crate::model::OptionKind,
 }
 
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Elicitation {
+    pub mode: String,
+    pub url: Option<String>,
+    pub elicitation_id: Option<String>,
+    #[serde(default)]
+    pub message: String,
+}
+
 /// Reads one line. An error means that it is not a JSON-RPC message at all. Contents that are
 /// new or wrong inside a good message do no harm: updates are skipped and requests are refused.
 pub fn read(line: &mut [u8]) -> Result<Message, Broken> {
@@ -171,10 +190,32 @@ pub fn read(line: &mut [u8]) -> Result<Message, Broken> {
                 code: INVALID_PARAMS,
             },
         },
+        (Some("elicitation/create"), Some(id)) => match serde_json::from_str(params) {
+            Ok(ask) => Message::Elicitation { id, ask },
+            Err(_) => Message::Refused {
+                id,
+                code: INVALID_PARAMS,
+            },
+        },
         (Some(_), Some(id)) => Message::Refused {
             id,
             code: METHOD_NOT_FOUND,
         },
+        (Some("elicitation/complete"), None) => {
+            #[derive(Deserialize)]
+            #[serde(rename_all = "camelCase")]
+            struct Complete {
+                elicitation_id: String,
+            }
+            serde_json::from_str(params).map_or(Message::Other, |done: Complete| {
+                Message::LinkDone {
+                    id: done.elicitation_id,
+                }
+            })
+        }
+        (Some("auth/status_update"), None) => {
+            methods::read_status(params).map_or(Message::Other, Message::AuthStatus)
+        }
         (Some("session/update"), None) => update(params).unwrap_or(Message::Other),
         (Some("$/cancel_request"), None) => {
             #[derive(Deserialize)]
@@ -381,6 +422,23 @@ impl Block {
     }
 }
 
+// ---- From this server to the agent ----
+
+/// The parameters of `initialize`. What `capabilities` leaves out counts as not supported.
+pub fn initialize(capabilities: &Value) -> Value {
+    json!({
+        "protocolVersion": 1,
+        "clientCapabilities": capabilities,
+        "clientInfo": { "name": "ade", "title": "ADE", "version": env!("CARGO_PKG_VERSION") },
+    })
+}
+
+/// The answer to a request that this server does not support.
+pub fn refusal(id: &RawValue, code: i64) -> Value {
+    let error = json!({ "code": code, "message": "ADE does not support this" });
+    json!({ "jsonrpc": "2.0", "id": id, "error": error })
+}
+
 // ---- Answers of the agent to this server ----
 
 #[derive(Deserialize)]
@@ -398,6 +456,14 @@ pub struct Initialized {
 pub struct Capabilities {
     pub load_session: bool,
     pub session_capabilities: SessionCapabilities,
+    pub auth: Option<AuthCapabilities>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct AuthCapabilities {
+    pub status: Option<IgnoredAny>,
+    pub logout: Option<IgnoredAny>,
 }
 
 #[derive(Default, Deserialize)]
@@ -504,7 +570,7 @@ mod tests {
                 update: Update::Text { text, .. },
                 ..
             }) => text,
-            other => panic!("not text: {other:?}"),
+            _ => panic!("not text"),
         }
     }
 

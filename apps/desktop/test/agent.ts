@@ -2,66 +2,20 @@
 // Usage: cargo build && cargo build --example fake_agent, build the app, then:
 // node test/agent.ts [--target <cargo target folder>] [--shots <folder>]
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
-import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { join } from "node:path";
 import { createInterface } from "node:readline";
-import { _electron, type ElectronApplication, type Locator, type Page } from "playwright-core";
+import type { ElectronApplication, Locator, Page } from "playwright-core";
 import { askHeight } from "../../../packages/ui/src/approval.ts";
+import { built, check, finish, folder, launch, shot, shots, sleep, until } from "./harness.ts";
 
-const root = resolve(import.meta.dirname, "../../..");
-const argument = (name: string) => {
-  const at = process.argv.indexOf(name);
-  return at > 0 ? resolve(process.argv[at + 1]!) : undefined;
-};
-const target = argument("--target") ?? join(root, "target");
-const built = (name: string) => {
-  const file = ["release", "debug"].map((kind) => join(target, kind, name)).find(existsSync);
-  if (!file) throw new Error(`Build ${name} first`);
-  return file;
-};
 const daemon = built("ade-daemon");
 const pretend = built("examples/fake_agent");
-const shots = argument("--shots");
-if (shots) mkdirSync(shots, { recursive: true });
-
-const folder = mkdtempSync(join(tmpdir(), "ade-agent-"));
 const work = join(folder, "demo-project");
 mkdirSync(work);
 const agents = join(folder, "agents.json");
 writeFileSync(agents, JSON.stringify({ pretend: { name: "Pretend agent", command: pretend, args: [], askMode: "ask" } }));
-
-let failures = 0;
-function check(name: string, ok: boolean, detail: unknown = ""): void {
-  if (!ok) failures++;
-  console.log(`${ok ? "ok  " : "FAIL"} ${name} ${ok ? "" : typeof detail === "string" ? detail : JSON.stringify(detail)}`);
-}
-const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
-async function until(what: string, test: () => Promise<boolean>, timeout = 10_000): Promise<boolean> {
-  const end = Date.now() + timeout;
-  while (Date.now() < end) {
-    if (await test()) return true;
-    await sleep(25);
-  }
-  check(what, false, "it did not happen in time");
-  return false;
-}
-
-async function launch(env: Record<string, string>): Promise<{ app: ElectronApplication; page: Page }> {
-  const electron = (await import("electron")).default as unknown as string;
-  const { ADE_URL, ADE_TOKEN, ADE_AGENTS, ...rest } = process.env;
-  const app = await _electron.launch({
-    executablePath: electron, args: [join(root, "apps/desktop")],
-    env: { ...(rest as Record<string, string>), ADE_BENCH: "1", ADE_USER_DATA: join(folder, "user"), ...env },
-  });
-  const page = await app.firstWindow();
-  page.setDefaultTimeout(10_000);
-  page.on("pageerror", (e) => check("no page errors", false, String(e)));
-  await page.waitForFunction(() => window.__adeBench?.stats().connected, null, { timeout: 15_000 });
-  return { app, page };
-}
-const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
 
 const composer = '[data-testid="composer"]';
 const card = (page: Page, state = "open") => page.locator(`.card[data-state="${state}"]`);
@@ -364,5 +318,4 @@ try {
   await sleep(300);
   rmSync(folder, { recursive: true, force: true });
 }
-console.log(failures === 0 ? "All checks passed" : `${failures} checks failed`);
-process.exit(failures === 0 ? 0 : 1);
+finish();

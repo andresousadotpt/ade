@@ -9,9 +9,11 @@ mod describe;
 mod http;
 mod load;
 mod memory;
+mod methods;
 mod model;
 mod process;
 mod seed;
+mod signin;
 mod store;
 mod term;
 mod transcript;
@@ -65,6 +67,9 @@ struct ServeArgs {
     /// File that says how to start each agent. Without it, no agent can start
     #[arg(long, conflicts_with = "bench")]
     agents: Option<PathBuf>,
+    /// How long a sign-in may go on without success. Only for tests
+    #[arg(long, hide = true, default_value_t = 600)]
+    sign_in_seconds: u64,
 }
 
 #[derive(Subcommand)]
@@ -166,6 +171,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
         Arc::clone(&store),
         tasks.clone(),
         stop.clone(),
+        Duration::from_secs(args.sign_in_seconds),
     )?;
     let app = Arc::new(App {
         store,

@@ -23,6 +23,7 @@ export class TerminalWriter {
   #writing = false;
   /** Goes up when the terminal starts again. Old output must not be confirmed to the new one. */
   #life = 0;
+  #last: (() => void) | undefined;
 
   constructor(write: (data: Uint8Array, done: () => void) => void, ack: (bytes: number) => void) {
     this.#write = write;
@@ -35,7 +36,14 @@ export class TerminalWriter {
     if (!this.#writing && this.#timer === undefined) this.#loop.request();
   }
 
+  /** Runs when everything that arrived is written. The end of a program must not overtake its output. */
+  afterwards(run: () => void): void {
+    if (this.#writing || this.#queue.length > 0) this.#last = run;
+    else run();
+  }
+
   restart(): void {
+    this.#last = undefined;
     this.#life++;
     this.#queue = [];
   }
@@ -73,7 +81,12 @@ export class TerminalWriter {
     else if (took < TARGET_MS && bytes >= this.#portion) this.#portion = Math.min(MAX_BYTES, this.#portion * 1.25);
     this.#portion = Math.floor(this.#portion);
     if (life === this.#life) this.#ack(bytes);
-    if (this.#queue.length === 0) return;
+    if (this.#queue.length === 0) {
+      const last = this.#last;
+      this.#last = undefined;
+      last?.();
+      return;
+    }
     // There is more than one portion, so this terminal is busy.
     this.#timer = setTimeout(() => {
       this.#timer = undefined;

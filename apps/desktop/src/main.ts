@@ -1,8 +1,9 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, shell, type IpcMainInvokeEvent } from "electron";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
 import { Daemon, givenEndpoint, type Endpoint } from "./daemon.ts";
+import { mayOpen } from "./links.ts";
 
 const ORIGIN = "app://ade";
 const ROOT = resolve(import.meta.dirname, "../../..");
@@ -72,6 +73,13 @@ ipcMain.handle("ade:pick-folder", async (event): Promise<string | null> => {
   } finally {
     picking = false;
   }
+});
+
+ipcMain.handle("ade:open-link", async (event, address: unknown): Promise<boolean> => {
+  checkSender(event);
+  if (!mayOpen(address)) return false;
+  // The error is not logged, because it can hold the address.
+  return shell.openExternal(address).then(() => true, () => false);
 });
 
 app.on("web-contents-created", (_event, contents) => {

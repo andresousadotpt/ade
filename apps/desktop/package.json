@@ -10,7 +10,8 @@
     "typecheck": "tsc -p .",
     "start": "electron .",
     "smoke": "node test/smoke.ts",
-    "agent-check": "node test/agent.ts"
+    "agent-check": "node test/agent.ts",
+    "sign-in-check": "node test/sign-in.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

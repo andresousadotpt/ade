@@ -9,7 +9,6 @@ use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use serde_json::value::RawValue;
 use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -25,8 +24,7 @@ const MAX_PROCESSES: usize = 4;
 /// How long to wait for an idle agent to make room.
 const ROOM_TIME: Duration = Duration::from_secs(5);
 const MAX_TITLE: usize = 80;
-/// Ways to sign in that are larger than this are not kept.
-const MAX_AUTH_METHODS: usize = 64 * 1024;
+pub const FULL: &str = "4 agents are already working. Stop one, or wait until one is done";
 
 /// What an app asks of a session.
 pub enum Command {
@@ -40,8 +38,14 @@ pub enum Command {
         option_id: String,
         reply: Reply,
     },
+    /// Sends the last message again, if it waits for a sign-in.
+    Retry {
+        received: Instant,
+        reply: Reply,
+    },
     Stop,
-    /// Ends an idle agent, because another session needs the room.
+    /// Ends an idle agent, because another one needs the room, or because it does not know about
+    /// a sign-in or sign-out.
     Release,
 }
 
@@ -49,6 +53,7 @@ pub enum Command {
 pub type Reply = oneshot::Sender<Result<(), String>>;
 
 struct Contact {
+    agent: String,
     commands: mpsc::Sender<Command>,
     /// Since when its agent runs without work. Nothing if it works, or if there is no agent.
     idle: Arc<Mutex<Option<Instant>>>,
@@ -57,12 +62,57 @@ struct Contact {
 pub struct Agents {
     programs: BTreeMap<String, Program>,
     pub store: Arc<Store>,
-    tasks: TaskTracker,
+    pub tasks: TaskTracker,
     pub stop: CancellationToken,
     room: Arc<Semaphore>,
     contacts: Mutex<HashMap<String, Contact>>,
-    /// The ways to sign in, by agent, as each one last described them. For the sign-in screen.
-    auth_methods: Mutex<HashMap<String, Box<RawValue>>>,
+    /// The last sign-in for each agent.
+    claims: Mutex<HashMap<String, Claimed>>,
+    /// How long a sign-in may go on without success.
+    pub sign_in_time: Duration,
+}
+
+struct Claimed {
+    closing: CancellationToken,
+    ended: CancellationToken,
+    resting: Arc<Mutex<bool>>,
+}
+
+/// The right to sign in to an agent. Only one sign-in at a time has it.
+pub struct Claim {
+    pub agent: String,
+    /// Cancelled when the sign-in has to end. After that, the next one may be opened.
+    pub closing: CancellationToken,
+    ended: CancellationToken,
+    /// Only waits for the user, so it can end when a message needs its place.
+    resting: Arc<Mutex<bool>>,
+    previous: Option<CancellationToken>,
+}
+
+impl Claim {
+    pub fn rest(&self) {
+        *lock(&self.resting) = true;
+    }
+
+    /// Call this before starting anything. False when the sign-in has to end instead.
+    pub fn wake(&self) -> bool {
+        *lock(&self.resting) = false;
+        !self.closing.is_cancelled()
+    }
+
+    /// Waits until the sign-in before this one has ended everything.
+    pub async fn previous_ended(&self) {
+        if let Some(previous) = &self.previous {
+            previous.cancelled().await;
+        }
+    }
+}
+
+impl Drop for Claim {
+    fn drop(&mut self) {
+        self.closing.cancel();
+        self.ended.cancel();
+    }
 }
 
 impl Agents {
@@ -71,6 +121,7 @@ impl Agents {
         store: Arc<Store>,
         tasks: TaskTracker,
         stop: CancellationToken,
+        sign_in_time: Duration,
     ) -> Result<Self> {
         let programs = match file {
             Some(file) => {
@@ -88,7 +139,8 @@ impl Agents {
             stop,
             room: Arc::new(Semaphore::new(MAX_PROCESSES)),
             contacts: Mutex::default(),
-            auth_methods: Mutex::default(),
+            claims: Mutex::default(),
+            sign_in_time,
         })
     }
 
@@ -103,9 +155,36 @@ impl Agents {
         self.programs.get(id)
     }
 
-    pub fn keep_auth_methods(&self, agent: &str, methods: Box<RawValue>) {
-        if methods.get().len() <= MAX_AUTH_METHODS {
-            lock(&self.auth_methods).insert(agent.to_owned(), methods);
+    /// Gives nothing while a sign-in for this agent is open, in any app.
+    pub fn claim(&self, agent: &str) -> Option<Claim> {
+        let mut claims = lock(&self.claims);
+        let previous = match claims.get(agent) {
+            Some(last) if !last.closing.is_cancelled() => return None,
+            last => last.map(|last| last.ended.clone()),
+        };
+        let claim = Claim {
+            agent: agent.to_owned(),
+            closing: self.stop.child_token(),
+            ended: CancellationToken::new(),
+            resting: Arc::default(),
+            previous,
+        };
+        let claimed = Claimed {
+            closing: claim.closing.clone(),
+            ended: claim.ended.clone(),
+            resting: Arc::clone(&claim.resting),
+        };
+        claims.insert(agent.to_owned(), claimed);
+        Some(claim)
+    }
+
+    /// Ends the idle processes of an agent. Their sessions can continue later.
+    pub fn release(&self, agent: &str) {
+        for contact in lock(&self.contacts).values() {
+            if contact.agent == agent {
+                // A session with a full queue has work, and working ones are left alone.
+                let _ = contact.commands.try_send(Command::Release);
+            }
         }
     }
 
@@ -182,6 +261,7 @@ impl Agents {
         let (commands, queue) = mpsc::channel(64);
         let idle = Arc::default();
         let contact = Contact {
+            agent: self.session(id).map(|s| s.agent).unwrap_or_default(),
             commands: commands.clone(),
             idle: Arc::clone(&idle),
         };
@@ -207,6 +287,27 @@ impl Agents {
                 .map(|(_, commands)| commands.clone())
         };
         longest?.try_send(Command::Release).ok()?;
+        self.next_room().await
+    }
+
+    /// Like `room`, for a message that waited for a sign-in. The user is done with that sign-in,
+    /// so this can also take its place, but never while a method runs.
+    pub async fn room_after_sign_in(&self, agent: &str) -> Option<OwnedSemaphorePermit> {
+        if let Some(place) = self.room().await {
+            return Some(place);
+        }
+        let ending = lock(&self.claims).get(agent).is_some_and(|claimed| {
+            // Locked until the end, so that no method can start in between.
+            let resting = lock(&claimed.resting);
+            if *resting {
+                claimed.closing.cancel();
+            }
+            claimed.closing.is_cancelled() && !claimed.ended.is_cancelled()
+        });
+        if ending { self.next_room().await } else { None }
+    }
+
+    async fn next_room(&self) -> Option<OwnedSemaphorePermit> {
         let place = Arc::clone(&self.room).acquire_owned();
         tokio::time::timeout(ROOM_TIME, place).await.ok()?.ok()
     }

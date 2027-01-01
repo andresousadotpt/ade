@@ -18,7 +18,7 @@ Built on 1 January 2027, and tested on Linux with three servers on one computer.
 2. The app connects to each server directly, and shows all sessions in one list
 3. Saved data first. **Reconnecting** and **Last seen** for each server alone
 4. A new session asks for the server
-5. **Environment** moves from Settings to Servers, and shows the variables of one server
+5. **Environment** moves from Settings to Servers, and shows the variables of all servers, see [server-variables.md](server-variables.md)
 
 ## Not included
 

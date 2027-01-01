@@ -13,6 +13,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
+use super::boxes::Told;
 use super::change::{Change, Entry, MAX_CHANGES, MAX_MACHINES, Signed};
 use crate::unhex;
 
@@ -53,7 +54,7 @@ pub fn level_of(content: &RawValue) -> Level {
     access.map_or(Level::None, |access| access.level)
 }
 
-fn is_removal(content: &RawValue) -> bool {
+pub fn is_removal(content: &RawValue) -> bool {
     #[derive(Deserialize)]
     struct Removal {
         removed: bool,
@@ -722,6 +723,57 @@ impl Log {
         missing.sum()
     }
 
+    /// When it was removed, by the clock of the one that did it.
+    pub fn removal_of(&self, machine: &str) -> Option<&Arc<Entry>> {
+        self.removals.get(machine)
+    }
+
+    /// The names of the items that begin like this.
+    pub fn names(&self, begins: &str) -> impl Iterator<Item = &String> {
+        let from = self.last.range(begins.to_owned()..);
+        from.map(|(name, _)| name)
+            .take_while(move |name| name.starts_with(begins))
+    }
+
+    /// Every change that counts, in the order of each machine.
+    pub fn all(&self) -> impl Iterator<Item = &Arc<Entry>> {
+        self.chains.values().flat_map(|chain| &chain.entries)
+    }
+
+    /// What each machine said last about an item.
+    pub fn said(&self, name: &str) -> impl Iterator<Item = (&String, &Arc<Entry>)> {
+        self.last.get(name).into_iter().flatten()
+    }
+
+    /// What this machine said last about an item.
+    pub fn said_by(&self, name: &str, machine: &str) -> Option<&Arc<Entry>> {
+        self.last.get(name)?.get(machine)
+    }
+
+    /// The same as `item`, as if only these machines had said something.
+    pub fn item_from(&self, name: &str, may: impl Fn(&str) -> bool) -> Option<Item> {
+        let all = self.last.get(name)?.iter();
+        self.item_of(all.filter(|(machine, _)| may(machine)).map(|(_, one)| one))
+    }
+
+    /// Whether this change comes after the one that was taken last, which can be one of a machine
+    /// that is not asked any more.
+    pub fn replaces(&self, new: &Entry, last: &Told) -> bool {
+        if new.print == last.print {
+            return false;
+        }
+        let place = last.number.saturating_sub(1) as usize;
+        let old = self.entries(&last.machine).get(place);
+        let Some(old) = old.filter(|old| old.print == last.print) else {
+            return new.change.at > last.at;
+        };
+        match (self.knew(new, old), self.knew(old, new)) {
+            (true, false) => true,
+            (false, true) => false,
+            _ => rank(new) > rank(old),
+        }
+    }
+
     pub fn item(&self, name: &str) -> Option<Item> {
         self.item_of(self.last.get(name)?.values())
     }
@@ -758,7 +810,7 @@ impl Log {
     /// Whether the machine of the first change knew the second one when it made it. Nobody can have
     /// seen a change that there isn't yet. Otherwise a hacked machine could say so, and nobody could
     /// change that item any more. Only a split takes changes away that others have seen.
-    fn knew(&self, later: &Entry, entry: &Entry) -> bool {
+    pub fn knew(&self, later: &Entry, entry: &Entry) -> bool {
         let machine = &entry.change.machine;
         let is_true = || {
             let seen = later.change.seen.get(machine).copied().unwrap_or(0);

@@ -279,6 +279,8 @@ export type Variable = {
   value: string | null;
   createdAt: number;
   updatedAt: number;
+  /** Since when there is this value, on any computer. 0: nobody knows. */
+  valueAt?: number;
   /** Only for secrets. */
   usedAt: number | null;
   /** It came from a terminal, where an agent can add one, too, and the user has not accepted it yet. */
@@ -382,7 +384,11 @@ export type Machine = {
   control: boolean;
   /** What the user said for ssh, when this computer installed it. */
   host?: string | null;
+  /** What values are sealed with for this server. It said so itself. Null: its ADE is too old for that. */
+  recipient?: string | null;
 };
+/** A variable for one server, sealed so that only this one can open it. Null takes the variable away there. */
+export type SealedBox = { id: string; machine: string; sealed: string | null; /** The label that it should have, sealed like it. For a box that another server made. */ label?: string; /** How old the value is, when it isn't a new one. */ since?: number };
 export type Shared = {
   me: string;
   machines: Machine[];
@@ -390,6 +396,10 @@ export type Shared = {
   door: number | null;
   /** The computer that removed this one from its last group. */
   removedBy: string | null;
+  /** Which servers each variable was sealed for, also those that were removed. Nobody else knows its name. */
+  variables?: { id: string; machine: string; at: number; /** How old the value is, when it isn't as new as its box. 0: nobody knows. */ since?: number | null; /** Only that server says it, and this computer can't tell whether it is true. */ claimed?: boolean }[];
+  /** Servers that were removed, and had variables. */
+  removed?: { id: string; name: string; at: number }[];
 };
 /** The computers of the user's Tailscale network, as `docs/install.md` says. */
 export type Tailnet = {

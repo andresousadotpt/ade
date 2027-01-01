@@ -17,7 +17,8 @@
     "chat-check": "node test/chat.ts",
     "find-check": "node test/find.ts",
     "variables-check": "node test/variables.ts",
-    "servers-check": "node test/servers.ts"
+    "servers-check": "node test/servers.ts",
+    "server-variables-check": "node test/server-variables.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

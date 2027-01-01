@@ -13,7 +13,7 @@ use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use age::pq::Identity;
+use age::pq::{Identity, Recipient};
 use age::secrecy::ExposeSecret;
 use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{Connection, Row, params};
@@ -25,6 +25,7 @@ use crate::environment::check_name;
 use crate::exposed::Known;
 use crate::model::Environment;
 use crate::secret::{MAX_VALUE, Secret};
+use crate::shared::boxes::{News, OwnBox, Sealed, Told};
 use crate::store::{Store, now_ms};
 use crate::{log, project};
 
@@ -34,6 +35,8 @@ const MAX_KEY_FILE: u64 = 64 * 1024;
 /// How many variables one request can add, and how many there can be.
 pub const MAX_ADDED: usize = 200;
 const MAX_VARIABLES: usize = 1_000;
+/// The longest path of a project, in bytes.
+const MAX_PROJECT: usize = 4_096;
 /// So that an agent cannot fill the list.
 const MAX_UNSEEN: usize = 100;
 /// All of them together. Long ones make each look at a command slow.
@@ -75,6 +78,8 @@ pub struct Variable {
     value: Option<String>,
     created_at: i64,
     updated_at: i64,
+    /// Since when there is this value, on any computer. 0: nobody knows.
+    value_at: i64,
     used_at: Option<i64>,
     /// It came from a terminal, where an agent can add one, too, and the user has not said since
     /// that it is right.
@@ -167,6 +172,7 @@ struct Entry {
     rev: i64,
     created_at: i64,
     updated_at: i64,
+    value_at: i64,
     used_at: Option<i64>,
     unseen: bool,
 }
@@ -247,6 +253,7 @@ impl Variables {
                     environment: entry.environment,
                     created_at: entry.created_at,
                     updated_at: entry.updated_at,
+                    value_at: entry.value_at,
                     used_at: entry.used_at,
                     unseen: entry.unseen,
                 }
@@ -424,6 +431,7 @@ impl Variables {
                 rev: old.as_ref().map_or(0, |old| old.rev + 1),
                 created_at: old.as_ref().map_or(now, |old| old.created_at),
                 updated_at: now,
+                value_at: now,
                 used_at: old.and_then(|old| old.used_at),
                 unseen,
             };
@@ -500,7 +508,8 @@ impl Variables {
         })?;
         let accepted = accepted.await.map_err(|error| anyhow!(error))??;
         if accepted {
-            self.was_used();
+            // Other servers get a locked copy of it now.
+            self.changed();
         }
         Ok(accepted)
     }
@@ -541,7 +550,10 @@ impl Variables {
             return bad(STAYS_SECRET);
         }
         let value = match value {
-            Some(value) => value,
+            Some(value) => {
+                entry.value_at = now_ms();
+                value
+            }
             None => {
                 let (keys, entry) = (self.keys.clone(), entry.clone());
                 let open = move || Ok(read_key(&keys).and_then(|key| entry.open(&key)));
@@ -567,7 +579,7 @@ impl Variables {
         let sealing = blocking(move || {
             let key = key_for_sealing(&keys)?;
             let sealed = entries.into_iter().map(|(mut entry, value)| {
-                entry.sealed = entry.seal(&key, &value)?;
+                entry.sealed = entry.seal(&key.to_public(), &value)?;
                 Ok(entry)
             });
             sealed.collect::<Result<Vec<_>>>()
@@ -688,42 +700,29 @@ impl Entry {
     }
 
     /// The label on one line, and then the value.
-    fn seal(&self, key: &Identity, value: &Secret) -> Result<Vec<u8>> {
+    fn seal(&self, key: &Recipient, value: &Secret) -> Result<Vec<u8>> {
         let label = serde_json::to_vec(&self.label())?;
         let room = label.len() + 1 + value.reveal().len();
         let mut text = Zeroizing::new(Vec::with_capacity(room));
         text.extend_from_slice(&label);
         text.push(b'\n');
         text.extend_from_slice(value.reveal().as_bytes());
-        age::encrypt(&key.to_public(), &text).map_err(|_| anyhow!("cannot seal a value"))
+        age::encrypt(key, &text).map_err(|_| anyhow!("cannot seal a value"))
     }
 
     /// Nothing when this is not the right key, or when the value belongs to something else.
     fn open(&self, key: &Identity) -> Option<Secret> {
-        let sealed = age::Decryptor::new_buffered(&self.sealed[..]).ok()?;
-        let key: &dyn age::Identity = key;
-        let reader = sealed.decrypt(std::iter::once(key)).ok()?;
-        // Large enough from the start, because growing would leave a copy behind.
-        let mut text = Zeroizing::new(Vec::with_capacity(self.sealed.len() + 1));
-        reader
-            .take(self.sealed.len() as u64)
-            .read_to_end(&mut text)
-            .ok()?;
-        let end = text.iter().position(|&byte| byte == b'\n')?;
-        let label: Label = serde_json::from_slice(&text[..end]).ok()?;
-        let value = &text[end + 1..];
-        if label != self.label() || value.len() > MAX_VALUE {
-            return None;
-        }
-        Some(Secret::new(std::str::from_utf8(value).ok()?.to_owned()))
+        let text = unseal(&self.sealed, key)?;
+        let (label, value) = split(&text)?;
+        (label == self.label()).then_some(value)
     }
 
     fn write(&self, conn: &Connection) -> Result<()> {
         conn.execute(
             "INSERT OR REPLACE INTO variables
                  (id, name, kind, project, environment, sealed, rev, created_at, updated_at, unseen,
-                  used_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
+                  value_at, used_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11,
                  (SELECT used_at FROM variables WHERE id = ?1))",
             params![
                 self.id,
@@ -735,7 +734,8 @@ impl Entry {
                 self.rev,
                 self.created_at,
                 self.updated_at,
-                self.unseen
+                self.unseen,
+                self.value_at
             ],
         )?;
         Ok(())
@@ -756,10 +756,41 @@ impl Entry {
             rev: row.get("rev")?,
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
+            value_at: row.get("value_at")?,
             used_at: row.get("used_at")?,
             unseen: row.get("unseen")?,
         })
     }
+}
+
+/// The label and the value, as one text.
+fn unseal(sealed: &[u8], key: &Identity) -> Option<Zeroizing<Vec<u8>>> {
+    let opened = age::Decryptor::new_buffered(sealed).ok()?;
+    let key: &dyn age::Identity = key;
+    let reader = opened.decrypt(std::iter::once(key)).ok()?;
+    // Large enough from the start, because growing would leave a copy behind.
+    let mut text = Zeroizing::new(Vec::with_capacity(sealed.len() + 1));
+    reader
+        .take(sealed.len() as u64)
+        .read_to_end(&mut text)
+        .ok()?;
+    Some(text)
+}
+
+fn split(text: &[u8]) -> Option<(Label, Secret)> {
+    let end = text.iter().position(|&byte| byte == b'\n')?;
+    let label = serde_json::from_slice(&text[..end]).ok()?;
+    let value = &text[end + 1..];
+    if value.len() > MAX_VALUE {
+        return None;
+    }
+    let value = Secret::new(std::str::from_utf8(value).ok()?.to_owned());
+    Some((label, value))
+}
+
+/// Whether others can seal for this.
+pub fn is_recipient(text: &str) -> bool {
+    text.parse::<Recipient>().is_ok()
 }
 
 /// The word that stands for this in JSON and in the database.
@@ -798,6 +829,347 @@ fn uses(conn: &Connection) -> Result<Vec<Use>> {
         })
     })?;
     Ok(uses.collect::<rusqlite::Result<_>>()?)
+}
+
+// ---- The copies for other servers ----
+
+/// What was last taken from the shared settings about a variable, or said in them.
+struct Taken {
+    /// The group, and this machine in it.
+    place: String,
+    told: Told,
+    rev: i64,
+    gone: bool,
+}
+
+/// What others don't know yet: the variable, its box or nothing when it is gone, and its `rev`.
+pub struct Unsaid {
+    pub boxes: Vec<(String, Option<OwnBox>)>,
+    revs: Vec<i64>,
+}
+
+fn taken(conn: &Connection) -> Result<BTreeMap<String, Taken>> {
+    let mut statement = conn.prepare_cached("SELECT * FROM variable_boxes")?;
+    let taken = statement.query_map([], |row| {
+        let told = Told {
+            machine: row.get("machine")?,
+            number: row.get::<_, i64>("number")?.cast_unsigned(),
+            print: row.get("print")?,
+            at: row.get("at")?,
+        };
+        let taken = Taken {
+            place: row.get("grp")?,
+            told,
+            rev: row.get("rev")?,
+            gone: row.get("gone")?,
+        };
+        Ok((row.get("id")?, taken))
+    })?;
+    Ok(taken.collect::<rusqlite::Result<_>>()?)
+}
+
+impl Taken {
+    fn write(&self, conn: &Connection, id: &str) -> Result<()> {
+        conn.execute(
+            "INSERT OR REPLACE INTO variable_boxes (id, grp, machine, number, print, at, rev, gone)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
+            params![
+                id,
+                self.place,
+                self.told.machine,
+                self.told.number.cast_signed(),
+                self.told.print,
+                self.told.at,
+                self.rev,
+                self.gone
+            ],
+        )?;
+        Ok(())
+    }
+}
+
+/// Why a box was left out. For the log of the server, so without its name.
+enum Left {
+    Closed,
+    Wrong(&'static str),
+    /// What is here is newer, and the others get that.
+    Older,
+}
+
+impl Variables {
+    /// What others seal for. Makes the key when there is none.
+    pub async fn recipient(&self) -> Result<String> {
+        let _turn = self.changing.lock().await;
+        let keys = self.keys.clone();
+        blocking(move || Ok(key_for_sealing(&keys)?.to_public().to_string())).await
+    }
+
+    /// The changes that were taken last, in any group. One of another group is never found again.
+    pub async fn taken(&self) -> Result<BTreeMap<String, Told>> {
+        let taken = self.store.read(taken).await?;
+        Ok(taken.into_iter().map(|(id, one)| (id, one.told)).collect())
+    }
+
+    /// Takes what an app sealed for this server, or what it took away. Each one is taken or left out
+    /// by itself, and never looked at again.
+    pub async fn take(&self, place: String, news: Vec<News>) -> Result<()> {
+        let _turn = self.changing.lock().await;
+        let keys = self.keys.clone();
+        let opening = blocking(move || {
+            let key = read_key(&keys);
+            let opened = news.into_iter().map(|one| {
+                let sealed = match one.sealed {
+                    None => None,
+                    Some(Err(())) => Some(Err(())),
+                    Some(Ok(Sealed { text, label })) => {
+                        let open = |sealed: &[u8]| split(&unseal(sealed, key.as_ref()?)?);
+                        // Who made the box could have put another variable into it.
+                        let is_right = |found: &Label| {
+                            let wanted = label.as_deref().map(open);
+                            wanted.is_none_or(|wanted| wanted.is_some_and(|(one, _)| one == *found))
+                        };
+                        let parts = open(&text).filter(|(label, _)| is_right(label));
+                        Some(parts.map(|(label, value)| (text, label, value)).ok_or(()))
+                    }
+                };
+                (one.id, one.told, one.value_at, sealed)
+            });
+            Ok(opened.collect::<Vec<_>>())
+        });
+        let news = opening.await?;
+        let written = self.store.write(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            let (mut left, mut is_new) = (Vec::new(), false);
+            let (mut all, mut before) = (entries(&tx)?, taken(&tx)?);
+            for (id, told, value_at, opened) in news {
+                let old = before.remove(&id);
+                let own = all.iter().find(|entry| entry.id == id);
+                // A variable that comes back must not look like the one that was there before.
+                let rev = own.map(|own| own.rev).max(old.as_ref().map(|old| old.rev));
+                // One that the user hasn't accepted never wins over what an app said.
+                let is_changed = own.filter(|own| !own.unseen).is_some_and(|own| {
+                    let is_said = old
+                        .as_ref()
+                        .is_some_and(|old| old.place == place && old.rev == own.rev);
+                    !is_said && own.updated_at > told.at
+                });
+                let mut new = Taken {
+                    place: place.clone(),
+                    told,
+                    rev: rev.unwrap_or(0),
+                    gone: own.is_none(),
+                };
+                let problem = match opened {
+                    _ if is_changed => Some(Left::Older),
+                    None => {
+                        is_new |= own.is_some();
+                        delete(&tx, &mut all, &id)?;
+                        new.gone = true;
+                        None
+                    }
+                    Some(Err(())) => Some(Left::Closed),
+                    Some(Ok((sealed, _, _))) if own.is_some_and(|own| own.sealed == sealed) => None,
+                    Some(Ok((sealed, label, value))) => {
+                        let wrong = put(
+                            &tx,
+                            &mut all,
+                            &id,
+                            &mut new,
+                            (sealed, value_at),
+                            label,
+                            &value,
+                        )?;
+                        is_new |= wrong.is_none();
+                        wrong.map(Left::Wrong)
+                    }
+                };
+                match problem {
+                    Some(Left::Older) => continue,
+                    Some(Left::Closed) => {
+                        left.push("this server cannot open it, or it is another one")
+                    }
+                    Some(Left::Wrong(why)) => left.push(why),
+                    None => {}
+                }
+                new.write(&tx, &id)?;
+            }
+            tx.commit()?;
+            Ok((left, is_new))
+        })?;
+        let (left, is_new) = written.await.map_err(|error| anyhow!(error))??;
+        for why in left {
+            log(format_args!(
+                "a variable from another computer was left out: {why}"
+            ));
+        }
+        // Each change makes the server look again, so nothing may look like one that isn't.
+        if is_new {
+            self.changed();
+        }
+        Ok(())
+    }
+
+    /// What is here, and not in the shared settings of this group.
+    pub async fn unsaid(&self, place: String) -> Result<Unsaid> {
+        let read = self.store.read(move |conn| {
+            let (entries, taken) = (entries(conn)?, taken(conn)?);
+            let in_group = |id: &String| taken.get(id).filter(|taken| taken.place == place);
+            let mut unsaid = Unsaid {
+                boxes: Vec::new(),
+                revs: Vec::new(),
+            };
+            let gone = taken.iter().filter(|(id, one)| {
+                one.place == place && !one.gone && !entries.iter().any(|entry| entry.id == **id)
+            });
+            for (id, one) in gone {
+                unsaid.boxes.push((id.clone(), None));
+                unsaid.revs.push(one.rev);
+            }
+            for entry in &entries {
+                // An agent can add those, and could fill the shared settings with them.
+                if entry.unseen || in_group(&entry.id).is_some_and(|one| one.rev == entry.rev) {
+                    continue;
+                }
+                unsaid.boxes.push((
+                    entry.id.clone(),
+                    Some(OwnBox {
+                        sealed: entry.sealed.clone(),
+                        value_at: entry.value_at,
+                    }),
+                ));
+                unsaid.revs.push(entry.rev);
+            }
+            Ok(unsaid)
+        });
+        read.await
+    }
+
+    /// Notes that the others know these now.
+    pub async fn said(&self, place: String, said: Unsaid, told: Vec<Told>) -> Result<()> {
+        let written = self.store.write(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            let all = said.boxes.into_iter().zip(said.revs).zip(told);
+            for (((id, sealed), rev), told) in all {
+                let taken = Taken {
+                    place: place.clone(),
+                    told,
+                    rev,
+                    gone: sealed.is_none(),
+                };
+                taken.write(&tx, &id)?;
+            }
+            Ok(tx.commit()?)
+        })?;
+        written.await.map_err(|error| anyhow!(error))?
+    }
+
+    /// The same variable, sealed for other servers. `to` has the project there, and the key.
+    pub async fn seal_for(
+        &self,
+        id: String,
+        to: Vec<(Option<String>, String)>,
+    ) -> Result<Result<Vec<Vec<u8>>, Refusal>> {
+        let known = self.store.read(entries).await?;
+        let Some(entry) = known.into_iter().find(|entry| entry.id == id) else {
+            return Ok(Err(Refusal::Unknown));
+        };
+        if entry.unseen {
+            let text = "This one came from a terminal. Say first that it is right".to_owned();
+            return Ok(Err(Refusal::Bad(text)));
+        }
+        let keys = self.keys.clone();
+        let sealing = blocking(move || {
+            let Some(value) = read_key(&keys).and_then(|key| entry.open(&key)) else {
+                let text = "This variable cannot be opened. Give it a new value".to_owned();
+                return Ok(Err(Refusal::Bad(text)));
+            };
+            let sealed = to.into_iter().map(|(project, key)| {
+                let key = key.parse().map_err(|_| anyhow!("this is no key"))?;
+                let entry = Entry {
+                    project,
+                    ..entry.clone()
+                };
+                entry.seal(&key, &value)
+            });
+            Ok(Ok(sealed.collect::<Result<_>>()?))
+        });
+        sealing.await
+    }
+}
+
+/// Puts a variable that came from an app in its place. The answer says why not.
+fn put(
+    conn: &Connection,
+    all: &mut Vec<Entry>,
+    id: &str,
+    new: &mut Taken,
+    (sealed, value_at): (Vec<u8>, i64),
+    label: Label,
+    value: &Secret,
+) -> Result<Option<&'static str>> {
+    let own = all.iter().find(|entry| entry.id == id);
+    let other = all.iter().find(|entry| {
+        entry.id != id
+            && entry.name == label.name
+            && entry.project == label.project
+            && entry.environment == label.environment
+    });
+    if label.id != id {
+        return Ok(Some("its box belongs to another one"));
+    }
+    // Everyone knows the ids. Under this one, the user would lose another variable.
+    if own.is_some_and(|own| {
+        own.name != label.name
+            || own.environment != label.environment
+            || own.project != label.project
+    }) {
+        return Ok(Some("its id belongs to another one here"));
+    }
+    if check_name(&label.name).is_err() || value.check().is_err() {
+        return Ok(Some("its name or its value is not allowed"));
+    }
+    let project = label.project.as_deref();
+    if project.is_some_and(|key| !key.starts_with('/') || key.len() > MAX_PROJECT) {
+        return Ok(Some("its project is not a folder"));
+    }
+    let is_secret = |entry: Option<&Entry>| entry.is_some_and(|one| one.kind == Kind::Secret);
+    if label.kind == Kind::Plain && (is_secret(own) || is_secret(other)) {
+        return Ok(Some("a plain one cannot take the place of a secret"));
+    }
+    if own.is_none() && other.is_none() && all.len() >= MAX_VARIABLES {
+        return Ok(Some("there is no room for more"));
+    }
+    let now = now_ms();
+    let created_at = own.map_or(now, |own| own.created_at);
+    if let Some(other) = other.map(|other| other.id.clone()) {
+        delete(conn, all, &other)?;
+    }
+    all.retain(|entry| entry.id != id);
+    new.rev += 1;
+    new.gone = false;
+    let entry = Entry {
+        id: id.to_owned(),
+        name: label.name,
+        kind: label.kind,
+        project: label.project,
+        environment: label.environment,
+        sealed,
+        rev: new.rev,
+        created_at,
+        updated_at: new.told.at.min(now),
+        value_at,
+        used_at: None,
+        unseen: false,
+    };
+    entry.write(conn)?;
+    all.push(entry);
+    Ok(None)
+}
+
+fn delete(conn: &Connection, all: &mut Vec<Entry>, id: &str) -> Result<()> {
+    conn.execute("DELETE FROM variables WHERE id = ?1", [id])?;
+    all.retain(|entry| entry.id != id);
+    Ok(())
 }
 
 // ---- The key ----

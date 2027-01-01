@@ -37,6 +37,8 @@ use crate::options::Chosen;
 use crate::search::{self, Finds};
 use crate::secret::Secret;
 use crate::shared;
+use crate::shared::boxes::{SealedBox, write_box};
+use crate::shared::change::MAX_MACHINES;
 use crate::store::Work;
 use crate::variables::{self, Kind, New, Refusal};
 use crate::ws::Visitor;
@@ -87,6 +89,7 @@ fn routes() -> Router<Arc<App>> {
         .route("/variables/{id}", post(change_variable))
         .route("/variables/{id}/accept", post(accept_variable))
         .route("/variables/{id}/remove", post(remove_variable))
+        .route("/variables/{id}/seal", post(seal_variable))
         .route("/runs", get(runs))
         .route("/runs/{id}", post(answer_run))
         .route("/runs/{id}/forget", post(forget_run))
@@ -848,6 +851,52 @@ async fn remove_variable(
     } else {
         Err(Refusal::Unknown)
     })
+}
+
+#[derive(Deserialize)]
+struct SealFor {
+    machine: String,
+    /// The same project has another folder there.
+    project: Option<String>,
+}
+
+#[derive(Deserialize)]
+struct SealVariable {
+    #[serde(rename = "for")]
+    servers: Vec<SealFor>,
+}
+
+/// Seals a variable of this server for others. The app then says it to all.
+async fn seal_variable(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    body: Body,
+) -> Result<Response, Failure> {
+    let SealVariable { servers } = read_private(body).await?;
+    let different: HashSet<_> = servers.iter().map(|one| &one.machine).collect();
+    if servers.len() > MAX_MACHINES || different.len() < servers.len() {
+        let message = "Choose each server once".to_owned();
+        return Err(Failure(StatusCode::BAD_REQUEST, message));
+    }
+    let machines: Vec<_> = servers.iter().map(|one| one.machine.as_str()).collect();
+    let keys = app.shared.recipients(&machines).await?;
+    let to = servers.iter().map(|one| one.project.clone()).zip(keys);
+    let sealed = app.agents.variables.seal_for(id.clone(), to.collect());
+    let sealed = match sealed.await? {
+        Ok(sealed) => sealed,
+        Err(refusal) => return saved(Err(refusal)),
+    };
+    let boxes = servers.into_iter().zip(sealed);
+    let boxes: Vec<_> = boxes
+        .map(|(one, sealed)| SealedBox {
+            id: id.clone(),
+            machine: one.machine,
+            sealed: Some(write_box(&sealed)),
+            label: None,
+            since: None,
+        })
+        .collect();
+    Ok(Json(json!({ "boxes": boxes })).into_response())
 }
 
 #[derive(Deserialize)]

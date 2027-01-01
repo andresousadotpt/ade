@@ -2,81 +2,15 @@
 // All of them are real, with a pretend agent. No real agent is started.
 // Usage: cargo build && cargo build --example fake_agent, build the app, then:
 // node test/servers.ts [--target <cargo target folder>] [--app <folder with the built app>] [--shots <folder>]
-import { spawn, type ChildProcess } from "node:child_process";
-import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import { createInterface } from "node:readline";
 import type { ElectronApplication, Page } from "playwright-core";
-import { built, check, chooseAgent, finish, folder, launch, proxy, shot, sleep, typeFolder, until } from "./harness.ts";
+import { built, check, chooseAgent, finish, folder, launch, shot, sleep, typeFolder, until } from "./harness.ts";
+import { agentsFile, home, Other, project } from "./other-server.ts";
 
 const PICTURE = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64");
 const id = (name: string) => `[data-testid="${name}"]`;
 const named = (testId: string, name: string) => `${id(testId)}[data-name="${name}"]`;
-const agentsFile = (name: string, title: string) => {
-  const file = join(folder, `${name}.json`);
-  writeFileSync(file, JSON.stringify({ pretend: { name: title, command: built("examples/fake_agent"), args: [], askMode: "ask" } }));
-  return file;
-};
-const project = (name: string) => {
-  const path = join(folder, name);
-  mkdirSync(path, { recursive: true });
-  return path;
-};
-
-/** A server that another computer would run. What others reach goes through a network that can break. */
-class Other {
-  readonly name: string;
-  #child: ChildProcess | undefined;
-  #own = { url: "", token: "" };
-  network!: Awaited<ReturnType<typeof proxy>>;
-  me = "";
-  #door = 0;
-  constructor(name: string) {
-    this.name = name;
-  }
-  async start(): Promise<this> {
-    const { ADE_TOKEN: _, ...env } = process.env;
-    const args = ["--port", "0", "--data", join(folder, this.name), "--worktrees", join(folder, `${this.name}-copies`), "--agents", agentsFile(this.name, `Agent of ${this.name}`), "--machine-port", String(this.#door)];
-    const child = spawn(built("ade-daemon"), args, { env, stdio: ["ignore", "pipe", "inherit"] });
-    this.#child = child;
-    const ready = await new Promise<{ port: number; token: string; machinePort: number }>((done, failed) => {
-      createInterface({ input: child.stdout! }).once("line", (line) => done(JSON.parse(line)));
-      child.once("exit", () => failed(new Error(`${this.name} stopped`)));
-    });
-    this.#own = { url: `http://127.0.0.1:${ready.port}`, token: ready.token };
-    if (this.#door === 0) {
-      this.#door = ready.machinePort;
-      this.network = await proxy(ready.machinePort);
-      this.me = (await this.ask<{ me: string }>("GET", "/shared")).me;
-      await this.ask("POST", "/shared/items", { item: `machine/${this.me}`, content: { name: this.name, addresses: [this.network.url] } });
-    }
-    return this;
-  }
-  /** Like its own app. */
-  async ask<T>(method: string, path: string, body?: object): Promise<T> {
-    const { url, token } = this.#own;
-    const response = await fetch(url + path, { method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
-    if (!response.ok) throw new Error(`${this.name} ${path}: ${response.status} ${await response.text()}`);
-    return await response.json() as T;
-  }
-  async sessions(): Promise<{ id: string; title: string; status: string; lastSeq: number }[]> {
-    return (await this.ask<{ sessions: any[] }>("GET", "/sessions")).sessions;
-  }
-  async stop(): Promise<void> {
-    const child = this.#child;
-    if (!child || child.exitCode !== null) return;
-    const gone = new Promise((done) => child.once("exit", done));
-    child.kill("SIGTERM");
-    await gone;
-  }
-}
-
-/** Asks the server of the app, with the page's own right to do so. */
-const home = <T>(page: Page, method: string, path: string, body?: object) => page.evaluate(async ([method, path, body]) => {
-  const { url, token } = await window.ade!.connection();
-  const response = await fetch(url + path, { method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
-  return await response.json() as any;
-}, [method, path, body] as const) as Promise<T>;
 const textOf = async (page: Page, selector: string) => (await page.locator(selector).first().textContent()) ?? "";
 /** The row of a session by its title. */
 const row = (page: Page, title: string) => page.locator(".session", { has: page.locator(".title", { hasText: title }) });
@@ -338,8 +272,10 @@ try {
   await until("the picture is where the session is", async () => (await chat(page)).includes("image/png"));
   await page.click(id("rail-servers"));
   await page.click(id("servers-environment"));
-  await page.click(`${id("variable-server")} >> text=hetzner-1`);
   await page.click(id("variable-add"));
+  await page.click(id("variable-project"));
+  await page.click(`${id("variable-project-choice")}[data-value="acme-api"]`);
+  await page.locator(`${named("variable-on", "hetzner-1")} input[type="checkbox"]`).click();
   await page.fill(id("variable-name"), "DATABASE_URL");
   await page.fill(id("variable-value"), "postgres://localhost/acme");
   await page.click(id("variable-save"));

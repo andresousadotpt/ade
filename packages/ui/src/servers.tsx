@@ -16,6 +16,8 @@ import { InstallServer, type Wanted } from "./install.tsx";
 import { isOlder } from "./install-words.ts";
 import { addressProblem, addressWords, awayWords, countSessions, countWords, cpuWords, facts, keyWords, memoryWords, seenWords, serverName, span, STATES } from "./server-words.ts";
 import { groupSessions } from "./session-list.ts";
+import { useAllVariables } from "./use-variables.ts";
+import { list } from "./variables.ts";
 import "./servers.css";
 
 // The section Servers, from the mockups 07 and 08: all of them, the variables of each, and a page for one.
@@ -68,19 +70,14 @@ function useOwnVersion(): string {
   return version;
 }
 
-/** The server whose variables were on screen last. */
-let chosen = "";
-
 export default function Servers({ page }: { page: ServersPage }) {
   const servers = useServers();
   const sessions = useSessions();
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<Server>();
   const [installing, setInstalling] = useState<Wanted>();
-  const [environment, setEnvironment] = useState(chosen);
   const nav = useRef<HTMLElement>(null);
   const on = typeof page === "object" ? servers.find(({ key }) => key === page.server) : undefined;
-  const pick = (key: string) => setEnvironment((chosen = key));
 
   useLayoutEffect(() => nav.current!.querySelector<HTMLElement>("[aria-current]")?.focus(), []);
   useEffect(() => {
@@ -114,15 +111,12 @@ export default function Servers({ page }: { page: ServersPage }) {
           {servers.map((server) => item(serverName(server), server.key === "" ? "laptop" : "server", { server: server.key }, on === server, "servers-one", side(server)))}
         </div>
       </nav>
-      {page === "environment" ? (() => {
-        const server = servers.find(({ key }) => key === environment) ?? servers[0]!;
-        return <EnvironmentPage key={server.key} server={server} servers={servers} pick={pick} />;
-      })()
+      {page === "environment" ? <EnvironmentPage servers={servers} />
         : on ? <OneServer key={on.key} server={on} sessions={sessions} remove={() => setRemoving(on)} install={(task) => setInstalling({ task, server: on })} />
         : <AllServers servers={servers} sessions={sessions} add={() => setAdding(true)} remove={setRemoving} />}
       {adding && <AddServer close={() => setAdding(false)} />}
       {installing && <InstallServer wanted={installing} close={() => setInstalling(undefined)} />}
-      {removing && <RemoveServer server={removing} close={() => setRemoving(undefined)} />}
+      {removing && <RemoveServer server={removing} servers={servers} close={() => setRemoving(undefined)} />}
     </div>
   );
 }
@@ -426,8 +420,15 @@ function Leave() {
   );
 }
 
+/** "DATABASE_URL, STRIPE_KEY and 2 more". */
+const someOf = (names: string[]) => (names.length > 6 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more` : list(names));
+
 /** Says what is only on that computer before it goes away here. */
-function RemoveServer({ server, close }: { server: Server; close: () => void }) {
+function RemoveServer({ server, servers, close }: { server: Server; servers: Server[]; close: () => void }) {
+  const { all, shared } = useAllVariables(servers);
+  const there = [...new Set(all.filter(({ kind, on, sealedFor }) => kind === "secret" && [...on, ...sealedFor].some((one) => one.server.key === server.key)).map((one) => one.name))];
+  const known = new Set(all.map(({ id }) => id));
+  const unnamed = (shared?.variables ?? []).filter(({ id, machine }) => machine === server.id && !known.has(id)).length;
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
   const name = serverName(server);
@@ -449,6 +450,7 @@ function RemoveServer({ server, close }: { server: Server; close: () => void }) 
         <li><Icon name="server" /><span>Nothing is deleted on {name}. ADE's server goes on there, alone, and so do its agents.</span></li>
         <li className="warn"><Icon name="alert" /><span>Its sessions and chats, and code that was not pushed, are only there. This app forgets what it saved of them.</span></li>
         <li className="warn"><Icon name="alert" /><span>It can't come back with the same key. To add it again, it needs a new invitation.</span></li>
+        {there.length + unnamed > 0 && <li className="warn" data-testid="remove-server-variables"><Icon name="lock" /><span>{there.length > 0 ? `It still knows ${someOf(there)}${unnamed > 0 ? `, and ${unnamed} more without a name here` : ""}` : `It still knows ${unnamed === 1 ? "1 variable" : `${unnamed} variables`}`}. Afterwards, the page Environment shows what to replace.</span></li>}
       </ul>
       <p className="dialog-error" role="alert">{problem}</p>
       <div className="dialog-actions">

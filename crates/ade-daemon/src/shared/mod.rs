@@ -5,8 +5,10 @@
 //! order: one change at a time, and each one on disk before anyone hears of it.
 
 pub mod app;
-mod change;
+pub mod boxes;
+pub mod change;
 pub mod door;
+mod known;
 mod link;
 mod log;
 pub mod over_ssh;
@@ -34,6 +36,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 use zeroize::Zeroizing;
 
+use self::boxes::{KEY, VARIABLE};
 use self::change::{Change, Entry, MAX_MACHINES, Signed, id_of};
 use self::door::Challenges;
 use self::link::{Copied, Join, Me, Problem, ROOM, Reply, Sync, parse_address, proof_of};
@@ -173,7 +176,9 @@ impl State {
     /// Machines have a list of their own. Access of one that is gone means nothing any more.
     fn is_shown(&self, item: &str) -> bool {
         let Some(both) = item.strip_prefix(ACCESS) else {
-            return !item.starts_with(MACHINE);
+            return ![MACHINE, KEY, VARIABLE]
+                .iter()
+                .any(|kind| item.starts_with(kind));
         };
         both.split_once('/')
             .is_some_and(|(target, from)| self.is_member(target) && self.is_member(from))
@@ -237,11 +242,13 @@ impl State {
         less
     }
 
-    /// The settings that a machine takes along when it leaves or joins a group.
+    /// The settings that a machine takes along when it leaves or joins a group. Variables stay in
+    /// their own place, and what was sealed for others is worth nothing in another group.
     fn settings(&self) -> Vec<(String, Value)> {
         let items = self.log.items().filter(|(name, item)| {
-            !name.starts_with(MACHINE)
-                && !name.starts_with(ACCESS)
+            ![MACHINE, ACCESS, KEY, VARIABLE]
+                .iter()
+                .any(|kind| name.starts_with(kind))
                 && item.content().get() != "null"
         });
         let parts = items.filter_map(|(name, item)| {
@@ -638,6 +645,8 @@ impl Shared {
             me: &'a str,
             machines: Vec<Value>,
             items: Vec<Shown<'a>>,
+            variables: Vec<Value>,
+            removed: Vec<Value>,
             waiting: Vec<Value>,
             removed_by: Option<&'a str>,
             door: Option<u16>,
@@ -681,6 +690,7 @@ impl Shared {
                 "lastChange": state.log.entries(id).last().map(|entry| entry.change.at),
                 "control": peer.is_some_and(|peer| peer.control),
                 "host": peer.filter(|_| at_home).and_then(|peer| peer.host.as_deref()),
+                "recipient": state.recipient(id),
                 "missing": peer
                     .and_then(|peer| peer.last.as_ref())
                     .map(|last| state.log.count_missing(last)),
@@ -712,10 +722,13 @@ impl Shared {
                 (level > now).then(|| json!({ "from": from, "level": level, "now": now, "by": by }))
             })
             .collect();
+        let (variables, removed) = state.variables();
         Ok(serde_json::to_string(&Described {
             me: &state.me.id,
             machines,
             items,
+            variables,
+            removed,
             waiting,
             removed_by: state.removed_by.as_deref(),
             door: self.door,

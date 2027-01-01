@@ -1,0 +1,66 @@
+//! Keeps the variables of this server and the shared settings together: takes what an app sealed for
+//! this server, and gives the others locked copies of what is here. `docs/server-variables.md` is
+//! the contract.
+
+use std::sync::Arc;
+use std::time::Duration;
+
+use anyhow::{Result, anyhow};
+
+use crate::{App, log};
+
+/// After an error, such as a full disk.
+const PAUSE: Duration = Duration::from_secs(30);
+/// How many boxes are opened at a time.
+const AT_ONCE: usize = 16;
+
+pub async fn run(app: Arc<App>) {
+    let mut shared = app.shared.changes();
+    let mut own = app.agents.variables.values();
+    loop {
+        // What comes while it looks makes it look again.
+        shared.mark_unchanged();
+        own.mark_unchanged();
+        let pause = match once(&app).await {
+            Ok(()) => Duration::MAX,
+            Err(error) => {
+                log(format_args!("cannot share the variables: {error:#}"));
+                PAUSE
+            }
+        };
+        tokio::select! {
+            () = app.stop.cancelled() => return,
+            _ = shared.changed() => {}
+            _ = own.changed() => {}
+            () = tokio::time::sleep(pause) => {}
+        }
+    }
+}
+
+async fn once(app: &App) -> Result<()> {
+    let variables = &app.agents.variables;
+    let mine = app.shared.my_variables(&variables.taken().await?).await?;
+    // Opening them takes a while, and the user can save something in between.
+    let mut news = mine.news.into_iter().peekable();
+    while news.peek().is_some() {
+        let some = news.by_ref().take(AT_ONCE).collect();
+        variables.take(mine.place.clone(), some).await?;
+    }
+    if mine.alone {
+        return Ok(());
+    }
+    let key = variables.recipient().await?;
+    let key = (mine.recipient.as_ref() != Some(&key)).then_some(key);
+    let unsaid = variables.unsaid(mine.place.clone()).await?;
+    if key.is_none() && unsaid.boxes.is_empty() {
+        return Ok(());
+    }
+    let said = app
+        .shared
+        .say_variables(&mine.group, key.as_deref(), &unsaid.boxes);
+    let told = said.await.map_err(|failure| anyhow!(failure.1))?;
+    if let Some(told) = told {
+        variables.said(mine.place, unsaid, told).await?;
+    }
+    Ok(())
+}

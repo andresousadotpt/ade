@@ -42,6 +42,7 @@ mod seed;
 mod shared;
 mod shell;
 mod signin;
+mod spread;
 mod store;
 mod term;
 mod terminal;
@@ -439,6 +440,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
         ));
     }
     app.tasks.spawn(Arc::clone(&app.shared).run());
+    app.tasks.spawn(spread::run(Arc::clone(&app)));
     // Small messages must not wait for the previous one to be confirmed.
     let listener = listener.tap_io(|stream| {
         if let Err(error) = stream.set_nodelay(true) {

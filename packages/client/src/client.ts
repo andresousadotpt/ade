@@ -4,7 +4,7 @@ import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { About, AdeEvent, Agent, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Row, RunAnswer, SecretAnswer, ServerMessage, Session, Shared, Tailnet, TerminalRuns, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { About, AdeEvent, Agent, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Tailnet, TerminalRuns, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -924,6 +924,10 @@ export class AdeClient {
   changeVariable = (id: string, part: { value?: string; kind?: Variable["kind"] }): Promise<unknown> => this.#post(`/variables/${encodeURIComponent(id)}`, part);
   /** The user says that one from a terminal is right. */
   acceptVariable = (id: string): Promise<unknown> => this.#post(`/variables/${encodeURIComponent(id)}/accept`);
+  /** A server that has it seals it for others. The value never comes here. `project` is its key on that server. */
+  sealVariable = async (id: string, servers: { machine: string; project: string | null }[]): Promise<SealedBox[]> => (await this.#post<{ boxes: SealedBox[] }>(`/variables/${encodeURIComponent(id)}/seal`, { for: servers })).boxes;
+  /** Tells the group what was sealed, or what is taken away. All or none. */
+  giveBoxes = (boxes: SealedBox[]): Promise<unknown> => this.#post("/shared/variables", { boxes });
   removeVariable = (id: string): Promise<unknown> => this.#post(`/variables/${encodeURIComponent(id)}/remove`);
 
   /** The commands from a terminal that wait for the user. */

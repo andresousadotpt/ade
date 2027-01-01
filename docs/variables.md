@@ -36,7 +36,9 @@ Programs of the same user can look into each other, and an agent is such a progr
 6. A question before a message with a key in it is sent, and a warning when a known value is in a changed file. See [Warnings](#warnings).
 7. `ade run` and `ade secret set` for the user's own terminal. See [In a terminal](#in-a-terminal).
 
-**Later:** other machines, answering from the phone, production values, a keeper program of its own, the proxy for web keys.
+**On several servers:** see [server-variables.md](server-variables.md).
+
+**Later:** answering from the phone, production values, a keeper program of its own, the proxy for web keys.
 
 ## Measured with real agents
 
@@ -61,6 +63,7 @@ type Variable = {
   environment: Environment | null                 // null: both
   value: string | null                            // only for plain. Never for a secret
   createdAt: number; updatedAt: number
+  valueAt: number                                 // since when there is this value, on any computer. 0: nobody knows
   usedAt: number | null                           // secrets only
   unseen: boolean                                 // it came from a terminal, and the user hasn't accepted it
 }
@@ -264,7 +267,7 @@ type TerminalRun = { id: string; at: number; command: string; folder: string; pr
 
 ## The app
 
-Mockups 31, 32 and 33, without servers, because there is only one machine.
+Mockups 31, 32 and 33.
 
 - **The cards** take the place of the question card above the composer, with the same guards: no focus when they appear, and no click that was meant for what was there before.
   - Value: "Claude needs DATABASE_URL", "Claude wrote: …", `used_for` as code, a hidden field, a chip with "For acme-api, development" that can change the place, the note, **Save variable**, **Only for this session**, **Decline**.
@@ -272,7 +275,7 @@ Mockups 31, 32 and 33, without servers, because there is only one machine.
 - **The note:** "Claude is told only that the variable exists. Commands you approve can use the value, and code they run could reveal it, so use a test value."
 - **In the chat**, one line each: "You added DATABASE_URL for acme-api, development", "You declined DATABASE_URL", "Ran pnpm db:migrate with DATABASE_URL", with time, exit code and "1 value hidden". A click shows the output. These rows stay visible when a turn is folded.
 - **Session list:** "Needs value" with a key, and "Approve" for a command. Notification: "Needs a value", without the name.
-- **The page** is **Environment** in Servers, with the variables of one server. The search of Settings knows the way. The filters are All and the projects. Secrets have **Replace**, plain ones show their value and have **Edit**. Delete asks first. Below is "Recent use" with **Open session**.
+- **The page** is **Environment** in Servers, with the variables of all servers. With several, [server-variables.md](server-variables.md) says what is different. The search of Settings knows the way. The filters are All and the projects. Secrets have **Replace**, plain ones show their value and have **Edit**. Delete asks first. Below is "Recent use" with **Open session**.
 - **Add:** name, value, secret or plain, project, environment. It starts as a secret.
 - **Checks before saving**, in the app: a value that starts with `sk_live_` or `rk_live_` ("This looks like a live key"), spaces or a new line at the ends, and under 8 characters.
 - **Import:** choose, drop or paste a `.env` file. It is read in the page. A table with name, secret or plain, and a tick. Values stay hidden. It starts as a secret, except for a few harmless names such as `PORT`, `LOG_LEVEL` and `NODE_ENV`. It says which names exist already. Of lines that it doesn't understand, it shows only the number. Those are also all lines of a key without quotes, and lines that look like the end of one, because their text could be a part of a secret. Afterwards: "Agents can still open the file. Delete it when you no longer need it." ADE doesn't delete it.

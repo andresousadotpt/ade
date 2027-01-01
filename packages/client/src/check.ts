@@ -109,13 +109,13 @@ const project = shape({ key: text, name: text });
 const environment = oneOf("development", "staging");
 const variable = shape({
   id: text, name: text, kind: oneOf("plain", "secret"), project: nullOr(project), environment: nullOr(environment), value: nullOr(text),
-  createdAt: number, updatedAt: number, usedAt: nullOr(number), unseen: flag,
+  createdAt: number, updatedAt: number, valueAt: optional(number), usedAt: nullOr(number), unseen: flag,
 });
 const use = shape({ at: number, sessionId: text, agent: text, command: text, names: listOf(text), exitCode: nullOr(number) });
 export const readVariables = checked<Variables>("its variables", shape({ variables: distinct(variable), projects: listOf(project), broken: listOf(text), uses: listOf(use), programs: text }));
 
-const machine = shape({ id: text, name: text, addresses: listOf(text), lastSeen: nullOr(number), lastChange: nullOr(number), missing: nullOr(number), problem: nullOr(text), control: flag, host: maybe(text) });
-export const readShared = checked<Shared>("its group", shape({ me: text, machines: distinct(machine), door: nullOr(number), removedBy: nullOr(text) }));
+const machine = shape({ id: text, name: text, addresses: listOf(text), lastSeen: nullOr(number), lastChange: nullOr(number), missing: nullOr(number), problem: nullOr(text), control: flag, host: maybe(text), recipient: maybe(text) });
+export const readShared = checked<Shared>("its group", shape({ me: text, machines: distinct(machine), door: nullOr(number), removedBy: nullOr(text), variables: optional(listOf(shape({ id: text, machine: text, at: number }))), removed: optional(distinct(shape({ id: text, name: text, at: number }))) }));
 
 const isMessage = shape({ type: text });
 /** What is in each message that ADE reads. The rest of an event is for one session only, and so an error there is, too. */

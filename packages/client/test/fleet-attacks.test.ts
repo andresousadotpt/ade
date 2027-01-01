@@ -111,8 +111,8 @@ describe("a hacked server", () => {
 
   it("only stops the one session with an event that has the wrong parts", async () => {
     const view = fleet.open(far("s1"));
-    // Its text is there, so its last number is the real one.
-    await until(() => view.subscribed && texts(view).includes("far away"));
+    // An event with a number that the page has already would be left out.
+    await until(() => view.subscribed && texts(view).includes("far away") && view.state.lastSeq === other.lastSeq("s1"));
     let drawn = 0;
     fleet.onFrame(() => drawn++);
     other.send({ type: "events", sessionId: "s1", events: [{ seq: view.state.lastSeq + 1, ts: 1, kind: "status", status: "on fire" }] } as unknown as ServerMessage);

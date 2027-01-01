@@ -11,6 +11,7 @@ use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use super::boxes::SealedBox;
 use crate::App;
 use crate::http::{Failure, read_private};
 use crate::lines::Line;
@@ -30,7 +31,10 @@ pub fn routes() -> Router<Arc<App>> {
 /// Only for the app on this computer. An app that came in from another machine would keep what it
 /// gets here after this server turned it away.
 pub fn at_home() -> Router<Arc<App>> {
-    Router::new().route("/servers/{machine}/pass", post(pass))
+    Router::new()
+        .route("/servers/{machine}/pass", post(pass))
+        // This server would sign for it, and could reach others that the other app may not use.
+        .route("/shared/variables", post(give_boxes))
 }
 
 fn done() -> Json<Value> {
@@ -81,6 +85,18 @@ async fn join(State(app): State<Arc<App>>, body: Body) -> Result<Json<Value>, Fa
         control,
     } = read_private(body).await?;
     app.shared.join(&invitation, &name, control).await?;
+    Ok(done())
+}
+
+#[derive(Deserialize)]
+struct Boxes {
+    boxes: Vec<SealedBox>,
+}
+
+/// The values are sealed, so this server only passes them on.
+async fn give_boxes(State(app): State<Arc<App>>, body: Body) -> Result<Json<Value>, Failure> {
+    let Boxes { boxes } = read_private(body).await?;
+    app.shared.give_boxes(boxes).await?;
     Ok(done())
 }
 

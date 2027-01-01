@@ -28,7 +28,7 @@ The app uses it for its [list of servers](servers.md). It shows no shared settin
 
 ## Not included
 
-- **Secrets.** Everything shared can be read on every machine of the group. Secrets come later, sealed for the machines that the user chooses.
+- **Variables and secrets in the open.** Everything shared can be read on every machine of the group. So variables are only in it as boxes, each sealed for one machine. See [server-variables.md](server-variables.md).
 - **Sign-ins of agents.** They are never copied.
 - **Sessions, chats and code.**
 - **https between machines.** The door speaks http on `127.0.0.1`. Something else has to carry it to the other machine, such as Tailscale or an SSH tunnel, and both encrypt it. ADE starts neither of them.
@@ -40,6 +40,7 @@ The app uses it for its [list of servers](servers.md). It shows no shared settin
 | `machine/<id>` | `{name, addresses: string[]}`, or `{removed: true}` | Removal wins, always. Of two names, the later one wins |
 | `access/<target>/<from>` | `{level: "none" \| "ask" \| "allow"}`. What the machine `from` may do on `target` | Less access wins |
 | `setting/<name>` | Any JSON. A setting that the user chose to share | The later one wins. The other is kept |
+| `key/<machine>`, `variable/<id>/<machine>` | Variables, see [server-variables.md](server-variables.md#the-items) | Who may say it counts first, and then the later one |
 | Anything else | Any JSON. A machine that doesn't know a kind keeps it and passes it on | The later one wins. The other is kept |
 
 - The name of an item has 1 to 200 characters out of `a-z A-Z 0-9 . _ - /`.

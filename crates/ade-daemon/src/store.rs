@@ -171,10 +171,23 @@ CREATE TABLE IF NOT EXISTS variables (
     created_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL,
     used_at     INTEGER,
-    unseen      INTEGER NOT NULL DEFAULT 0
+    unseen      INTEGER NOT NULL DEFAULT 0,
+    value_at    INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS variables_by_place
     ON variables (name, coalesce(project, ''), coalesce(environment, ''));
+-- Which change of the shared settings a variable came from or went into. grp is their group, and rev
+-- the one of the variable at that time. gone: the change took it away.
+CREATE TABLE IF NOT EXISTS variable_boxes (
+    id      TEXT PRIMARY KEY,
+    grp     TEXT NOT NULL,
+    machine TEXT NOT NULL,
+    number  INTEGER NOT NULL,
+    print   TEXT NOT NULL,
+    at      INTEGER NOT NULL,
+    rev     INTEGER NOT NULL,
+    gone    INTEGER NOT NULL
+);
 -- The commands that used secrets. command never has a value in it.
 CREATE TABLE IF NOT EXISTS uses (
     num       INTEGER PRIMARY KEY,
@@ -201,6 +214,7 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "sees_images", "INTEGER"),
     ("live", "base", "TEXT"),
     ("variables", "unseen", "INTEGER NOT NULL DEFAULT 0"),
+    ("variables", "value_at", "INTEGER NOT NULL DEFAULT 0"),
     ("shared_machines", "control", "INTEGER NOT NULL DEFAULT 0"),
     ("shared_machines", "host", "TEXT"),
     ("live", "rev", "INTEGER NOT NULL DEFAULT 0"),

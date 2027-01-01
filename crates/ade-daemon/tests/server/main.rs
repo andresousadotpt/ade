@@ -14,6 +14,8 @@ mod phones;
 mod questions;
 mod safety;
 mod search;
+mod server_variables;
+mod server_variables_attacks;
 mod servers;
 mod servers_attacks;
 mod settle;

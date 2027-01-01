@@ -1,5 +1,5 @@
 import { useSyncExternalStore } from "react";
-import { getScreen, isFull, isMac, openFlood, subscribeScreen, toggleIssues, toggleList, toggleMarket, toggleServers, toggleSettings, toggleTool } from "./app.ts";
+import { getScreen, isFull, isMac, openFlood, subscribeScreen, toggleIssues, toggleList, toggleMarket, toggleSchedules, toggleServers, toggleSettings, toggleTool } from "./app.ts";
 import { probe } from "./bench.ts";
 import { Icon, type IconName } from "./icons.tsx";
 
@@ -18,11 +18,12 @@ function RailButton({ testId, name, icon, on, keys, click }: Item) {
 }
 
 export function LeftRail() {
-  const { list, creating, settings, servers, market, issues } = useSyncExternalStore(subscribeScreen, getScreen);
+  const { list, creating, settings, servers, market, issues, schedules } = useSyncExternalStore(subscribeScreen, getScreen);
   return (
     <nav className="rail left" aria-label="Places">
-      <RailButton testId="rail-sessions" name="Sessions" icon="sessions" on={(list || creating) && !settings && !servers && !market && !issues} click={toggleList} />
+      <RailButton testId="rail-sessions" name="Sessions" icon="sessions" on={(list || creating) && !settings && !servers && !market && !issues && !schedules} click={toggleList} />
       <RailButton testId="rail-issues" name="Issues and reviews" icon="issue" on={issues !== undefined} click={toggleIssues} />
+      <RailButton testId="rail-schedules" name="Schedules" icon="clock" on={schedules !== undefined} click={toggleSchedules} />
       <RailButton testId="rail-servers" name="Servers" icon="server" on={servers !== undefined} click={toggleServers} />
       <span className="rail-space" />
       <RailButton testId="rail-market" name="Marketplace" icon="market" on={market !== undefined} click={toggleMarket} />
@@ -36,8 +37,8 @@ const option = (letter: string): [string, string] => [isMac ? `⌥${letter}` : `
 /** Tools for the session that is open. */
 export function RightRail() {
   const screen = useSyncExternalStore(subscribeScreen, getScreen);
-  const { tool, sessionId, creating, settings, servers, market, issues } = screen;
-  if (creating || settings || servers || market || issues || sessionId === undefined) return null;
+  const { tool, sessionId, creating, settings, servers, market, issues, schedules } = screen;
+  if (creating || settings || servers || market || issues || schedules || sessionId === undefined) return null;
   return (
     <nav className="rail right" aria-label="Tools for this session">
       <RailButton testId="open-diff" name="Changes" icon="changes" on={tool === "changes"} keys={option("D")} click={() => toggleTool("changes")} />

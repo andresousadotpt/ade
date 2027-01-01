@@ -154,6 +154,8 @@ try {
   await isReady();
   await page.click(id("new-session-start"));
   await until("another one starts there", async () => (await mini.sessions()).length === before + 1);
+  // The app opens it a little later.
+  await page.waitForSelector(id("composer"));
   check("nothing else did", before === 1);
 
   // Change and delete

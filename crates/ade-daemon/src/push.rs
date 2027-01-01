@@ -408,6 +408,15 @@ struct Light {
     link: Option<User>,
     #[serde(default)]
     asker: Option<String>,
+    #[serde(default)]
+    schedule: Option<OfSchedule>,
+}
+
+/// The run of a schedule.
+#[derive(Deserialize)]
+struct OfSchedule {
+    over: bool,
+    waits: bool,
 }
 
 /// Another server, whose agents use the session.
@@ -421,6 +430,10 @@ struct Seen {
     linked: bool,
     /// It works for another agent here.
     helps: bool,
+    /// Nobody can answer a schedule. What its run found is news when it is over.
+    alone: bool,
+    /// The run of a schedule needed the user.
+    left: bool,
     status: Status,
     status_at: i64,
     waiting: Option<Waiting>,
@@ -477,6 +490,8 @@ impl Watch {
         let seen = Seen {
             linked: session.link.is_some(),
             helps: session.asker.is_some(),
+            alone: session.schedule.as_ref().is_some_and(|run| !run.over),
+            left: session.schedule.as_ref().is_some_and(|run| run.waits),
             status: session.status,
             status_at: session.status_at,
             waiting: session.waiting,
@@ -493,6 +508,7 @@ impl Watch {
         self.true_now.remove(&session.id);
         // The end of its work is news for the agent there, and not for the user.
         let is_news = match seen.status {
+            _ if seen.alone => false,
             Status::Running => false,
             Status::Done => !seen.linked && !seen.helps,
             Status::NeedsYou => true,
@@ -555,6 +571,7 @@ fn words(seen: &Seen, agent: &str) -> String {
             format!("{agent} wrote something to send. Look at it on your computer")
         }
         (Status::NeedsYou, _) => format!("{agent} needs your approval"),
+        _ if seen.left => format!("{agent} needs you to go on"),
         (Status::Done | Status::Running, _) => format!("{agent} is done"),
     }
 }
@@ -658,6 +675,10 @@ impl From<&Session> for Light {
                 name: link.name.clone(),
             }),
             asker: session.asker.clone(),
+            schedule: session.schedule.as_ref().map(|run| OfSchedule {
+                over: run.over,
+                waits: run.waits,
+            }),
         }
     }
 }
@@ -894,6 +915,7 @@ mod tests {
             live: true,
             link: None,
             asker: None,
+            schedule: None,
         }
     }
 

@@ -18,9 +18,11 @@ export type Entry = {
   seeChanges?: () => void;
   /** Only where one can answer there, too. */
   openSession?: (sessionId: string) => void;
-  /** Opens the dialog that makes a pull request of the session. A phone has none. */
+  /** Shows a schedule of the server with this key. A phone has no page for them. */
+  openSchedule?: (server: string, id: string) => void;
   /** Opens the form with the choices of this session, to save them. */
   saveSetup?: (sessionId: string) => void;
+  /** Opens the dialog that makes a pull request of the session. A phone has none. */
   openRequest?: (request: { sessionId: string; proposal?: string }) => void;
   /** Shows a file of the session. The path is relative to its folder. */
   openFile?: (sessionId: string, path: string, line?: number) => void;

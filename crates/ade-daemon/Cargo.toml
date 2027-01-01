@@ -55,6 +55,8 @@ webpki-roots = "1.0.12"
 # Wipes secrets from memory. age already uses it.
 zeroize = "1.9.2"
 zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
+# The rules of summer time for schedules. The rules of the computer count first, and the program has its own copy.
+jiff = { version = "1.2.0", default-features = false, features = ["std", "tzdb-zoneinfo", "tzdb-bundle-always"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.192"

@@ -16,7 +16,7 @@ use crate::support::Answer;
 use crate::tools;
 
 /// A setup for the project of this server.
-fn setup(home: &Home, more: Value) -> Value {
+pub fn setup(home: &Home, more: Value) -> Value {
     let wanted = json!({ "folder": home.project(), "apps": more["apps"] });
     let about = home.server.post("/setups/about", &wanted).json();
     let mut setup = json!({
@@ -79,13 +79,13 @@ async fn start(home: &Home, more: Value) -> Chat<'_> {
     home.watch(&id).await
 }
 
-fn add(home: &Home, name: &str, kind: &str, value: &str, project: Value) {
+pub fn add(home: &Home, name: &str, kind: &str, value: &str, project: Value) {
     let one = json!({ "name": name, "kind": kind, "value": value, "project": project, "environment": null });
     let body = json!({ "variables": [one], "replace": false });
     home.server.post("/variables", &body);
 }
 
-fn session(home: &Home, id: &str) -> Value {
+pub fn session(home: &Home, id: &str) -> Value {
     let all = home.server.get("/sessions").json();
     let mut all = all["sessions"].as_array().unwrap().iter();
     all.find(|one| one["id"] == id).unwrap().clone()

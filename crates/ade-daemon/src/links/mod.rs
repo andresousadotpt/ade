@@ -956,6 +956,7 @@ async fn session_for(
             helper: false,
         }),
         asker: None,
+        schedule: None,
         begun: Begun::default(),
     };
     let work = Work {

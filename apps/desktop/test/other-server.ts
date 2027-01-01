@@ -26,15 +26,17 @@ export class Other {
   me = "";
   #door = 0;
   #registry: string;
-  /** `registry`: a pretend one. By default nothing listens there. */
-  constructor(name: string, registry = "http://127.0.0.1:1") {
+  #more: string[];
+  /** `registry`: a pretend one. By default nothing listens there. `more`: for its command line. */
+  constructor(name: string, registry = "http://127.0.0.1:1", more: string[] = []) {
     this.name = name;
     this.#registry = registry;
+    this.#more = more;
   }
   /** `client`: it runs no agents, and only controls others. */
   async start(client = false): Promise<this> {
     const { ADE_TOKEN: _, ...env } = process.env;
-    const args = ["--port", "0", "--data", join(folder, this.name), "--worktrees", join(folder, `${this.name}-copies`), "--market-test", this.#registry, ...(client ? ["--client"] : ["--agents", agentsFile(this.name, `Agent of ${this.name}`), "--machine-port", String(this.#door)])];
+    const args = ["--port", "0", "--data", join(folder, this.name), "--worktrees", join(folder, `${this.name}-copies`), "--market-test", this.#registry, ...(client ? ["--client"] : ["--agents", agentsFile(this.name, `Agent of ${this.name}`), "--machine-port", String(this.#door)]), ...this.#more];
     const child = spawn(built("ade-daemon"), args, { env, stdio: ["ignore", "pipe", "inherit"] });
     this.#child = child;
     const ready = await new Promise<{ port: number; token: string; machinePort: number }>((done, failed) => {

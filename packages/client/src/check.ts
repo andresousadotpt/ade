@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
+import type { Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -63,6 +63,7 @@ const session = shape({
   setup: maybe(text),
   permission: optional(oneOf("ask", "edits")),
   apps: maybe(listOf(text)),
+  schedule: maybe(shape({ id: text, name: text, over: flag, waits: flag })),
 });
 const part = shape({ used: number, total: number });
 
@@ -77,19 +78,34 @@ const agents = distinct(shape({ id: text, name: text, icon: maybe(text), seesIma
 const words: Check = (value) => typeof value === "object" && value !== null && !Array.isArray(value) && Object.values(value).every(text);
 const setupProject = shape({ name: text, path: text, machine: text, roots: listOf(text), inside: text });
 const setupApps = nullOr(listOf(shape({ id: text, app: text, account: nullOr(text), place: text })));
-const setup = shape({
-  id: text, by: text, at: number, name: text, server: nullOr(shape({ machine: text, name: text })), project: setupProject, agent: shape({ id: text, name: text }),
+const plainSetup = {
+  name: text, server: nullOr(shape({ machine: text, name: text })), project: setupProject, agent: shape({ id: text, name: text }),
   options: words, model: nullOr(text), worktree: flag, permission: oneOf("ask", "edits"), text, apps: setupApps, variables: listOf(text),
-});
+};
+const setup = shape({ ...plainSetup, id: text, by: text, at: number });
 export const readSetups = checked<SavedSetup[]>("a list of setups", distinct(setup));
 export const readFoundSetup = checked<FoundSetup>("a setup", shape({
   folder: nullOr(text), agent: nullOr(text), apps: nullOr(listOf(text)), appNames: nullOr(listOf(text)), missing: listOf(shape({ what: oneOf("project", "agent", "model", "app", "variable"), words: text })),
 }));
 export const readAboutSetup = checked<AboutSetup>("a setup", shape({ project: setupProject, apps: setupApps, options: optional(words), text: optional(text) }));
 export const readSetupChoices = checked<SetupChoices>("the choices", shape({ apps: distinct(shape({ id: text, name: text })), variables: listOf(text) }));
+const allowed = shape({ command: text, names: listOf(text) });
+const run = shape({
+  id: number, planned: number, byHand: flag, state: oneOf("working", "nothing_new", "news", "needs_you", "failed", "skipped", "missed"), ms: nullOr(number), session: nullOr(text), note: text, count: number,
+  wanted: nullOr(allowed),
+});
+const days = shape({ kind: oneOf("days"), days: listOf(number), at: text });
+const hours = shape({ kind: oneOf("hours"), every: number, minute: number });
+const schedule = shape({
+  id: text, name: text, setup: shape(plainSetup), when: (value) => days(value) || hours(value), zone: text, missed: oneOf("skip", "once"), commands: listOf(allowed), minutes: number, dayRuns: number, dayMinutes: number,
+  ends: nullOr(number), agent: nullOr(text), paused: nullOr(oneOf("you", "failures", "ended")), next: nullOr(number), last: nullOr(run), working: flag, week: shape({ runs: number, quiet: number, ms: number }),
+});
+export const readSchedules = checked<Schedules>("the schedules", shape({ checkedAt: nullOr(number), now: number, schedules: distinct(schedule) }));
+export const readRunsOf = checked<Run[]>("the history", listOf(run));
+export const readNext = checked<number[]>("the next times", listOf(number));
 export const readAgents = checked<Agent[]>("a list of agents", agents);
-const run = shape({ id: text, at: number, command: text, folder: text, project: text, environment: text, names: listOf(text), cautions: optional(shape({ unseen: listOf(text), short: listOf(text) })) });
-export const readRuns = checked<TerminalRun[]>("a list of commands", distinct(run));
+const ran = shape({ id: text, at: number, command: text, folder: text, project: text, environment: text, names: listOf(text), cautions: optional(shape({ unseen: listOf(text), short: listOf(text) })) });
+export const readRuns = checked<TerminalRun[]>("a list of commands", distinct(ran));
 export const readAbout = checked<About>("facts", shape({ system: text, version: text, upSince: number, cpu: shape({ used: number, cores: number }), memory: part, disk: shape({ free: number, total: number }), tookMs: number }));
 
 /** The page keeps a height for each row up to the last one, so a false number would use up all memory. */

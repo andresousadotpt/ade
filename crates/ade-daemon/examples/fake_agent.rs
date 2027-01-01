@@ -44,6 +44,7 @@
 //! | `withdraw` | Asks, and takes the question back after 300 ms |
 //! | `slow` | Streams a piece of text every 50 ms until it is stopped, for at most 60 s |
 //! | `slow MS` | The same, and ends well after that many milliseconds |
+//! | `background FILE ask\|helper\|alive REST` | Does REST as its turn. Something in the background goes on, and acts when `FILE.go` is there |
 //! | `work N` | Text, then N tool calls that read files, then text. For folding |
 //! | `plan` | A plan of five steps, which it completes one after the other, and then text |
 //! | `plan-slow` | The same plan, at the third step, and then like `slow` |
@@ -81,7 +82,7 @@
 //! | `question-late` | Asks like `question-one`, and ends the turn without waiting |
 //! | `question-withdraw` | Asks like `question-one`, and takes it back after 300 ms |
 //! | `question-big` `question-odd` `question-link` | Asks for 21 texts, for an unknown type, or to open a link |
-//! | `cut-off` `steps` `refuse` | Ends the turn with `max_tokens`, `max_turn_requests` or `refusal` |
+//! | `cut-off` `steps` `refuse` `give-up` | Ends the turn with `max_tokens`, `max_turn_requests`, `refusal` or `cancelled` |
 //! | `signed-out` | Refuses the prompt with error -32000 |
 //! | `client` | Answers with the `clientCapabilities` that it got, as JSON |
 //! | `error` | Refuses the prompt with error -32603 |
@@ -539,6 +540,40 @@ impl ToolServer {
     }
 }
 
+static LATER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+fn later(file: &str, what: &str, session: &str, tools: Option<ToolServer>, folder: &str) {
+    let mut count = 0;
+    while !std::path::Path::new(&format!("{file}.go")).exists() {
+        count += 1;
+        std::fs::write(format!("{file}.alive"), count.to_string()).unwrap();
+        std::thread::sleep(Duration::from_millis(50));
+    }
+    match what {
+        "ask" => {
+            let input = json!({ "command": "curl example.com", "cwd": folder });
+            let update = json!({ "sessionUpdate": "tool_call", "toolCallId": "later", "title": "curl",
+                "kind": "execute", "status": "pending", "rawInput": input });
+            let params = json!({ "sessionId": session, "update": update });
+            send(&json!({ "jsonrpc": "2.0", "method": "session/update", "params": params }));
+            let params = json!({ "sessionId": session, "toolCall": { "toolCallId": "later" },
+                "options": [{ "optionId": "allow-once", "name": "Yes", "kind": "allow_once" },
+                    { "optionId": "reject", "name": "No", "kind": "reject_once" }] });
+            send(
+                &json!({ "jsonrpc": "2.0", "id": "later", "method": "session/request_permission", "params": params }),
+            );
+        }
+        "helper" => {
+            let tools = tools.unwrap();
+            let call = json!({ "name": "start_helper", "arguments": { "title": "Goes on", "task": "hello" } });
+            let call = json!({ "jsonrpc": "2.0", "id": 9, "method": "tools/call", "params": call });
+            let answer = tools.send(tools.connect(), &call).unwrap();
+            std::fs::write(format!("{file}.answer"), answer.1.to_string()).unwrap();
+        }
+        _ => {}
+    }
+}
+
 impl Agent {
     /// The next message. Nothing when the client has gone, or when the time is over.
     fn receive(&mut self, until: Option<Instant>) -> Option<Value> {
@@ -555,6 +590,11 @@ impl Agent {
             Ok(message) => {
                 if message["method"] == "session/cancel" {
                     self.stopped = true;
+                }
+                if message["id"] == "later"
+                    && let Some(file) = LATER.get()
+                {
+                    std::fs::write(format!("{file}.answer"), message.to_string()).unwrap();
                 }
                 if self.working && message["method"] == "session/prompt" {
                     refuse(&message["id"], -32600, SECOND_PROMPT);
@@ -837,7 +877,7 @@ impl Agent {
         self.apps = servers.iter().skip(1).map(ToolServer::read).collect();
         if let Some(tools) = &self.tools {
             // More with helpers, and when a link leads to another server.
-            assert!([6, 8, 10, 12].contains(&tools.greet().0.len()));
+            assert!([6, 7, 8, 10, 12].contains(&tools.greet().0.len()));
         }
         self.started = how;
         self.folder = params["cwd"].as_str().unwrap().to_owned();
@@ -1287,6 +1327,16 @@ impl Agent {
         };
         let word = |index: usize| text.split_whitespace().nth(index).unwrap_or_default();
         match text.split_whitespace().next().unwrap_or_default() {
+            // `background FILE ask|helper|alive REST`: does REST as this turn. Something in the background
+            // goes on after it, and acts when FILE.go is there.
+            "background" => {
+                let (file, what) = (word(1).to_owned(), word(2).to_owned());
+                LATER.set(file.clone()).unwrap();
+                let (session, tools) = (self.session.clone(), self.tools.clone());
+                let folder = self.folder.clone();
+                std::thread::spawn(move || later(&file, &what, &session, tools, &folder));
+                return self.turn(id, &after(3));
+            }
             "secret" => {
                 let arguments = json!({
                     "name": word(1),
@@ -1715,6 +1765,7 @@ impl Agent {
             "cut-off" => return Some("max_tokens"),
             "steps" => return Some("max_turn_requests"),
             "refuse" => return Some("refusal"),
+            "give-up" => return Some("cancelled"),
             "signed-out" => {
                 refuse(id, -32000, "Authentication required");
                 return None;

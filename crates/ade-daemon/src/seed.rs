@@ -169,6 +169,7 @@ fn fill_session(conn: &Connection, rng: &mut Rng, index: usize, total: i64) -> R
             items: Vec::new(),
             link: None,
             asker: None,
+            schedule: None,
             begun: Begun::default(),
         },
     );

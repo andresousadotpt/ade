@@ -16,7 +16,11 @@ export function age(since: number, now: number): string {
 const WAITING = { approval: "Approve", question: "Answer", value: "Needs value", command: "Approve", proposal: "Look at it" } as const;
 const ICONS: Record<Session["status"], IconName> = { needs_you: "alert", running: "running", done: "check" };
 
-export function statusOf({ status, waiting, statusAt }: Session, now: number): { words: string; icon: IconName } {
+/** It waits for the user, or its schedule ended the run because of that. */
+export const needsUser = ({ status, schedule }: Session): boolean => status === "needs_you" || (status === "done" && schedule?.waits === true);
+
+export function statusOf({ status, waiting, statusAt, schedule }: Session, now: number): { words: string; icon: IconName } {
+  if (status === "done" && schedule?.waits) return { words: `Needs you ${age(statusAt, now)}`.trim(), icon: ICONS.needs_you };
   const icon = status === "needs_you" && waiting === "value" ? "key" : ICONS[status];
   if (status === "done") return { words: "Done", icon };
   return { words: `${status === "running" ? "Running" : waiting ? WAITING[waiting] : "Needs you"} ${age(statusAt, now)}`.trim(), icon };
@@ -31,7 +35,7 @@ export type Groups = Record<"needs_you" | "done" | "working" | "settled", Sessio
 export type Filter = { /** By its key. */ server?: string; project?: string; agent?: string; state?: keyof Groups };
 export const STATES: Record<keyof Groups, string> = { needs_you: "Needs you", done: "Done", working: "Working", settled: "Settled" };
 
-const groupOf = ({ settled, status }: Session): keyof Groups => (settled ? "settled" : status === "running" ? "working" : status);
+const groupOf = (session: Session): keyof Groups => (session.settled ? "settled" : session.status === "running" ? "working" : needsUser(session) ? "needs_you" : "done");
 
 /** The order of the list: first what needs the user. In each group, what changed last is first. */
 export function groupSessions(sessions: Session[], query = "", { server, project, agent, state }: Filter = {}): Groups {

@@ -1,10 +1,10 @@
 import type { Cache } from "./cache.ts";
-import { readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
+import { readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { Access, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { Access, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -912,6 +912,26 @@ export class AdeClient {
   /** The choices of a form or of a session, as other servers understand them. */
   aboutSetup = async (of: { folder: string; apps: string[] | null } | { session: string }): Promise<AboutSetup> => readAboutSetup(await this.#post("/setups/about", "session" in of ? { session: this.#out(of.session) } : of));
   setupChoices = async (folder: string): Promise<SetupChoices> => readSetupChoices(await this.#look(`/setups/choices?path=${encodeURIComponent(folder)}`));
+
+  // Schedules. They live on the server that does the work. onShared says that they can have changed.
+
+  schedules = async (): Promise<Schedules> => {
+    const { schedules, ...rest } = readSchedules(await this.#look("/schedules"));
+    return { ...rest, schedules: schedules.map((one) => ({ ...one, last: one.last && this.#ofRun(one.last) })) };
+  };
+  /** The newest first. */
+  runsOf = async (id: string): Promise<Run[]> => readRunsOf((await this.#look<{ runs: unknown }>(`/schedules/${encodeURIComponent(id)}/runs`)).runs).map((run) => this.#ofRun(run));
+  /** Gives its id. */
+  saveSchedule = async (id: string | null, schedule: Schedule): Promise<string> => (await this.#post<{ id: string }>("/schedules", { id, schedule })).id;
+  nextTimes = async (when: Times, zone: string): Promise<number[]> => readNext((await this.#post<{ next: unknown }>("/schedules/next", { when, zone })).next);
+  pauseSchedule = (id: string, paused: boolean): Promise<unknown> => this.#post(`/schedules/${encodeURIComponent(id)}/pause`, { paused });
+  runNow = (id: string): Promise<unknown> => this.#post(`/schedules/${encodeURIComponent(id)}/run`);
+  /** What ended this run may happen without asking from now on. */
+  allowInSchedule = (id: string, run: number): Promise<unknown> => this.#post(`/schedules/${encodeURIComponent(id)}/allow`, { run });
+  removeSchedule = (id: string): Promise<unknown> => this.#post(`/schedules/${encodeURIComponent(id)}/remove`);
+  #ofRun(run: Run): Run {
+    return run.session === null ? run : { ...run, session: this.#in(run.session) };
+  }
 
   async #createSession(path: string, wanted: NewSession): Promise<Session> {
     let response: Response;

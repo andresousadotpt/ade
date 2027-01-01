@@ -51,6 +51,16 @@ describe("notifications", () => {
   it("come when a session starts to need the user or finishes", () => {
     const running = session();
     expect(newsOf(running, session({ status: "done", statusAt: 2 }))).toBe("done");
+    // Nobody can answer while a schedule works. Its end is the news.
+    const schedule = { id: "a", name: "Night", over: false, waits: false };
+    const works = session({ status: "running", statusAt: 1, schedule });
+    expect(newsOf(works, session({ status: "needs_you", statusAt: 2, waiting: "approval", schedule }))).toBeUndefined();
+    expect(newsOf(works, session({ status: "done", statusAt: 2, schedule }))).toBeUndefined();
+    const ended = session({ status: "done", statusAt: 2, schedule: { ...schedule, over: true, waits: true } });
+    expect(newsOf(session({ status: "done", statusAt: 2, schedule }), ended)).toBe("left");
+    expect(newsOf(works, { ...ended, schedule: { ...schedule, over: true } })).toBe("done");
+    expect(newsOf(works, { ...ended, settled: true })).toBeUndefined();
+    expect(newsOf(ended, { ...ended, schedule: { ...schedule, over: true } })).toBeUndefined();
     expect(newsOf(running, session({ status: "needs_you", statusAt: 2, waiting: "question" }))).toBe("question");
     expect(newsOf(running, session({ status: "needs_you", statusAt: 2, waiting: "value" }))).toBe("value");
     expect(newsOf(running, session({ status: "needs_you", statusAt: 2, waiting: "command" }))).toBe("command");

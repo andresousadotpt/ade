@@ -51,6 +51,8 @@ export type Session = {
   permission?: Permission;
   /** The accounts of connected apps that its agent gets. Null for all that the project may use. */
   apps?: string[] | null;
+  /** The schedule that started it. `over`: its run has ended. `waits`: that was because it needs the user. */
+  schedule?: { id: string; name: string; over: boolean; waits: boolean } | null;
 };
 /** What may happen without asking: nothing, or also changes of files in the separate copy. */
 export type Permission = "ask" | "edits";
@@ -324,6 +326,31 @@ export type FoundSetup = { folder: string | null; agent: string | null; apps: st
 export type AboutSetup = { project: SetupProject; apps: SetupApp[] | null; options?: Record<string, string>; text?: string };
 /** What the agents of a project may use. */
 export type SetupChoices = { apps: { id: string; name: string }[]; variables: string[] };
+/** 0 is Monday. `at` is "07:00". Hours count from midnight. */
+export type Times = { kind: "days"; days: number[]; at: string } | { kind: "hours"; every: number; minute: number };
+/** What may run without asking, letter for letter. With names, it is a command that gets these secrets. */
+export type Allowed = { command: string; names: string[] };
+/** Starts a setup at set times, on one server. `docs/schedules.md` is the contract. */
+export type Schedule = {
+  name: string;
+  setup: Setup;
+  when: Times;
+  /** Such as Europe/Lisbon. */
+  zone: string;
+  missed: "skip" | "once";
+  commands: Allowed[];
+  minutes: number;
+  dayRuns: number;
+  dayMinutes: number;
+  ends: number | null;
+};
+export type RunState = "working" | "nothing_new" | "news" | "needs_you" | "failed" | "skipped" | "missed";
+/** `count`: how many times were missed. `wanted`: the command that ended it. */
+export type Run = { id: number; planned: number; byHand: boolean; state: RunState; ms: number | null; session: string | null; note: string; count: number; wanted: Allowed | null };
+/** `agent`: its id on this server. `last`: the last run with a result. `week`: of the last 7 days. */
+export type Scheduled = Schedule & { id: string; agent: string | null; paused: "you" | "failures" | "ended" | null; next: number | null; last: Run | null; working: boolean; week: { runs: number; quiet: number; ms: number } };
+/** `checkedAt`: when the timer looked at the clock last. Null when it has nothing to do. */
+export type Schedules = { checkedAt: number | null; now: number; schedules: Scheduled[] };
 /** A session with text that other people wrote. */
 export type NewGuarded = NewSession & { title: string; outside: Outside };
 /** A project that has a session on that server. */

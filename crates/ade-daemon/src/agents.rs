@@ -25,12 +25,13 @@ use crate::images::Images;
 use crate::links::Links;
 use crate::mcp::{self, Told, ToolCall, Tools};
 use crate::model::{
-    AgentCommand, Author, Begun, Content, Image, Permission, ProposalState, Said, Session, Status,
-    When,
+    AgentCommand, Author, Begun, Content, Image, OfSchedule, Permission, ProposalState, Said,
+    Session, Status, When,
 };
 use crate::options::{self, Chosen, Offer};
 use crate::outside::Outside;
 use crate::process::Program;
+use crate::schedules::Alone;
 use crate::store::{self, NewSession, Store, Work};
 use crate::transcript::Transcript;
 use crate::variables::Variables;
@@ -133,6 +134,11 @@ pub enum Command {
     Settle {
         reply: Reply,
     },
+    /// Ends the agent of a run of a schedule, with everything that is still open. An error when it
+    /// works.
+    EndRun {
+        reply: Reply,
+    },
     /// Ends an idle agent, because another one needs the room, or because it does not know about
     /// a sign-in or sign-out.
     Release,
@@ -172,6 +178,8 @@ pub struct Task {
     /// Another agent asks for it, and not the user.
     pub begin: Option<Begin>,
     pub begun: Begun,
+    /// A schedule asks for it, and nobody is there.
+    pub schedule: Option<OfSchedule>,
 }
 
 /// How a helper begins. `docs/helpers.md` is the contract.
@@ -216,6 +224,8 @@ pub struct Agents {
     pub connected: Arc<Connected>,
     /// The way to other servers. It is there before the first session.
     pub links: OnceLock<Arc<Links>>,
+    /// What the runs of schedules say about themselves.
+    pub alone: Arc<Alone>,
     /// The agents that work for another one now.
     pub helping: Arc<Helping>,
     room: Arc<Semaphore>,
@@ -331,6 +341,7 @@ impl Agents {
             tools: Arc::new(parts.tools),
             connected: Arc::new(parts.connected),
             links: OnceLock::new(),
+            alone: Arc::default(),
             helping: Arc::default(),
             room: Arc::new(Semaphore::new(MAX_PROCESSES)),
             contacts: Mutex::default(),
@@ -466,7 +477,9 @@ impl Agents {
         let Some(mut title) = title(&said) else {
             return Ok(Err("write a task first".to_owned()));
         };
-        let named = named.or_else(|| task.begin.as_ref().map(|begin| begin.title.clone()));
+        let named = named
+            .or_else(|| task.begin.as_ref().map(|begin| begin.title.clone()))
+            .or_else(|| task.schedule.as_ref().map(|schedule| schedule.name.clone()));
         if let Some(named) = named.as_deref().map(visible_line)
             && !named.trim().is_empty()
         {
@@ -521,6 +534,7 @@ impl Agents {
             tool_server: mcp::new_server_name(),
             link: None,
             asker: task.begin.as_ref().map(|begin| begin.asker.clone()),
+            schedule: task.schedule,
             begun: task.begun,
             folder,
             worktree: task.worktree,
@@ -716,6 +730,11 @@ impl Agents {
     /// Gives up what a session has open, before the user settles it.
     pub async fn settle(&self, id: &str) -> Result<(), String> {
         self.ask_idle(id, |reply| Command::Settle { reply }).await
+    }
+
+    /// Ends the agent of a run of a schedule. An error when it works.
+    pub async fn end_run(&self, id: &str) -> Result<(), String> {
+        self.ask_idle(id, |reply| Command::EndRun { reply }).await
     }
 
     /// Notes that text of other people comes into a session, before it does.

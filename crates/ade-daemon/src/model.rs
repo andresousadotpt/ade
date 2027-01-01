@@ -58,8 +58,59 @@ pub struct Session {
     pub link: Option<Linked>,
     /// The session here whose agent started it. `docs/helpers.md` is the contract.
     pub asker: Option<String>,
+    /// A schedule started it. Apps hear only what they need.
+    #[serde(serialize_with = "for_apps")]
+    pub schedule: Option<OfSchedule>,
     #[serde(flatten)]
     pub begun: Begun,
+}
+
+impl Session {
+    /// The schedule, as long as nobody is there. What it allows counts only until then.
+    pub fn alone(&self) -> Option<&OfSchedule> {
+        self.schedule.as_ref().filter(|schedule| !schedule.over)
+    }
+
+    /// A schedule started it, and the user has written nothing in it since its run.
+    pub fn nobody_came(&self) -> bool {
+        let schedule = self.schedule.as_ref();
+        schedule.is_some_and(|schedule| !schedule.over || !schedule.heard)
+    }
+}
+
+/// The run of a schedule that a session is. `docs/schedules.md` is the contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OfSchedule {
+    pub id: String,
+    pub name: String,
+    /// What may run without a question.
+    pub commands: Vec<Allowed>,
+    /// What the last run with a result said.
+    pub before: Option<String>,
+    /// The run has ended. From then on, it is a session like any other.
+    pub over: bool,
+    /// It ended because it needed the user, and nobody has looked after it since.
+    pub waits: bool,
+    /// The user wrote something after the end of the run.
+    #[serde(default)]
+    pub heard: bool,
+}
+
+fn for_apps<S: serde::Serializer>(run: &Option<OfSchedule>, to: S) -> Result<S::Ok, S::Error> {
+    let run = run.as_ref().map(|run| {
+        serde_json::json!({
+            "id": run.id, "name": run.name, "over": run.over, "waits": run.waits,
+        })
+    });
+    run.serialize(to)
+}
+
+/// A command that the user allowed for a schedule.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Allowed {
+    pub command: String,
+    /// The secrets that it gets, in order. With one, it is a command of ADE's tool.
+    pub names: Vec<String>,
 }
 
 /// What the user chose for a session when it began. `docs/setups.md` is the contract.

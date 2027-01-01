@@ -48,6 +48,7 @@ mod projects;
 mod push;
 mod questions;
 mod run;
+mod schedules;
 mod search;
 mod secret;
 mod seed;
@@ -97,6 +98,7 @@ use crate::mcp::Tools;
 use crate::phone_http::Door;
 use crate::phones::Phones;
 use crate::push::Push;
+use crate::schedules::Schedules;
 use crate::shared::{Shared, over_ssh};
 use crate::store::Store;
 use crate::terminal::Terminals;
@@ -141,6 +143,12 @@ struct ServeArgs {
     /// How long to wait between two backups that come by themselves. Only for tests
     #[arg(long, hide = true, default_value_t = 86_400)]
     backup_seconds: u64,
+    /// A file with the time for schedules, in milliseconds. Only for tests
+    #[arg(long, hide = true)]
+    schedule_clock: Option<PathBuf>,
+    /// How long a minute is for the limits of schedules. Only for tests
+    #[arg(long, hide = true, default_value_t = 60_000, value_parser = clap::value_parser!(u64).range(1..))]
+    schedule_minute_ms: u64,
     /// How long a call of ADE's tools waits for the user. Only for tests
     #[arg(long, hide = true, default_value_t = 45, value_parser = clap::value_parser!(u64).range(1..=45))]
     tool_seconds: u64,
@@ -253,6 +261,7 @@ pub struct App {
     links: Arc<Links>,
     installs: Arc<Installs>,
     backup: Backup,
+    schedules: Schedules,
     code_hosts: CodeHosts,
     market: Arc<Market>,
     meter: Meter,
@@ -474,6 +483,15 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
     let every = Duration::from_secs(args.backup_seconds);
     let app = Arc::new(App {
         backup: Backup::new(&args.data, Arc::clone(&store), every),
+        schedules: Schedules::new(schedules::Config {
+            // A test can't wait for half a minute.
+            look: match args.schedule_clock {
+                Some(_) => Duration::from_millis(50),
+                None => schedules::LOOK,
+            },
+            clock: args.schedule_clock,
+            minute: Duration::from_millis(args.schedule_minute_ms),
+        }),
         code_hosts: CodeHosts::new(&args.data, Arc::clone(&store), args.code_test)?,
         market,
         installs,
@@ -527,6 +545,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
     app.tasks.spawn(spread::run(Arc::clone(&app)));
     branch::clear(&app.data);
     app.tasks.spawn(backup::run(Arc::clone(&app)));
+    app.tasks.spawn(schedules::run(Arc::clone(&app)));
     // Small messages must not wait for the previous one to be confirmed.
     let listener = listener.tap_io(|stream| {
         if let Err(error) = stream.set_nodelay(true) {

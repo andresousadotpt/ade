@@ -9,6 +9,7 @@ import { PermissionStrip } from "./permission-strip.tsx";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { countOf } from "./image-comments.ts";
+import { ScheduleStrip } from "./schedule-strip.tsx";
 import { PlanLine } from "./plan.tsx";
 
 /** Rows before "3 more". */
@@ -20,6 +21,7 @@ export const AboveComposer = memo(function AboveComposer({ sessionId }: { sessio
     <div className="above-composer">
       <Exposed key={`exposed-${sessionId}`} sessionId={sessionId} />
       <HelperStrip key={`helpers-${sessionId}`} sessionId={sessionId} />
+      <ScheduleStrip key={`schedule-${sessionId}`} sessionId={sessionId} />
       <PermissionStrip key={`permission-${sessionId}`} sessionId={sessionId} />
       <PlanLine key={`plan-${sessionId}`} sessionId={sessionId} />
       <WaitingMessages key={`waiting-${sessionId}`} sessionId={sessionId} />

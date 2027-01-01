@@ -5,7 +5,7 @@ import { client, useServers } from "./core.ts";
 import { foldHelpers } from "./helper-words.ts";
 import { Icon } from "./icons.tsx";
 import { FilterLine, FilterMenu, isFiltered } from "./session-filter.tsx";
-import { groupSessions, type Filter } from "./session-list.ts";
+import { groupSessions, needsUser, type Filter } from "./session-list.ts";
 import { SessionRow } from "./session-row.tsx";
 
 /** The list can go away and come back, and then it is the same one. */
@@ -27,7 +27,7 @@ export const Sessions = memo(function Sessions({ openId, creating }: { openId: s
   const looks = query.trim() !== "" || filtered;
   const groups = groupSessions(looks ? sessions : folded.sessions, query, filter);
   const shownId = openId === undefined || looks ? openId : folded.top(openId);
-  const waiting = folded.sessions.filter((s) => s.status === "needs_you" && !s.settled).length;
+  const waiting = folded.sessions.filter((s) => needsUser(s) && !s.settled).length;
   const row = (session: Session) => <SessionRow key={session.id} session={session} open={session.id === shownId && !creating} pick={openSession} helpers={folded.working.get(session.id)} />;
   const found = Object.values(groups).some((group) => group.length > 0);
   const keyDown = (event: KeyboardEvent) => {

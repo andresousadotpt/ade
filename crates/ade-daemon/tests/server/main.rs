@@ -30,6 +30,8 @@ mod role;
 mod role_attacks;
 mod role_attacks_again;
 mod safety;
+mod schedules;
+mod schedules_attacks;
 mod search;
 mod server_variables;
 mod server_variables_attacks;

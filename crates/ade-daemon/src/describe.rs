@@ -119,6 +119,15 @@ fn files_of(input: &Value) -> Option<Vec<String>> {
     Some(files)
 }
 
+/// A word of a command as it is in a shell.
+fn quoted(word: &str) -> Cow<'_, str> {
+    let is_safe = |b: u8| b.is_ascii_alphanumeric() || b"-_./:=@%+,".contains(&b);
+    if !word.is_empty() && word.bytes().all(is_safe) {
+        return Cow::Borrowed(word);
+    }
+    Cow::Owned(format!("'{}'", word.replace('\'', r"'\''")))
+}
+
 /// Changes as a unified diff.
 struct Change {
     text: String,
@@ -160,6 +169,50 @@ impl Tool {
             paths.extend(files_of(&serde_json::from_str(input.get()).ok()?)?);
         }
         Some(paths)
+    }
+
+    /// The command, when this is nothing but one that runs in this folder.
+    pub fn command(&self, folder: &str) -> Option<String> {
+        // A field that ADE doesn't know could change what runs, or where. Also one that is off, such
+        // as a sandbox.
+        let is_known = |(name, value): (&String, &Value)| match name.as_str() {
+            _ if value.is_null() => true,
+            "command" => true,
+            // Another folder is in the heading.
+            "approval_id" | "call_id" | "cwd" | "description" | "reason" | "toolCallId"
+            | "tool_call_id" | "turn_id" => value.is_string(),
+            "parsed_cmd" => value.is_array(),
+            "timeout" => value.is_number(),
+            "background" | "is_background" | "run_in_background" => *value == Value::Bool(false),
+            _ => false,
+        };
+        let names = [&self.name, &self.title];
+        if self.kind != "execute" || names.iter().any(|name| name.starts_with("mcp__")) {
+            return None;
+        }
+        let input: Value = serde_json::from_str(self.input.as_ref()?.get()).ok()?;
+        let fields = input.as_object()?;
+        let is_plain = self.heading(folder) == "Run a command" && self.diffs().next().is_none();
+        if !is_plain || !fields.iter().all(is_known) {
+            return None;
+        }
+        match fields.get("command")? {
+            Value::String(command) => Some(command.clone()),
+            // Some agents give the program and each of its arguments.
+            Value::Array(words) => {
+                let words: Option<Vec<_>> = words.iter().map(|word| word.as_str()).collect();
+                let words = words.filter(|words| !words.is_empty())?;
+                Some(words.into_iter().map(quoted).collect::<Vec<_>>().join(" "))
+            }
+            _ => None,
+        }
+    }
+
+    /// The start of a command that the agent hasn't said yet.
+    pub fn is_empty_command(&self) -> bool {
+        let input = self.input.as_ref().map_or("null", |input| input.get());
+        let is_nothing = ["null", "{}"].contains(&input.trim());
+        ["", "execute"].contains(&self.kind.as_str()) && is_nothing && self.diffs().next().is_none()
     }
 
     /// What the agent says that it calls.

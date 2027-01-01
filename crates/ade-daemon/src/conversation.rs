@@ -32,7 +32,8 @@ use crate::helpers;
 use crate::mcp::{self, Access};
 use crate::mentions::{self, Part};
 use crate::model::{
-    Action, AgentCommand, Environment, Level, OptionKind, Permission, Queue, Queued, Said, When,
+    Action, AgentCommand, Allowed, Environment, Level, OptionKind, Permission, Queue, Queued, Said,
+    Session, When,
 };
 use crate::options::{self, Category, Chosen, Offer};
 use crate::outside::CodeRef;
@@ -41,7 +42,7 @@ use crate::questions;
 use crate::store::{self, Abilities, Options, Saved, Work};
 use crate::transcript::{Closed, TooMuch, Transcript, no_answer, no_reply};
 use crate::variables::Kind;
-use crate::{log, project, setups};
+use crate::{log, project, schedules, setups};
 use requests::{FromLink, Requests};
 
 /// How long an agent may take to start, and to answer everything except a prompt.
@@ -356,6 +357,10 @@ impl Conversation {
                         self.end_agent().await;
                     }
                     let _ = reply.send(settled);
+                    Ok(())
+                }
+                Ok(Next::Command(Command::EndRun { reply })) => {
+                    let _ = reply.send(self.end_run().await);
                     Ok(())
                 }
                 Ok(Next::Command(Command::Guard { reply })) => {
@@ -706,6 +711,14 @@ impl Conversation {
                 blocks.push(json!({ "type": "text", "text": text }));
             }
         }
+        let session = self.agents.session(&self.id);
+        if let Some(run) = session.as_ref().and_then(Session::alone)
+            && said.from.is_none()
+        {
+            let can_finish = self.agent()?.access.is_some();
+            let text = schedules::for_agent(run, can_finish);
+            blocks.push(json!({ "type": "text", "text": text }));
+        }
         if let Some(outside) = &said.outside {
             let text = outside.for_agent();
             let text =
@@ -763,6 +776,7 @@ impl Conversation {
         self.hurried = false;
         self.hold = false;
         self.halted = false;
+        self.hear_user(said).await;
         let end = match self.work(said, received).await {
             Ok(end) | Err(end) => end,
         };
@@ -795,6 +809,35 @@ impl Conversation {
         Ok(())
     }
 
+    /// After the run of a schedule, a message of the user says that somebody is there.
+    async fn hear_user(&self, said: &Said) {
+        let session = self.agents.session(&self.id);
+        let is_new = |run: &crate::model::OfSchedule| run.over && !run.heard;
+        let run = session.and_then(|session| session.schedule);
+        if said.from.is_some() || !run.as_ref().is_some_and(is_new) {
+            return;
+        }
+        let work = Work {
+            heard: true,
+            ..Work::default()
+        };
+        if let Ok(saved) = self.agents.store.save(&self.id, work) {
+            let _ = saved.await;
+        }
+    }
+
+    /// The run of a schedule is over. Its agent ends first, so that it can't ask for more.
+    async fn end_run(&mut self) -> Result<(), String> {
+        self.end_agent().await;
+        self.pause();
+        self.cancel_requests();
+        // Nobody is left who could get these answers.
+        drop(self.transcript.cancel_asks());
+        self.end_commands().await;
+        self.pause();
+        self.save_now().await
+    }
+
     /// Closes the turn, with a notice if the user should know why it ended.
     fn finish(&mut self, end: &End) {
         let error = |text: &str| Some((Level::Error, text.to_owned(), None));
@@ -815,6 +858,10 @@ impl Conversation {
             )),
             End::Reason(reason) => match reason.as_str() {
                 "end_turn" => None,
+                // In the run of a schedule, this is no stop of the user.
+                "cancelled" if !self.user_stops && self.is_alone() => {
+                    error("The agent stopped by itself")
+                }
                 "cancelled" => info("Stopped"),
                 "max_tokens" => info("The reply was cut off. Send \"continue\" to go on"),
                 "max_turn_requests" => info("Step limit reached. Send \"continue\" to go on"),
@@ -1351,12 +1398,37 @@ impl Conversation {
         )))
     }
 
-    /// With text that other people wrote, an agent may not leave the mode that asks.
+    /// A schedule started it, and nobody is there.
+    fn is_alone(&self) -> bool {
+        let session = self.agents.session(&self.id);
+        session.is_some_and(|session| session.alone().is_some())
+    }
+
+    /// It got a no already. In the run of a schedule, it ends like every other question.
+    fn nobody_can_see(&self, what: &'static str) {
+        if self.is_alone() {
+            self.agents.alone.asks(&self.id, what);
+            let _ = self.agents.send(&self.id, Command::Stop);
+        }
+    }
+
+    /// With text that other people wrote, and in the run of a schedule, an agent may not leave the
+    /// mode that asks.
     fn check_mode(&mut self) -> Result<(), End> {
         let wanted = self.agents.program(&self.agent_id());
         let wanted = wanted.and_then(|program| program.ask_mode.clone());
         let agent = self.agent()?;
-        if !agent.asks || agent.mode == wanted || !self.is_guarded() {
+        if !agent.asks || agent.mode == wanted {
+            return Ok(());
+        }
+        if self.is_alone() {
+            return Err(End::Failed(format!(
+                "{} left the mode that asks before it does something. Nobody is there to see that, \
+                 so ADE ended it",
+                self.agent_name()
+            )));
+        }
+        if !self.is_guarded() {
             return Ok(());
         }
         Err(End::Failed(format!(
@@ -1503,12 +1575,14 @@ impl Conversation {
                 } else if let Some(option) = self
                     .allowed_by_link(&ask)
                     .or_else(|| self.allowed_edit(&ask))
+                    .or_else(|| self.allowed_command(&ask))
                 {
                     let outcome = json!({ "outcome": "selected", "optionId": option });
                     self.transcript.tool(ask.tool, false, bytes)?;
                     self.answer(&id, &json!({ "outcome": outcome }))?;
                 } else if let Some(id) = self.transcript.ask(id, ask, bytes)? {
                     self.answer(&id, &no_answer())?;
+                    self.nobody_can_see("It asked for an approval that ADE cannot show");
                 }
             }
             Message::Withdrawn { id } => {
@@ -1530,6 +1604,7 @@ impl Conversation {
                             Level::Error,
                             "The agent asked a question that ADE cannot show, so it got no answer",
                         );
+                        self.nobody_can_see("It asked a question that ADE cannot show");
                     }
                 }
             }
@@ -1551,12 +1626,7 @@ impl Conversation {
             && session.worktree
             && !session.guarded
             && session.link.is_none();
-        // A tool of an app changes things in another place, whatever it says.
-        let apps = self.agent.as_ref().map_or(&[][..], |agent| &agent.apps);
-        let of_app = |name: &str| apps.iter().any(|app| name.starts_with(&app.name));
-        let known = self.transcript.open_call(&ask.tool.id);
-        let mut calls = known.into_iter().chain([ask.tool.call()]);
-        if calls.any(|call| call.names.into_iter().flatten().any(of_app)) {
+        if self.is_of_app(ask) {
             return None;
         }
         let paths = may.then(|| self.transcript.edits(&ask.tool)).flatten()?;
@@ -1568,6 +1638,39 @@ impl Conversation {
         let mut options = ask.options.iter();
         let once = options.find(|option| option.kind == OptionKind::AllowOnce)?;
         Some(once.option_id.clone())
+    }
+
+    /// The yes of the user to this command in a schedule. Without one, the schedule hears what it
+    /// was, because the run ends here.
+    fn allowed_command(&self, ask: &acp::Permission) -> Option<String> {
+        let session = self.agents.session(&self.id)?;
+        let run = session.alone()?;
+        let folder = session.folder.as_deref()?;
+        let command = self.transcript.command(&ask.tool, folder)?;
+        if self.is_of_app(ask) {
+            return None;
+        }
+        let wanted = Allowed {
+            command,
+            names: Vec::new(),
+        };
+        let may = session.worktree && !session.guarded && session.link.is_none();
+        if !may || !run.commands.contains(&wanted) {
+            self.agents.alone.wants(&self.id, wanted);
+            return None;
+        }
+        let mut options = ask.options.iter();
+        let once = options.find(|option| option.kind == OptionKind::AllowOnce)?;
+        Some(once.option_id.clone())
+    }
+
+    /// Whether this is a tool of an app, which works in another place, whatever it says.
+    fn is_of_app(&self, ask: &acp::Permission) -> bool {
+        let apps = self.agent.as_ref().map_or(&[][..], |agent| &agent.apps);
+        let of_app = |name: &str| apps.iter().any(|app| name.starts_with(&app.name));
+        let known = self.transcript.open_call(&ask.tool.id);
+        let mut calls = known.into_iter().chain([ask.tool.call()]);
+        calls.any(|call| call.names.into_iter().flatten().any(of_app))
     }
 
     /// The yes of a link that allows everything, for as long as it does.
@@ -1638,6 +1741,7 @@ impl Conversation {
             Command::Retry { reply, .. }
             | Command::End { reply }
             | Command::Settle { reply }
+            | Command::EndRun { reply }
             | Command::Guard { reply } => {
                 let _ = reply.send(Err(BUSY.to_owned()));
             }

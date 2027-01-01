@@ -301,6 +301,19 @@ impl Transcript {
         Some(paths)
     }
 
+    /// The command that a call runs, when it is nothing else.
+    pub fn command(&self, patch: &ToolPatch, folder: &str) -> Option<String> {
+        // Without a call before, the chat would have no row for it.
+        let known = self.tools.iter().find(|open| open.id == patch.id)?;
+        let mut tool = known.tool.clone();
+        let is_new = tool.is_empty_command();
+        let before = tool.command(folder);
+        tool.change(patch.clone());
+        let now = tool.command(folder)?;
+        // It can't first say something else and then ask for this one.
+        (is_new || before.as_ref() == Some(&now)).then_some(now)
+    }
+
     fn is_own(&self, tool: &Tool) -> bool {
         let server = self.tool_server.as_deref();
         server.is_some_and(|server| mcp::own_tool(server, &[tool.call()]).is_some())

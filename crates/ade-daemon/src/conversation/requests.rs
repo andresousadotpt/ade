@@ -31,9 +31,9 @@ use crate::mcp::{
     Answer, Later, ReplyCall, RequestCall, RunCall, SecretCall, Told, ToolCall, What,
 };
 use crate::model::{
-    Author, Cautions, Choice, CommandState, Environment, EventBody, Helper, OptionKind, Place,
-    ProposalState, Proposed, Queued, RowBody, SavedFor, SecretState, SentCode, Stage, Waiting,
-    When,
+    Allowed, Author, Cautions, Choice, CommandState, Environment, EventBody, Helper, OptionKind,
+    Place, ProposalState, Proposed, Queued, RowBody, SavedFor, SecretState, SentCode, Stage,
+    Waiting, When,
 };
 use crate::outside::CodeRef;
 use crate::run::{self, Done, Job};
@@ -304,6 +304,8 @@ struct Values {
     secrets: Vec<(String, Arc<Secret>)>,
     stamps: Stamps,
     cautions: Cautions,
+    /// A plain one was added in a terminal, and nobody has looked at it yet.
+    has_unseen: bool,
 }
 
 /// Which values a command had. Plain ones count too, because they can change what it does.
@@ -595,7 +597,7 @@ impl Conversation {
         }
         let mut allowed = self.requests.allowed.iter();
         let allowed = allowed.any(|(other, stamps)| *other == task && *stamps == values.stamps);
-        let allowed = allowed && !self.is_guarded();
+        let allowed = (allowed || self.is_scheduled(&task, &values)) && !self.is_guarded();
         let row_id = row_id(COMMAND);
         let shown = shown_command(&task, &values);
         let cautions = values.cautions.clone();
@@ -632,6 +634,32 @@ impl Conversation {
         self.transcript.open_own(row_id, body, waits);
         self.requests.commands.push(open);
         told
+    }
+
+    /// Whether the user allowed exactly this for a schedule. Otherwise the schedule hears what it
+    /// was, because the run ends here.
+    fn is_scheduled(&self, task: &Task, values: &Values) -> bool {
+        let Some(session) = self.agents.session(&self.id) else {
+            return false;
+        };
+        let Some(run) = session.alone() else {
+            return false;
+        };
+        let top = task.folder.as_os_str().is_empty();
+        // An agent can have added a variable in a terminal.
+        let is_known = values.cautions.unseen.is_empty() && !values.has_unseen;
+        if !top || task.environment != Environment::Development || !is_known {
+            return false;
+        }
+        let wanted = Allowed {
+            command: task.command.clone(),
+            names: task.names.clone(),
+        };
+        let may = run.commands.contains(&wanted);
+        if !may {
+            self.agents.alone.wants(&self.id, wanted);
+        }
+        may
     }
 
     /// An error is for the agent to read.
@@ -735,6 +763,7 @@ impl Conversation {
         }
         for (name, usable) in usable {
             if let (Kind::Plain, Some(value)) = (usable.kind, usable.value) {
+                values.has_unseen |= usable.unseen;
                 values.stamps.plain.push((name.clone(), usable.stamp));
                 values.plain.push((name, value));
             }
@@ -1441,15 +1470,20 @@ impl Conversation {
             return Err(BUSY.to_owned());
         }
         self.cancel_requests();
+        self.end_commands().await;
+        self.requests.values.clear();
+        self.search_for_values();
+        self.save_now().await
+    }
+
+    /// Waits for the end of the commands that got a stop.
+    pub(super) async fn end_commands(&mut self) {
         while !self.requests.commands.is_empty() {
             match self.requests.news.recv().await {
                 Some(news) => self.hear(news),
                 None => break,
             }
         }
-        self.requests.values.clear();
-        self.search_for_values();
-        self.save_now().await
     }
 
     // ---- Messages from ADE ----

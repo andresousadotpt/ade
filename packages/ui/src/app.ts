@@ -30,6 +30,7 @@ entry.openFile = (sessionId, path, line) => openFile(sessionId, path, line);
 entry.openSession = (sessionId) => openSession(sessionId);
 entry.saveSetup = (sessionId) => void saveSetup(sessionId);
 entry.openRequest = (request) => openRequest(request);
+entry.openSchedule = (server, id) => showSchedules({ view: "all", open: { server, id } });
 entry.seeChanges = () => withPanels(() => showTool("changes"));
 
 /** A sign-in dialog. The session is the one that waits for it, if there is one. */
@@ -40,6 +41,8 @@ export type ServersPage = "all" | "map" | "shared" | "environment" | { server: s
 export type MarketPage = "apps" | "agents" | App["id"] | { server: string; app: string } | { entry: string } | { category: string };
 /** A list of Issues and reviews, and the item that is open in it. */
 export type IssuesPage = { view: View; open: Item | undefined };
+/** A list of Schedules, and the one that is open in it, with the key of its server. */
+export type SchedulesPage = { view: "all" | "needs_you" | "paused" | { server: string }; open: { server: string; id: string } | undefined };
 /** The dialog that makes a pull request of a session. `proposal`: the row with the words of the agent. */
 export type RequestScreen = { sessionId: string; proposal?: string };
 export type Screen = {
@@ -62,6 +65,8 @@ export type Screen = {
   market: MarketPage | undefined;
   /** The open page of Issues and reviews, in the same place. Never together with the three above. */
   issues: IssuesPage | undefined;
+  /** The open page of Schedules, in the same place. Never together with the four above. */
+  schedules: SchedulesPage | undefined;
   request: RequestScreen | undefined;
   /** The dialog that adds a server, and where it begins. It stays when the page under it changes. */
   adding: AddStep | undefined;
@@ -82,9 +87,9 @@ const LAST_SESSION = "ade:last-session";
 // Which screens are open. Changes wait for the next frame, like everything else.
 
 /** No page stands in front of the session. */
-const NO_PAGE = { settings: undefined, servers: undefined, market: undefined, issues: undefined } as const;
+const NO_PAGE = { settings: undefined, servers: undefined, market: undefined, issues: undefined, schedules: undefined } as const;
 
-let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, settings: undefined, servers: undefined, market: undefined, issues: undefined, request: undefined, adding: undefined, files: {}, terminals: [], front: {} };
+let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, settings: undefined, servers: undefined, market: undefined, issues: undefined, schedules: undefined, request: undefined, adding: undefined, files: {}, terminals: [], front: {} };
 let nextScreen = screen;
 const screenListeners = new Set<() => void>();
 export const getScreen = (): Screen => screen;
@@ -154,6 +159,14 @@ export const showIssues = (page: IssuesPage): void => withPart("Issues", () => {
 export const closeIssues = (): void => change({ issues: undefined });
 export const toggleIssues = (): void => (nextScreen.issues ? closeIssues() : showIssues(lastIssues));
 
+let lastSchedules: SchedulesPage = { view: "all", open: undefined };
+export const showSchedules = (page: SchedulesPage): void => withPart("Schedules", () => {
+  lastSchedules = page;
+  change({ ...NO_PAGE, schedules: page });
+});
+export const closeSchedules = (): void => change({ schedules: undefined });
+export const toggleSchedules = (): void => (nextScreen.schedules ? closeSchedules() : showSchedules(lastSchedules));
+
 /** Shows what would be pushed and made. Nothing of it happens before a click in there. */
 export const openRequest = (request: RequestScreen): void => withPart("Request", () => change({ request }));
 export const closeRequest = (): void => change({ request: undefined });
@@ -168,7 +181,7 @@ let madeRoom = false;
 
 /** From Settings and the form, this goes back to what was there before. */
 export function toggleList(): void {
-  if (nextScreen.settings || nextScreen.servers || nextScreen.market || nextScreen.issues) change({ ...NO_PAGE, list: true, tool: isNarrow() ? undefined : nextScreen.tool });
+  if (nextScreen.settings || nextScreen.servers || nextScreen.market || nextScreen.issues || nextScreen.schedules) change({ ...NO_PAGE, list: true, tool: isNarrow() ? undefined : nextScreen.tool });
   else if (nextScreen.creating && nextScreen.sessionId !== undefined) change({ creating: false, list: true });
   else if (nextScreen.list) change({ list: false });
   else change({ list: true, tool: isNarrow() ? undefined : nextScreen.tool });
@@ -204,7 +217,7 @@ export const closeNewSession = (): void => change({ creating: false });
  * Panels are not needed for the first screen, so they load when the page has nothing to do.
  * React's lazy() is no help: it holds a panel back for 300 ms when it appears for the first time.
  */
-export const panels: { Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<SignInScreen>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId }>; Servers?: ComponentType<{ page: ServersPage }>; Market?: ComponentType<{ page: MarketPage }>; Issues?: ComponentType<{ page: IssuesPage }>; Request?: ComponentType<RequestScreen & { close: () => void }>; FindBar?: ComponentType<{ sessionId: string; asked: number }>; FirstRun?: ComponentType<{ screen: FirstScreen }>; AddServer?: ComponentType<{ first: AddStep; close: () => void }> } = {};
+export const panels: { Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<SignInScreen>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId }>; Servers?: ComponentType<{ page: ServersPage }>; Market?: ComponentType<{ page: MarketPage }>; Issues?: ComponentType<{ page: IssuesPage }>; Schedules?: ComponentType<{ page: SchedulesPage }>; Request?: ComponentType<RequestScreen & { close: () => void }>; FindBar?: ComponentType<{ sessionId: string; asked: number }>; FirstRun?: ComponentType<{ screen: FirstScreen }>; AddServer?: ComponentType<{ first: AddStep; close: () => void }> } = {};
 let loading: Promise<void> | undefined;
 export function loadPanels(): Promise<void> {
   loading ??= Promise.all([import("./diff.tsx"), import("./terminals.tsx"), import("./sign-in.tsx")]).then(([diff, terminals, signIn]) => {
@@ -229,6 +242,7 @@ const parts = {
   Issues: async () => { panels.Issues = (await import("./issues.tsx")).default; },
   Request: async () => { panels.Request = (await import("./request-dialog.tsx")).default; },
   Market: async () => { panels.Market = (await import("./market.tsx")).default; },
+  Schedules: async () => { panels.Schedules = (await import("./schedules.tsx")).default; },
   Servers: async () => { panels.Servers = (await import("./servers.tsx")).default; },
   Settings: async () => { panels.Settings = (await import("./settings.tsx")).default; },
 };
@@ -238,7 +252,7 @@ function withPart(name: keyof typeof parts, open: () => void): void {
 }
 
 /** The session is not on screen, so its tools are not either. */
-const isCovered = () => nextScreen.creating || nextScreen.settings !== undefined || nextScreen.servers !== undefined || nextScreen.market !== undefined || nextScreen.issues !== undefined || firstScreen() !== undefined;
+const isCovered = () => nextScreen.creating || nextScreen.settings !== undefined || nextScreen.servers !== undefined || nextScreen.market !== undefined || nextScreen.issues !== undefined || nextScreen.schedules !== undefined || firstScreen() !== undefined;
 
 function showTool(tool: Tool | undefined): void {
   const { sessionId } = nextScreen;

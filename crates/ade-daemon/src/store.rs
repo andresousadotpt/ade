@@ -28,14 +28,15 @@ use crate::git;
 use crate::log;
 use crate::model::{
     AgentCommand, AskState, Begun, ChangeCounts, CommandState, Environment, Event, EventBody,
-    Exposed, Helper, Image, Level, Linked, Permission, ProposalState, QuestionState, Queue, Reply,
-    Row, RowBody, Said, SecretState, SentCode, Session, Status, Step, ToolState, Turn, Waiting,
+    Exposed, Helper, Image, Level, Linked, OfSchedule, Permission, ProposalState, QuestionState,
+    Queue, Reply, Row, RowBody, Said, SecretState, SentCode, Session, Status, Step, ToolState,
+    Turn, Waiting,
 };
 use crate::options::{self, Chosen, Offer};
 use crate::outside::{CodeRef, MAX_ITEMS};
-use crate::shared;
 use crate::transcript::row_id;
 use crate::turns::{self, LastTurn};
+use crate::{schedules, shared};
 
 pub const DB_FILE: &str = "ade.sqlite3";
 
@@ -77,6 +78,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     link       TEXT,
     asker      TEXT,
     begun      TEXT,
+    schedule   TEXT,
     items      TEXT
 );
 -- json is the complete event, exactly as it is sent.
@@ -332,6 +334,7 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "link", "TEXT"),
     ("sessions", "asker", "TEXT"),
     ("sessions", "begun", "TEXT"),
+    ("sessions", "schedule", "TEXT"),
     ("sessions", "items", "TEXT"),
     ("live", "base", "TEXT"),
     ("copies", "is_foreign", "INTEGER NOT NULL DEFAULT 0"),
@@ -423,6 +426,10 @@ pub struct Work {
     pub guard: bool,
     /// From now on, it asks for each step.
     pub ask_again: bool,
+    /// The run of a schedule is over, and whether it needs the user.
+    pub run_over: Option<bool>,
+    /// The user wrote something after the run of a schedule.
+    pub heard: bool,
     /// An issue or a request that the session belongs to from now on.
     pub item: Option<CodeRef>,
 }
@@ -488,6 +495,9 @@ impl Work {
             && self.abilities.is_none()
             && self.place.is_none()
             && !self.guard
+            && !self.ask_again
+            && self.run_over.is_none()
+            && !self.heard
             && self.item.is_none()
     }
 }
@@ -512,6 +522,7 @@ pub struct NewSession {
     pub link: Option<Linked>,
     /// The session whose agent asked for it.
     pub asker: Option<String>,
+    pub schedule: Option<OfSchedule>,
     pub begun: Begun,
 }
 
@@ -585,6 +596,7 @@ impl Store {
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(shared::SCHEMA)?;
         conn.execute_batch(backup::SCHEMA)?;
+        conn.execute_batch(schedules::SCHEMA)?;
         add_new_columns(&mut conn)?;
 
         let mut sessions = load_sessions(&conn)?;
@@ -847,6 +859,10 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
             }
             if job.work.turn_starts {
                 turns::start(entry, now);
+                // Somebody is there.
+                if let Some(schedule) = &mut entry.session.schedule {
+                    schedule.waits = false;
+                }
             }
             for (row_id, text) in &job.work.outputs {
                 save_output(&tx, entry.num, row_id, text)?;
@@ -872,6 +888,9 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
                 && (can_settle || !settled)
             {
                 session.settled = settled;
+                if let Some(schedule) = session.schedule.as_mut().filter(|_| settled) {
+                    schedule.waits = false;
+                }
             }
             if let Some(look) = &job.work.look {
                 save_look(&tx, entry, look)?;
@@ -880,6 +899,17 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
             entry.session.guarded |= job.work.guard;
             if job.work.ask_again {
                 entry.session.begun.permission = Permission::Ask;
+            }
+            if let (Some(waits), Some(schedule)) = (job.work.run_over, &mut entry.session.schedule)
+            {
+                (schedule.over, schedule.waits) = (true, waits);
+                schedule.commands.clear();
+                entry.session.begun.permission = Permission::Ask;
+            }
+            if job.work.heard
+                && let Some(schedule) = entry.session.schedule.as_mut().filter(|one| one.over)
+            {
+                schedule.heard = true;
             }
             if let Some(item) = &job.work.item {
                 let items = &mut entry.session.items;
@@ -965,6 +995,7 @@ fn create_session(
             items: Vec::new(),
             link: new.link.clone(),
             asker: new.asker.clone(),
+            schedule: new.schedule.clone(),
             begun: new.begun.clone(),
         },
     );
@@ -1647,13 +1678,14 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
         "INSERT INTO sessions
              (num, id, title, project, agent, worktree, status, last_seq, row_count, updated_at,
               status_at, waiting, settled, branch, changes, model, steers, sees_images, exposed,
-              guarded, items, link, asker, begun)
+              guarded, items, link, asker, begun, schedule)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24)
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25)
          ON CONFLICT (num) DO UPDATE SET status = ?7, last_seq = ?8, row_count = ?9,
              updated_at = ?10, status_at = ?11, waiting = ?12, settled = ?13, branch = ?14,
              changes = ?15, model = ?16, steers = ?17, sees_images = ?18,
-             exposed = ?19, guarded = ?20, items = ?21, begun = ?24",
+             exposed = ?19, guarded = ?20, items = ?21, begun = ?24,
+             schedule = ?25",
     )?
     .execute(params![
         entry.num,
@@ -1694,6 +1726,7 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
         (s.begun != Begun::default())
             .then(|| serde_json::to_string(&s.begun))
             .transpose()?,
+        s.schedule.as_ref().map(serde_json::to_string).transpose()?,
     ])?;
     Ok(())
 }
@@ -1729,7 +1762,7 @@ const SESSION_COLUMNS: &str =
      (SELECT project_key FROM live WHERE live.session = sessions.num) AS project_key,
      (SELECT tool_server FROM live WHERE live.session = sessions.num) AS tool_server,
      status_at, waiting, settled, branch, worktree, changes, model, steers, sees_images, exposed,
-     guarded, items, link, asker, begun";
+     guarded, items, link, asker, begun, schedule";
 
 fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let status: String = row.get("status")?;
@@ -1741,6 +1774,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let items: Option<String> = row.get("items")?;
     let link: Option<String> = row.get("link")?;
     let begun: Option<String> = row.get("begun")?;
+    let schedule: Option<String> = row.get("schedule")?;
     let mut queue: Queue = queue
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
@@ -1789,6 +1823,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
                     .unwrap_or_default(),
                 link: link.and_then(|json| serde_json::from_str(&json).ok()),
                 asker: row.get("asker")?,
+                schedule: schedule.and_then(|json| serde_json::from_str(&json).ok()),
                 begun: begun.map_or_else(Begun::default, |json| {
                     // One that can't be read gives less, and not all.
                     serde_json::from_str(&json).unwrap_or_else(|_| Begun {

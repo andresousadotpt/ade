@@ -36,6 +36,7 @@ use crate::http::{host_is_local, refuse};
 use crate::links::LinkedCall;
 use crate::links::away::{self, AgentThere};
 use crate::model::Environment;
+use crate::schedules::FinishCall;
 
 /// The largest request.
 const MAX_REQUEST: usize = 1024 * 1024;
@@ -59,8 +60,10 @@ const RUN_THERE: &str = "run_on_server";
 const WRITE_THERE: &str = "write_on_server";
 const AGENTS: &str = "list_agents";
 const HELPER: &str = "start_helper";
+const FINISH: &str = "finish_run";
 /// Each tool with its arguments.
-const TOOLS: [(&str, &[&str]); 12] = [
+const TOOLS: [(&str, &[&str]); 13] = [
+    (FINISH, &["result", "line"]),
     (LIST, &["environment"]),
     (SECRET, &["name", "reason", "used_for", "environment"]),
     (RUN, &["shell_command", "names", "environment", "folder"]),
@@ -291,6 +294,7 @@ enum OwnCall {
     Servers,
     Look(LookCall),
     Agents(AgentsCall),
+    Finish(FinishCall),
 }
 
 #[derive(Deserialize)]
@@ -642,8 +646,10 @@ async fn answer(
         "initialize" => initialize(request.params(), INSTRUCTIONS),
         "ping" => json!({}),
         "tools/list" => {
-            let helpers = helpers::may_start(&app.agents, session);
-            json!({ "tools": list(has_links(app).await, helpers) })
+            let alone = is_alone(app, session);
+            let helpers = !alone && helpers::may_start(&app.agents, session);
+            let links = !alone && has_links(app).await;
+            json!({ "tools": list(links, helpers, has_run(app, session)) })
         }
         "tools/call" => match read_call(request.params()) {
             Ok(Ok(Read::Session(call))) => shown(ask_session(app, session, call, until).await),
@@ -713,6 +719,7 @@ fn read_call(params: &str) -> Result<Result<Read, String>, &'static str> {
         SERVERS => Some(read(json).map(|None {}| OwnCall::Servers)),
         LOOK => Some(read(json).map(OwnCall::Look)),
         AGENTS => Some(read(json).map(OwnCall::Agents)),
+        FINISH => Some(read(json).map(OwnCall::Finish)),
         _ => None,
     };
     if let Some(own) = own {
@@ -746,8 +753,30 @@ async fn has_links(app: &App) -> bool {
     targets.is_ok_and(|targets| !targets.is_empty())
 }
 
+/// A schedule started it, and nobody is there, or came after it.
+fn is_alone(app: &App, session: &str) -> bool {
+    let session = app.agents.session(session);
+    session.is_some_and(|session| session.nobody_came())
+}
+
+/// The run of a schedule works in it now.
+fn has_run(app: &App, session: &str) -> bool {
+    let session = app.agents.session(session);
+    session.is_some_and(|session| session.alone().is_some())
+}
+
+/// What an agent can't do when nobody is there.
+const NOT_ALONE: &str = "A schedule started this session, so you work alone here. You have no \
+    helpers and no other servers";
+
 async fn ask_server(app: &App, session: &str, call: OwnCall) -> Answer {
+    let alone = is_alone(app, session);
     let answer = match call {
+        OwnCall::Finish(_) if !has_run(app, session) => {
+            Err("No schedule waits for a result here".to_owned())
+        }
+        OwnCall::Finish(call) => app.agents.alone.says(session, call),
+        _ if alone => Err(NOT_ALONE.to_owned()),
         OwnCall::Servers => away::servers(app, session).await,
         OwnCall::Look(call) => away::look(app, session, call).await,
         OwnCall::Agents(AgentsCall {
@@ -769,6 +798,9 @@ async fn ask_server(app: &App, session: &str, call: OwnCall) -> Answer {
 /// goes on.
 async fn ask_session(app: &App, session: &str, call: ToolCall, until: Instant) -> Answer {
     const BUSY: &str = "ADE is busy. Call this again";
+    if matches!(call, ToolCall::Away(_) | ToolCall::Helper(_)) && is_alone(app, session) {
+        return Answer::error(NOT_ALONE);
+    }
     if matches!(call, ToolCall::Run(_)) {
         // The user reads next to the command how many files have changed.
         let _ = timeout_at(until, changes::refresh_for_call(&app.agents, session)).await;
@@ -809,7 +841,7 @@ async fn ask_session(app: &App, session: &str, call: ToolCall, until: Instant) -
     }
 }
 
-fn list(with_links: bool, with_helpers: bool) -> Value {
+fn list(with_links: bool, with_helpers: bool, for_schedule: bool) -> Value {
     let environment = json!({
         "type": "string",
         "enum": ["development", "staging"],
@@ -903,6 +935,23 @@ fn list(with_links: bool, with_helpers: bool) -> Value {
             &["text"],
         ),
     ];
+    if for_schedule {
+        tools.push(tool(
+            FINISH,
+            "Says how this run of a schedule went. Call it once, at the end of your work. Nobody \
+             reads the chat when there is nothing new.",
+            json!({
+                "result": {
+                    "type": "string",
+                    "enum": ["nothing_new", "news"],
+                    "description": "nothing_new only when you looked at everything that you were \
+                        asked to, and there is nothing that the user should know",
+                },
+                "line": text("What you found, on one line with at most 300 characters"),
+            }),
+            &["result", "line"],
+        ));
+    }
     if with_helpers {
         let there =
             text("The name of another server, from linked_servers. Without one, it is this one");
@@ -1138,10 +1187,11 @@ mod tests {
 
     #[test]
     fn the_list_should_have_the_same_arguments_as_the_rule() {
-        let listed = list(true, true);
+        let listed = list(true, true, true);
         let listed = listed.as_array().unwrap();
         assert_eq!(listed.len(), TOOLS.len());
-        let short = [list(false, true), list(true, false), list(false, false)];
+        let short = [(false, true), (true, false), (false, false)];
+        let short = short.map(|(links, helpers)| list(links, helpers, false));
         assert_eq!(short.map(|all| all.as_array().unwrap().len()), [8, 10, 6]);
         for (tool, arguments) in TOOLS {
             let found = listed.iter().find(|listed| listed["name"] == tool).unwrap();

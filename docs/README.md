@@ -136,7 +136,7 @@ Four rules do most of the work:
 6. GitHub and GitLab, connected apps, and the marketplace. The marketplace has [GitHub and GitLab](github-gitlab.md#status), with several [accounts](apps.md) for each. [Issues and reviews](issues.md#status) is built: a session from an issue, a request from a session, and answers to comments. So are [connected apps](connected-apps.md#status), whose tools agents use through ADE, and the [lists of the registries](marketplace.md#status), from which agents are installed without a terminal.
 7. Links between servers, starting with "build and test on another machine". [Built](links.md#status): the map, a rule for each link, and commands on another server with the code of the session. A second agent did the security review. Two real computers were not tried. [Agents that work together](helpers.md#status) are built on it: an agent hands a part of its work to another one, here or on a linked server.
 8. Computer use on Ubuntu, then on a Mac with iPhone simulators.
-9. Saved setups, then schedules together with their limits. The setups are [built](setups.md#status).
+9. Saved setups, then schedules together with their limits. Built: the [setups](setups.md#status) and the [schedules](schedules.md#status).
 
 ## Still open
 

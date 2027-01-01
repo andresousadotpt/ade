@@ -116,6 +116,7 @@ fn routes() -> Router<Arc<App>> {
         .merge(connected::routes())
         .merge(crate::market::routes())
         .merge(crate::setups::routes())
+        .merge(crate::schedules::routes())
 }
 
 pub fn router(app: &Arc<App>) -> Router {
@@ -456,6 +457,7 @@ async fn start_with(
         outside,
         begin: None,
         begun,
+        schedule: None,
     };
     // Goes on when the app is gone, so that no half of a copy stays behind.
     let agents = Arc::clone(&app.agents);

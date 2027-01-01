@@ -1,0 +1,46 @@
+/* Schedules, from the mockup 26. The columns are those of Issues. */
+.schedule-next { flex: 1; min-width: 0; margin: 0; color: var(--dim); }
+.issues .issue-about > .i { flex: none; }
+.schedule-task { margin: 0 0 20px; color: var(--dim); white-space: pre-wrap; overflow-wrap: anywhere; }
+.schedule-facts { display: grid; grid-template-columns: repeat(3, minmax(0, 1fr)); gap: 12px; margin: 0 0 20px; }
+.schedule-facts dt { font-size: 13px; line-height: 18px; color: var(--dim); }
+.schedule-facts dd { margin: 0; overflow-wrap: anywhere; }
+.schedule-may code, .schedule-command { font: 12.5px/20px var(--mono); }
+.schedule-may code { white-space: pre-wrap; overflow-wrap: anywhere; }
+.issue-detail .quiet-button:disabled { opacity: 0.4; }
+.issue-body > .settings-note { margin: 0 0 16px; }
+.schedule-week { margin: 20px 0 0; line-height: 22px; }
+.schedule-runs { margin: 20px 0 0; padding: 0; border: 1px solid var(--border); border-radius: 12px; list-style: none; background: var(--raised); }
+.schedule-runs li { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-height: 52px; padding: 7px 12px 7px 14px; }
+.schedule-runs li > div { flex: 1 1 240px; min-width: 0; }
+.schedule-runs p { margin: 0; line-height: 18px; overflow-wrap: anywhere; }
+.schedule-runs small { display: block; font-size: 13px; line-height: 18px; color: var(--dim); overflow-wrap: anywhere; }
+.schedule-runs li > :is(button, .status) { flex: none; }
+.schedule-sign { display: grid; flex: none; color: var(--dim); }
+.schedule-sign.needs_you { color: var(--warning); }
+.schedule-sign.error { color: var(--error); }
+.schedule-sign.running { color: var(--info); }
+.schedule-limits { flex: none; padding: 12px 24px 16px; font-size: 13px; line-height: 20px; color: var(--dim); }
+
+.schedule-field { display: grid; gap: 4px; min-width: 0; justify-items: start; }
+.schedule-field > .schedule-choice { width: 100%; }
+.schedule-choice { display: flex; align-items: center; gap: 8px; text-align: start; }
+.schedule-choice > .cut { flex: 1; }
+.schedule-choice > .i { flex: none; color: var(--dim); }
+.schedule-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
+.dialog .schedule-text { max-height: 96px; padding: 8px 12px; overflow-y: auto; border-radius: 8px; white-space: pre-wrap; color: var(--dim); background: var(--background); user-select: text; }
+.schedule-when { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }
+.schedule-when > .value-field { width: auto; color-scheme: dark; }
+.schedule-days { display: flex; gap: 2px; }
+.schedule-days button { padding: 3px 8px; color: var(--dim); background: none; }
+.schedule-days button[aria-pressed="true"] { color: var(--text); }
+.schedule-commands, .schedule-limits-form { display: grid; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.schedule-commands legend, .schedule-limits-form legend { padding: 0 0 4px; }
+.schedule-commands > .quiet-button { justify-self: start; margin-left: -10px; }
+.schedule-command-row { display: grid; grid-template-columns: minmax(0, 1fr) auto auto; align-items: center; gap: 8px; }
+.schedule-command-row > input { font: 12.5px/20px var(--mono); }
+.schedule-command-row > .schedule-choice { width: auto; max-width: 170px; }
+.schedule-command-row > .icon-button { grid-column: 3; }
+.schedule-command-row > .form-note { grid-column: 1 / -1; }
+.schedule-limits-form { grid-template-columns: 1fr 1fr; gap: 8px 12px; }
+.dialog .schedule-command { max-height: 240px; margin: 0; padding: 10px 12px; overflow: auto; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--background); user-select: text; }

@@ -19,22 +19,23 @@ import { TerminalRuns } from "./terminal-run.tsx";
 import { Transcript } from "./transcript.tsx";
 
 function App() {
-  const { sessionId, creating, signIn, list, tool, find, settings, servers, market, issues, request, adding, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
-  const { SignIn, Settings, Servers, Market, Issues, Request, FindBar, FirstRun, AddServer } = panels;
+  const { sessionId, creating, signIn, list, tool, find, settings, servers, market, issues, schedules, request, adding, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
+  const { SignIn, Settings, Servers, Market, Issues, Schedules, Request, FindBar, FirstRun, AddServer } = panels;
   useSetup();
   useServers();
   const first = firstScreen();
-  const covered = creating || settings !== undefined || servers !== undefined || market !== undefined || issues !== undefined;
+  const covered = creating || settings !== undefined || servers !== undefined || market !== undefined || issues !== undefined || schedules !== undefined;
   return (
     <>
       {first ? <main className="app first-run"><div className="window">{FirstRun && <Guard><FirstRun screen={first} /></Guard>}</div></main> : <main className="app">
         <LeftRail />
         <div className="window">
-          {list && !settings && !servers && !market && !issues && <Guard key="list"><Sessions openId={sessionId} creating={creating} /></Guard>}
-          <Guard key="page" shows={JSON.stringify([settings, servers, market, issues?.view, issues?.open?.url, creating, sessionId])}>{settings && Settings ? <Settings key="settings" page={settings} />
+          {list && !settings && !servers && !market && !issues && !schedules && <Guard key="list"><Sessions openId={sessionId} creating={creating} /></Guard>}
+          <Guard key="page" shows={JSON.stringify([settings, servers, market, issues?.view, issues?.open?.url, schedules, creating, sessionId])}>{settings && Settings ? <Settings key="settings" page={settings} />
             : servers && Servers ? <Servers key="servers" page={servers} />
             : market && Market ? <Market key="market" page={market} />
             : issues && Issues ? <Issues key="issues" page={issues} />
+            : schedules && Schedules ? <Schedules key="schedules" page={schedules} />
             : creating ? <NewSession key="new" canClose={sessionId !== undefined} />
             : (
               <section key="chat" className="chat">

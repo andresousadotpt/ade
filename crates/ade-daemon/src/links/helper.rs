@@ -340,6 +340,7 @@ async fn make(
             helper: true,
         }),
         asker: None,
+        schedule: None,
         begun: Begun::default(),
     };
     let work = Work {

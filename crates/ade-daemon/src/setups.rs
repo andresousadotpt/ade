@@ -14,7 +14,7 @@ use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::App;
-use crate::agents::{EDITS_NEED_ASKING, check_folder};
+use crate::agents::{Agents, EDITS_NEED_ASKING, check_folder};
 use crate::describe::visible_line;
 use crate::http::{Failure, Folder, read_private_up_to};
 use crate::model::{Begun, Environment, Permission};
@@ -34,16 +34,16 @@ pub const MAX_BODY: usize = 128 * 1024;
 
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct Setup {
-    name: String,
+    pub name: String,
     server: Option<OnServer>,
     project: Project,
     agent: NamedAgent,
-    options: Chosen,
+    pub options: Chosen,
     /// For people.
     model: Option<String>,
     worktree: bool,
-    permission: Permission,
-    text: String,
+    pub permission: Permission,
+    pub text: String,
     /// Nothing for all that the project may use.
     apps: Option<Vec<SetupApp>>,
     variables: Vec<String>,
@@ -85,21 +85,21 @@ pub struct SetupApp {
 
 /// What a setup is on this server.
 #[derive(Debug, Serialize)]
-struct Found {
-    folder: Option<String>,
-    agent: Option<String>,
+pub struct Found {
+    pub folder: Option<String>,
+    pub agent: Option<String>,
     /// The accounts here, and what they are called here.
-    apps: Option<Vec<String>>,
+    pub apps: Option<Vec<String>>,
     #[serde(rename = "appNames")]
     app_names: Option<Vec<String>>,
-    missing: Vec<Missing>,
+    pub missing: Vec<Missing>,
 }
 
 #[derive(Debug, PartialEq, Serialize)]
 pub struct Missing {
     what: What,
     /// For people to read.
-    words: String,
+    pub words: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Serialize)]
@@ -166,7 +166,7 @@ impl Setup {
     }
 
     /// Whatever a server of the group may have written.
-    fn is_sound(&self) -> bool {
+    pub fn is_sound(&self) -> bool {
         let name = self.name.trim();
         !name.is_empty()
             && name.chars().count() <= MAX_NAME
@@ -390,7 +390,7 @@ async fn look(app: &Arc<App>, body: Body, is_phone: bool) -> Result<Json<Value>,
 }
 
 /// Looks for everything that a setup names on this server.
-async fn find(app: &Arc<App>, setup: &Setup, is_phone: bool) -> Result<Found, Failure> {
+pub async fn find(app: &Arc<App>, setup: &Setup, is_phone: bool) -> Result<Found, Failure> {
     let shown = |text: &str| visible_line(text).into_owned();
     let mut gone = Vec::new();
     let folder = find_folder(app, &setup.project, is_phone).await?;
@@ -413,18 +413,7 @@ async fn find(app: &Arc<App>, setup: &Setup, is_phone: bool) -> Result<Found, Fa
         gone.push(missing(What::Project, words));
     }
     let agents = &app.agents;
-    let agent = {
-        let all = agents.list();
-        let same_id = all.iter().find(|(id, _)| *id == setup.agent.id);
-        let named = || {
-            let mut named = { all.iter() }.filter(|(_, known)| {
-                // Two with one name are none.
-                known.program.name == setup.agent.name
-            });
-            named.next().filter(|_| named.next().is_none())
-        };
-        same_id.or_else(named).map(|(id, _)| id.clone())
-    };
+    let agent = agent_of(agents, setup);
     match &agent {
         None => {
             let name = shown(&setup.agent.name);
@@ -465,6 +454,20 @@ async fn find(app: &Arc<App>, setup: &Setup, is_phone: bool) -> Result<Found, Fa
         app_names,
         missing: gone,
     })
+}
+
+/// The id that the agent of a setup has here.
+pub fn agent_of(agents: &Agents, setup: &Setup) -> Option<String> {
+    let all = agents.list();
+    let same_id = all.iter().find(|(id, _)| *id == setup.agent.id);
+    let named = || {
+        let mut named = { all.iter() }.filter(|(_, known)| {
+            // Two with one name are none.
+            known.program.name == setup.agent.name
+        });
+        named.next().filter(|_| named.next().is_none())
+    };
+    same_id.or_else(named).map(|(id, _)| id.clone())
 }
 
 async fn find_folder(

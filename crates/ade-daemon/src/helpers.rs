@@ -496,6 +496,7 @@ async fn go(
                     guarded: asker.guarded,
                 }),
                 // Not its permission. And no app that the asker doesn't have.
+                schedule: None,
                 begun: Begun {
                     apps: asker.begun.apps.clone(),
                     ..Begun::default()

@@ -393,7 +393,12 @@ async fn an_agent_should_read_a_message_at_the_next_step() {
     assert_eq!(chat.page()["session"]["steers"], true);
     chat.send("after").await;
     chat.send_when("note", "next_step").await;
-    chat.until(|event| event["text"] == "Read: note\n").await;
+    // A busy server joins small pieces of text, so this can come with others around it.
+    chat.until(|event| {
+        let text = event["text"].as_str();
+        text.is_some_and(|text| text.contains("Read: note\n"))
+    })
+    .await;
     assert_eq!(chat.texts("user"), ["slow", "note"]);
     // The other one goes into the turn too, when the user says so.
     chat.send("finish").await;

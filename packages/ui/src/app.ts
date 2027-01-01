@@ -2,7 +2,7 @@ import type { ComponentType } from "react";
 import { installBench } from "./bench.ts";
 import { client, entry, list, showSession, updateList } from "./core.ts";
 import { commandFor } from "./keys.ts";
-import { setMetrics } from "./metrics.ts";
+import { measureText, setMetrics } from "./metrics.ts";
 import { watchForNotices } from "./news.ts";
 import { nextWaiting } from "./session-list.ts";
 import type { PageId } from "./settings-pages.ts";
@@ -241,7 +241,7 @@ function measureScrollBar(): void {
   const bar = box.offsetWidth - box.clientWidth;
   box.remove();
   document.documentElement.style.setProperty("--bar", `${bar}px`);
-  setMetrics({ gutter: 48 - bar });
+  setMetrics({ gutter: 48 - bar, textWidth: measureText() });
 }
 
 export function start(): void {

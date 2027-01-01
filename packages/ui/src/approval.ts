@@ -120,7 +120,7 @@ export function askHeight(row: AskRow, width: number): number {
 
 /** Buttons side by side on the desktop, and one below the other on a phone. */
 function optionsHeight(options: Option[], width: number): number {
-  const { scale, option, stacked } = metrics;
+  const { scale, option, stacked, textWidth } = metrics;
   if (stacked) {
     const label = Math.max(20, (width - 170) / 7.2 / scale);
     return options.reduce((sum, { name }) => sum + wrappedLines(name, label, 10) * 22 * scale + option, 0);
@@ -128,7 +128,7 @@ function optionsHeight(options: Option[], width: number): number {
   let height = 0;
   let left = 0;
   for (const item of options) {
-    const wanted = item.name.length * 6.1 + 26 + (isPlain(item) ? 0 : effect(item.kind).length * 6.2 + 10);
+    const wanted = (textWidth(item.name, 14) + (isPlain(item) ? 0 : textWidth(effect(item.kind), 12) + 10)) * scale + 24;
     if (wanted > left || height === 0) {
       height += 22 * Math.ceil(wanted / width) + 6 + 8;
       left = width;

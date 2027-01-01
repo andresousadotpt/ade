@@ -477,6 +477,12 @@ export class ChatList {
     let top = this.#scroller.scrollTop;
     // A phone can pull the list past its ends, and it then comes back by itself.
     if (this.waits) top = Math.max(0, Math.min(top, this.#scroller.scrollHeight - this.#scroller.clientHeight));
+    if (this.#scroller.clientHeight !== Math.round(this.#height)) {
+      // The size changed, and the browser moved the list for it before the observer could say so.
+      // Nobody scrolled. The observer comes in the same frame, and puts the anchor back in its place.
+      this.#top = top;
+      return;
+    }
     const moved = top - this.#top;
     if (Math.abs(moved) < 0.5) {
       this.#speed = 0;

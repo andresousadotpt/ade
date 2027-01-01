@@ -212,7 +212,8 @@ try {
   check("Escape gives the focus back to the gear", (await focused(page)) === "rail-settings", await focused(page));
   await page.reload();
   await page.waitForFunction(() => window.__adeBench?.stats().connected);
-  check("the size is remembered", (await page.evaluate(() => devicePixelRatio)) > before.ratio * 1.1);
+  // The page asks for it when it starts, and the window follows a moment later.
+  await until("the size is remembered", async () => (await page.evaluate(() => devicePixelRatio)) > before.ratio * 1.1);
   await shot(page, "text-large");
 } catch (error) {
   check("the run reached its end", false, String(error));

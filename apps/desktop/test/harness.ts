@@ -38,12 +38,15 @@ export async function until(what: string, test: () => Promise<boolean>, timeout 
   return false;
 }
 
+/** Nobody has to see the windows. But Linux never draws a hidden one, so there they are shown, on the virtual screen of scripts/check.sh. */
+export const windows: Record<string, string> = process.platform === "linux" ? {} : { ADE_WINDOW: "hidden" };
+
 export async function launch(env: Record<string, string>): Promise<{ app: ElectronApplication; page: Page }> {
   const electron = (await import("electron")).default as unknown as string;
-  const { ADE_URL, ADE_TOKEN, ADE_AGENTS, ...rest } = process.env;
+  const { ADE_URL, ADE_TOKEN, ADE_AGENTS, ADE_WINDOW, ...rest } = process.env;
   const app = await _electron.launch({
     executablePath: electron, args: [join(builtApp, "apps/desktop")],
-    env: { ...(rest as Record<string, string>), ADE_BENCH: "1", ADE_WINDOW: "hidden", ADE_USER_DATA: join(folder, "user"), ADE_WORKTREES: join(folder, "worktrees"), ...env },
+    env: { ...(rest as Record<string, string>), ADE_BENCH: "1", ...windows, ADE_USER_DATA: join(folder, "user"), ADE_WORKTREES: join(folder, "worktrees"), ...env },
   });
   const page = await app.firstWindow();
   page.setDefaultTimeout(10_000);

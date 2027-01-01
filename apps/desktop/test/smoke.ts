@@ -38,10 +38,10 @@ const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
 
 async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
   const electron = (await import("electron")).default as unknown as string;
-  const { ADE_URL, ADE_TOKEN, ADE_AGENTS, ...env } = process.env;
+  const { ADE_URL, ADE_TOKEN, ADE_AGENTS, ADE_WINDOW, ...env } = process.env;
   const app = await _electron.launch({
     executablePath: electron, args: [join(root, "apps/desktop")],
-    env: { ...(env as Record<string, string>), ADE_BENCH: "1", ADE_WINDOW: "hidden", ADE_DAEMON: daemon!, ADE_DATA: data, ADE_USER_DATA: join(folder, "user"), ADE_WORKTREES: join(folder, "worktrees") },
+    env: { ...(env as Record<string, string>), ADE_BENCH: "1", ...(process.platform === "linux" ? {} : { ADE_WINDOW: "hidden" }), ADE_DAEMON: daemon!, ADE_DATA: data, ADE_USER_DATA: join(folder, "user"), ADE_WORKTREES: join(folder, "worktrees") },
   });
   const page = await app.firstWindow();
   page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") console.log(`     page: ${m.text().slice(0, 300)}`); });

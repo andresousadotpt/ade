@@ -172,15 +172,17 @@ async fn slow_app_should_get_a_reset_and_not_use_memory() {
     // 40 MB for an app that reads nothing. The other app must not notice.
     let mut other = server.connect().await;
     let mut after = 500;
+    other.subscribe("s1", after).await;
     let text = "é".repeat(500_000);
     for _ in 0..40 {
         other
             .send(json!({ "type": "prompt", "sessionId": "s1", "text": text }))
             .await;
-        other.subscribe("s1", after).await;
-        after = other.next_of("events").await["events"][0]["seq"]
+        let seq = other.next_of("events").await["events"][0]["seq"]
             .as_i64()
             .unwrap();
+        assert_eq!(seq, after + 1, "the other app got something wrong");
+        after = seq;
     }
     assert_eq!(after, 540);
     let memory = server.get("/bench/memory").json()["footprintBytes"]

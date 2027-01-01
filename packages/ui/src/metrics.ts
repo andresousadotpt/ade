@@ -13,7 +13,18 @@ export const metrics = {
   perLine: 83,
   /** The widest that the content of a row gets. */
   widest: 672,
+  /** The width of a short text in the font of the app. Without a page, an average letter has to do. */
+  textWidth: (text: string, size: 12 | 14): number => text.length * (size === 14 ? 6.1 : 6.2),
 };
+
+/** Fonts are not the same on every system, and a few pixels decide whether a button needs a line of its own. */
+export function measureText(): (text: string, size: 12 | 14) => number {
+  const pen = document.createElement("canvas").getContext("2d")!;
+  return (text, size) => {
+    pen.font = `${size}px system-ui, sans-serif`;
+    return pen.measureText(text).width;
+  };
+}
 
 const listeners = new Set<() => void>();
 export const subscribeMetrics = (listener: () => void) => {

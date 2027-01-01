@@ -59,16 +59,23 @@ Use [Conventional Commits](https://www.conventionalcommits.org/en/v1.0.0/): `typ
 ```sh
 pnpm install --frozen-lockfile
 pnpm --filter @ade/desktop exec install-electron     # downloads Electron
-pnpm build && cargo build --release --bin ade-daemon --examples
-pnpm typecheck && pnpm test                          # types and unit tests
-cargo fmt --check && cargo clippy --all-targets && cargo test --release
-cd apps/desktop && node test/smoke.ts --shots /tmp/shots   # also chat, settings, agent, sign-in, phone, variables
+scripts/check.sh --shots /tmp/shots                  # builds everything and runs every suite once
+scripts/check.sh smoke chat                          # only these suites
 ```
 
-On Linux, tried in a container with Debian 13 and Node 26: Rust from rustup, and the packages `build-essential git procps xvfb xauth fonts-liberation fonts-noto-core fonts-noto-color-emoji libgtk-3-0 libnss3 libasound2 libgbm1 libxss1 libxtst6 libnotify4`. Start a suite with `xvfb-run -a -s "-screen 0 1600x1000x24" node test/smoke.ts`. In a container, also set `ELECTRON_DISABLE_SANDBOX=1`. Linux doesn't draw hidden windows, so the windows must be shown on the virtual screen. Some suites still fail there: see the issue about Linux.
+`scripts/check.sh` runs suites that don't depend on each other at the same time, and prints one line for each. The suites: `server`, `unit`, `lint`, `types`, `format`, and for the app `smoke`, `chat`, `settings`, `agent`, `sign-in`, `variables`, `phone-page`, `phone-chat`, `phone-server`. The same script runs on GitHub for each push to `main`.
 
+On Ubuntu 24.04, with Node 26 and Rust from rustup:
 
-- While working, run only the tests that your change can affect. Run everything **once** before a commit. Don't repeat a run that passed.
+```sh
+sudo apt-get install --no-install-recommends build-essential git procps xvfb xauth fonts-liberation fonts-noto-core fonts-noto-color-emoji \
+  libgtk-3-0t64 libnss3 libasound2t64 libgbm1 libxss1 libxtst6 libnotify4
+export ELECTRON_DISABLE_SANDBOX=1    # Ubuntu stops the sandbox of a Chromium without a profile
+```
+
+On Debian 13, `libgtk-3-0t64` and `libasound2t64` are called `libgtk-3-0` and `libasound2`. Linux never draws a hidden window, so the script gives each app suite a virtual screen of its own.
+
+- While working, run only the tests that your change can affect. Run everything **once** before a commit, with `scripts/check.sh`. Don't repeat a run that passed.
 - A new feature gets unit tests, and checks in an app suite when it can be seen.
 - Wait for a state and never for a time. A test that fails now and then is a fault to fix.
 - Don't weaken a test to make it pass.

@@ -157,6 +157,8 @@ describe("bad deliveries", () => {
     const client = connect();
     client.open("s1");
     await caughtUp(client, "s1");
+    // The rows come over HTTP, so they can be here before the subscription is there.
+    await until(() => server.received.some((m) => m.type === "subscribe"));
     let lost = 0;
     server.tamper = (events) => (lost++ === 2 ? [] : events);
     reply("s1", 10);

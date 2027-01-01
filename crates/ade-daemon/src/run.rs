@@ -251,8 +251,17 @@ mod tests {
         let command = "sh -c 'trap \"\" TERM; echo pid $$; while :; do sleep 0.1; done' & ";
         let alive = |done: &Done| {
             let pid = done.output.split_whitespace().nth(1).unwrap();
-            let asked = Command::new("kill").args(["-0", pid]).output().unwrap();
-            asked.status.success()
+            // It was killed. Its number is in use until the system has collected it, which can
+            // take a moment on a busy computer.
+            let deadline = Instant::now() + Duration::from_secs(5);
+            while Instant::now() < deadline {
+                let asked = Command::new("kill").args(["-0", pid]).output().unwrap();
+                if !asked.status.success() {
+                    return false;
+                }
+                std::thread::sleep(Duration::from_millis(10));
+            }
+            true
         };
         let never = CancellationToken::new();
         let (second, long) = (Duration::from_secs(1), Duration::from_secs(20));

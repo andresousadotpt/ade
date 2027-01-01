@@ -8,6 +8,7 @@ import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { ElectronApplication, Locator, Page } from "playwright-core";
 import { askHeight } from "../../../packages/ui/src/approval.ts";
+import { setMetrics } from "../../../packages/ui/src/metrics.ts";
 import { built, check, chosenAgent, finish, folder, launch, shot, shots, sleep, typeFolder, until } from "./harness.ts";
 
 const daemon = built("ade-daemon");
@@ -60,6 +61,12 @@ const serverRows = (page: Page) => page.evaluate(async () => {
 /** Compares the drawn approvals with the heights that the list guesses. A wrong guess makes the chat jump. */
 async function heights(page: Page): Promise<void> {
   const { rows } = await serverRows(page);
+  // The app guesses with the fonts of its page, and this runs outside of it.
+  const widths = new Map(await page.evaluate((texts) => {
+    const pen = document.createElement("canvas").getContext("2d")!;
+    return texts.flatMap((text) => [14, 12].map((size): [string, number] => { pen.font = `${size}px system-ui, sans-serif`; return [`${size} ${text}`, pen.measureText(text).width]; }));
+  }, [...rows.flatMap((row) => (row.options ?? []).map((option: { name: string }) => option.name)), "Allows once", "Allows from now on", "Refuses", "Refuses from now on"] as string[]));
+  setMetrics({ textWidth: (text, size) => widths.get(`${size} ${text}`)! });
   const drawn = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".row.ask")].map((e) => ({ index: Number(e.dataset.index), height: e.offsetHeight, width: e.clientWidth - Number.parseFloat(getComputedStyle(e).paddingLeft) - Number.parseFloat(getComputedStyle(e).paddingRight) })));
   const wrong = drawn.map((d) => ({ ...d, guess: askHeight(rows.find((r) => r.index === d.index), d.width) })).filter((d) => Math.abs(d.guess - d.height) > 30);
   check(`the guessed heights of ${drawn.length} approvals are close`, drawn.length > 0 && wrong.length === 0, wrong);
@@ -338,7 +345,7 @@ try {
   await idle(page);
 
   // A separate copy
-  await page.keyboard.press("Meta+KeyN");
+  await page.keyboard.press("ControlOrMeta+KeyN");
   await typeFolder(page, shop);
   await until("a copy is the default with Git", async () => ((await page.locator('[data-testid="worktree"]').textContent().catch(() => "")) ?? "") === "New worktree from main");
   check("the form says what stays behind", await page.locator('[data-testid="left-behind"]').isVisible());
@@ -368,7 +375,8 @@ try {
 
   // Its terminal
   await page.click('[data-testid="open-terminal"]');
-  await page.locator(".pty-screen canvas").first().waitFor();
+  // Without a graphics card there is no canvas, and the terminal is made of page elements.
+  await page.locator(".pty-screen :is(canvas, .xterm-rows)").first().waitFor();
   await sleep(700);
   await page.keyboard.type("pwd -P > where.txt\n");
   await until("a terminal opens in the folder of its session", async () => {

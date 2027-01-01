@@ -119,7 +119,7 @@ async fn programs_should_end_when_the_server_is_killed() {
     let mut socket = server.connect().await;
     socket.open_terminal(1, "shell").await;
     socket.type_text(1, "echo pid=$$=; exec sleep 1000\r").await;
-    socket.read_until(1, "pid=").await;
+    // The typed line has no `=` at its end, so this is the answer. Both can come in one message.
     let output = socket.read_until(1, "=\r\n").await;
     let pid = output.split('=').find(|part| part.parse::<u32>().is_ok());
     let pid = pid.unwrap_or_else(|| panic!("no process number in {output:?}"));

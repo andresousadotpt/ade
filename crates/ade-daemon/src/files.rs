@@ -320,17 +320,21 @@ mod tests {
             folder.join("link"),
             folder.join("used"),
         );
+        let done = std::sync::atomic::AtomicBool::new(false);
         std::thread::scope(|scope| {
+            // It goes on until the reader has seen enough, because a busy computer can keep the
+            // reader away for all of a fixed number of swaps.
             let swapping = scope.spawn(|| {
-                for _ in 0..2_000 {
+                while !done.load(std::sync::atomic::Ordering::Relaxed) {
                     for (from, back) in [(&real, &real), (&link, &link)] {
                         std::fs::rename(from, &used).unwrap();
                         std::fs::rename(&used, back).unwrap();
                     }
                 }
             });
-            let mut seen = 0;
-            while !swapping.is_finished() {
+            let (mut seen, mut looked) = (0, 0);
+            while (seen < 20 || looked < 5_000) && !swapping.is_finished() {
+                looked += 1;
                 if let Ok(shown) = read(&folder, Path::new("used/a.txt"), 0) {
                     assert_eq!(shown.text, "inside");
                     seen += 1;
@@ -339,7 +343,8 @@ mod tests {
                     assert_eq!(listing.entries.len(), 1);
                 }
             }
-            assert!(seen > 0);
+            done.store(true, std::sync::atomic::Ordering::Relaxed);
+            assert!(seen >= 20);
         });
         // The same for a folder on the way to the session.
         std::fs::rename(&folder, top.join("moved")).unwrap();

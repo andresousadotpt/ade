@@ -95,6 +95,8 @@ impl Dialog {
 
     async fn start_terminal(&mut self, method: &str) {
         let place = json!({ "methodId": method, "termId": 7, "cols": 80, "rows": 24 });
+        // The one before also asked for a code.
+        self.output.clear();
         self.send("sign_in_start", place).await;
         let working = self.step("working").await;
         assert_eq!(

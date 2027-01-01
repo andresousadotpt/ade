@@ -29,11 +29,23 @@ const IPHONE = {
 };
 
 const fingers = new WeakMap<Page, CDPSession>();
+/**
+ * On Linux, Chromium passes an invented gesture on as touches only, and makes no click and no scrolling of them.
+ * Touches that come one by one do work there.
+ */
+const byHand = process.platform === "linux";
+const touch = (page: Page, type: "touchStart" | "touchMove" | "touchEnd", x?: number, y?: number) =>
+  fingers.get(page)!.send("Input.dispatchTouchEvent", { type, touchPoints: x === undefined ? [] : [{ x, y: y! }] });
 /** A real touch. Playwright has none for this kind of window, but it can say when a button is ready for one. */
 async function tap(page: Page, what: string | Locator): Promise<void> {
   const target = typeof what === "string" ? page.locator(what).first() : what;
   await target.click({ trial: true });
   const { x, y, width, height } = (await target.boundingBox())!;
+  if (byHand) {
+    await touch(page, "touchStart", x + width / 2, y + height / 2);
+    await touch(page, "touchEnd");
+    return;
+  }
   await fingers.get(page)!.send("Input.synthesizeTapGesture", { x: x + width / 2, y: y + height / 2, gestureSourceType: "touch" });
 }
 
@@ -62,6 +74,18 @@ async function phone(name: string, address: string, kind: typeof ANDROID, before
   if (before) await page.addInitScript(before);
   await page.goto(address);
   const fling = async (distance: number, speed = 4_000) => {
+    if (byHand) {
+      // Like the gesture below, it starts in the middle. A finger may leave the page.
+      const [x, from, began] = [kind.width / 2, kind.height / 2, performance.now()];
+      await touch(page, "touchStart", x, from);
+      for (let done = 0; done < 1;) {
+        await sleep(8);
+        done = Math.min(1, ((performance.now() - began) / 1_000) * speed / Math.abs(distance));
+        await touch(page, "touchMove", x, from + distance * done);
+      }
+      await touch(page, "touchEnd");
+      return;
+    }
     await devtools.send("Input.synthesizeScrollGesture", { x: kind.width / 2, y: kind.height / 2, yDistance: distance, speed, gestureSourceType: "touch", preventFling: false });
   };
   return { app, page, height, size, fling };
@@ -864,6 +888,8 @@ async function server(): Promise<void> {
     // Drops, while an agent writes
     await page.fill(id("composer"), "slow");
     await tap(page, id("send"));
+    // A message that a cut stops on its way stays in the composer, and nobody sends it again by itself.
+    await until("the server has the message before the first drop", async () => (await page.inputValue(id("composer"))) === "");
     for (let i = 0; i < 100; i++) {
       wire.cut();
       await sleep(30 + (i * 37) % 170);

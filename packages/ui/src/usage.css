@@ -1,0 +1,74 @@
+/* Usage and the year in review, from the mockups 20 and 21. */
+.usage { display: flex; flex: 1; min-width: 0; }
+.usage .issue-nav .settings-group button { font-variant-numeric: tabular-nums; }
+.usage-page { flex: 1; min-width: 0; padding: 27px 40px 40px; overflow-y: auto; }
+.usage-page > * { max-width: 1040px; margin-inline: auto; }
+.usage-head { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; min-height: 34px; margin-bottom: 24px; }
+.usage-head h1 { margin: 0; font-size: 20px; line-height: 28px; font-weight: 600; overflow-wrap: anywhere; }
+.usage-choices { display: flex; flex-wrap: wrap; gap: 4px; }
+.usage-choices .secondary { padding: 2px 10px; color: var(--dim); background: none; }
+.usage-choices .secondary:hover { color: var(--text); }
+.usage-choices .secondary:is([aria-pressed="true"], [aria-selected="true"]) { color: var(--text); background: var(--control); }
+.usage-sum { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 16px 40px; }
+.usage-sum h2 { margin: 0; font-size: 24px; line-height: 32px; font-weight: 600; }
+.usage-sum p { margin: 0; line-height: 22px; color: var(--dim); }
+.usage-sum dl { display: flex; flex-wrap: wrap; gap: 12px 40px; margin: 0; }
+.usage dt { font-size: 13px; line-height: 20px; color: var(--dim); }
+.usage dd { margin: 0; line-height: 20px; }
+
+.usage-chart { margin-top: 28px; margin-bottom: 20px; padding-bottom: 26px; border-radius: 6px; }
+.usage-plot { position: relative; }
+.usage-tick { position: absolute; right: 0; left: 0; height: 0; border-top: 1px solid var(--line); font-size: 13px; line-height: 0; color: var(--dim); }
+.usage-tick:first-child { border-color: var(--border); }
+.usage-tick::first-line { background: var(--surface); }
+.usage-bars { position: absolute; inset: 0 0 0 64px; display: flex; }
+.usage-column { position: relative; display: flex; flex: 1; flex-direction: column-reverse; align-items: center; gap: 2px; min-width: 0; }
+.usage-column > i { flex: none; width: min(60%, 20px); min-height: 1px; }
+.usage-column > i:last-of-type { border-radius: 4px 4px 0 0; }
+.usage-column[data-on]::before { content: ""; position: absolute; inset: -6px 0 0; z-index: -1; border-radius: 4px; background: var(--control); }
+.usage-bars { isolation: isolate; }
+.usage-column > span { position: absolute; top: calc(100% + 6px); font-size: 13px; line-height: 20px; white-space: nowrap; color: var(--dim); }
+.usage-column:last-child > span { right: 0; }
+.usage-tip { position: absolute; bottom: calc(100% - 20px); left: calc(64px + (100% - 64px) * var(--at)); z-index: 2; padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; font-size: 13px; line-height: 20px; white-space: nowrap; color: var(--dim); background: var(--raised); box-shadow: 0 8px 24px #0008; pointer-events: none; transform: translateX(calc(-100% * var(--at))); }
+.usage-tip p { display: flex; align-items: center; gap: 8px; margin: 0; }
+.usage-tip b { min-width: 48px; font-weight: 600; color: var(--text); font-variant-numeric: tabular-nums; }
+.usage-tip i { flex: none; width: 12px; height: 3px; border-radius: 2px; }
+
+.usage-legend { display: flex; flex-wrap: wrap; align-items: center; justify-content: space-between; gap: 8px 24px; }
+.usage-legend ul { display: flex; flex-wrap: wrap; gap: 4px 24px; margin: 0; padding: 0; list-style: none; color: var(--dim); }
+.usage-legend li { display: flex; align-items: center; gap: 8px; }
+.usage-swatch { flex: none; width: 10px; height: 10px; border-radius: 3px; }
+.usage-note { margin-block: 12px 0; font-size: 13px; line-height: 20px; color: var(--dim); overflow-wrap: anywhere; }
+.usage-tabs { margin-top: 24px; margin-bottom: 8px; }
+.usage-scroll { overflow-x: auto; }
+.usage-table { width: 100%; min-width: 780px; white-space: nowrap; border-collapse: collapse; table-layout: fixed; font-variant-numeric: tabular-nums; }
+.usage-table :is(th, td) { padding: 0 0 0 16px; font-weight: 400; text-align: end; }
+.usage-table :is(th:first-child) { width: 34%; padding: 0; text-align: start; }
+.usage-table thead th { height: 28px; font-size: 13px; color: var(--dim); }
+.usage-table tbody tr { height: 40px; border-top: 1px solid var(--line); }
+.usage-table th > div { display: flex; align-items: center; gap: 12px; min-width: 0; }
+.usage-table small { flex: none; font-size: 13px; color: var(--dim); }
+.usage-table td { overflow: hidden; text-overflow: ellipsis; }
+.usage-table td:not(:last-child), .usage-table .usage-gap { color: var(--dim); }
+.usage-gap { font-size: 13px; }
+.usage-open:hover { text-decoration: underline; }
+
+.year-title { margin-block: 32px 4px; font-size: 40px; line-height: 48px; font-weight: 600; }
+.year-about { margin-block: 0 24px; font-size: 16px; line-height: 24px; color: var(--dim); }
+.year-days { display: grid; gap: 4px; max-width: 1003px; }
+.usage-page > .year-days { margin-inline: auto; width: 100%; max-width: 1040px; }
+.year-days > i { aspect-ratio: 1; border-radius: 2px; }
+.year-days > span { grid-row: 8; font-size: 13px; line-height: 20px; white-space: nowrap; color: var(--dim); }
+.year-levels { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-block: 12px 28px; padding: 0; list-style: none; font-size: 13px; line-height: 20px; color: var(--dim); }
+.year-levels li { display: flex; align-items: center; gap: 6px; }
+.year-levels i { width: 13px; height: 13px; border-radius: 2px; }
+.year-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px 24px; margin-block: 0 28px; }
+.year-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 24px 48px; margin-bottom: 24px; }
+.year-lists h3 { margin: 0 0 8px; font-size: 14px; line-height: 22px; font-weight: 600; }
+.year-lists ul { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.year-lists li { display: grid; grid-template-columns: 18px 104px minmax(0, 1fr); align-items: center; gap: 8px; color: var(--dim); }
+.year-bar { display: flex; align-items: center; gap: 8px; color: var(--text); font-variant-numeric: tabular-nums; }
+.year-bar > i { width: calc((100% - 48px) * var(--part)); min-width: 4px; height: 10px; border-radius: 3px; }
+.year-preview { width: 100%; height: auto; border: 1px solid var(--border); border-radius: 10px; }
+.year-choice { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.year-choice small { display: block; font-size: 13px; color: var(--dim); }

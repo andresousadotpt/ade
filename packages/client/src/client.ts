@@ -1,10 +1,10 @@
 import type { Cache } from "./cache.ts";
-import { readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
+import { readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { Access, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -932,6 +932,14 @@ export class AdeClient {
   #ofRun(run: Run): Run {
     return run.session === null ? run : { ...run, session: this.#in(run.session) };
   }
+
+  // How much the agents of this server worked. `zone`: whose days count.
+
+  usage = async (zone: string, days: number): Promise<Usage> => {
+    const usage = readUsage(await this.#look(`/usage?zone=${encodeURIComponent(zone)}&days=${days}`));
+    return { ...usage, sessions: usage.sessions.map((one) => ({ ...one, id: this.#in(one.id) })) };
+  };
+  usageOfYear = async (zone: string, year: number): Promise<Year> => readYear(await this.#look(`/usage/year?zone=${encodeURIComponent(zone)}&year=${year}`));
 
   async #createSession(path: string, wanted: NewSession): Promise<Session> {
     let response: Response;

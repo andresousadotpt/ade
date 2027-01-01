@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
+import type { Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -288,3 +288,17 @@ export function readMessage(value: unknown): ServerMessage {
   if (MESSAGES.get(message.type)?.(message) === false) throw new Unreadable(`a message (${message.type})`);
   return message;
 }
+
+const sum = { sessions: number, turns: number, ms: number, input: nullOr(number), cached: nullOr(number), output: nullOr(number), tokens: nullOr(number), costs: listOf(shape({ currency: text, amount: number })) };
+export const readUsage = checked<Usage>("the usage", shape({
+  since: nullOr(number),
+  total: shape(sum),
+  bars: listOf(shape({ at: number, total: shape(sum), agents: listOf(shape({ agent: text, ...sum })) })),
+  agents: distinct(shape({ id: text, name: text, gaps: shape({ tokens: number, cost: number }), ...sum })),
+  projects: distinct(shape({ id: text, name: text, ...sum })),
+  sessions: listOf(shape({ id: text, title: text, agent: text, ...sum })),
+  models: listOf(shape({ name: nullOr(text), chosen: flag, ...sum })),
+}));
+const counts = distinct(shape({ id: text, name: text, sessions: number }));
+const many = (from: number, to = from): Check => (value) => listOf(number)(value) && (value as number[]).length >= from && (value as number[]).length <= to;
+export const readYear = checked<Year>("the year", shape({ since: nullOr(number), days: many(365, 366), hours: many(24), months: many(12), sessions: number, ms: number, helpers: number, agents: counts, projects: counts }));

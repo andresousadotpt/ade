@@ -862,3 +862,47 @@ export type About = {
 export type Phone = { id: string; name: string; addedAt: number; lastSeenAt: number; connected: boolean };
 export type Phones = { address: string | null; port: number | null; phones: Phone[] };
 export type PhoneCode = { code: string; expiresAt: number };
+
+// How much the agents worked. See docs/usage.md. `null`, and an empty list of costs, mean that no agent reported it.
+
+export type Sum = {
+  sessions: number;
+  turns: number;
+  ms: number;
+  /** Without what came from the cache. */
+  input: number | null;
+  cached: number | null;
+  output: number | null;
+  tokens: number | null;
+  /** One for each currency. */
+  costs: { currency: string; amount: number }[];
+};
+export type Usage = {
+  /** The first turn that the server counted. */
+  since: number | null;
+  total: Sum;
+  /** Each hour or day, also the empty ones. */
+  bars: { at: number; total: Sum; agents: ({ agent: string } & Sum)[] }[];
+  /** `gaps`: turns without a report. */
+  agents: ({ id: string; name: string; gaps: { tokens: number; cost: number } } & Sum)[];
+  projects: ({ id: string; name: string } & Sum)[];
+  sessions: ({ id: string; title: string; agent: string } & Sum)[];
+  /** `chosen`: the agent named none, so this is the one that was chosen in the session. */
+  models: ({ name: string | null; chosen: boolean } & Sum)[];
+};
+export type Count = { id: string; name: string; sessions: number };
+export type Year = {
+  since: number | null;
+  /** Sessions on each day, from 1 January. */
+  days: number[];
+  /** Turns that began in each hour. */
+  hours: number[];
+  /** Sessions. */
+  months: number[];
+  sessions: number;
+  ms: number;
+  /** Sessions that another agent started. */
+  helpers: number;
+  agents: Count[];
+  projects: Count[];
+};

@@ -41,6 +41,7 @@ use crate::process::{Errors, Process};
 use crate::questions;
 use crate::store::{self, Abilities, Options, Saved, Work};
 use crate::transcript::{Closed, TooMuch, Transcript, no_answer, no_reply};
+use crate::usage::Meter;
 use crate::variables::Kind;
 use crate::{log, project, schedules, setups};
 use requests::{FromLink, Requests};
@@ -164,6 +165,8 @@ pub struct Conversation {
     /// The agent has done something in its session. Before that, many agents have nothing on disk
     /// that they could continue.
     worked: bool,
+    /// What the agent said that it used since the last turn ended.
+    meter: Meter,
     /// The next start of the agent is for a message that waited for a sign-in.
     after_sign_in: bool,
     /// The agent is making or continuing its session, and has no work yet.
@@ -222,6 +225,7 @@ impl Conversation {
             unsaved: VecDeque::new(),
             remember: None,
             worked: false,
+            meter: Meter::default(),
             after_sign_in: false,
             connecting: false,
             applying: false,
@@ -934,6 +938,9 @@ impl Conversation {
                         Ok(result) => match read::<acp::Prompted>(&result) {
                             Ok(prompted) => {
                                 self.worked = true;
+                                if let Some(usage) = prompted.usage {
+                                    self.meter.turn(&usage);
+                                }
                                 End::Reason(prompted.stop_reason)
                             }
                             Err(_) => return Err(Broken::Unreadable.into()),
@@ -1120,7 +1127,9 @@ impl Conversation {
         });
 
         // Links are only for signing in, which has a process of its own.
-        let params = acp::initialize(&json!({ "elicitation": { "form": {} } }));
+        let params = acp::initialize(&json!({ "elicitation": { "form": {} },
+            "session": { "tokenUsage": {} },
+        }));
         let started: acp::Initialized = self.call("initialize", params).await?;
         if started.protocol_version != 1 {
             return Err(failed("This agent speaks another version of the protocol"));
@@ -1465,6 +1474,7 @@ impl Conversation {
                 {
                     Update::Mode(mode) => self.agent()?.mode = Some(mode),
                     Update::Commands(commands) => self.take_commands(commands),
+                    update @ (Update::Tokens { .. } | Update::Cost(_)) => self.measure(&update),
                     _ => {}
                 },
                 Next::Message(message, bytes) => self.follow(message, bytes).await?,
@@ -1531,6 +1541,23 @@ impl Conversation {
     }
 
     /// Handles a message that is not the answer to a waiting request.
+    /// Counts what the agent says about its use. It can come after the turn, too.
+    fn measure(&mut self, update: &Update) {
+        match update {
+            Update::Tokens { model, usage } => self.meter.calls(model.as_deref(), usage),
+            Update::Cost(cost) => self.meter.cost(cost.amount, &cost.currency),
+            _ => {}
+        }
+        if !self.transcript.works()
+            && let Some(used) = self.meter.take(None)
+        {
+            self.queue_work(Work {
+                used: Some(used),
+                ..Work::default()
+            });
+        }
+    }
+
     async fn follow(&mut self, message: Message, bytes: usize) -> Result<(), End> {
         match message {
             Message::Update { session, update } if session == self.agent()?.session => {
@@ -1561,6 +1588,7 @@ impl Conversation {
                     Update::Mode(mode) => self.agent()?.mode = Some(mode),
                     Update::Settings(settings) => self.take_settings(&settings, false)?,
                     Update::Commands(commands) => self.take_commands(commands),
+                    update @ (Update::Tokens { .. } | Update::Cost(_)) => self.measure(&update),
                     Update::Other => {}
                 }
             }
@@ -1907,6 +1935,10 @@ impl Conversation {
         work.queue = self.take_queue();
         if work.bodies.is_empty() && work.queue.is_none() {
             return;
+        }
+        if work.turn_ends {
+            let ms = self.transcript.busy().as_millis();
+            work.used = self.meter.take(Some(i64::try_from(ms).unwrap_or(i64::MAX)));
         }
         if self.worked {
             work.agent_session = self.remember.take();

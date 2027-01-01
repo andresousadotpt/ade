@@ -137,6 +137,7 @@ Four rules do most of the work:
 7. Links between servers, starting with "build and test on another machine". [Built](links.md#status): the map, a rule for each link, and commands on another server with the code of the session. A second agent did the security review. Two real computers were not tried. [Agents that work together](helpers.md#status) are built on it: an agent hands a part of its work to another one, here or on a linked server.
 8. Computer use on Ubuntu, then on a Mac with iPhone simulators.
 9. Saved setups, then schedules together with their limits. Built: the [setups](setups.md#status) and the [schedules](schedules.md#status).
+10. How much the agents worked: time, turns, tokens and cost, and a year in review. [Built](usage.md#status).
 
 ## Still open
 

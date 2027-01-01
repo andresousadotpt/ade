@@ -200,6 +200,7 @@ fn main() {
         mode: "auto".to_owned(),
         model: "small".to_owned(),
         effort: "medium".to_owned(),
+        used: Value::Null,
         stopped: false,
         working: false,
         finished: false,
@@ -441,6 +442,8 @@ struct Agent {
     model: String,
     effort: String,
     /// The client sent `session/cancel` during this turn.
+    /// What the answer to this prompt says about tokens.
+    used: Value,
     stopped: bool,
     /// A turn is running.
     working: bool,
@@ -755,7 +758,11 @@ impl Agent {
                 self.working = false;
                 if let Some(reason) = reason {
                     let reason = if self.stopped { "cancelled" } else { reason };
-                    answer(id, json!({ "stopReason": reason }));
+                    let mut result = json!({ "stopReason": reason });
+                    if !self.used.is_null() {
+                        result["usage"] = self.used.take();
+                    }
+                    answer(id, result);
                 }
             }
             // Already answered.
@@ -1547,6 +1554,18 @@ impl Agent {
                 self.text("The file is written.");
             }
             // `propose {"kind", "first": {…}, "then": {…}}`: says what it will do, and asks.
+            // Such as: usage {"updates":[{"sessionUpdate":"usage_update","used":1,"size":2}],"usage":{}}
+            "usage" => {
+                let said: Value = serde_json::from_str(&after(1)).expect("usage JSON");
+                self.text("counted");
+                for update in said["updates"].as_array().into_iter().flatten() {
+                    self.update(update.clone());
+                }
+                self.used = said["usage"].clone();
+                if let Some(ms) = said["ms"].as_u64() {
+                    self.pause(Duration::from_millis(ms));
+                }
+            }
             "propose" => {
                 let (_, wanted) = text.split_once(' ').expect("propose JSON");
                 let wanted: Value = serde_json::from_str(wanted).expect("propose JSON");

@@ -3,6 +3,7 @@
 
 use std::collections::HashSet;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::time::{Duration, Instant};
 
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
@@ -102,6 +103,10 @@ pub struct Transcript {
     told_unasked: bool,
     /// A turn runs.
     working: bool,
+    /// How long the agent worked in it, until the last change of the status.
+    busy: Duration,
+    /// Nothing while it waits for the user.
+    busy_since: Option<Instant>,
     text: Option<Text>,
     tools: Vec<OpenTool>,
     asks: Vec<Ask>,
@@ -319,6 +324,11 @@ impl Transcript {
         server.is_some_and(|server| mcp::own_tool(server, &[tool.call()]).is_some())
     }
 
+    /// A turn goes on.
+    pub fn works(&self) -> bool {
+        self.working
+    }
+
     /// A turn starts.
     pub fn begin(&mut self) {
         self.close_text();
@@ -330,6 +340,7 @@ impl Transcript {
         self.asked.clear();
         self.told_unasked = false;
         self.work.turn_starts = true;
+        (self.busy, self.busy_since) = (Duration::ZERO, None);
         self.tell_status();
     }
 
@@ -825,7 +836,19 @@ impl Transcript {
         closed
     }
 
+    /// How long the agent worked in this turn. The time when it waited for the user doesn't count.
+    pub fn busy(&self) -> Duration {
+        self.busy
+            + self
+                .busy_since
+                .map_or(Duration::ZERO, |since| since.elapsed())
+    }
+
     fn add(&mut self, body: EventBody) {
+        if let EventBody::Status { status } = body {
+            self.busy = self.busy();
+            self.busy_since = (status == Status::Running).then(Instant::now);
+        }
         if !matches!(body, EventBody::Status { .. }) {
             self.gallery = None;
         }

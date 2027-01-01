@@ -117,6 +117,7 @@ fn routes() -> Router<Arc<App>> {
         .merge(crate::market::routes())
         .merge(crate::setups::routes())
         .merge(crate::schedules::routes())
+        .merge(crate::usage::routes())
 }
 
 pub fn router(app: &Arc<App>) -> Router {

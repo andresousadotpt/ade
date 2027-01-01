@@ -234,7 +234,7 @@ async fn the_methods_should_be_shown_and_checked() {
 
     // A session supports questions, and nothing for signing in.
     let mut chat = home.start("client").await;
-    let declared = r#"{"elicitation":{"form":{}}}"#;
+    let declared = r#"{"elicitation":{"form":{}},"session":{"tokenUsage":{}}}"#;
     assert_eq!(text(&chat.done().await), declared);
 }
 

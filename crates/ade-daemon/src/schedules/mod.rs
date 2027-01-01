@@ -3,7 +3,7 @@
 //! Here is what is saved, and the timer. `run.rs` looks after one run.
 
 mod run;
-mod when;
+pub mod when;
 
 use std::collections::HashMap;
 use std::path::PathBuf;

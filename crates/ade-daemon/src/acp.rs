@@ -8,8 +8,8 @@
 //!
 //! Everything here comes from the agent, so nothing here is trusted.
 
-use serde::Deserialize;
-use serde::de::IgnoredAny;
+use serde::de::{DeserializeOwned, IgnoredAny};
+use serde::{Deserialize, Deserializer};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
@@ -132,7 +132,32 @@ pub enum Update {
     Commands(Vec<AgentCommand>),
     /// The complete options of the session.
     Settings(Settings),
+    /// What one or more calls of a model used, and the model when the agent knows it.
+    Tokens {
+        model: Option<String>,
+        usage: Usage,
+    },
+    /// The cost of the whole session until now.
+    Cost(Cost),
     Other,
+}
+
+/// Counts of tokens. This is a draft of ACP, so each part can be missing.
+#[derive(Debug, Default, Clone, Copy, Deserialize)]
+#[serde(rename_all = "camelCase", default)]
+pub struct Usage {
+    pub total_tokens: Option<u64>,
+    pub input_tokens: Option<u64>,
+    pub output_tokens: Option<u64>,
+    pub cached_read_tokens: Option<u64>,
+    pub cached_write_tokens: Option<u64>,
+    pub thought_tokens: Option<u64>,
+}
+
+#[derive(Debug, Deserialize)]
+pub struct Cost {
+    pub amount: f64,
+    pub currency: String,
 }
 
 /// The parts of a tool call that a message sets. Missing parts stay as they were.
@@ -328,6 +353,15 @@ fn update(params: &str) -> serde_json::Result<Message> {
     struct Mode {
         current_mode_id: String,
     }
+    #[derive(Deserialize)]
+    struct Calls {
+        model: Option<String>,
+        usage: Usage,
+    }
+    #[derive(Deserialize)]
+    struct State {
+        cost: Option<Cost>,
+    }
 
     let Params { session_id, update } = serde_json::from_str(params)?;
     let update = update.get();
@@ -357,6 +391,15 @@ fn update(params: &str) -> serde_json::Result<Message> {
         }
         "available_commands_update" => Update::Commands(commands(update)?),
         "config_option_update" => Update::Settings(serde_json::from_str(update)?),
+        // Without these the work still goes on, so one that ADE can't read is no problem.
+        "token_usage" => match serde_json::from_str::<Calls>(update) {
+            Ok(Calls { model, usage }) => Update::Tokens { model, usage },
+            Err(_) => Update::Other,
+        },
+        "usage_update" => match serde_json::from_str::<State>(update) {
+            Ok(State { cost: Some(cost) }) => Update::Cost(cost),
+            _ => Update::Other,
+        },
         _ => Update::Other,
     };
     Ok(Message::Update {
@@ -696,6 +739,14 @@ pub struct SessionCapabilities {
 #[serde(rename_all = "camelCase")]
 pub struct Prompted {
     pub stop_reason: String,
+    /// Only from an agent that does not say it for each call. ACP is about to take it away.
+    #[serde(default, deserialize_with = "maybe")]
+    pub usage: Option<Usage>,
+}
+
+/// Nothing for what ADE can't read.
+fn maybe<'de, D: Deserializer<'de>, T: DeserializeOwned>(from: D) -> Result<Option<T>, D::Error> {
+    Ok(serde_json::from_value(Value::deserialize(from)?).ok())
 }
 
 /// The answer to `_session/steering`.

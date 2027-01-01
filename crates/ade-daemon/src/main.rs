@@ -62,6 +62,7 @@ mod term;
 mod terminal;
 mod transcript;
 mod turns;
+mod usage;
 mod variables;
 mod worktrees;
 mod ws;

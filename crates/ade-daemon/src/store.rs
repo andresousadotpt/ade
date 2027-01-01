@@ -36,7 +36,8 @@ use crate::options::{self, Chosen, Offer};
 use crate::outside::{CodeRef, MAX_ITEMS};
 use crate::transcript::row_id;
 use crate::turns::{self, LastTurn};
-use crate::{schedules, shared};
+use crate::usage::Used;
+use crate::{schedules, shared, usage};
 
 pub const DB_FILE: &str = "ade.sqlite3";
 
@@ -419,6 +420,8 @@ pub struct Work {
     pub turn_starts: bool,
     /// The turn ends with the last of these events.
     pub turn_ends: bool,
+    /// What the turn used, or what came after the last one.
+    pub used: Option<Used>,
     pub abilities: Option<Abilities>,
     /// The project and the name of ADE's tools, for a session from before they were noted.
     pub place: Option<(Option<String>, String)>,
@@ -492,6 +495,7 @@ impl Work {
             && self.queue.is_none()
             && !self.turn_starts
             && !self.turn_ends
+            && self.used.is_none()
             && self.abilities.is_none()
             && self.place.is_none()
             && !self.guard
@@ -597,6 +601,7 @@ impl Store {
         conn.execute_batch(shared::SCHEMA)?;
         conn.execute_batch(backup::SCHEMA)?;
         conn.execute_batch(schedules::SCHEMA)?;
+        conn.execute_batch(usage::SCHEMA)?;
         add_new_columns(&mut conn)?;
 
         let mut sessions = load_sessions(&conn)?;
@@ -842,6 +847,7 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
             if let Some(agent_session) = &job.work.agent_session {
                 tx.prepare_cached("UPDATE live SET agent_session = ?2 WHERE session = ?1")?
                     .execute(params![entry.num, agent_session])?;
+                usage::begin(&tx, entry.num)?;
             }
             if let Some((project_key, tool_server)) = &job.work.place {
                 tx.prepare_cached(
@@ -872,6 +878,9 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
             }
             if job.work.turn_starts || job.work.turn_ends {
                 turns::save(&tx, entry, job.work.turn_ends.then_some(now))?;
+            }
+            if let Some(used) = &job.work.used {
+                usage::note(&tx, entry, used, now)?;
             }
             if let Some(queue) = &job.work.queue {
                 tx.prepare_cached("UPDATE live SET queue = ?2 WHERE session = ?1")?

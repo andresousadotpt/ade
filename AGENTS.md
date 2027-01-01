@@ -63,7 +63,7 @@ scripts/check.sh --shots /tmp/shots                  # builds everything and run
 scripts/check.sh smoke chat                          # only these suites
 ```
 
-`scripts/check.sh` runs suites that don't depend on each other at the same time, and prints one line for each. The suites: `server`, `unit`, `lint`, `types`, `format`, and for the app `smoke`, `chat`, `find`, `settings`, `agent`, `sign-in`, `variables`, `servers`, `server-variables`, `backup`, `first-run`, `install`, `phone-page`, `phone-more`, `phone-chat`, `phone-server`. The same script runs on GitHub for each push to `main`. So does `scripts/check-install.sh`, which needs Docker: it installs the server on a real Ubuntu in a container.
+`scripts/check.sh` runs suites that don't depend on each other at the same time, and prints one line for each. The suites: `server`, `unit`, `lint`, `types`, `format`, and for the app `smoke`, `chat`, `find`, `settings`, `agent`, `sign-in`, `apps`, `variables`, `servers`, `server-variables`, `backup`, `first-run`, `install`, `phone-page`, `phone-more`, `phone-chat`, `phone-server`. The same script runs on GitHub for each push to `main`. So does `scripts/check-install.sh`, which needs Docker: it installs the server on a real Ubuntu in a container.
 
 On Ubuntu 24.04, with Node 26 and Rust from rustup:
 

@@ -21,7 +21,8 @@ This is a personal app for running coding agents on your own machines, from a Ma
 | Computer use | Cua Driver, for all agents | [11](research/11-cua-driver.md) |
 | Desktops | They belong to a server, which starts and stops them as needed. Never one per session | [12](research/12-virtual-desktops.md) |
 | Links between servers | Each link has its own permissions, shown on a map | [14](research/14-cross-machine-use-cases.md) |
-| Code hosts | GitHub and GitLab, with access tokens as well as browser sign-in | [09](research/09-github-gitlab.md) |
+| GitHub and GitLab | Two apps of the marketplace, with access tokens as well as browser sign-in | [09](research/09-github-gitlab.md) |
+| Accounts | Every app can have several accounts, each with a name of the user. The screens never say "code hosts" | [Apps](apps.md) |
 | Phone | A phone app is part of the product | [16](research/16-phone-app.md) |
 | Desktop app | Electron with TypeScript and React. It passed the first speed test | [15](research/15-multiplatform-and-speed.md) |
 | Roles | On first run, a computer becomes a server and client, or a client only. Any computer can be a server. Phones are always clients, and run no agents | [20](research/20-onboarding.md) |
@@ -132,7 +133,7 @@ Four rules do most of the work:
 3. Environment variables on one machine: the agent's request, approved commands and hidden output. [Built](variables.md#status), and a second agent did the security review. A try with real agents is still open.
 4. A second machine over Tailscale, with shared settings and variables, backup and restore. The server part of shared settings is [built](shared-settings.md#status), and a second agent did the security review. So are the [pages for several servers in one app](servers.md#status). A try with two real computers is still open. A server is [installed over SSH](install.md#status). [Variables for the servers that you choose](server-variables.md#status) are built, and so are [backup and restore](backup.md#status). A computer that [only controls others](first-run.md#status) is possible, and the app starts with that question.
 5. Phone: session list, approvals, questions and results. [Built](phone.md): also new sessions, changes, the other servers through the one that the phone is connected to, opening without a connection, and notifications. Only the first version ran on a real phone.
-6. GitHub and GitLab, connected apps, and the marketplace.
+6. GitHub and GitLab, connected apps, and the marketplace. The marketplace has [GitHub and GitLab](github-gitlab.md#status), with several [accounts](apps.md) for each.
 7. Links between servers, starting with "build and test on another machine".
 8. Computer use on Ubuntu, then on a Mac with iPhone simulators.
 9. Saved setups, then schedules together with their limits.

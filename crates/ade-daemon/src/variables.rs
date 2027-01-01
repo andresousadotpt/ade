@@ -782,7 +782,7 @@ pub fn seal_text(keys: &[Recipient], text: &[u8]) -> Result<Vec<u8>> {
 }
 
 /// The label and the value, as one text.
-fn unseal(sealed: &[u8], key: &Identity) -> Option<Zeroizing<Vec<u8>>> {
+pub fn unseal(sealed: &[u8], key: &Identity) -> Option<Zeroizing<Vec<u8>>> {
     let opened = age::Decryptor::new_buffered(sealed).ok()?;
     let key: &dyn age::Identity = key;
     let reader = opened.decrypt(std::iter::once(key)).ok()?;
@@ -1373,7 +1373,7 @@ fn delete(conn: &Connection, all: &mut Vec<Entry>, id: &str) -> Result<()> {
 
 /// The key of this machine. Nothing when there is none, or when the file cannot be used. The values
 /// are then shown as closed.
-fn read_key(folder: &Path) -> Option<Identity> {
+pub fn read_key(folder: &Path) -> Option<Identity> {
     match read_key_file(folder) {
         Ok(text) => text?.trim().parse().ok(),
         Err(error) => {
@@ -1404,7 +1404,7 @@ fn read_key_file(folder: &Path) -> Result<Option<Zeroizing<String>>> {
 
 /// The key, which is made now if there is none. A file that holds something else is kept under
 /// another name, so that nothing is ever lost.
-fn key_for_sealing(folder: &Path) -> Result<Identity> {
+pub fn key_for_sealing(folder: &Path) -> Result<Identity> {
     let private = |path: &Path, mode| -> Result<()> {
         if path.symlink_metadata()?.permissions().mode() & 0o077 != 0 {
             std::fs::set_permissions(path, Permissions::from_mode(mode))?;

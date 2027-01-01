@@ -63,6 +63,7 @@ if (given) {
     phones: phoneDoor(process.env, join(ROOT, "packages/ui/phone/dist")),
     servers: existsSync(servers) ? servers : undefined,
     machinePort: machinePort(process.env),
+    codeTest: process.env.ADE_CODE_TEST,
     bench,
   });
   endpoint = () => daemon!.endpoint();

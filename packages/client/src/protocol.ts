@@ -358,6 +358,8 @@ export type ServerMessage =
   | { type: "runs" }
   /** Something about the group of this computer changed, so ask for it again. */
   | { type: "shared" }
+  /** The accounts at code hosts changed. Only the app on the same computer hears this. */
+  | { type: "code" }
   /** The choices of its agent changed, so ask for them again. */
   | { type: "options"; sessionId: string }
   /** The same for the commands of its agent. */
@@ -435,6 +437,34 @@ export type BackupFile = { name: string; data: string };
 export type BackupFiles = { files: BackupFile[]; more: number };
 /** How much was saved, what was there already and stays, and what this ADE doesn't know or doesn't take. */
 export type Restored = { settings: number; variables: number; kept: { settings: number; variables: string[] }; refused: { settings: number; variables: string[] } };
+export type CodeHostKind = "github" | "gitlab";
+/** What a code host says about a sign-in. */
+export type CodeAbout = {
+  login: string;
+  name: string;
+  /** What it may do, with the names of the code host. Null: nobody says. */
+  rights: string[] | null;
+  endsAt: number | null;
+};
+/** One sign-in at GitHub or at a GitLab, as `docs/github-gitlab.md` says. It never has the token. */
+export type CodeAccount = CodeAbout & {
+  id: string;
+  kind: CodeHostKind;
+  address: string;
+  /** What the user calls it, such as Work. */
+  givenName: string | null;
+  /** `program`: gh or glab has the token. */
+  how: "token" | "program";
+  /** `ended`: the code host refused it. */
+  state: "ok" | "ended";
+  /** The code host asked ADE to wait. */
+  limitedUntil: number | null;
+  certificate: boolean;
+  addedAt: number;
+};
+export type CodeWanted = { kind: CodeHostKind; address: string; how: "token" | "program"; token?: string; certificate?: string; givenName?: string };
+/** Whether the user is signed in to gh or glab. */
+export type CodeProgram = { state: "missing" | "signed_out" | "ready"; login: string | null };
 /** The computers of the user's Tailscale network, as `docs/install.md` says. */
 export type Tailnet = {
   state: "missing" | "signed-out" | "stopped" | "ready" | "unknown";

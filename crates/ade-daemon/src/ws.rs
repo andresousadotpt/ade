@@ -297,6 +297,8 @@ pub enum ToApp {
     Runs,
     /// The shared settings, or the machines that share them. Apps ask again.
     Shared,
+    /// The accounts at code hosts. Only for the app on this computer.
+    Code,
     TermExit {
         term_id: u32,
         code: u32,
@@ -602,7 +604,7 @@ async fn serve(
     tokio::select! {
         // An error means that the connection is gone, and there is nobody left to tell.
         _ = read_loop(stream, app, &tasks, &output_ready, kind) => {}
-        _ = send_loop(sink, app, queue, &output_ready, kind.phone.is_some()) => {}
+        _ = send_loop(sink, app, queue, &output_ready, kind) => {}
         _ = keep_alive(&tasks, kind) => {}
     }
 }
@@ -1117,8 +1119,11 @@ async fn send_loop(
     app: &App,
     mut queue: mpsc::Receiver<Task>,
     output_ready: &Notify,
-    is_phone: bool,
+    kind: Kind<'_>,
 ) -> Result<()> {
+    let is_phone = kind.phone.is_some();
+    let is_home = !is_phone && !kind.is_far;
+    let mut code = app.code_hosts.changes();
     let mut variables = app.agents.variables.changes();
     let mut runs = app.terminals.changes();
     let mut shared = app.shared.changes();
@@ -1164,6 +1169,10 @@ async fn send_loop(
             changed = runs.changed(), if !is_phone => {
                 changed?;
                 send(sender.sink, &ToApp::Runs).await?;
+            }
+            changed = code.changed(), if is_home => {
+                changed?;
+                send(sender.sink, &ToApp::Code).await?;
             }
             // A phone asks for the servers again. It gets less in the answer.
             changed = shared.changed() => {

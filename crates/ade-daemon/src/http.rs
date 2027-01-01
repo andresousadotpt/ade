@@ -118,6 +118,7 @@ pub fn router(app: &Arc<App>) -> Router {
     let router = router
         .merge(crate::install::routes())
         .merge(crate::backup::routes())
+        .merge(crate::codehosts::routes())
         // Written out, so that the guard also stands before unknown addresses after the merge.
         .fallback(async || StatusCode::NOT_FOUND)
         .layer(from_fn_with_state(Arc::clone(app), only_controls))
@@ -146,7 +147,7 @@ async fn only_controls(State(app): State<Arc<App>>, request: Request, next: Next
 /// What can be changed on a computer that runs no agents.
 fn may_change_on_client(path: &str) -> bool {
     path == "/copies/remove"
-        || ["/shared/", "/servers/", "/installs", "/backup/"]
+        || ["/shared/", "/servers/", "/installs", "/backup/", "/code/"]
             .iter()
             .any(|begin| path.starts_with(begin))
 }

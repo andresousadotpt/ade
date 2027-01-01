@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { About, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, SignInState, TerminalRun, Turn, Variables } from "./protocol.ts";
+import type { About, CodeAbout, CodeAccount, CodeProgram, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, SignInState, TerminalRun, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -136,6 +136,16 @@ export const readBackup = checked<BackupState>("its backup", shape({
 export const readBackupFiles = checked<BackupFiles>("the backups of a repository", shape({ files: listOf(shape({ name: text, data: text })), more: number }));
 const some = shape({ settings: number, variables: listOf(text) });
 export const readRestored = checked<Restored>("what it restored", shape({ settings: number, variables: number, kept: some, refused: some }));
+
+const codeAbout = { login: text, name: text, rights: nullOr(listOf(text)), endsAt: nullOr(number) };
+const codeAccount = shape({
+  ...codeAbout, id: text, kind: oneOf("github", "gitlab"), address: text, givenName: nullOr(text), how: oneOf("token", "program"), state: oneOf("ok", "ended"),
+  limitedUntil: nullOr(number), certificate: flag, addedAt: number,
+});
+export const readCodeAccounts = checked<CodeAccount[]>("its accounts", distinct(codeAccount));
+export const readCodeAccount = checked<CodeAccount>("its accounts", codeAccount);
+export const readCodeAbout = checked<CodeAbout>("an account", shape(codeAbout));
+export const readCodeProgram = checked<CodeProgram>("its programs", shape({ state: oneOf("missing", "signed_out", "ready"), login: nullOr(text) }));
 
 const isMessage = shape({ type: text });
 /** What is in each message that ADE reads. The rest of an event is for one session only, and so an error there is, too. */

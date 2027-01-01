@@ -1,10 +1,10 @@
 import type { Cache } from "./cache.ts";
-import { readAbout, readAgents, readBackup, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readTurns, readVariables } from "./check.ts";
+import { readAbout, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeProgram, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { CodeAbout, CodeAccount, CodeHostKind, CodeProgram, CodeWanted, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -92,6 +92,14 @@ export class VariablesExist extends Error {
   constructor(message: string, names: string[]) {
     super(message);
     this.names = names;
+  }
+}
+/** An error with a word for the app, such as `certificate`. Its message can be shown. */
+export class CodeError extends Error {
+  readonly code: string;
+  constructor(message: string, code: string) {
+    super(message);
+    this.code = code;
   }
 }
 /** What the user sees for an error of a request. It never holds what was sent. */
@@ -206,6 +214,7 @@ export class AdeClient {
   #variableListeners = new Set<Listener>();
   #runListeners = new Set<Listener>();
   #sharedListeners = new Set<Listener>();
+  #codeListeners = new Set<Listener>();
 
   #requestsChanged = false;
   #requestListeners = new Set<Listener>();
@@ -1008,6 +1017,20 @@ export class AdeClient {
   /** Ends what it does there, and forgets it. */
   stopInstall = (id: string): Promise<unknown> => this.#post(`/installs/${encodeURIComponent(id)}/stop`);
 
+  // Accounts at GitHub and GitLab. Only the app of this computer may ask. A token goes out here, and never comes back.
+
+  codeAccounts = async (): Promise<CodeAccount[]> => readCodeAccounts((await this.#look<{ accounts: unknown }>("/code/accounts")).accounts);
+  /** Runs when one of them changed. */
+  onCode = (listener: Listener) => subscribeTo(this.#codeListeners, listener);
+  codeProgram = async (kind: CodeHostKind, address: string): Promise<CodeProgram> => readCodeProgram(await this.#post("/code/program", { kind, address }));
+  /** Asks the code host who this is, and saves nothing. */
+  checkCode = async (wanted: CodeWanted): Promise<CodeAbout> => readCodeAbout((await this.#post<{ account: unknown }>("/code/check", wanted)).account);
+  addCode = async (wanted: CodeWanted): Promise<CodeAccount> => readCodeAccount((await this.#post<{ account: unknown }>("/code/accounts", wanted)).account);
+  renewCode = async (id: string, token: string): Promise<CodeAccount> => readCodeAccount((await this.#post<{ account: unknown }>(`/code/accounts/${encodeURIComponent(id)}/renew`, { token })).account);
+  /** Nothing: it is called by its login again. */
+  nameCode = (id: string, name: string): Promise<unknown> => this.#post(`/code/accounts/${encodeURIComponent(id)}/name`, { name });
+  removeCode = (id: string): Promise<unknown> => this.#post(`/code/accounts/${encodeURIComponent(id)}/remove`, {});
+
   // Backups of this computer. Only its own app may ask. The words of the user never go to a server.
 
   backup = async (): Promise<BackupState> => readBackup(await this.#look("/backup"));
@@ -1039,8 +1062,9 @@ export class AdeClient {
   }
 
   async #answer<T>(response: Response): Promise<T> {
-    const body = (await response.json().catch(() => ({}))) as T & { error?: string };
-    if (!response.ok) throw new Error(body.error || `The server answered with an error (${response.status})`);
+    const body = (await response.json().catch(() => ({}))) as T & { error?: string; code?: unknown };
+    const problem = body.error || `The server answered with an error (${response.status})`;
+    if (!response.ok) throw typeof body.code === "string" ? new CodeError(problem, body.code) : new Error(problem);
     return body;
   }
 
@@ -1099,6 +1123,9 @@ export class AdeClient {
         break;
       case "shared":
         tell(this.#sharedListeners);
+        break;
+      case "code":
+        tell(this.#codeListeners);
         break;
       case "options":
         this.options.stale(message.sessionId);

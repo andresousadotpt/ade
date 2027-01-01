@@ -19,20 +19,21 @@ import { TerminalRuns } from "./terminal-run.tsx";
 import { Transcript } from "./transcript.tsx";
 
 function App() {
-  const { sessionId, creating, signIn, list, tool, find, settings, servers, adding, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
-  const { SignIn, Settings, Servers, FindBar, FirstRun, AddServer } = panels;
+  const { sessionId, creating, signIn, list, tool, find, settings, servers, market, adding, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
+  const { SignIn, Settings, Servers, Market, FindBar, FirstRun, AddServer } = panels;
   useSetup();
   useServers();
   const first = firstScreen();
-  const covered = creating || settings !== undefined || servers !== undefined;
+  const covered = creating || settings !== undefined || servers !== undefined || market !== undefined;
   return (
     <>
       {first ? <main className="app first-run"><div className="window">{FirstRun && <Guard><FirstRun screen={first} /></Guard>}</div></main> : <main className="app">
         <LeftRail />
         <div className="window">
-          {list && !settings && !servers && <Guard key="list"><Sessions openId={sessionId} creating={creating} /></Guard>}
-          <Guard key="page" shows={JSON.stringify([settings, servers, creating, sessionId])}>{settings && Settings ? <Settings key="settings" page={settings} />
+          {list && !settings && !servers && !market && <Guard key="list"><Sessions openId={sessionId} creating={creating} /></Guard>}
+          <Guard key="page" shows={JSON.stringify([settings, servers, market, creating, sessionId])}>{settings && Settings ? <Settings key="settings" page={settings} />
             : servers && Servers ? <Servers key="servers" page={servers} />
+            : market && Market ? <Market key="market" page={market} />
             : creating ? <NewSession key="new" canClose={sessionId !== undefined} />
             : (
               <section key="chat" className="chat">

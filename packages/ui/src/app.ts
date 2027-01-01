@@ -4,6 +4,7 @@ import { NotLetIn, serverOf } from "@ade/client";
 import { client, entry, forgetSession, list, showSession, updateList } from "./core.ts";
 import { changeServer, forgetChoices, newSession } from "./drafts.ts";
 import { uploadAgain } from "./attachments.ts";
+import type { App } from "./apps.ts";
 import { commandFor } from "./keys.ts";
 import { measureText, setMetrics } from "./metrics.ts";
 import { watchForNotices } from "./news.ts";
@@ -29,6 +30,8 @@ entry.seeChanges = () => withPanels(() => showTool("changes"));
 export type SignInScreen = { agent: string; sessionId: string | undefined; /** By its key. */ server: string };
 /** A page of Servers: all of them, what they share, their variables, or one server by its key. */
 export type ServersPage = "all" | "shared" | "environment" | { server: string };
+/** A page of Marketplace: all apps, or one. */
+export type MarketPage = "apps" | App["id"];
 export type Screen = {
   signIn: SignInScreen | undefined;
   /** The agent of the last sign-in from the form that succeeded. */
@@ -45,6 +48,8 @@ export type Screen = {
   settings: PageId | undefined;
   /** The open page of Servers, in the same place. Never together with Settings. */
   servers: ServersPage | undefined;
+  /** The open page of Marketplace, in the same place. Never together with the two above. */
+  market: MarketPage | undefined;
   /** The dialog that adds a server, and where it begins. It stays when the page under it changes. */
   adding: AddStep | undefined;
   /** The file that is open in the files of each session. */
@@ -63,7 +68,7 @@ const LAST_SESSION = "ade:last-session";
 
 // Which screens are open. Changes wait for the next frame, like everything else.
 
-let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, settings: undefined, servers: undefined, adding: undefined, files: {}, terminals: [], front: {} };
+let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, settings: undefined, servers: undefined, market: undefined, adding: undefined, files: {}, terminals: [], front: {} };
 let nextScreen = screen;
 const screenListeners = new Set<() => void>();
 export const getScreen = (): Screen => screen;
@@ -89,7 +94,7 @@ export function openSession(sessionId: string): void {
   showSession(sessionId);
   localStorage.setItem(LAST_SESSION, sessionId);
   const tool = isNarrow() && nextScreen.list ? undefined : toolOf(sessionId);
-  change({ sessionId, creating: false, settings: undefined, servers: undefined, tool, ...(nextScreen.sessionId === sessionId ? {} : { find: 0 }) });
+  change({ sessionId, creating: false, settings: undefined, servers: undefined, market: undefined, tool, ...(nextScreen.sessionId === sessionId ? {} : { find: 0 }) });
   // Nothing waits for the panel. It appears when it is here.
   if (tool === "files") withPart("Files", () => change({}));
   else if (tool) withPanels(() => change({}));
@@ -116,9 +121,13 @@ function keyDown(event: KeyboardEvent): void {
 export const isMac = navigator.userAgent.includes("Mac");
 export const computer = isMac ? "This Mac" : "This computer";
 
-export const openServers = (page: ServersPage): void => withPart("Servers", () => change({ servers: page, settings: undefined }));
+export const openServers = (page: ServersPage): void => withPart("Servers", () => change({ servers: page, settings: undefined, market: undefined }));
 export const closeServers = (): void => change({ servers: undefined });
 export const toggleServers = (): void => (nextScreen.servers ? closeServers() : openServers("all"));
+
+export const openMarket = (page: MarketPage): void => withPart("Market", () => change({ market: page, settings: undefined, servers: undefined }));
+export const closeMarket = (): void => change({ market: undefined });
+export const toggleMarket = (): void => (nextScreen.market ? closeMarket() : openMarket("apps"));
 
 export const openAdd = (step: AddStep): void => withPart("AddServer", () => change({ adding: step }));
 export const closeAdd = (): void => change({ adding: undefined });
@@ -130,14 +139,14 @@ let madeRoom = false;
 
 /** From Settings and the form, this goes back to what was there before. */
 export function toggleList(): void {
-  if (nextScreen.settings || nextScreen.servers) change({ settings: undefined, servers: undefined, list: true, tool: isNarrow() ? undefined : nextScreen.tool });
+  if (nextScreen.settings || nextScreen.servers || nextScreen.market) change({ settings: undefined, servers: undefined, market: undefined, list: true, tool: isNarrow() ? undefined : nextScreen.tool });
   else if (nextScreen.creating && nextScreen.sessionId !== undefined) change({ creating: false, list: true });
   else if (nextScreen.list) change({ list: false });
   else change({ list: true, tool: isNarrow() ? undefined : nextScreen.tool });
   madeRoom = false;
 }
 
-export const newSessionForm = (): void => change({ creating: true, settings: undefined, servers: undefined });
+export const newSessionForm = (): void => change({ creating: true, settings: undefined, servers: undefined, market: undefined });
 export function newSessionOn(server: string): void {
   if (newSession.server !== server) {
     changeServer(server);
@@ -151,7 +160,7 @@ export const closeNewSession = (): void => change({ creating: false });
  * Panels are not needed for the first screen, so they load when the page has nothing to do.
  * React's lazy() is no help: it holds a panel back for 300 ms when it appears for the first time.
  */
-export const panels: { Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<SignInScreen>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId }>; Servers?: ComponentType<{ page: ServersPage }>; FindBar?: ComponentType<{ sessionId: string; asked: number }>; FirstRun?: ComponentType<{ screen: FirstScreen }>; AddServer?: ComponentType<{ first: AddStep; close: () => void }> } = {};
+export const panels: { Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<SignInScreen>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId }>; Servers?: ComponentType<{ page: ServersPage }>; Market?: ComponentType<{ page: MarketPage }>; FindBar?: ComponentType<{ sessionId: string; asked: number }>; FirstRun?: ComponentType<{ screen: FirstScreen }>; AddServer?: ComponentType<{ first: AddStep; close: () => void }> } = {};
 let loading: Promise<void> | undefined;
 export function loadPanels(): Promise<void> {
   loading ??= Promise.all([import("./diff.tsx"), import("./terminals.tsx"), import("./sign-in.tsx")]).then(([diff, terminals, signIn]) => {
@@ -173,6 +182,7 @@ const parts = {
   FirstRun: async () => { panels.FirstRun = (await import("./first-run.tsx")).default; },
   Files: async () => { panels.Files = (await import("./files.tsx")).default; },
   FindBar: async () => { panels.FindBar = (await import("./find-bar.tsx")).FindBar; },
+  Market: async () => { panels.Market = (await import("./market.tsx")).default; },
   Servers: async () => { panels.Servers = (await import("./servers.tsx")).default; },
   Settings: async () => { panels.Settings = (await import("./settings.tsx")).default; },
 };
@@ -182,7 +192,7 @@ function withPart(name: keyof typeof parts, open: () => void): void {
 }
 
 /** The session is not on screen, so its tools are not either. */
-const isCovered = () => nextScreen.creating || nextScreen.settings !== undefined || nextScreen.servers !== undefined || firstScreen() !== undefined;
+const isCovered = () => nextScreen.creating || nextScreen.settings !== undefined || nextScreen.servers !== undefined || nextScreen.market !== undefined || firstScreen() !== undefined;
 
 function showTool(tool: Tool | undefined): void {
   const { sessionId } = nextScreen;
@@ -223,7 +233,7 @@ export function closeFile(sessionId: string): boolean {
   return file !== undefined;
 }
 
-export const openSettings = (page: PageId): void => withPart("Settings", () => change({ settings: page, servers: undefined }));
+export const openSettings = (page: PageId): void => withPart("Settings", () => change({ settings: page, servers: undefined, market: undefined }));
 export const closeSettings = (): void => change({ settings: undefined });
 export const toggleSettings = (): void => (nextScreen.settings ? closeSettings() : openSettings("computer"));
 

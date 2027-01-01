@@ -7,6 +7,7 @@ mod agents;
 mod backup;
 mod changes;
 mod checks;
+mod codehosts;
 mod comments;
 mod content;
 mod conversation;
@@ -77,6 +78,7 @@ use tokio_util::task::TaskTracker;
 use crate::about::Meter;
 use crate::agents::{Agents, Parts};
 use crate::backup::Backup;
+use crate::codehosts::CodeHosts;
 use crate::far::Far;
 use crate::images::Images;
 use crate::install::Installs;
@@ -150,6 +152,10 @@ struct ServeArgs {
     /// How long a session must need the user before a phone hears of it. Only for tests
     #[arg(long, hide = true, default_value_t = 5_000)]
     push_wait_ms: u64,
+    /// The address of a pretend GitHub, as http://localhost:<port>. A GitLab can then be on this
+    /// computer too. Only for tests
+    #[arg(long, hide = true)]
+    code_test: Option<String>,
     /// Port on 127.0.0.1 for other machines with ADE. 0 picks a free one
     #[arg(long)]
     machine_port: Option<u16>,
@@ -233,6 +239,7 @@ pub struct App {
     shared: Arc<Shared>,
     installs: Arc<Installs>,
     backup: Backup,
+    code_hosts: CodeHosts,
     meter: Meter,
     /// None without a port for phones.
     phone_door: Option<Door>,
@@ -432,6 +439,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
     let every = Duration::from_secs(args.backup_seconds);
     let app = Arc::new(App {
         backup: Backup::new(&args.data, Arc::clone(&store), every),
+        code_hosts: CodeHosts::new(&args.data, Arc::clone(&store), args.code_test)?,
         installs,
         far: Far::default(),
         push: Push::open(

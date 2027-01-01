@@ -160,6 +160,23 @@ CREATE TABLE IF NOT EXISTS phones (
     added_at     INTEGER NOT NULL,
     last_seen_at INTEGER NOT NULL
 );
+-- Accounts at GitHub and GitLab. sealed holds the token and everything that says what it is for,
+-- encrypted. It is empty when a program such as gh has the token.
+CREATE TABLE IF NOT EXISTS code_accounts (
+    id          TEXT PRIMARY KEY,
+    kind        TEXT NOT NULL,
+    address     TEXT NOT NULL,
+    login       TEXT NOT NULL,
+    name        TEXT NOT NULL,
+    given_name  TEXT,
+    how         TEXT NOT NULL,
+    rights      TEXT,
+    ends_at     INTEGER,
+    state       TEXT NOT NULL,
+    certificate TEXT,
+    added_at    INTEGER NOT NULL,
+    sealed      BLOB
+);
 -- Variables. sealed holds the value and everything that says what it is for, encrypted.
 CREATE TABLE IF NOT EXISTS variables (
     id          TEXT PRIMARY KEY,

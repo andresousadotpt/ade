@@ -1,5 +1,6 @@
 //! Starts the real program on a free port, and talks to it like the app does.
 
+use std::ffi::OsString;
 use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
@@ -68,6 +69,17 @@ impl Server {
 
     /// Like `start_with`, with a place for the logs.
     pub fn start_to(folder: &Path, flags: &[&str], token: Option<&str>, logs: Stdio) -> Self {
+        Self::start_as(folder, flags, token, logs, &[])
+    }
+
+    /// Like `start_to`, with these variables.
+    pub fn start_as(
+        folder: &Path,
+        flags: &[&str],
+        token: Option<&str>,
+        logs: Stdio,
+        variables: &[(&str, OsString)],
+    ) -> Self {
         let mut command = Command::new(PROGRAM);
         command
             .args(["--port", "0", "--data"])
@@ -82,6 +94,7 @@ impl Server {
             .env_remove("ADE_TOKEN")
             // No program that the server starts may get this.
             .env("ADE_EXTRA", "made-up")
+            .envs(variables.iter().map(|(name, value)| (name, value)))
             .stdout(Stdio::piped())
             .stderr(logs);
         if let Some(token) = token {

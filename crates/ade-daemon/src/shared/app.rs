@@ -7,12 +7,13 @@ use axum::extract::{Path, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::App;
 use crate::http::{Failure, read_private};
+use crate::lines::Line;
 use crate::secret::Secret;
 
 pub fn routes() -> Router<Arc<App>> {
@@ -36,9 +37,13 @@ fn done() -> Json<Value> {
     Json(json!({ "ok": true }))
 }
 
-async fn describe(State(app): State<Arc<App>>) -> Result<Response, Failure> {
+async fn describe(
+    State(app): State<Arc<App>>,
+    // Only the port for machines has it.
+    far: Option<Extension<Arc<Line>>>,
+) -> Result<Response, Failure> {
     let json = [(CONTENT_TYPE, "application/json")];
-    Ok((json, app.shared.describe().await?).into_response())
+    Ok((json, app.shared.describe(far.is_none()).await?).into_response())
 }
 
 #[derive(Deserialize)]

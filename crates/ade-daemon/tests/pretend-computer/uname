@@ -1,0 +1,5 @@
+#!/bin/sh
+case $1 in
+  -s) echo "${PRETEND_SYSTEM:-Linux}" ;;
+  *) PATH=/usr/bin:/bin exec uname "$@" ;;
+esac

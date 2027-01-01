@@ -1,0 +1,10 @@
+[Unit]
+Description=Carries the port of ADE out of the container, in the place of Tailscale
+
+[Service]
+ExecStart=/usr/bin/socat TCP-LISTEN:41831,fork,reuseaddr TCP:127.0.0.1:41830
+DynamicUser=yes
+Restart=always
+
+[Install]
+WantedBy=multi-user.target

@@ -1,0 +1,3 @@
+#!/bin/sh
+# Without the tools of Xcode.
+exit 2

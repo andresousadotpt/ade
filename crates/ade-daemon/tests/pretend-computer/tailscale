@@ -1,0 +1,4 @@
+#!/bin/sh
+[ -n "${PRETEND_TAILNET:-}" ] || { echo "failed to connect to local Tailscale service" >&2; exit 1; }
+[ "$1 $2" = "status --json" ] || { echo "a test may only ask for the status" >&2; exit 1; }
+cat "$PRETEND_TAILNET"

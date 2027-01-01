@@ -1,0 +1,19 @@
+#!/bin/sh
+# Runs the command on this computer. See README.md.
+for word do
+  # Ends a connection. There is none.
+  [ "$word" != -O ] || exit 0
+done
+while [ $# -gt 2 ]; do shift; done
+say() { printf '%s\n' "$*" >&2; }
+case ${1#*@} in
+  unknown-key) say "Host key verification failed."; exit 255 ;;
+  changed-key) say "@    WARNING: REMOTE HOST IDENTIFICATION HAS CHANGED!     @"; say "Host key verification failed."; exit 255 ;;
+  password) say "$1: Permission denied (publickey,password)."; exit 255 ;;
+  nobody) say "ssh: Could not resolve hostname nobody: Name or service not known"; exit 255 ;;
+  silent) exec sleep 600 ;;
+esac
+cd "$PRETEND_HOME" || exit 255
+echo "$2" >>.pretend-commands
+echo "Welcome to the pretend computer"
+exec env HOME="$PRETEND_HOME" SHELL=/bin/sh ADE_MACHINE_PORT="$PRETEND_PORT" ADE_START_SECONDS=10 sh -c "$2"

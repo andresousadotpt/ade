@@ -4,7 +4,7 @@ import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { About, AdeEvent, Agent, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Row, RunAnswer, SecretAnswer, ServerMessage, Session, Shared, TerminalRuns, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { About, AdeEvent, Agent, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Row, RunAnswer, SecretAnswer, ServerMessage, Session, Shared, Tailnet, TerminalRuns, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -964,6 +964,17 @@ export class AdeClient {
   removeMachine = (machine: string): Promise<unknown> => this.#post("/shared/remove", { machine });
   /** This computer is then alone, with a new key. */
   leaveGroup = (): Promise<unknown> => this.#post("/shared/leave", {});
+
+  // A server on another computer, over the user's own ssh. Only the server of this app does this, and only for it.
+
+  tailnet = (): Promise<Tailnet> => this.#look("/tailnet");
+  /** Connects, and looks at it. `machine` is a server of the group that should be there. */
+  lookAt = (host: string, machine?: string): Promise<Install> => this.#post("/installs", { host, machine });
+  install = (id: string): Promise<Install> => this.#look(`/installs/${encodeURIComponent(id)}`);
+  runInstall = (id: string, task: "install" | "update" | "remove", { name, address }: { name: string; address: string }): Promise<Install> => this.#post(`/installs/${encodeURIComponent(id)}/go`, { task, name, address });
+  /** Ends what it does there, and forgets it. */
+  stopInstall = (id: string): Promise<unknown> => this.#post(`/installs/${encodeURIComponent(id)}/stop`);
+
   about = async (): Promise<About> => readAbout(await this.#look("/about"));
 
   /** Throws an error whose message can be shown. */

@@ -5,13 +5,15 @@ import { copyText } from "./copy.ts";
 import { client, useServers } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
 import { Icon } from "./icons.tsx";
+import { InstallServer } from "./install.tsx";
 import { words } from "./page.tsx";
-import { addressProblem, carryCommand, serverName, timeLeft } from "./server-words.ts";
+import { CarryHelp } from "./carry-help.tsx";
+import { addressProblem, serverName, timeLeft } from "./server-words.ts";
 import { PRIVATE } from "./value-field.tsx";
 
 // Two computers get to know each other. One of them makes an invitation, and the user carries it to the other one.
 
-type Step = "choose" | "address" | "invite" | "join";
+type Step = "choose" | "install" | "address" | "invite" | "join";
 
 export function AddServer({ close }: { close: () => void }) {
   const servers = useServers();
@@ -24,32 +26,19 @@ export function AddServer({ close }: { close: () => void }) {
   if (step === "invite" && added) return <Added name={serverName(added)} refused={added.state === "refused"} ready={added.state === "ready"} open={() => { close(); openServers({ server: added.key }); }} close={close} />;
   if (step === "address") return <Address first={address ?? ""} door={home?.door ?? null} close={close} next={() => setStep("invite")} />;
   if (step === "invite") return <Invite close={close} />;
+  if (step === "install") return <InstallServer wanted={{ task: "install" }} close={close} />;
   if (step === "join") return <Join close={close} />;
-  const choice = (to: Step, testId: string, icon: "plus" | "link", title: string, about: string) => (
+  const choice = (to: Step, testId: string, icon: "download" | "plus" | "link", title: string, about: string) => (
     <button type="button" className="server-way" data-testid={testId} disabled={!home} onClick={() => setStep(to)}><Icon name={icon} /><span>{title}<small>{about}</small></span><Icon name="right" /></button>
   );
   return (
-    <Dialog name="add-server" title="Add a server" about="ADE has to run on the other computer already" close={close}>
+    <Dialog name="add-server" title="Add a server" about="Another computer that runs your agents" close={close}>
       <div className="server-ways">
-        {choice(address ? "invite" : "address", "add-invite", "plus", "Invite another computer", "Makes a line of text that you use there")}
+        {choice("install", "add-install", "download", "Install over SSH", "Puts ADE's server on a computer that you reach with ssh")}
+        {choice(address ? "invite" : "address", "add-invite", "plus", "Invite another computer", "ADE runs there already. Makes a line of text that you use there")}
         {choice("join", "add-join", "link", "Use an invitation", "You have a line of text from the other computer")}
       </div>
     </Dialog>
-  );
-}
-
-/** ADE's port is open on this computer only. What makes it reachable for others is a decision of the user. */
-export function CarryHelp({ port }: { port: number }) {
-  const [copied, setCopied] = useState(false);
-  const command = carryCommand(port);
-  return (
-    <div className="terminal-help carry-help">
-      <p className="settings-note">Port {port} is open on this computer only. To reach it from another one, something has to carry it there and encrypt it. In a Tailscale network, this command does that. ADE doesn't run it.</p>
-      <div className="terminal-line">
-        <code className="copy-path">{command}</code>
-        <button type="button" className="secondary" onClick={() => setCopied(copyText(command))}>{copied ? "Copied" : "Copy"}</button>
-      </div>
-    </div>
   );
 }
 

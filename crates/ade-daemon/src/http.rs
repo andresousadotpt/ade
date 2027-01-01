@@ -112,6 +112,7 @@ pub fn router(app: &Arc<App>) -> Router {
             .route("/bench/memory", get(memory_use));
     }
     router
+        .merge(crate::install::routes())
         // Written out, so that the guard also stands before unknown addresses after the merge.
         .fallback(async || StatusCode::NOT_FOUND)
         .layer(from_fn_with_state(Arc::clone(app), guard))
@@ -221,6 +222,7 @@ pub fn refuse(status: StatusCode, message: &str) -> Response {
 }
 
 /// An error that becomes an HTTP answer.
+#[derive(Debug)]
 pub struct Failure(pub StatusCode, pub String);
 
 impl IntoResponse for Failure {

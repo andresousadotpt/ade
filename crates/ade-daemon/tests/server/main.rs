@@ -7,6 +7,8 @@ mod chat;
 mod events;
 mod files;
 mod hacked;
+mod install;
+mod install_attacks;
 mod options;
 mod phones;
 mod questions;

@@ -380,6 +380,8 @@ export type Machine = {
   problem: string | null;
   /** The app of that computer may use this server. */
   control: boolean;
+  /** What the user said for ssh, when this computer installed it. */
+  host?: string | null;
 };
 export type Shared = {
   me: string;
@@ -388,6 +390,35 @@ export type Shared = {
   door: number | null;
   /** The computer that removed this one from its last group. */
   removedBy: string | null;
+};
+/** The computers of the user's Tailscale network, as `docs/install.md` says. */
+export type Tailnet = {
+  state: "missing" | "signed-out" | "stopped" | "ready" | "unknown";
+  machines: { name: string; /** Its full name there. */ address: string; system: string; online: boolean }[];
+};
+/** What is on a computer that ssh reached. */
+export type LookedAt = {
+  system: string;
+  free: number;
+  git: string | null;
+  /** Of ADE, when it is there. */
+  version: string | null;
+  tailnet: string | null;
+  /** Of the program that fits. Null: this app has none. */
+  size: number | null;
+  problem: string | null;
+};
+/** One installation, update or removal over ssh. What it prints is text from the other computer. */
+export type Install = {
+  id: string;
+  host: string;
+  state: "looking" | "looked" | "working" | "reaching" | "done" | "failed";
+  found: LookedAt | null;
+  steps: { title: string; command: string; state: "runs" | "done" | "failed"; output: string }[];
+  problem: string | null;
+  /** The id of the server. */
+  machine: string | null;
+  address: string | null;
 };
 export type Invitation = { invitation: string; expiresAt: number };
 /** What a computer is, and how busy. */

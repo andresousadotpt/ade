@@ -13,7 +13,7 @@ anyhow = "1.0.105"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 # Images in the protocol of agents. axum already uses it.
 base64 = "0.22.1"
-clap = { version = "4.6.10", features = ["derive"] }
+clap = { version = "4.6.10", features = ["derive", "env"] }
 # Signatures of machines.
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
@@ -37,7 +37,7 @@ similar = { version = "3.3.0", default-features = false, features = ["std", "tex
 # The numbers of a computer, on Linux and on a Mac.
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 subtle = "2.6.1"
-tokio = { version = "1.55.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio = { version = "1.55.1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
 unicode-normalization = "0.1.26"
 # Wipes secrets from memory. age already uses it.

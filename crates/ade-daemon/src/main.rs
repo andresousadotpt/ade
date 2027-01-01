@@ -20,6 +20,7 @@ mod git;
 mod http;
 mod image_header;
 mod images;
+mod install;
 mod lines;
 mod load;
 mod mcp;
@@ -70,11 +71,12 @@ use tokio_util::task::TaskTracker;
 use crate::about::Meter;
 use crate::agents::{Agents, Parts};
 use crate::images::Images;
+use crate::install::Installs;
 use crate::load::Load;
 use crate::mcp::Tools;
 use crate::phone_http::Door;
 use crate::phones::Phones;
-use crate::shared::Shared;
+use crate::shared::{Shared, over_ssh};
 use crate::store::Store;
 use crate::terminal::Terminals;
 use crate::variables::Variables;
@@ -87,7 +89,7 @@ const LAST_ANSWERS: Duration = Duration::from_secs(1);
 const LOCK_TIME: Duration = Duration::from_secs(2);
 
 #[derive(Parser)]
-#[command(about = "ADE server", args_conflicts_with_subcommands = true)]
+#[command(about = "ADE server", version, args_conflicts_with_subcommands = true)]
 struct Cli {
     #[command(subcommand)]
     command: Option<Command>,
@@ -133,6 +135,13 @@ struct ServeArgs {
     /// Port on 127.0.0.1 for other machines with ADE. 0 picks a free one
     #[arg(long)]
     machine_port: Option<u16>,
+    /// Folder with server programs for other systems, such as ade-daemon-linux-arm64
+    #[arg(long, env = "ADE_SERVERS")]
+    servers: Option<PathBuf>,
+    /// For a service without an app on this computer: nobody gets the token, and the agents are in
+    /// agents.json in the data folder, if it is there
+    #[arg(long, requires = "machine_port", conflicts_with = "bench")]
+    service: bool,
 }
 
 #[derive(Subcommand)]
@@ -147,6 +156,45 @@ enum Command {
         #[arg(long, default_value_t = 50_000)]
         events: i64,
     },
+    /// Print the id of the machine with this folder, signed. A server may run
+    Prove {
+        #[arg(long)]
+        data: PathBuf,
+        /// Any text. The answer is signed for it
+        #[arg(long)]
+        question: String,
+    },
+    /// Print "runs" when a server still uses this folder after a few seconds
+    Ended {
+        #[arg(long)]
+        data: PathBuf,
+    },
+    /// Wait until the server with this folder answers on its port for other machines
+    Door {
+        #[arg(long)]
+        data: PathBuf,
+        #[arg(long)]
+        machine_port: u16,
+        /// It can have a large database to read
+        #[arg(long, default_value_t = 20)]
+        seconds: u64,
+    },
+    /// Print what another machine has to know to add this one. No server may run
+    JoinCard {
+        #[arg(long)]
+        data: PathBuf,
+        /// Any text. The answer is signed for it
+        #[arg(long)]
+        question: String,
+        /// Leave the group first
+        #[arg(long)]
+        leave: bool,
+    },
+    /// Join the group that is on the input. No server may run
+    JoinGroup {
+        #[arg(long)]
+        data: PathBuf,
+    },
 }
 
 /// What every request can use.
@@ -159,6 +207,7 @@ pub struct App {
     data: PathBuf,
     phones: Arc<Phones>,
     shared: Arc<Shared>,
+    installs: Arc<Installs>,
     meter: Meter,
     /// None without a port for phones.
     phone_door: Option<Door>,
@@ -222,6 +271,50 @@ fn server() -> Result<()> {
             }
             Ok(())
         }
+        (Some(Command::Prove { data, question }), _) => {
+            if let Some(proof) = over_ssh::prove(&data, question)? {
+                writeln!(std::io::stdout(), "{}", serde_json::to_string(&proof)?)?;
+            }
+            Ok(())
+        }
+        (Some(Command::Ended { data }), _) => {
+            if data.is_dir() && lock_folder(&data).is_err() {
+                writeln!(std::io::stdout(), "runs")?;
+            }
+            Ok(())
+        }
+        (
+            Some(Command::Door {
+                data,
+                machine_port,
+                seconds,
+            }),
+            _,
+        ) => small_runtime()?.block_on(over_ssh::wait_for_door(
+            &data,
+            machine_port,
+            Duration::from_secs(seconds),
+        )),
+        (
+            Some(Command::JoinCard {
+                data,
+                question,
+                leave,
+            }),
+            _,
+        ) => {
+            let _lock = lock_folder(&data)?;
+            let card = async { Shared::offline(&data)?.joining_card(leave, question).await };
+            let card = small_runtime()?.block_on(card)?;
+            writeln!(std::io::stdout(), "{}", serde_json::to_string(&card)?)?;
+            Ok(())
+        }
+        (Some(Command::JoinGroup { data }), _) => {
+            let _lock = lock_folder(&data)?;
+            let welcome = serde_json::from_reader(std::io::stdin().lock())
+                .context("this is not what another machine gives")?;
+            small_runtime()?.block_on(async { Shared::offline(&data)?.enter(welcome).await })
+        }
         (None, Some(args)) => tokio::runtime::Builder::new_multi_thread()
             .worker_threads(4)
             .max_blocking_threads(8)
@@ -232,7 +325,16 @@ fn server() -> Result<()> {
     }
 }
 
-async fn serve(args: ServeArgs) -> Result<()> {
+fn small_runtime() -> Result<tokio::runtime::Runtime> {
+    let mut builder = tokio::runtime::Builder::new_current_thread();
+    Ok(builder.enable_all().build()?)
+}
+
+async fn serve(mut args: ServeArgs) -> Result<()> {
+    if args.service {
+        let agents = args.data.join("agents.json");
+        args.agents = args.agents.or_else(|| agents.is_file().then_some(agents));
+    }
     if args.agents.is_some() && std::env::var_os("ADE_TOKEN").is_some() {
         bail!(
             "ADE_TOKEN cannot be used with --agents, because an agent could read it from this \
@@ -298,7 +400,9 @@ async fn serve(args: ServeArgs) -> Result<()> {
         tasks.clone(),
         stop.clone(),
     )?;
+    let installs = Installs::new(&shared, args.servers, tasks.clone(), stop.clone());
     let app = Arc::new(App {
+        installs,
         phones,
         terminals,
         shared,
@@ -316,7 +420,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
     });
 
     let mut ready = serde_json::json!({ "ready": true, "port": port });
-    if let Some(made) = made {
+    if let Some(made) = made.filter(|_| !args.service) {
         ready["token"] = made.into();
     }
     if let (Some(door), Some(listener)) = (&app.phone_door, phone_listener) {

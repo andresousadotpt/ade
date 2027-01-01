@@ -48,16 +48,19 @@ export type DaemonOptions = {
   /** Where it makes separate copies of projects. */
   worktrees: string;
   phones: PhoneDoor | undefined;
+  /** A folder with the programs for other systems, to install on other computers. */
+  servers: string | undefined;
   /** The port for the user's other computers, on this machine only. */
   machinePort: string;
   bench: boolean;
 };
 
 /** The server refuses --agents together with --bench, so real agents win. */
-export function daemonArgs({ data, agents, worktrees, phones, machinePort, bench }: DaemonOptions): string[] {
+export function daemonArgs({ data, agents, worktrees, phones, servers, machinePort, bench }: DaemonOptions): string[] {
   return [
     "--port", "0", "--data", data, "--worktrees", worktrees, "--machine-port", machinePort,
     ...(agents ? ["--agents", agents] : bench ? ["--bench"] : []),
+    ...(servers ? ["--servers", servers] : []),
     ...(phones ? ["--phone-port", phones.port, "--phone-origin", phones.origin, "--phone-files", phones.files] : []),
   ];
 }

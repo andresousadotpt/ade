@@ -1,0 +1,16 @@
+#!/bin/sh
+. "$(dirname "$0")/service.sh"
+[ "$1" != is-system-running ] || { echo running; exit; }
+[ "$1" = --user ] || { echo "only for the user" >&2; exit 1; }
+echo "systemctl $*" >>"$PRETEND_HOME/.pretend-commands"
+unit=$PRETEND_HOME/.config/systemd/user/ade.service
+case $2 in
+  show) if [ -f "$PID" ]; then echo active; else echo inactive; fi ;;
+  stop) end_service ;;
+  restart)
+    end_service
+    path=$(sed -n 's/^Environment="PATH=\(.*\)"$/\1/p' "$unit")
+    # shellcheck disable=SC2046 # systemd splits it in the same way.
+    start_service "$path" $(sed -n "s|%h|$PRETEND_HOME|g; s/^ExecStart=//p" "$unit")
+    ;;
+esac

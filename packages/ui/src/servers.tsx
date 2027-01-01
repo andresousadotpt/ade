@@ -10,7 +10,10 @@ import { EnvironmentPage } from "./environment.tsx";
 import { Icon } from "./icons.tsx";
 import { Menu } from "./menu.tsx";
 import { moveFocus, PageView, SectionView, shown, words, type Row } from "./page.tsx";
-import { AddServer, CarryHelp } from "./add-server.tsx";
+import { AddServer } from "./add-server.tsx";
+import { CarryHelp } from "./carry-help.tsx";
+import { InstallServer, type Wanted } from "./install.tsx";
+import { isOlder } from "./install-words.ts";
 import { addressProblem, addressWords, awayWords, countSessions, countWords, cpuWords, facts, keyWords, memoryWords, seenWords, serverName, span, STATES } from "./server-words.ts";
 import { groupSessions } from "./session-list.ts";
 import "./servers.css";
@@ -55,6 +58,16 @@ function useLooks(servers: Server[]): ReadonlyMap<string, Look> {
   return looks;
 }
 
+/** The version of the server of this app, which the others can get. It only changes with the app. */
+let ownVersion = "";
+function useOwnVersion(): string {
+  const [version, setVersion] = useState(ownVersion);
+  useEffect(() => {
+    if (ownVersion === "") client.home.about().then((about) => setVersion((ownVersion = about.version)), () => {});
+  }, []);
+  return version;
+}
+
 /** The server whose variables were on screen last. */
 let chosen = "";
 
@@ -63,6 +76,7 @@ export default function Servers({ page }: { page: ServersPage }) {
   const sessions = useSessions();
   const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<Server>();
+  const [installing, setInstalling] = useState<Wanted>();
   const [environment, setEnvironment] = useState(chosen);
   const nav = useRef<HTMLElement>(null);
   const on = typeof page === "object" ? servers.find(({ key }) => key === page.server) : undefined;
@@ -104,9 +118,10 @@ export default function Servers({ page }: { page: ServersPage }) {
         const server = servers.find(({ key }) => key === environment) ?? servers[0]!;
         return <EnvironmentPage key={server.key} server={server} servers={servers} pick={pick} />;
       })()
-        : on ? <OneServer key={on.key} server={on} sessions={sessions} remove={() => setRemoving(on)} />
+        : on ? <OneServer key={on.key} server={on} sessions={sessions} remove={() => setRemoving(on)} install={(task) => setInstalling({ task, server: on })} />
         : <AllServers servers={servers} sessions={sessions} add={() => setAdding(true)} remove={setRemoving} />}
       {adding && <AddServer close={() => setAdding(false)} />}
+      {installing && <InstallServer wanted={installing} close={() => setInstalling(undefined)} />}
       {removing && <RemoveServer server={removing} close={() => setRemoving(undefined)} />}
     </div>
   );
@@ -146,7 +161,8 @@ function ServerRow({ server, sessions, look, now, remove }: { server: Server; se
   const away = isAway(server);
   const name = serverName(server);
   const about = server.key === "" ? look?.about.system ?? "" : addressWords(server.machine?.addresses[0]);
-  const load = server.state === "ready" ? (look ? `CPU ${cpuWords(look.about)}, ${memoryWords(look.about)} memory` : "")
+  const newest = useOwnVersion();
+  const load = server.state === "ready" ? (look && server.key !== "" && isOlder(look.about.version, newest) ? `ADE ${shown(look.about.version)} is older than this app` : look ? `CPU ${cpuWords(look.about)}, ${memoryWords(look.about)} memory` : "")
     : server.state === "reconnecting" ? "Connection lost, trying again"
     : server.state === "refused" ? "It doesn't let this app in"
     : server.state === "offline" ? seenWords(server.lastSeen, now) : "";
@@ -195,15 +211,17 @@ function SessionLine({ testId, session, title, about, icon, state, tone, button 
 
 // One server
 
-function OneServer({ server, sessions, remove }: { server: Server; sessions: Session[]; remove: () => void }) {
+function OneServer({ server, sessions, remove, install }: { server: Server; sessions: Session[]; remove: () => void; install: (task: "update" | "remove") => void }) {
   const now = useNow();
   const look = useLooks([server]).get(server.key);
+  const newest = useOwnVersion();
   const agents = useSyncExternalStore(client.subscribeAgents, () => client.server(server.key)?.agents());
   const { needs_you, working, done } = groupSessions(sessions.filter(({ id }) => serverOf(id) === server.key));
   const own = [...needs_you, ...working, ...done];
   const home = server.key === "";
   const ready = server.state === "ready";
   const away = isAway(server);
+  const old = !home && look !== undefined && isOlder(look.about.version, newest);
   const about = home ? "The server of this app" : addressWords(server.machine?.addresses[0]);
   const problem = ready ? undefined
     : server.state === "refused" ? `The app on ${serverName(server)} has not let this app in. Open Servers there, choose that computer, and turn on this one under "Apps that can use it".`
@@ -214,6 +232,12 @@ function OneServer({ server, sessions, remove }: { server: Server; sessions: Ses
       action={<button type="button" className="primary with-icon" data-testid="server-new-session" disabled={!ready} onClick={() => newSessionOn(server.key)}><Icon name="plus" />New session here</button>}
     >
       {problem && <p className={server.state === "connecting" ? "settings-note" : "form-note warning"} role="status" data-testid="server-away">{problem}</p>}
+      {old && (
+        <div className="server-box update-box" data-testid="server-old">
+          <p>{serverName(server)} runs ADE {shown(look!.about.version)}, and this app has {newest}. What is new may not work there.</p>
+          <button type="button" className="secondary" data-testid="server-update" onClick={() => install("update")}>Update</button>
+        </div>
+      )}
       {!away && <dl className="server-facts">{facts(look?.about, look?.ms, now).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{shown(value)}</dd></div>)}</dl>}
       <section>
         <h2>Sessions</h2>
@@ -236,6 +260,10 @@ function OneServer({ server, sessions, remove }: { server: Server; sessions: Ses
           <div className="server-box">
             <p>{serverName(server)} leaves the group of your computers, and its sessions go away here.</p>
             <button type="button" className="secondary error" data-testid="server-remove" onClick={remove}>Remove</button>
+          </div>
+          <div className="server-box">
+            <p>ADE's server and its data are deleted there, over SSH.</p>
+            <button type="button" className="secondary error" data-testid="server-uninstall" onClick={() => install("remove")}>Uninstall</button>
           </div>
         </section>
       )}

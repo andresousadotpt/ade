@@ -1,7 +1,7 @@
 /* Servers, from the mockups 07 to 09. What it has in common with Settings is in settings.css. */
 .settings-group button > .cut { text-align: start; }
 .server-rows { margin: 0 0 36px; padding: 0; border-top: 1px solid var(--line); list-style: none; }
-.server-rows > li { display: grid; grid-template-columns: minmax(150px, 1.3fr) 130px minmax(120px, 1.1fr) minmax(130px, 1.3fr) auto 32px; align-items: center; gap: 16px; min-height: 60px; padding: 8px 4px 8px 12px; border-bottom: 1px solid var(--line); }
+.server-rows > li { display: grid; grid-template-columns: minmax(150px, 1.3fr) 130px minmax(120px, 1.1fr) minmax(130px, 1.3fr) 76px 32px; align-items: center; gap: 16px; min-height: 60px; padding: 8px 4px 8px 12px; border-bottom: 1px solid var(--line); }
 .server-name { display: grid; min-width: 0; padding: 0; text-align: start; }
 .server-name > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .server-name:hover > span { text-decoration: underline; text-underline-offset: 3px; }
@@ -40,3 +40,16 @@
   .server-rows > li > .server-fact + .server-fact { grid-row: 3; }
   .server-facts { grid-template-columns: repeat(3, minmax(0, 1fr)); }
 }
+.update-box { margin: 0 0 24px; }
+.server-box + .server-box { margin-top: 8px; }
+label.server-way { cursor: pointer; }
+label.server-way:has(:checked) { border-color: var(--text); background: var(--control); }
+label.server-way:has(:disabled) { opacity: 0.45; cursor: default; }
+.variable-form label.server-way:not(.segments label) { display: flex; gap: 12px; }
+.server-way > input { flex: none; width: 14px; height: 14px; margin: 0; accent-color: var(--text); }
+.facts li.good > .i { color: var(--ok); }
+.facts li > small { flex: none; max-width: 55%; font-size: 12.5px; line-height: 22px; color: var(--dim); text-align: end; overflow-wrap: anywhere; }
+.install-log { max-height: 220px; padding: 10px 12px; overflow: auto; border-radius: 8px; font: 12px/18px var(--mono); color: var(--dim); background: var(--background); user-select: text; }
+.install-log > div + div { margin-top: 10px; }
+.install-log code { color: var(--text); overflow-wrap: anywhere; }
+.install-log pre { margin: 2px 0 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }

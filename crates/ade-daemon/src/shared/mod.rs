@@ -9,6 +9,7 @@ mod change;
 pub mod door;
 mod link;
 mod log;
+pub mod over_ssh;
 mod pass;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -99,6 +100,8 @@ struct Peer {
     control: bool,
     /// A no that is not on the disk yet. Until then, a restart would bring the yes back.
     unsaved: bool,
+    /// How the user's `ssh` reaches it, when this machine installed it.
+    host: Option<String>,
     /// Where this computer reaches it, when that is not what it says itself.
     addresses: Option<Vec<String>>,
     last_seen: Option<i64>,
@@ -321,7 +324,7 @@ fn about(name: &str, addresses: &[String]) -> Value {
 }
 
 /// Checks what a user or another machine says about a machine.
-fn check_card(name: &str, addresses: &[String]) -> Result<String, String> {
+pub fn check_card(name: &str, addresses: &[String]) -> Result<String, String> {
     let name = clean_name(name).map_err(|problem| problem.replace("phone", "computer"))?;
     if addresses.len() > link::MAX_ADDRESSES {
         return Err(format!(
@@ -627,7 +630,8 @@ impl Shared {
     }
 
     /// What the app shows, as JSON.
-    pub async fn describe(&self) -> Result<String> {
+    /// `at_home`: for the app on this computer, which also hears how `ssh` reaches the others.
+    pub async fn describe(&self, at_home: bool) -> Result<String> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Described<'a> {
@@ -676,6 +680,7 @@ impl Shared {
                 "lastSeen": peer.and_then(|peer| peer.last_seen),
                 "lastChange": state.log.entries(id).last().map(|entry| entry.change.at),
                 "control": peer.is_some_and(|peer| peer.control),
+                "host": peer.filter(|_| at_home).and_then(|peer| peer.host.as_deref()),
                 "missing": peer
                     .and_then(|peer| peer.last.as_ref())
                     .map(|last| state.log.count_missing(last)),
@@ -812,20 +817,30 @@ impl Shared {
         }
         self.is_for(me, &request.to, &request.challenge)?;
         let name = check_card(&request.name, &request.addresses).map_err(bad)?;
-        if state.log.knows(from) && !state.is_member(from) {
+        self.add_machine(&mut state, from, &name, &request.addresses)
+            .await?;
+        state.invitation = None;
+        state.seen(from);
+        Ok(state.reply(&Offer::default(), &BTreeSet::new(), Batch::default()))
+    }
+
+    async fn add_machine(
+        &self,
+        state: &mut State,
+        id: &str,
+        name: &str,
+        addresses: &[String],
+    ) -> Result<(), Failure> {
+        if state.log.knows(id) && !state.is_member(id) {
             return Err(bad("This key was removed from the group"));
         }
-        if !state.log.knows(from) && state.log.count() >= MAX_INVITED {
+        if !state.log.knows(id) && state.log.count() >= MAX_INVITED {
             return Err(bad(
                 "The group is full. Computers that were removed count, too",
             ));
         }
-        state.invitation = None;
-        let content = about(&name, &request.addresses);
-        self.change(&mut state, &machine_item(from), &content)
-            .await?;
-        state.seen(from);
-        Ok(state.reply(&Offer::default(), &BTreeSet::new(), Batch::default()))
+        self.change(state, &machine_item(id), &about(name, addresses))
+            .await
     }
 
     /// Joins the group of an invitation, with the settings of this machine that it doesn't have.
@@ -856,7 +871,7 @@ impl Shared {
         let card = (name, addresses);
         let own = about(&card.0, &card.1);
         let joined = link::join(&me, &ticket.machine, &ticket.addresses, card, &secret).await;
-        let (mut log, mut entries) = joined.map_err(|problem| {
+        let (log, entries) = joined.map_err(|problem| {
             bad(match problem {
                 Problem::Refused => {
                     "The other computer refused the invitation. It works once, and for 10 minutes. \
@@ -872,8 +887,23 @@ impl Shared {
         if state.log.group != group {
             return Err(bad("This computer changed in the meantime. Try again"));
         }
+        self.settle_in(&mut state, log, entries, &own, &ticket.machine, control)
+            .await
+    }
+
+    /// Takes this group, which has this machine in it already. `from` is the one that added it.
+    async fn settle_in(
+        &self,
+        state: &mut State,
+        mut log: Log,
+        mut entries: Vec<Arc<Entry>>,
+        own: &Value,
+        from: &str,
+        control: bool,
+    ) -> Result<(), Failure> {
+        let me = state.me.clone();
         // From now on, only this machine says where it is.
-        let own = sign_next(&me, &log, &machine_item(&me.id), &own)?;
+        let own = sign_next(&me, &log, &machine_item(&me.id), own)?;
         log.take_own(&own).map_err(|refused| too_many(&refused))?;
         entries.push(own);
         let mut settings = state.settings();
@@ -882,9 +912,9 @@ impl Shared {
         state.lost = true;
         let peers = BTreeMap::new();
         *state = self.replace(me, log, entries, None, peers).await?;
-        let peer = state.seen(&ticket.machine);
+        let peer = state.seen(from);
         peer.control = control;
-        self.save_peer(&ticket.machine, peer).await?;
+        self.save_peer(from, peer).await?;
         self.changed();
         self.wake.notify_one();
         Ok(())
@@ -1152,8 +1182,8 @@ fn read_saved(conn: &Connection) -> Result<Option<Saved>> {
     })?;
     let changes = changes.map(|signed| Ok(Arc::new(Entry::saved(signed?)?)));
     let changes = changes.collect::<Result<_>>()?;
-    let mut statement =
-        conn.prepare("SELECT id, allowed, last_seen, addresses, control FROM shared_machines")?;
+    let mut statement = conn
+        .prepare("SELECT id, allowed, last_seen, addresses, control, host FROM shared_machines")?;
     let peers = statement.query_map([], |row| {
         let allowed: String = row.get(1)?;
         let last_seen = row.get(2)?;
@@ -1164,6 +1194,7 @@ fn read_saved(conn: &Connection) -> Result<Option<Saved>> {
             last_seen,
             saved_seen: last_seen,
             control: row.get(4)?,
+            host: row.get(5)?,
             ..Peer::default()
         };
         Ok((row.get(0)?, peer))
@@ -1193,6 +1224,7 @@ struct Row {
     id: String,
     allowed: Value,
     control: bool,
+    host: Option<String>,
     addresses: Option<String>,
     last_seen: Option<i64>,
 }
@@ -1204,6 +1236,7 @@ impl Row {
             id: id.to_owned(),
             allowed: json!(peer.allowed),
             control: peer.control,
+            host: peer.host.clone(),
             addresses: addresses.map(|addresses| json!(addresses).to_string()),
             last_seen: peer.last_seen,
         }
@@ -1211,14 +1244,15 @@ impl Row {
 
     fn save(&self, conn: &Connection) -> Result<()> {
         conn.execute(
-            "INSERT OR REPLACE INTO shared_machines (id, allowed, addresses, last_seen, control)
-             VALUES (?1, ?2, ?3, ?4, ?5)",
+            "INSERT OR REPLACE INTO shared_machines (id, allowed, addresses, last_seen, control, host)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 self.id,
                 self.allowed.as_str(),
                 self.addresses,
                 self.last_seen,
-                self.control
+                self.control,
+                self.host
             ],
         )?;
         Ok(())

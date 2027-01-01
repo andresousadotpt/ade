@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, scre
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
-import { extname, join, resolve, sep } from "node:path";
+import { dirname, extname, join, resolve, sep } from "node:path";
 import { Daemon, givenEndpoint, machinePort, phoneDoor, type Endpoint } from "./daemon.ts";
 import { mayOpen } from "./links.ts";
 import { Notices, readNotice } from "./notices.ts";
@@ -47,12 +47,15 @@ if (given) {
   endpoint = async () => given;
 } else {
   const built = ["release", "debug"].map((kind) => join(ROOT, "target", kind, "ade-daemon")).find(existsSync);
+  const program = process.env.ADE_DAEMON ?? built ?? join(ROOT, "target/release/ade-daemon");
+  const servers = process.env.ADE_SERVERS ? resolve(process.env.ADE_SERVERS) : join(dirname(program), "servers");
   daemon = new Daemon({
-    program: process.env.ADE_DAEMON ?? built ?? join(ROOT, "target/release/ade-daemon"),
+    program,
     data: process.env.ADE_DATA ?? join(app.getPath("userData"), "server"),
     agents: process.env.ADE_AGENTS ? resolve(process.env.ADE_AGENTS) : undefined,
     worktrees: resolve(process.env.ADE_WORKTREES || join(homedir(), "ade/worktrees")),
     phones: phoneDoor(process.env, join(ROOT, "packages/ui/phone/dist")),
+    servers: existsSync(servers) ? servers : undefined,
     machinePort: machinePort(process.env),
     bench,
   });

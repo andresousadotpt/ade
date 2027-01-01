@@ -1,0 +1,8 @@
+#!/bin/sh
+echo "loginctl $*" >>"$PRETEND_HOME/.pretend-commands"
+file=$PRETEND_HOME/.pretend-linger
+case $1 in
+  show-user) if [ -f "$file" ]; then echo yes; else echo no; fi ;;
+  enable-linger) [ -z "${PRETEND_NO_LINGER:-}" ] && : >"$file" ;;
+  disable-linger) rm -f "$file" ;;
+esac

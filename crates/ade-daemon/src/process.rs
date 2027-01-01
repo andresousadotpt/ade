@@ -240,6 +240,18 @@ pub fn end_group_after(leader: Pid) {
     }
 }
 
+/// Starts it without the terminal of this server, so that it can ask the user nothing there.
+pub fn without_terminal(command: &mut std::process::Command) {
+    // SAFETY: this runs between fork and exec, and makes one system call.
+    #[expect(unsafe_code, reason = "the only way to run code between fork and exec")]
+    unsafe {
+        command.pre_exec(|| {
+            rustix::process::setsid()?;
+            Ok(())
+        });
+    }
+}
+
 /// Makes sure that the program starts in this folder, if there is one, and that it gets no file of
 /// this server except its own three streams. Files are normally marked for this when they are
 /// opened, but on a Mac the mark of a socket comes a moment later, and a process that starts in

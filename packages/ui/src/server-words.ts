@@ -86,8 +86,8 @@ export const addressWords = (address: string | undefined): string => (address ==
  */
 export const keyWords = (id: string): string => id.slice(0, 16).replace(/(.{4})(?=.)/g, "$1 ");
 
-/** What the user can run to let the other computers of a Tailscale network reach this one. */
-export const carryCommand = (port: number): string => `tailscale serve --bg --tcp=${port} tcp://127.0.0.1:${port}`;
+/** `at` is the port in its address. What the user can run to let the other computers of a Tailscale network reach this one. */
+export const carryCommand = (port: number, at = port): string => `tailscale serve --bg --tcp=${at} tcp://127.0.0.1:${port}`;
 
 /** "12:05" until this moment, or undefined when it is over. */
 export function timeLeft(until: number, now: number): string | undefined {

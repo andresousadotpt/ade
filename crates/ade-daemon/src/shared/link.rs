@@ -344,6 +344,11 @@ pub async fn join(
     Err(last)
 }
 
+/// Whether this machine is there. It doesn't show its key for that.
+pub async fn knock(address: &str, peer: &str) -> Result<(), Problem> {
+    Line::open(address, peer).await.map(drop)
+}
+
 /// Shows that the sender of this body has the secret of an invitation.
 pub fn proof_of(secret: &str, body: &str) -> Hmac<Sha256> {
     let mut proof = Hmac::new_from_slice(secret.as_bytes()).expect("a key can have any length");

@@ -1,0 +1,16 @@
+#!/bin/sh
+. "$(dirname "$0")/service.sh"
+echo "launchctl $*" >>"$PRETEND_HOME/.pretend-commands"
+case $1 in
+  # The system itself is always there. The service is, while it runs.
+  print) case $2 in */*/*) [ -f "$PID" ] ;; esac ;;
+  bootout) end_service ;;
+  bootstrap)
+    plain() { sed 's/&lt;/</g; s/&gt;/>/g; s/&amp;/\&/g'; }
+    path=$(sed -n 's|.*<key>PATH</key><string>\(.*\)</string>.*|\1|p' "$3" | plain)
+    set -- "$3"
+    words=$(sed -n '/<array>/,/<\/array>/p' "$1" | sed 's|</string><string>|\n|g; s|.*<string>||; s|</string>.*||' | grep -v '<' | plain)
+    # shellcheck disable=SC2086 # No word has a space here.
+    start_service "$path" $words
+    ;;
+esac

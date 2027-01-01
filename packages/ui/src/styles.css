@@ -155,3 +155,6 @@
 /* Not "terminal": xterm.js uses that class for its own element. */
 .pty { position: absolute; inset: 0; contain: strict; }
 .pty-screen { position: absolute; inset: 12px 6px 6px 16px; }
+
+/* A command from a terminal belongs to no session, so it is over every page. Not over the composer and its cards. */
+.terminal-run { position: fixed; z-index: 30; top: 48px; right: 60px; width: min(440px, calc(100% - 120px)); margin: 0; box-shadow: 0 8px 24px rgb(0 0 0 / 40%); -webkit-app-region: no-drag; }

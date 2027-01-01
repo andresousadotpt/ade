@@ -1,4 +1,4 @@
-import type { FullText } from "@ade/client";
+import type { Exposed, FullText } from "@ade/client";
 import type { Draft } from "./answers.ts";
 
 // Texts that outlive their elements. In memory only.
@@ -16,11 +16,14 @@ export const openTurns = new Map<string, Set<number>>();
 /** Answers that were not sent, by question. */
 export const questionDrafts = new Map<string, Draft>();
 
+/** What the user hid of the warnings about secrets in changed files, by session. */
+export const seenExposed = new Map<string, Exposed>();
+
 export function keepFiles(sessionId: string, files: Iterable<string>): void {
   const all = new Set([...(chosenFiles.get(sessionId) ?? []), ...files]);
   if (all.size > 0) chosenFiles.set(sessionId, all);
 }
 
 export function forgetKept(): void {
-  for (const map of [fullTexts, outputs, drafts, chosenFiles, openTurns, questionDrafts]) map.clear();
+  for (const map of [fullTexts, outputs, drafts, chosenFiles, openTurns, questionDrafts, seenExposed]) map.clear();
 }

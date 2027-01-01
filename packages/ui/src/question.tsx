@@ -1,12 +1,13 @@
 import type { Field, QuestionRow } from "@ade/client";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from "react";
-import { OWN, read, readAll, startDraft, type Draft } from "./answers.ts";
+import { changeTyped, OWN, read, readAll, startDraft, type Draft } from "./answers.ts";
 import { SETTLE } from "./click-guard.ts";
 import { client, entry } from "./core.ts";
 import { grow } from "./grow.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { questionDrafts } from "./kept.ts";
+import { checkKeys } from "./key-check.ts";
 import { useClickGuard } from "./use-click-guard.ts";
 
 const words = (text: string) => showHidden(text).text;
@@ -64,7 +65,11 @@ export function QuestionCard({ sessionId, row }: { sessionId: string; row: Quest
     const answer = readAll(fields, draft);
     if ("problem" in answer) return go(answer.step, answer.problem);
     setProblem("");
-    client.reply(sessionId, row.id, "answered", answer.content);
+    const { content } = answer;
+    const texts: string[] = [];
+    changeTyped(fields, draft, content, (text) => (texts.push(text), text));
+    const project = client.sessions().find((s) => s.id === sessionId)?.project ?? "";
+    checkKeys(texts, { session: sessionId }, project, (clean) => client.reply(sessionId, row.id, "answered", changeTyped(fields, draft, content, clean)));
   };
   const guarded = (action: () => void) => (event: MouseEvent) => {
     if (counts(event.nativeEvent)) action();

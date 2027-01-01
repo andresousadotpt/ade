@@ -19,11 +19,12 @@ use super::{BUSY, Conversation, End};
 use crate::agents::Command;
 use crate::describe::{shorten, visible_line, visible_text};
 use crate::environment::check_name;
-use crate::filter::Filter;
+use crate::exposed::{Known, check_command};
+use crate::filter::{Filter, is_removed};
 use crate::mcp::{Answer, Later, RunCall, SecretCall, Told, ToolCall, What};
 use crate::model::{
-    Author, CommandState, Environment, EventBody, Queued, RowBody, SavedFor, SecretState, Waiting,
-    When,
+    Author, Cautions, CommandState, Environment, EventBody, Queued, RowBody, SavedFor, SecretState,
+    Waiting, When,
 };
 use crate::run::{self, Done, Job};
 use crate::secret::Secret;
@@ -105,6 +106,8 @@ struct Task {
 struct OpenCommand {
     row_id: String,
     task: Task,
+    /// The secrets that the card shows as added in a terminal.
+    unseen: Vec<String>,
     waiters: Waiters,
     runs: Arc<AtomicBool>,
     stop: CancellationToken,
@@ -171,6 +174,7 @@ struct Values {
     plain: Vec<(String, Arc<Secret>)>,
     secrets: Vec<(String, Arc<Secret>)>,
     stamps: Stamps,
+    cautions: Cautions,
 }
 
 /// Which values a command had. Plain ones count too, because they can change what it does.
@@ -277,6 +281,7 @@ impl Conversation {
                     rank: (true, true),
                     value: Some(Arc::clone(value)),
                     stamp: stamp.clone(),
+                    unseen: false,
                 };
                 usable.insert(name.clone(), own);
             }
@@ -422,16 +427,22 @@ impl Conversation {
             Ok(values) => values,
             Err(problem) => return wrong(problem),
         };
+        // Also for one that is refused here, because the answer says something about the values.
         if let Err(answer) = self.requests.count() {
             return now(answer);
+        }
+        if let Err(problem) = check_command(&self.agents, task.command.clone()).await {
+            return wrong(problem);
         }
         let allowed = (self.requests.allowed.iter())
             .any(|(other, stamps)| *other == task && *stamps == values.stamps);
         let row_id = row_id(COMMAND);
         let shown = shown_command(&task, &values);
+        let cautions = values.cautions.clone();
         let mut open = OpenCommand {
             row_id: row_id.clone(),
             task,
+            unseen: cautions.unseen.clone(),
             waiters: Vec::new(),
             runs: Arc::default(),
             stop: self.agents.stop.child_token(),
@@ -451,6 +462,7 @@ impl Conversation {
             } else {
                 CommandState::Waiting
             },
+            cautions,
         };
         let waits = (!allowed).then_some(Waiting::Command);
         self.transcript.open_own(row_id, body, waits);
@@ -522,6 +534,7 @@ impl Conversation {
             plain: Vec::new(),
             secrets: Vec::new(),
             stamps: Stamps::default(),
+            cautions: Cautions::default(),
         };
         let mut missing = Vec::new();
         for name in &task.names {
@@ -537,8 +550,15 @@ impl Conversation {
                 Some(Usable {
                     value: Some(value),
                     stamp,
+                    unseen,
                     ..
                 }) => {
+                    if *unseen {
+                        values.cautions.unseen.push(name.clone());
+                    }
+                    if !is_removed(value) {
+                        values.cautions.short.push(name.clone());
+                    }
                     values.secrets.push((name.clone(), Arc::clone(value)));
                     values.stamps.secrets.push(stamp.clone());
                 }
@@ -702,6 +722,7 @@ impl Conversation {
                 let stamp = Stamp::Session(self.requests.last_stamp);
                 let place = (name.clone(), environment);
                 self.requests.values.insert(place, (Arc::new(value), stamp));
+                self.search_for_values();
                 (SecretState::Session, None)
             }
             SecretAnswer::Declined => (SecretState::Declined, None),
@@ -784,6 +805,13 @@ impl Conversation {
         } else {
             let open = &self.requests.commands[position];
             let values = self.values(&open.task).await.map_err(NotTaken::Bad)?;
+            let mut unseen = values.cautions.unseen.iter();
+            if let Some(name) = unseen.find(|name| !open.unseen.contains(name)) {
+                return Err(NotTaken::Bad(format!(
+                    "{name} was added in a terminal after this card. Look at it in Settings, \
+                     Environment first"
+                )));
+            }
             let allowed = (open.task.clone(), values.stamps.clone());
             self.start(open, values).await.map_err(NotTaken::Bad)?;
             if answer == Approval::Session {
@@ -859,6 +887,24 @@ impl Conversation {
         }
     }
 
+    /// The changes of this session are searched for these values, too.
+    fn search_for_values(&self) {
+        self.agents.looks.keep_values(&self.id, self.own_values());
+        self.look.notify_one();
+    }
+
+    /// The values that are only for this session.
+    fn own_values(&self) -> Vec<Known> {
+        let values = self.requests.values.iter();
+        let known = values.map(|((name, _), (value, stamp))| Known {
+            name: name.clone(),
+            value: Arc::clone(value),
+            stamp: stamp.clone(),
+            unseen: false,
+        });
+        known.collect()
+    }
+
     /// Ends everything that belongs to this session only. An error is for the user to read.
     pub(super) async fn settle(&mut self) -> Result<(), String> {
         if self.transcript.has_open_asks() || !self.queue.messages.is_empty() {
@@ -872,6 +918,7 @@ impl Conversation {
             }
         }
         self.requests.values.clear();
+        self.search_for_values();
         self.save_now().await
     }
 

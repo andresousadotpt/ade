@@ -2,6 +2,7 @@ import type { Waiting } from "@ade/client";
 import { memo, useState, useSyncExternalStore } from "react";
 import { putBack } from "./composer-text.ts";
 import { client, list } from "./core.ts";
+import { Exposed } from "./exposed.tsx";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { countOf } from "./image-comments.ts";
@@ -10,10 +11,11 @@ import { PlanLine } from "./plan.tsx";
 /** Rows before "3 more". */
 const SHOWN = 2;
 
-/** Between the chat and the composer: where the agent is in its plan, and the messages that wait for it. */
+/** Between the chat and the composer: secrets in changed files, where the agent is in its plan, and the messages that wait for it. */
 export const AboveComposer = memo(function AboveComposer({ sessionId }: { sessionId: string }) {
   return (
     <div className="above-composer">
+      <Exposed key={`exposed-${sessionId}`} sessionId={sessionId} />
       <PlanLine key={`plan-${sessionId}`} sessionId={sessionId} />
       <WaitingMessages key={`waiting-${sessionId}`} sessionId={sessionId} />
     </div>

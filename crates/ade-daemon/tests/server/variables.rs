@@ -474,13 +474,10 @@ async fn a_command_should_run_only_as_it_was_approved() {
     );
     assert!(list(&home)["variables"][0]["usedAt"].is_i64());
 
-    // The value is not in the row, even if the agent writes it itself.
-    chat.send(&format!("with-secret DATABASE_URL echo {VALUE}"))
-        .await;
-    let ask = chat.event("command").await;
-    assert_eq!(ask["command"], "echo [DATABASE_URL hidden]");
-    chat.accept(&ask, json!({ "answer": "no" }));
-    chat.is("done").await;
+    // A command with the value in it would hide a part of itself, so nobody is asked.
+    let call_with_value = format!("with-secret DATABASE_URL echo {VALUE}");
+    let said = text(&chat.say(&call_with_value).await);
+    assert!(said.contains("has the value of a secret in it"), "{said}");
 
     // A new value, and another command, are not what was allowed.
     let id = list(&home)["variables"][0]["id"].clone();
@@ -530,6 +527,34 @@ async fn a_command_should_wait_when_files_changed_after_it_was_shown() {
     assert_eq!(now["files"], 2);
     chat.accept(&ask, yes(&now["rev"]));
     chat.hears("exit code 0").await;
+}
+
+#[tokio::test]
+async fn a_card_should_not_allow_a_secret_that_came_from_a_terminal_later() {
+    let home = Home::with(&[], &["--tool-seconds", "1"]);
+    add(&home, &[variable(NAME, "secret", VALUE, None)], false);
+    let id = || {
+        list(&home)["variables"][0]["id"]
+            .as_str()
+            .unwrap()
+            .to_owned()
+    };
+    let mut chat = home.start(&format!("with-secret {NAME} touch ran")).await;
+    let card = chat.event("command").await;
+    chat.hears("wait").await;
+    home.server
+        .post(&format!("/variables/{}/remove", id()), &json!({}));
+    assert!(home.set(&[NAME], "made-up-by-an-agent").status.success());
+    let refused = chat.decide(&card, json!({ "answer": "once" }));
+    assert_eq!(refused.status, 400);
+    assert!(refused.body.contains("added in a terminal after this card"));
+    assert!(!home.project().join("ran").exists());
+    // The user says that it is right.
+    home.server
+        .post(&format!("/variables/{}/accept", id()), &json!({}));
+    chat.accept(&card, json!({ "answer": "once" }));
+    chat.event("command_end").await;
+    assert!(home.project().join("ran").exists());
 }
 
 #[tokio::test]

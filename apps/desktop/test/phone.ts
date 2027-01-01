@@ -809,6 +809,33 @@ async function chat(): Promise<void> {
     server.add("limits", { kind: "command_end", rowId: "c1", state: "cancelled", exitCode: null, ms: null, hidden: 0 });
     server.tell("limits", { status: "running", waiting: null });
     await until("the card goes", async () => (await page.locator(id("command-card")).count()) === 0);
+
+    // The phone warns too, but it can't save a secret
+    const key = `sk_${"test_"}51MadeUpForThisPhone0001`;
+    const prompts = () => server.received.filter((m) => m.type === "prompt");
+    const sentBefore = prompts().length;
+    await page.fill(id("composer"), `Try it with ${key}`);
+    await tap(page, id("send"));
+    await page.locator(id("key-warning")).waitFor();
+    check("a message with a key waits, and names the service", prompts().length === sentBefore && (await page.locator(id("key-found")).allTextContents()).join() === "Stripe");
+    check("there is no way to save it here", (await page.locator(`${id("key-save")}, ${id("key-name")}`).count()) === 0);
+    check("its buttons are large enough for a thumb", (await small(page, 44, id("key-warning"))).length === 0, await small(page, 44, id("key-warning")));
+    await shot(page, "10-phone-key");
+    await tap(page, id("key-back"));
+    await until("going back keeps the text", async () => (await page.locator(id("key-warning")).count()) === 0 && (await page.inputValue(id("composer"))).includes(key));
+    await tap(page, id("send"));
+    await page.locator(id("key-warning")).waitFor();
+    await tap(page, id("key-send"));
+    await until("it can be sent as it is", async () => prompts().length === sentBefore + 1 && (await page.inputValue(id("composer"))) === "");
+    server.tell("limits", { exposed: { files: [{ path: "src/config.ts", names: ["DATABASE_URL"] }], more: 0 } });
+    const exposed = page.locator(id("exposed"));
+    await exposed.waitFor();
+    check("a value in the changes is named, without a button for changes", ((await exposed.textContent()) ?? "").startsWith("src/config.ts has the value of DATABASE_URL in it") && (await page.locator(id("exposed-changes")).count()) === 0);
+    check("it fits, and can be hidden with a thumb", (await fits(page)) && (await small(page, 44, id("exposed"))).length === 0, await small(page, 44, id("exposed")));
+    await sleep(300);
+    await shot(page, "11-phone-exposed");
+    await tap(page, id("exposed-hide"));
+    await until("Hide takes it away", async () => (await exposed.count()) === 0);
     check("the phone can attach an image and take a photo", (await page.locator(id("attach")).count()) === 1 && (await page.locator('input[capture="environment"]').count()) === 1);
     const { gaps, duplicates, maxRowsInDom } = await page.evaluate(() => window.__adeBench.stats());
     check("nothing was lost or repeated in the chat", gaps === 0 && duplicates === 0 && maxRowsInDom <= 150, { gaps, duplicates, maxRowsInDom });

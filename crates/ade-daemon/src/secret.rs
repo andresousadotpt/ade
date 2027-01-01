@@ -6,6 +6,7 @@
 //! request, and the environment of a command that runs.
 
 use serde::{Deserialize, Deserializer};
+use subtle::ConstantTimeEq;
 use zeroize::Zeroizing;
 
 /// The longest value, in bytes.
@@ -16,6 +17,11 @@ pub struct Secret(Zeroizing<String>);
 impl Secret {
     pub fn new(value: String) -> Self {
         Self(Zeroizing::new(value))
+    }
+
+    /// Takes as long for a wrong value as for the right one of the same length.
+    pub fn is_same(&self, other: &Self) -> bool {
+        self.0.as_bytes().ct_eq(other.0.as_bytes()).into()
     }
 
     /// The value itself. Every use of this must be easy to find, so there is no other way.

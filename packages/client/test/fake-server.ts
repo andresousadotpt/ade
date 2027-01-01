@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { PhoneDoor } from "./fake-phone-door.ts";
-import type { AdeEvent, Agent, AgentCommand, AgentOption, Changes, ClientMessage, FolderInfo, Image, NewSession, NewVariable, PlanEntry, Project, Row, SecretAnswer, ServerMessage, Session, Turn, Use, Variable, Waiting } from "../src/protocol.ts";
+import type { AdeEvent, Agent, AgentCommand, AgentOption, Changes, ClientMessage, FolderInfo, FoundSecrets, Image, NewSession, NewVariable, PlanEntry, Project, Row, SecretAnswer, ServerMessage, Session, TerminalRun, Turn, Use, Variable, Waiting } from "../src/protocol.ts";
 
 type NewEvent = AdeEvent extends infer E ? (E extends unknown ? Omit<E, "seq" | "ts"> : never) : never;
 
@@ -32,7 +32,7 @@ export class FakeServer {
   /** The files in the folder of every session, the one that changed last first. */
   files: string[] = [];
   /** Folders that exist. */
-  readonly folders = new Map<string, FolderInfo>([["/work", { git: false, branch: null, dirty: false }]]);
+  readonly folders = new Map<string, FolderInfo>([["/work", { git: false, branch: null, dirty: false, project: "work" }]]);
   readonly created: NewSession[] = [];
   /** Files of images, by id. */
   readonly images = new Map<string, { image: Image; data: Buffer }>();
@@ -48,6 +48,12 @@ export class FakeServer {
   projects: Project[] = [];
   broken: string[] = [];
   uses: Use[] = [];
+  /** Commands from a terminal that wait, and what the user answered. */
+  runs: TerminalRun[] = [];
+  allowed: TerminalRun[] = [];
+  readonly runAnswers: [id: string, answer: string][] = [];
+  /** What came in from a message that held a key. */
+  readonly found: FoundSecrets[] = [];
   /** The values that came in, by the name of the variable or the id of the row. The real server never gives them back. */
   readonly values = new Map<string, string>();
   /** What a command prints, and how often a value was taken out of it. */
@@ -74,9 +80,10 @@ export class FakeServer {
         return void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
       }
       // Not for a phone.
-      if (url.pathname.startsWith("/variables") || /^\/sessions\/[^/]+\/(secrets|commands)\//.test(url.pathname)) {
+      if (url.pathname === "/runs") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ runs: this.runs, allowed: this.allowed }));
+      if (/^\/(variables|runs)/.test(url.pathname) || /^\/sessions\/[^/]+\/(secrets|commands)\//.test(url.pathname)) {
         const body = Buffer.concat(await req.toArray()).toString();
-        const [status, answer] = req.method === "GET" ? [200, { variables: this.variables, projects: this.projects, broken: this.broken, uses: this.uses }] : this.#change(url.pathname, body === "" ? {} : JSON.parse(body));
+        const [status, answer] = req.method === "GET" ? [200, { variables: this.variables, projects: this.projects, broken: this.broken, uses: this.uses, programs: "/data/ade/bin" }] : this.#change(url.pathname, body === "" ? {} : JSON.parse(body));
         return void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(answer));
       }
       await this.handle(req, res, url);
@@ -87,6 +94,26 @@ export class FakeServer {
 
   #change(path: string, body: any): [number, object] {
     const [, place, id, kind, rowId] = path.split("/");
+    if (place === "runs" && kind === "forget") {
+      this.allowed = this.allowed.filter((run) => run.id !== id);
+      this.tellRuns(this.runs);
+      return [200, { ok: true }];
+    }
+    if (place === "runs") {
+      if (!this.runs.some((run) => run.id === id)) return [409, { error: "This is not open any more" }];
+      this.runAnswers.push([id!, body.answer]);
+      this.tellRuns(this.runs.filter((run) => run.id !== id));
+      return [200, { ok: true }];
+    }
+    if (path === "/variables/found") {
+      const found = body as FoundSecrets;
+      const names = found.secrets.filter(({ name, value }) => this.variables.some((v) => v.name === name) && this.values.get(name) !== value).map(({ name }) => name);
+      if (names.length > 0) return [409, { error: `${names.join(", ")} exists already, with another value`, names }];
+      this.found.push(found);
+      for (const one of found.secrets) this.#store(this.variables.find((v) => v.name === one.name), { ...one, kind: "secret", project: found.allProjects ? null : (this.projects[0]?.key ?? null), environment: found.environment });
+      this.send({ type: "variables" });
+      return [200, { ok: true }];
+    }
     if (place === "variables" && id === undefined) {
       const { variables, replace } = body as { variables: NewVariable[]; replace: boolean };
       const same = ({ name, project, environment }: NewVariable) => this.variables.find((v) => v.name === name && (v.project?.key ?? null) === project && v.environment === environment);
@@ -97,6 +124,7 @@ export class FakeServer {
       const variable = this.variables.find((v) => v.id === id);
       if (!variable) return [404, { error: "This variable is not there any more" }];
       if (kind === "remove") this.variables = this.variables.filter((v) => v !== variable);
+      else if (kind === "accept") this.variables = this.variables.map((v) => (v === variable ? { ...v, unseen: false } : v));
       else if (variable.kind === "secret" && body.kind === "plain") return [400, { error: "A secret can't become plain" }];
       else this.#store(variable, { name: variable.name, kind: variable.kind, value: variable.value ?? "", ...body });
     } else {
@@ -124,13 +152,18 @@ export class FakeServer {
     return [200, { ok: true }];
   }
 
+  tellRuns(runs: TerminalRun[]): void {
+    this.runs = runs;
+    this.send({ type: "runs" });
+  }
+
   #store(old: Variable | undefined, { name, kind, value, project, environment }: Pick<NewVariable, "name" | "kind" | "value"> & Partial<NewVariable>): void {
     const at = Date.now();
     this.values.set(name, value);
     const variable: Variable = {
       id: old?.id ?? `v${this.values.size}-${this.variables.length}`, name, kind, value: kind === "plain" ? value : null,
       project: old ? old.project : (this.projects.find(({ key }) => key === project) ?? null), environment: old ? old.environment : (environment ?? null),
-      createdAt: old?.createdAt ?? at, updatedAt: at, usedAt: null,
+      createdAt: old?.createdAt ?? at, updatedAt: at, usedAt: null, unseen: false,
     };
     this.broken = this.broken.filter((id) => id !== variable.id);
     this.variables = old ? this.variables.map((v) => (v === old ? variable : v)) : [...this.variables, variable];
@@ -336,7 +369,7 @@ export class FakeServer {
     return {
       id, title: id, project: "demo", agent: this.agents[0]!.id, status: this.status,
       lastSeq: this.lastSeq(id), rowCount: this.rows(id).length, updatedAt: 0, live: true,
-      statusAt: 0, waiting: null, settled: false, branch: null, worktree: false, changes: null, model: null, folder: "/work", steers: false, seesImages: true, ...this.about.get(id),
+      statusAt: 0, waiting: null, settled: false, branch: null, worktree: false, changes: null, exposed: null, model: null, folder: "/work", steers: false, seesImages: true, ...this.about.get(id),
     };
   }
 

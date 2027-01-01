@@ -16,14 +16,18 @@ base64 = "0.22.1"
 clap = { version = "4.6.10", features = ["derive"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.4"
+# age already uses it.
+hmac = "0.13.0"
 # axum already uses these two. The phone port needs them to put a time limit on a connection.
-hyper = { version = "1.13.1", features = ["http1", "server"] }
+# The program `ade` asks the server with it, too.
+http-body-util = "0.1.5"
+hyper = { version = "1.13.1", features = ["client", "http1", "server"] }
 hyper-util = { version = "0.1.23", default-features = false, features = ["service", "tokio"] }
 memchr = "2.8.4"
 # The last release is from February 2025, but it is widely used and report 15 picks it.
 portable-pty = "0.9.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
-rustix = { version = "1.1.7", features = ["fs", "process"] }
+rustix = { version = "1.1.7", features = ["fs", "process", "termios"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.158", features = ["raw_value"] }
 sha2 = "0.11.0"

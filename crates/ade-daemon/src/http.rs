@@ -26,7 +26,7 @@ use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
-use crate::agents::{Command, Task, folder_state};
+use crate::agents::{Command, Task, folder_state, project_of};
 use crate::conversation::{Approval, NotTaken, SecretAnswer, Taken};
 use crate::copies;
 use crate::load::Load;
@@ -36,7 +36,9 @@ use crate::search::{self, Finds};
 use crate::secret::Secret;
 use crate::store::Work;
 use crate::variables::{self, Kind, New, Refusal};
-use crate::{App, changes, content, files, find, images, log, mcp, memory, store, turns, ws};
+use crate::{
+    App, changes, content, files, find, images, log, mcp, memory, store, terminal, turns, ws,
+};
 
 const ORIGINS: [&str; 2] = ["app://ade", "http://localhost:5173"];
 /// Bounds a load to what the writer can surely save in time.
@@ -72,8 +74,13 @@ pub fn router(app: &Arc<App>) -> Router {
         .route("/sessions/{id}/secrets/{row_id}", post(answer_secret))
         .route("/sessions/{id}/commands/{row_id}", post(answer_command))
         .route("/variables", get(list_variables).post(add_variables))
+        .route("/variables/found", post(save_found))
         .route("/variables/{id}", post(change_variable))
+        .route("/variables/{id}/accept", post(accept_variable))
         .route("/variables/{id}/remove", post(remove_variable))
+        .route("/runs", get(runs))
+        .route("/runs/{id}", post(answer_run))
+        .route("/runs/{id}/forget", post(forget_run))
         .route("/computer", get(computer))
         .route("/copies/remove", post(remove_copy))
         .route("/diff/bench", get(diff))
@@ -95,6 +102,7 @@ pub fn router(app: &Arc<App>) -> Router {
         .with_state(Arc::clone(app))
         // Outside the guard: this has its own checks, and the app's token does not open it.
         .merge(mcp::router(app))
+        .merge(terminal::router(app))
 }
 
 /// Refuses requests with a wrong `Host`, `Origin` or token.
@@ -259,6 +267,7 @@ async fn folder(Query(folder): Query<Folder>) -> Result<Json<Value>, Failure> {
         "git": state.git,
         "branch": state.branch,
         "dirty": state.dirty,
+        "project": state.project,
     })))
 }
 
@@ -576,7 +585,7 @@ async fn search_text(
 // ---- Variables and secrets ----
 
 /// Reads a request that can hold a secret. The error says nothing about what was sent.
-async fn read_private<T: DeserializeOwned>(body: Body) -> Result<T, Failure> {
+pub async fn read_private<T: DeserializeOwned>(body: Body) -> Result<T, Failure> {
     let bad = |message: &str| Failure(StatusCode::BAD_REQUEST, message.to_owned());
     let mut parts = body.into_data_stream();
     let mut json = Zeroizing::new(Vec::new());
@@ -623,6 +632,7 @@ async fn list_variables(State(app): State<Arc<App>>) -> Result<Json<Value>, Fail
         "projects": variables::projects(&app.store),
         "broken": list.broken,
         "uses": list.uses,
+        "programs": app.terminals.programs,
     })))
 }
 
@@ -641,6 +651,95 @@ async fn add_variables(State(app): State<Arc<App>>, body: Body) -> Result<Respon
     saved(store.save(variables, replace, &projects).await?)
 }
 
+/// The commands of terminals that wait for the user, and those that may run again.
+async fn runs(State(app): State<Arc<App>>) -> Json<Value> {
+    let (waiting, allowed) = app.terminals.list();
+    Json(json!({ "runs": waiting, "allowed": allowed }))
+}
+
+/// The user takes back that a command may run again.
+async fn forget_run(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Failure> {
+    if app.terminals.forget(&id) {
+        Ok(Json(json!({ "ok": true })))
+    } else {
+        Err(not_found("command"))
+    }
+}
+
+#[derive(Deserialize)]
+struct AnswerRun {
+    answer: terminal::Answer,
+}
+
+async fn answer_run(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    body: Body,
+) -> Result<Json<Value>, Failure> {
+    let AnswerRun { answer } = read_private(body).await?;
+    if app.terminals.answer(&id, answer) {
+        Ok(Json(json!({ "ok": true })))
+    } else {
+        let message = "this is not open any more".to_owned();
+        Err(Failure(StatusCode::CONFLICT, message))
+    }
+}
+
+/// Keys that the app found in a message, before it was sent.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct SaveFound {
+    #[serde(rename = "in")]
+    place: FoundIn,
+    secrets: Vec<FoundSecret>,
+    all_projects: bool,
+    environment: Option<Environment>,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum FoundIn {
+    Session(String),
+    Folder(String),
+}
+
+#[derive(Deserialize)]
+struct FoundSecret {
+    name: String,
+    value: Secret,
+}
+
+async fn save_found(State(app): State<Arc<App>>, body: Body) -> Result<Response, Failure> {
+    let request: SaveFound = read_private(body).await?;
+    let (all, environment) = (request.all_projects, request.environment);
+    let bad = |message: String| Failure(StatusCode::BAD_REQUEST, message);
+    let project = match request.place {
+        FoundIn::Folder(folder) => Some(project_of(&folder).map_err(bad)?),
+        FoundIn::Session(id) => {
+            let sessions = app.store.sessions();
+            let sessions = sessions.borrow();
+            let entry = sessions.get(&id).ok_or_else(|| not_found("session"))?;
+            entry.project_key.clone()
+        }
+    };
+    if project.is_none() && !all {
+        return Err(bad(
+            "ADE does not know the project of this session".to_owned()
+        ));
+    }
+    let found = request.secrets.into_iter();
+    let found = found.map(|secret| (secret.name, secret.value)).collect();
+    let variables = &app.agents.variables;
+    saved(
+        variables
+            .save_found(found, project, all, environment)
+            .await?,
+    )
+}
+
 #[derive(Deserialize)]
 struct ChangeVariable {
     value: Option<Secret>,
@@ -654,6 +753,15 @@ async fn change_variable(
 ) -> Result<Response, Failure> {
     let ChangeVariable { value, kind } = read_private(body).await?;
     saved(app.agents.variables.change(id, value, kind).await?)
+}
+
+/// The user says that one from a terminal is right.
+async fn accept_variable(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Response, Failure> {
+    let accepted = app.agents.variables.accept(id).await?;
+    saved(accepted.then_some(()).ok_or(Refusal::Unknown))
 }
 
 async fn remove_variable(

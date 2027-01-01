@@ -160,6 +160,7 @@ fn fill_session(conn: &Connection, rng: &mut Rng, index: usize, total: i64) -> R
             branch: None,
             worktree: false,
             changes: None,
+            exposed: None,
             model: None,
             steers: false,
             sees_images: None,

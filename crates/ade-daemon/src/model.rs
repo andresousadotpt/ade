@@ -41,12 +41,29 @@ pub struct Session {
     pub worktree: bool,
     /// Nothing without Git.
     pub changes: Option<ChangeCounts>,
+    /// Files with the value of a secret in them. Nothing when none was found.
+    pub exposed: Option<Exposed>,
     /// The name of the model, for people.
     pub model: Option<String>,
     /// The agent can read a message in the middle of a turn.
     pub steers: bool,
     /// The agent can take images. Nothing until it has said so or not.
     pub sees_images: Option<bool>,
+}
+
+/// The files that changed and have the value of a secret in them. Never the value.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Exposed {
+    pub files: Vec<ExposedFile>,
+    /// How many more there are.
+    pub more: usize,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ExposedFile {
+    /// Inside the folder of the session.
+    pub path: String,
+    pub names: Vec<String>,
 }
 
 /// An image file that the server keeps. The type and the size come from the file itself.
@@ -469,6 +486,8 @@ pub enum EventBody {
         environment: Environment,
         folder: String,
         state: CommandState,
+        #[serde(default, skip_serializing_if = "Cautions::is_empty")]
+        cautions: Cautions,
     },
     CommandStart {
         row_id: String,
@@ -577,6 +596,8 @@ pub enum RowBody {
         exit_code: Option<i32>,
         ms: Option<u64>,
         hidden: usize,
+        #[serde(default, skip_serializing_if = "Cautions::is_empty")]
+        cautions: Cautions,
     },
     Notice {
         level: Level,
@@ -630,6 +651,28 @@ pub enum ToolState {
     Running,
     Ok,
     Failed,
+}
+
+/// What the user has to know about the secrets of a command before allowing it. Only names.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Cautions {
+    /// These came from a terminal, and the user has not looked at them in the app. An agent can add
+    /// some there, too.
+    pub unseen: Vec<String>,
+    /// These are too short to be removed from the output, or have a line that is.
+    pub short: Vec<String>,
+}
+
+impl Cautions {
+    pub fn is_empty(&self) -> bool {
+        self.unseen.is_empty() && self.short.is_empty()
+    }
+
+    /// Whether everything in here is in the other one, too.
+    pub fn are_in(&self, shown: &Self) -> bool {
+        let all = |names: &[String], shown: &[String]| names.iter().all(|n| shown.contains(n));
+        all(&self.unseen, &shown.unseen) && all(&self.short, &shown.short)
+    }
 }
 
 #[cfg(test)]

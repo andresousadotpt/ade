@@ -616,6 +616,8 @@ pub struct FolderState {
     pub branch: Option<String>,
     /// There are changes that are not committed.
     pub dirty: bool,
+    /// The name of the project that it belongs to.
+    pub project: String,
 }
 
 /// An error is for the user to read.
@@ -642,7 +644,20 @@ pub async fn folder_state(folder: &str) -> Result<FolderState, String> {
         Ok(None) | Err(git::Problem::Missing) => (false, None, false),
         Err(problem) => return Err(format!("ADE cannot look at this folder: {problem}")),
     };
-    Ok(FolderState { git, branch, dirty })
+    let project = project::key(Path::new(&folder)).unwrap_or(folder);
+    Ok(FolderState {
+        git,
+        branch,
+        dirty,
+        project: project::name(&project),
+    })
+}
+
+/// The key of the project that a folder belongs to. An error is for the user to read.
+pub fn project_of(folder: &str) -> Result<String, String> {
+    let folder = check_folder(folder)?;
+    project::key(Path::new(&folder))
+        .ok_or_else(|| "ADE cannot read the path of this folder".to_owned())
 }
 
 async fn place(folder: &Path) -> Result<Option<Place>, git::Problem> {

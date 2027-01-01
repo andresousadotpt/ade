@@ -90,7 +90,7 @@ describe("before saving", () => {
   });
 });
 
-const variable = (part: Partial<Variable>): Variable => ({ id: "v", name: "A", kind: "secret", project: null, environment: null, value: null, createdAt: 0, updatedAt: 0, usedAt: null, ...part });
+const variable = (part: Partial<Variable>): Variable => ({ id: "v", name: "A", kind: "secret", project: null, environment: null, value: null, createdAt: 0, updatedAt: 0, usedAt: null, unseen: false, ...part });
 describe("where a variable counts", () => {
   const [one, two] = [{ key: "/home/me/work/api", name: "api" }, { key: "/srv/api", name: "api" }];
   const all = [variable({ id: "all" }), variable({ id: "one", project: one!, environment: "staging" }), variable({ id: "two", project: two! })];

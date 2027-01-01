@@ -11,6 +11,7 @@ mod conversation;
 mod copies;
 mod describe;
 mod environment;
+mod exposed;
 mod files;
 mod filter;
 mod find;
@@ -35,9 +36,11 @@ mod run;
 mod search;
 mod secret;
 mod seed;
+mod shell;
 mod signin;
 mod store;
 mod term;
+mod terminal;
 mod transcript;
 mod turns;
 mod variables;
@@ -48,6 +51,7 @@ use std::fs::File;
 use std::io::Write;
 use std::net::Ipv4Addr;
 use std::path::{Path, PathBuf};
+use std::process::ExitCode;
 use std::sync::{Arc, Mutex, PoisonError};
 use std::time::{Duration, Instant};
 
@@ -67,10 +71,13 @@ use crate::mcp::Tools;
 use crate::phone_http::Door;
 use crate::phones::Phones;
 use crate::store::Store;
+use crate::terminal::Terminals;
 use crate::variables::Variables;
 
 /// How long open requests and terminals get to end when the server stops.
 const STOP_TIME: Duration = Duration::from_secs(3);
+/// After that, for the answers that are on their way.
+const LAST_ANSWERS: Duration = Duration::from_secs(1);
 /// How long to wait for a previous server to let go of the folder.
 const LOCK_TIME: Duration = Duration::from_secs(2);
 
@@ -138,6 +145,8 @@ enum Command {
 pub struct App {
     store: Arc<Store>,
     agents: Arc<Agents>,
+    /// What the user's own terminals ask for.
+    terminals: Terminals,
     /// The folder of the database.
     data: PathBuf,
     phones: Arc<Phones>,
@@ -169,7 +178,21 @@ impl App {
     }
 }
 
-fn main() -> Result<()> {
+fn main() -> ExitCode {
+    let mut args = std::env::args_os().skip(1);
+    if args.next().is_some_and(|first| first == shell::COMMAND) {
+        return shell::main(args);
+    }
+    match server() {
+        Ok(()) => ExitCode::SUCCESS,
+        Err(error) => {
+            log(format_args!("Error: {error:?}"));
+            ExitCode::FAILURE
+        }
+    }
+}
+
+fn server() -> Result<()> {
     let cli = Cli::parse();
     match (cli.command, cli.serve) {
         (
@@ -244,8 +267,10 @@ async fn serve(args: ServeArgs) -> Result<()> {
     })?;
     copies::add_older(&agents).await?;
     let phones = Phones::open(Arc::clone(&store), args.phone_code_seconds).await?;
+    let terminals = Terminals::open(&args.data, port)?;
     let app = Arc::new(App {
         phones,
+        terminals,
         phone_door,
         data: args.data,
         store,
@@ -283,15 +308,13 @@ async fn serve(args: ServeArgs) -> Result<()> {
     stop.cancel();
     app.tasks.close();
     // The store needs no closing: everything that an app has seen is on disk.
-    let all = async {
-        app.tasks.wait().await;
-        server.await
-    };
-    match tokio::time::timeout(STOP_TIME, all).await {
+    let tasks = tokio::time::timeout(STOP_TIME, app.tasks.wait()).await;
+    tasks.map_err(|_| anyhow!("some terminals or agents did not end in time"))?;
+    // A connection ends with its last answer. Someone who has stopped reading never gets that far,
+    // and that is no fault of this server.
+    match tokio::time::timeout(LAST_ANSWERS, server).await {
         Ok(result) => Ok(result??),
-        Err(_) => Err(anyhow!(
-            "some requests, terminals or agents did not end in time"
-        )),
+        Err(_) => Ok(()),
     }
 }
 
@@ -328,7 +351,29 @@ fn lock_folder(folder: &Path) -> Result<File> {
 fn random_hex<const N: usize>() -> Result<String> {
     let mut bytes = [0; N];
     getrandom::fill(&mut bytes).map_err(|error| anyhow!("no random numbers: {error}"))?;
-    Ok(bytes.iter().map(|byte| format!("{byte:02x}")).collect())
+    Ok(hex(&bytes))
+}
+
+fn hex(bytes: &[u8]) -> String {
+    bytes.iter().map(|byte| format!("{byte:02x}")).collect()
+}
+
+/// Only small letters, so that there is one way to write the same bytes.
+fn unhex<const N: usize>(text: &str) -> Option<[u8; N]> {
+    let digit = |c: u8| match c {
+        b'0'..=b'9' => Some(c - b'0'),
+        b'a'..=b'f' => Some(c - b'a' + 10),
+        _ => None,
+    };
+    let text = text.as_bytes();
+    if text.len() != N * 2 {
+        return None;
+    }
+    let mut bytes = [0; N];
+    for (byte, [high, low]) in bytes.iter_mut().zip(text.as_chunks().0) {
+        *byte = digit(*high)? * 16 + digit(*low)?;
+    }
+    Some(bytes)
 }
 
 /// Short, but unlikely to repeat. It needs no secrecy.

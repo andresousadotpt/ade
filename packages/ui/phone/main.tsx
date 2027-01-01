@@ -14,6 +14,7 @@ import { SessionRow, Status } from "../src/session-row.tsx";
 import { Transcript } from "../src/transcript.tsx";
 import { change, closeOffer, computer, disconnect, getScreen, goBack, install, openSession, phoneName, start, subscribeScreen, unreachable } from "./app.ts";
 import { CodeScreen, HomeScreenFirst } from "./connect.tsx";
+import { KeyWarning } from "./key-warning.tsx";
 import { OpenCard } from "./open-card.tsx";
 
 /** First what needs the user. What is settled starts closed. */
@@ -137,6 +138,7 @@ function App() {
           : <Chat sessionId={sessionId} />}
       </main>
       {menu && <Menu canInstall={canInstall} />}
+      <KeyWarning />
     </>
   );
 }

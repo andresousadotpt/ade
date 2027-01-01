@@ -2,7 +2,7 @@ import { mentionsIn } from "@ade/client";
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 import { useAgent } from "./agent-icon.tsx";
 import { AttachButtons, Attached, useAttachments } from "./attach.tsx";
-import { attach, detach, readyToSend, sayAbout } from "./attachments.ts";
+import { attach, detach, readyToSend, sayAbout, type Ready } from "./attachments.ts";
 import { drawChips } from "./chips.ts";
 import { composerIs } from "./composer-text.ts";
 import { client, entry, sendPrompt } from "./core.ts";
@@ -10,6 +10,7 @@ import { withoutSent } from "./drafts.ts";
 import { grow } from "./grow.ts";
 import { imagesIn } from "./image-files.ts";
 import { chosenFiles, drafts, keepFiles } from "./kept.ts";
+import { checkKeys } from "./key-check.ts";
 import { Model } from "./model.tsx";
 import { chipBefore, choose, Suggestions, type FieldText, type Item } from "./suggest.ts";
 import { SuggestionList } from "./suggestions.tsx";
@@ -147,11 +148,16 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
     const ready = readyToSend(sessionId);
     if (client.isSending(sessionId) || (!text && !attached)) return;
     if ("problem" in ready) return sayAbout(sessionId, ready.problem);
-    const { images, comments, keys } = ready;
+    checkKeys([text, ...ready.comments.map((one) => one.text)], { session: sessionId }, project, (clean) => sendNow(text, ready, clean, other));
+  };
+  const sendNow = (text: string, { images, comments, keys }: Ready, clean: (text: string) => string, other: boolean) => {
     const files = [...new Set(mentionsIn(text, filesOf(sessionId)).map(({ path }) => path))];
+    // The agent may have gone on while the user looked at a warning.
+    const agent = agentState(sessionId);
+    const works = agent === "working" || agent === "steers";
     const when = agent === "steers" && !other ? "next_step" : "after_turn";
     // The text stays until the server has it, so a refused message is never lost.
-    void sendPrompt(sessionId, text, { images, files, comments, ...(works ? { when, now: agent === "working" && other } : {}) }, works).then(({ ok }) => {
+    void sendPrompt(sessionId, clean(text), { images, files, comments: comments.map((one) => ({ ...one, text: clean(one.text) })), ...(works ? { when, now: agent === "working" && other } : {}) }, works).then(({ ok }) => {
       if (!ok) return;
       detach(sessionId, keys);
       const element = field.current?.dataset.session === sessionId ? field.current : undefined;

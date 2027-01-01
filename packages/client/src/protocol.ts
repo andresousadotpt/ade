@@ -25,6 +25,8 @@ export type Session = {
   worktree: boolean;
   /** Null without Git. `rev` grows when the content differs from the last look. */
   changes: { rev: number; files: number; added: number; removed: number } | null;
+  /** Changed files that have the value of a secret in them, with the names of the secrets. Null when nothing was found. */
+  exposed: Exposed | null;
   /** The name for people. */
   model: string | null;
   /** Where it works. Null for a made-up session. */
@@ -34,6 +36,9 @@ export type Session = {
   /** Its agent takes images. Otherwise it gets the path of the file. Missing while the server doesn't know. */
   seesImages?: boolean | null;
 };
+
+/** `more` is the number of files that were left out. */
+export type Exposed = { files: { path: string; names: string[] }[]; more: number };
 
 /** `id` is the SHA-256 of the file. The server read the rest from the file itself. The name is someone's own text. */
 export type Image = {
@@ -99,7 +104,7 @@ export type Place = { allProjects: boolean; environment: Environment | null };
 export type SecretEnd = "saved" | "session" | "declined" | "cancelled";
 export type CommandEnd = "done" | "refused" | "cancelled";
 /** What the agent wants to run with secrets. */
-export type Command = { command: string; names: string[]; environment: Environment; /** In the session's folder, and "" for that folder itself. */ folder: string };
+export type Command = { command: string; names: string[]; environment: Environment; /** In the session's folder, and "" for that folder itself. */ folder: string; cautions?: Cautions };
 /** What the agent wants a secret for. The reason and the use are its own words. */
 export type SecretRequest = { name: string; reason: string; usedFor: string | null; environment: Environment; /** The name of the session's project. */ project: string };
 
@@ -221,7 +226,7 @@ export type SignInState =
 
 export type NewSession = { agent: string; folder: string; text: string; worktree?: boolean; options?: Record<string, string>; images?: string[] };
 /** What Git knows about a folder. */
-export type FolderInfo = { git: boolean; branch: string | null; dirty: boolean };
+export type FolderInfo = { git: boolean; branch: string | null; dirty: boolean; /** The name of its project. */ project: string };
 export type DiffFile = { path: string; patch: string };
 export type ChangedFile = DiffFile & {
   oldPath: string | null;
@@ -276,16 +281,32 @@ export type Variable = {
   updatedAt: number;
   /** Only for secrets. */
   usedAt: number | null;
+  /** It came from a terminal, where an agent can add one, too, and the user has not accepted it yet. */
+  unseen: boolean;
 };
 /** The key is a path that the server chose. Two projects can have the same name. */
 export type Project = { key: string; name: string };
-/** One command that used secrets. */
+/** One command that used secrets. Without a session and an agent, it came from a terminal of the user's computer. */
 export type Use = { at: number; sessionId: string; agent: string; command: string; names: string[]; exitCode: number | null };
 /** `broken` has the ids of values that can't be opened any more. */
-export type Variables = { variables: Variable[]; projects: Project[]; broken: string[]; uses: Use[] };
+export type Variables = { variables: Variable[]; projects: Project[]; broken: string[]; uses: Use[]; /** The folder of the program `ade`, for the user's PATH. */ programs: string };
 export type NewVariable = { name: string; kind: Variable["kind"]; value: string; /** The key of a project. */ project: string | null; environment: Environment | null };
 export type SecretAnswer = { result: "saved"; value: string } & Place | { result: "session"; value: string } | { result: "declined" };
 export type CommandAnswer = "once" | "session" | "no";
+/** Keys that the page found in a message. The server finds the project of the session or the folder. */
+export type FoundSecrets = { in: { session: string } | { folder: string }; secrets: { name: string; value: string }[] } & Place;
+/** `ade run` in a terminal asks for this. Nobody knows if the user or an agent typed it. */
+/** The names of secrets that the user should know something about before a command gets them. */
+export type Cautions = {
+  /** From a terminal, and not accepted yet. */
+  unseen: string[];
+  /** Too short to be removed from the output. */
+  short: string[];
+};
+export type TerminalRun = { id: string; at: number; command: string; folder: string; project: string; environment: Environment; names: string[]; cautions?: Cautions };
+/** What waits, and what may run again without a question. */
+export type TerminalRuns = { runs: TerminalRun[]; allowed: TerminalRun[] };
+export type RunAnswer = "once" | "again" | "no";
 
 export type TermMode = "shell" | "flood";
 
@@ -325,6 +346,8 @@ export type ServerMessage =
   | { type: "turn"; sessionId: string; turn: Turn }
   /** Something about the variables changed, so ask for them again. */
   | { type: "variables" }
+  /** A terminal asks for a command, or one was answered, so ask for the list again. */
+  | { type: "runs" }
   /** The choices of its agent changed, so ask for them again. */
   | { type: "options"; sessionId: string }
   /** The same for the commands of its agent. */

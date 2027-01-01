@@ -129,13 +129,16 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 .dialog { width: calc(100% - 32px); max-width: 480px; }
 .dialog h2 { font-size: 1.15rem; line-height: 1.4; }
 .dialog .address { font: calc(12 * var(--u))/1.5 var(--mono); color: var(--dim); }
-.dialog .quiet-button { min-width: 48px; }
+.dialog .quiet-button { min-width: 48px; min-height: 44px; }
 
 /* Images, folded turns, and messages that wait. */
 .fold-line { height: 44px; }
 .chosen { min-height: 40px; height: auto; }
 .tile.alone { max-width: 100%; }
 .above-composer { width: calc(100% - 32px); max-width: calc(var(--widest) - 32px); }
+.exposed { flex-wrap: wrap; font-size: calc(14 * var(--u)); line-height: 1.45; }
+.exposed > div { flex-basis: calc(100% - 40px); }
+.exposed button { min-height: 44px; margin-left: auto; }
 .plan-line { min-height: 44px; }
 .waiting-messages li { flex-wrap: wrap; gap: 0 8px; height: auto; min-height: 48px; padding: 6px 4px 2px 12px; }
 .waiting-messages .waiting-text { flex: 1 1 calc(100% - 40px); }

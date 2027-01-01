@@ -3,7 +3,7 @@ import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { AdeEvent, Agent, AgentCommand, Changes, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, Image, ImageComment, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Row, RowsPage, SecretAnswer, ServerMessage, Session, Turn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { AdeEvent, Agent, AgentCommand, Changes, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Row, RowsPage, RunAnswer, SecretAnswer, ServerMessage, Session, TerminalRuns, Turn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -181,6 +181,7 @@ export class AdeClient {
   #agentListeners = new Set<Listener>();
 
   #variableListeners = new Set<Listener>();
+  #runListeners = new Set<Listener>();
 
   #requestsChanged = false;
   #requestListeners = new Set<Listener>();
@@ -812,14 +813,26 @@ export class AdeClient {
   /** Runs when something about them changed. */
   onVariables = (listener: Listener) => subscribeTo(this.#variableListeners, listener);
   /** All or none. Without `replace`, it throws VariablesExist when one of them is there already. */
-  async addVariables(variables: NewVariable[], replace: boolean): Promise<void> {
-    const response = await this.#request("/variables", { method: "POST", body: JSON.stringify({ variables, replace }) });
+  addVariables = (variables: NewVariable[], replace: boolean): Promise<void> => this.#save("/variables", { variables, replace });
+  /** All or none. It throws VariablesExist when one of the names has another value. */
+  saveFound = (found: FoundSecrets): Promise<void> => this.#save("/variables/found", found);
+  async #save(path: string, content: object): Promise<void> {
+    const response = await this.#request(path, { method: "POST", body: JSON.stringify(content) });
     if (response.status !== 409) return void (await this.#answer(response));
     const { error, names } = (await response.json().catch(() => ({}))) as { error?: string; names?: string[] };
     throw new VariablesExist(error || "They exist already", names ?? []);
   }
   changeVariable = (id: string, part: { value?: string; kind?: Variable["kind"] }): Promise<unknown> => this.#post(`/variables/${encodeURIComponent(id)}`, part);
+  /** The user says that one from a terminal is right. */
+  acceptVariable = (id: string): Promise<unknown> => this.#post(`/variables/${encodeURIComponent(id)}/accept`);
   removeVariable = (id: string): Promise<unknown> => this.#post(`/variables/${encodeURIComponent(id)}/remove`);
+
+  /** The commands from a terminal that wait for the user. */
+  runs = (): Promise<TerminalRuns> => this.#look("/runs");
+  forgetRun = (id: string): Promise<unknown> => this.#post(`/runs/${encodeURIComponent(id)}/forget`, {});
+  answerRun = (id: string, answer: RunAnswer): Promise<unknown> => this.#post(`/runs/${encodeURIComponent(id)}`, { answer });
+  /** Runs when that list may have changed, also after a new connection. */
+  onRuns = (listener: Listener) => subscribeTo(this.#runListeners, listener);
 
   /** What is different in the folder of a session since it started. */
   changes = (sessionId: string): Promise<Changes> => this.#json(`/sessions/${encodeURIComponent(sessionId)}/changes`);
@@ -868,6 +881,7 @@ export class AdeClient {
         this.terminals.connected();
         this.options.connected();
         this.commands.connected();
+        for (const listener of this.#runListeners) listener();
         this.#news();
         break;
       case "reset": {
@@ -898,6 +912,9 @@ export class AdeClient {
       }
       case "variables":
         for (const listener of this.#variableListeners) listener();
+        break;
+      case "runs":
+        for (const listener of this.#runListeners) listener();
         break;
       case "options":
         this.options.stale(message.sessionId);

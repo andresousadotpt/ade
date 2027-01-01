@@ -11,6 +11,7 @@ mod questions;
 mod safety;
 mod search;
 mod settle;
+mod shell;
 mod signin;
 mod support;
 mod terminals;

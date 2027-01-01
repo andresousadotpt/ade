@@ -4,7 +4,7 @@
 // node test/variables.ts [--target <cargo target folder>] [--app <folder with the built app>] [--shots <folder>] [--only page|server]
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { createInterface } from "node:readline";
 import type { ElectronApplication, Page } from "playwright-core";
 import type { Environment, Variable } from "../../../packages/client/src/protocol.ts";
@@ -61,7 +61,7 @@ async function pageChecks(): Promise<void> {
   const now = Date.now();
   const projects = [{ key: "/work/acme-api", name: "acme-api" }, { key: "/work/storefront", name: "storefront" }];
   const made = (id: string, name: string, project: number | null, environment: Environment | null, more: Partial<Variable> = {}): Variable =>
-    ({ id, name, kind: "secret", project: project === null ? null : projects[project]!, environment, value: null, createdAt: now, updatedAt: now, usedAt: null, ...more });
+    ({ id, name, kind: "secret", project: project === null ? null : projects[project]!, environment, value: null, createdAt: now, updatedAt: now, usedAt: null, unseen: false, ...more });
   server.projects = projects;
   server.variables = [
     made("s1", "STRIPE_TEST_KEY", 1, "development", { usedAt: now - 70 * MINUTE }), made("s2", "NPM_TOKEN", null, null), made("s3", "OLD_TOKEN", 1, null),
@@ -247,6 +247,8 @@ async function pageChecks(): Promise<void> {
   await sleep(200);
   await shot(page, "3-chat");
 
+  await warningChecks(page, server);
+
   // The page
   await page.click(id("rail-settings"));
   await page.click(id("settings-environment"));
@@ -362,6 +364,181 @@ async function pageChecks(): Promise<void> {
   check("nothing was lost or repeated in the chat", stats.gaps === 0 && stats.duplicates === 0, stats);
 }
 
+/** Put together here, so that no scanner takes this file for a leak. */
+const STRIPE = `sk_${"test_"}51MadeUpForThisCheck0001`;
+
+/** A key in a message, a value in the changes, and a command from a terminal. */
+async function warningChecks(page: Page, server: FakeServer): Promise<void> {
+  const warning = id("key-warning");
+  const sent = () => server.received.filter((m) => m.type === "prompt");
+  const before = sent().length;
+  const message = `Use ${STRIPE} for the checkout, and postgres://shop:q7R-vK2m@db.acme.example/shop`;
+
+  // A key in a message
+  await page.fill(composer, message);
+  await page.press(composer, "Enter");
+  await page.locator(warning).waitFor();
+  await page.keyboard.press("Enter");
+  check("a message with keys waits, and another Enter does nothing", sent().length === before && (await count(page, warning)) === 1);
+  check("it names the services", (await page.locator(id("key-found")).allTextContents()).join() === "Stripe,An address with a password");
+  check("it shows no part of a key", !/51MadeUp|q7R-vK2m/.test(await page.locator(warning).evaluate((e) => e.outerHTML + [...e.querySelectorAll("input")].map(({ value }) => value).join())));
+  const names = () => page.locator(id("key-name")).evaluateAll((all) => all.map((e) => (e as HTMLInputElement).value).join());
+  check("it has a name for each", (await names()) === "STRIPE_SECRET_KEY,DATABASE_URL", await names());
+  check("the dialog fits", await fits(page, warning));
+  await shot(page, "7-key-warning");
+  await page.keyboard.press("Escape");
+  await until("Escape goes back to the message", async () => (await count(page, warning)) === 0 && (await focused(page)) === "composer" && (await page.inputValue(composer)) === message);
+  await page.press(composer, "Enter");
+  await page.locator(warning).waitFor();
+  const [first, second] = [page.locator(id("key-name")).first(), page.locator(id("key-name")).last()];
+  await first.fill("NODE_OPTIONS");
+  await page.click(id("key-save"));
+  check("a name that changes programs is refused", (await textOf(page, id("key-problem"))).startsWith("This name changes how programs start"));
+  await first.fill("SHOP_URL");
+  await second.fill("SHOP_URL");
+  await page.click(id("key-save"));
+  check("two keys need two names", (await textOf(page, id("key-problem"))) === "Two keys can't have the same name");
+  await first.fill("STRIPE_KEY_FOR_TESTS");
+  server.values.set("SHOP_URL", "another value");
+  server.variables = [...server.variables, { ...server.variables[0]!, id: "old", name: "SHOP_URL" }];
+  await page.click(id("key-save"));
+  await until("a name with another value is refused", async () => (await textOf(page, id("key-problem"))).includes("SHOP_URL exists already"));
+  check("so nothing was sent", sent().length === before && (await page.inputValue(composer)) === message);
+  server.variables = server.variables.filter((one) => one.id !== "old");
+  await page.click(id("key-place"));
+  await page.locator(`${id("key-place-choice")}[data-value="acme-api"]`).click();
+  await page.click(id("key-save"));
+  await until("the message goes out with the names", async () => sent().length === before + 1 && (await page.inputValue(composer)) === "");
+  check("and without the values", (sent().at(-1) as { text: string }).text === "Use STRIPE_KEY_FOR_TESTS for the checkout, and SHOP_URL");
+  const saved = server.found.at(-1)!;
+  check("both are saved for the project of the session", JSON.stringify({ ...saved, secrets: saved.secrets.map(({ name }) => name) }) === JSON.stringify({ in: { session: "limits" }, secrets: ["STRIPE_KEY_FOR_TESTS", "SHOP_URL"], allProjects: false, environment: null }) && saved.secrets[0]!.value === STRIPE, { ...saved, secrets: undefined });
+  await page.fill(composer, STRIPE);
+  await page.press(composer, "Enter");
+  await page.locator(warning).waitFor();
+  await page.click(id("key-send"));
+  await until("Send as it is sends it", async () => sent().length === before + 2 && (sent().at(-1) as { text: string }).text === STRIPE);
+  await until("and empties the field", async () => (await page.inputValue(composer)) === "");
+  await page.fill(composer, `STRIPE_KEY=sk_${"test_"}${"x".repeat(16)} goes into .env`);
+  await page.press(composer, "Enter");
+  await until("an example is sent without a question", async () => sent().length === before + 3 && (await count(page, warning)) === 0);
+
+  // An own answer to a question
+  server.add("limits", { kind: "question", rowId: "keys", message: "", fields: [{ key: "k", title: "Key", description: "Which key?", required: true, type: "text", default: null, maxLength: null }] });
+  server.tell("limits", { status: "needs_you", waiting: "question" });
+  await page.locator(id("question-text")).fill(`It is ${STRIPE}`);
+  await until("the question stands still", async () => (await count(page, ".question-actions button[aria-disabled]")) === 0);
+  await page.click(id("question-submit"));
+  await page.locator(warning).waitFor();
+  check("nothing is answered yet", !server.received.some((m) => m.type === "reply" && m.rowId === "keys"));
+  await page.locator(id("key-name")).fill("STRIPE_KEY_FOR_TESTS");
+  await page.click(id("key-save"));
+  await until("the answer has the name", async () => server.received.some((m) => m.type === "reply" && m.rowId === "keys" && m.content?.k === "It is STRIPE_KEY_FOR_TESTS"));
+  server.add("limits", { kind: "question_end", rowId: "keys", result: "answered", content: { k: "It is STRIPE_KEY_FOR_TESTS" } });
+  server.tell("limits", { status: "done", waiting: null });
+
+  // The task of a new session
+  server.folders.set("/work/acme-api", { git: false, branch: null, dirty: false, project: "acme-api" });
+  await page.click(id("new-session"));
+  await typeFolder(page, "/work/acme-api");
+  await page.fill(id("new-session-text"), `Call the API with ${STRIPE}`);
+  await until("the form is ready", () => page.locator(id("new-session-start")).isEnabled());
+  await page.click(id("new-session-start"));
+  await page.locator(warning).waitFor();
+  check("the place is the project of the folder", (await textOf(page, id("key-place"))) === "For acme-api, development", await textOf(page, id("key-place")));
+  await page.click(id("key-back"));
+  await until("going back keeps the form", async () => (await page.inputValue(id("new-session-text"))).includes(STRIPE) && (await page.locator(id("new-session-start")).isEnabled()));
+  await page.fill(id("new-session-text"), "");
+  await page.click(id("new-session-cancel"));
+  await page.locator(composer).waitFor();
+
+  // A value in the changes
+  const alert = id("exposed");
+  const inFile = (path: string, ...names: string[]) => ({ path, names });
+  server.tell("limits", { exposed: { files: [inFile("src/config\u202E.ts", "DATABASE_URL")], more: 0 } });
+  await until("the alert names the file and the variable", async () => (await textOf(page, alert)).startsWith("src/config<U+202E>.ts has the value of DATABASE_URL in it. Take it out before you commit or push."));
+  await sleep(200);
+  await shot(page, "8-exposed");
+  await page.click(id("exposed-changes"));
+  await until("See changes opens them", async () => (await count(page, id("diff"))) === 1);
+  await page.click(id("open-diff"));
+  await page.click(id("exposed-hide"));
+  await until("Hide takes it away", async () => (await count(page, alert)) === 0);
+  server.tell("limits", { exposed: { files: [inFile("src/config\u202E.ts", "DATABASE_URL")], more: 0 }, title: "Rate limits" });
+  await until("the session changed", async () => (await textOf(page, ".chat h1")) === "Rate limits");
+  check("the same files stay hidden", (await count(page, alert)) === 0);
+  const many = { files: ["src/config\u202E.ts", "docs/setup.md", "docker-compose.yml", "test/fixtures/a.json"].map((path) => inFile(path, "DATABASE_URL", "STRIPE_KEY")), more: 2 };
+  server.tell("limits", { exposed: many });
+  await until("something new shows it again", async () => (await textOf(page, alert)).startsWith("6 changed files have values of secrets in them"));
+  check("it names three, and counts the rest", (await textOf(page, `${alert} li`)) === "3 more" && (await count(page, `${alert} li`)) === 4);
+  await sleep(200);
+  await shot(page, "8b-exposed-many");
+  server.tell("limits", { exposed: null });
+  await until("it goes when the values are gone", async () => (await count(page, alert)) === 0);
+
+  // A command from a terminal
+  const card = id("terminal-run");
+  const cautions = { unseen: ["STRIPE_KEY"], short: ["DATABASE_URL"] };
+  const run = { at: Date.now(), command: "pnpm db:migrate --to 0042", folder: "/work/acme-api/packages/db", project: "acme-api", environment: "staging" as const, names: ["DATABASE_URL", "STRIPE_KEY"] };
+  const still = () => until("the card stands still", async () => (await count(page, card)) === 1 && (await count(page, `${card} .question-actions button[aria-disabled]`)) === 0);
+  await page.focus(composer);
+  server.tellRuns([{ id: "r1", ...run, cautions }, { id: "r2", ...run, command: `echo 1\n${"echo more\n".repeat(40)}rm -rf build` }]);
+  await page.locator(card).waitFor();
+  check("the card doesn't take the focus", (await focused(page)) === "composer");
+  const said = await textOf(page, card);
+  check("it says what runs, where and with what", said.includes("Run this with DATABASE_URL and STRIPE_KEY?") && said.includes("pnpm db:migrate --to 0042") && said.includes("In /work/acme-api/packages/db, with the secrets for acme-api, staging") && said.includes("That can be you, or an agent"), said);
+  check("it says which values stay in the output, and which ones came from a terminal", ["The value of STRIPE_KEY is removed from the output", "DATABASE_URL is too short to be removed from the output", "STRIPE_KEY was added in a terminal, and an agent can do that, too"].every((words) => said.includes(words)), said);
+  check("it says how long Allow again counts", said.includes("also when files change that it runs"));
+  await still();
+  for (const button of ["run-once", "run-again"]) { await page.focus(id(button)); await page.keyboard.press("Enter"); }
+  await sleep(200);
+  check("Enter never allows", server.runAnswers.length === 0);
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await shot(page, "9-terminal-run");
+  check("the card fits", await fits(page, card));
+  await page.click(id("run-once"));
+  await until("it is allowed, and the next one is there", async () => server.runAnswers.join() === "r1,once" && (await textOf(page, id("run-command"))).startsWith("echo 1"));
+  await still();
+  check("without a caution, all values are removed", (await textOf(page, card)).includes("The values are removed from the output"));
+  check("a long one can't be allowed before its end was seen", (await page.locator(id("run-once")).isDisabled()) && (await page.locator(id("run-again")).isDisabled()) && (await page.locator(id("run-no")).isEnabled()));
+  await page.click(id("rail-settings"));
+  check("it is over the settings, too", (await count(page, card)) === 1);
+  await page.locator(id("run-command")).evaluate((box) => box.scrollTo(0, box.scrollHeight));
+  await until("then it can", () => page.locator(id("run-again")).isEnabled());
+  await still();
+  await page.click(id("run-no"));
+  await until("a refused one is gone", async () => server.runAnswers.at(-1)!.join() === "r2,no" && (await count(page, card)) === 0);
+
+  // The page Environment
+  server.uses = [{ at: Date.now() - 2 * MINUTE, sessionId: "", agent: "", command: "pnpm db:migrate", names: ["DATABASE_URL"], exitCode: 0 }, ...server.uses];
+  server.variables = server.variables.map((v, i) => (i === 0 ? { ...v, unseen: true } : v));
+  server.allowed = [{ id: "a1", ...run }];
+  server.tellRuns([]);
+  server.send({ type: "variables" });
+  await page.click(id("settings-environment"));
+  const [fromTerminal] = server.variables;
+  const row = `${id("variable")}[data-name="${fromTerminal!.name}"]`;
+  await until("a secret from a terminal is marked", async () => (await textOf(page, row)).includes("Someone added it in a terminal") && (await textOf(page, row)).includes("Is this yours?"));
+  await until("a command that may run again is listed", async () => (await textOf(page, id("allowed-run"))).includes("May run again in /work/acme-api/packages/db with DATABASE_URL and STRIPE_KEY, staging"));
+  await shot(page, "10-from-a-terminal");
+  await page.locator(id("allowed-run")).scrollIntoViewIfNeeded();
+  await shot(page, "10b-allowed");
+  await page.locator(row).locator(id("variable-accept")).click();
+  await until("Yes takes the mark away", async () => server.variables[0]!.unseen === false && !(await textOf(page, row)).includes("Is this yours?"));
+  await page.click(id("allowed-stop"));
+  await until("Stop allowing takes it back", async () => server.allowed.length === 0 && (await count(page, id("allowed-run"))) === 0);
+  await until("the page says which one came from a terminal", async () => (await page.locator(id("variable-use")).first().textContent())!.includes("In a terminal, with DATABASE_URL"));
+  check("there is no session to open for it", (await page.locator(id("variable-use")).first().locator("button").count()) === 0);
+  check("the help has the folder of the program", (await textOf(page, id("terminal-help"))).includes("export PATH=\"$PATH\":'/data/ade/bin'"));
+  await page.locator(id("terminal-help")).scrollIntoViewIfNeeded();
+  await shot(page, "10-terminal-help");
+  server.uses = server.uses.slice(1);
+  server.variables = server.variables.filter(({ name }) => name !== "STRIPE_KEY_FOR_TESTS" && name !== "SHOP_URL");
+  server.send({ type: "variables" });
+  await page.click(id("rail-sessions"));
+  await page.locator(composer).waitFor();
+  check("no value is left in the page", !/q7R-vK2m/.test(await kept(page)));
+}
+
 /** Every file that a run wrote. */
 const files = (path: string): string[] => readdirSync(path, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() ? files(join(path, entry.name)) : entry.isFile() ? [join(path, entry.name)] : []));
 
@@ -459,10 +636,37 @@ async function serverChecks(): Promise<void> {
   await until("Stop closes the card", async () => (await count(page, id("secret-card"))) === 0);
   await idle();
 
+  // A key in a message is saved, and found again in a file
+  const key = `sk_${"test_"}51MadeUpForTheServer0002`;
+  await page.fill(composer, `echo use ${key}`);
+  await page.press(composer, "Enter");
+  await page.locator(id("key-warning")).waitFor();
+  await page.click(id("key-save"));
+  await until("the chat has only the name", async () => (await textOf(page, ".row.user")).includes("echo use STRIPE_SECRET_KEY"));
+  await idle();
+  // The separate copy in which the agent works.
+  const copy = dirname(files(data).find((path) => path.endsWith("/readme.txt"))!);
+  writeFileSync(join(copy, "config.ts"), `export const key = "${key}";\n`);
+  await until("the app says which file has it", async () => (await textOf(page, id("exposed"))).startsWith("config.ts has the value of STRIPE_SECRET_KEY in it"), 15_000);
+  rmSync(join(copy, "config.ts"));
+  await until("and it goes with the file", async () => (await count(page, id("exposed"))) === 0, 15_000);
+
+  // The program `ade` in the user's own shell
+  const ade = spawn(join(data, "bin", "ade"), ["run", "--only", "STRIPE_SECRET_KEY", "--", "printenv", "STRIPE_SECRET_KEY"], { cwd: shop, stdio: ["ignore", "pipe", "pipe"] });
+  let printed = "";
+  for (const stream of [ade.stdout, ade.stderr]) stream.on("data", (text) => (printed += text));
+  const ended = new Promise<number | null>((done) => ade.once("close", done));
+  await page.locator(id("terminal-run")).waitFor();
+  await settled(page);
+  check("nothing ran yet", !printed.includes("hidden"));
+  await page.click(id("run-once"));
+  check("the command runs, and its output has no value", (await ended) === 0 && printed.includes("[STRIPE_SECRET_KEY hidden]") && !printed.includes(key), printed.replaceAll(key, "THE VALUE"));
+  await until("the card is gone", async () => (await count(page, id("terminal-run"))) === 0);
+
   // The page, with the real store
   await page.click(id("rail-settings"));
   await page.click(id("settings-environment"));
-  await until("the variable is on the page, with its use", async () => (await textOf(page, `${id("variable")}[data-name="DATABASE_URL"]`)).includes("Secret for acme-api, developmentUsed") && (await count(page, id("variable-use"))) === 2);
+  await until("the variable is on the page, with its use", async () => (await textOf(page, `${id("variable")}[data-name="DATABASE_URL"]`)).includes("Secret for acme-api, developmentUsed") && (await count(page, id("variable-use"))) === 3);
   await page.click(id("variable-add"));
   await page.fill(id("variable-name"), "LOG_LEVEL");
   await page.click(`${id("variable-kind")} label:has([value="plain"])`);
@@ -479,13 +683,13 @@ async function serverChecks(): Promise<void> {
   await page.click(`${id("variable")}[data-name="REDIS_URL"] ${id("variable-remove")}`);
   await page.click(id("variable-remove-sure"));
   await until("and can be deleted", async () => (await count(page, `${id("variable")}[data-name="REDIS_URL"]`)) === 0);
-  await page.locator(id("variable-use")).first().locator("button").click();
+  await page.locator(`${id("variable-use")} button`).first().click();
   await until("the use opens its session", async () => (await textOf(page, ".chat h1")) === "hello there");
 
   // No value anywhere
   await sleep(SAVED_AFTER);
   const everything = { page: await kept(page), answers: heard, errors: said, files: [...files(data), ...files(join(folder, "user-3"))].map((path) => readFileSync(path).toString("latin1")).join("\n") };
-  for (const secret of [value, "typed-but-stopped", "another-made-up-value", "redis://made-up-host"]) {
+  for (const secret of [value, key, "typed-but-stopped", "another-made-up-value", "redis://made-up-host"]) {
     const forms = [secret, Buffer.from(secret).toString("base64").replace(/=+$/, "").slice(0, -1), Buffer.from(secret).toString("hex")];
     const where = Object.entries(everything).filter(([, text]) => forms.some((form) => text.includes(form))).map(([name]) => name);
     check(`"${secret.slice(0, 9)}…" is nowhere`, where.length === 0, where);

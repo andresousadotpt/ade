@@ -25,9 +25,9 @@ use tokio::sync::{oneshot, watch};
 
 use crate::log;
 use crate::model::{
-    AgentCommand, AskState, ChangeCounts, CommandState, Environment, Event, EventBody, Image,
-    Level, QuestionState, Queue, Reply, Row, RowBody, Said, SecretState, Session, Status, Step,
-    ToolState, Turn, Waiting,
+    AgentCommand, AskState, ChangeCounts, CommandState, Environment, Event, EventBody, Exposed,
+    Image, Level, QuestionState, Queue, Reply, Row, RowBody, Said, SecretState, Session, Status,
+    Step, ToolState, Turn, Waiting,
 };
 use crate::options::{self, Chosen, Offer};
 use crate::transcript::row_id;
@@ -65,6 +65,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     branch     TEXT,
     worktree   INTEGER NOT NULL DEFAULT 0,
     changes    TEXT,
+    exposed    TEXT,
     model      TEXT,
     steers     INTEGER NOT NULL DEFAULT 0,
     sees_images INTEGER
@@ -168,7 +169,8 @@ CREATE TABLE IF NOT EXISTS variables (
     rev         INTEGER NOT NULL,
     created_at  INTEGER NOT NULL,
     updated_at  INTEGER NOT NULL,
-    used_at     INTEGER
+    used_at     INTEGER,
+    unseen      INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS variables_by_place
     ON variables (name, coalesce(project, ''), coalesce(environment, ''));
@@ -192,10 +194,12 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "branch", "TEXT"),
     ("sessions", "worktree", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "changes", "TEXT"),
+    ("sessions", "exposed", "TEXT"),
     ("sessions", "model", "TEXT"),
     ("sessions", "steers", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "sees_images", "INTEGER"),
     ("live", "base", "TEXT"),
+    ("variables", "unseen", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "rev", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "digest", "TEXT"),
     ("live", "offers", "TEXT"),
@@ -257,6 +261,8 @@ pub struct Work {
     /// What the session waits for, if it needs the user after these events.
     pub waiting: Option<Waiting>,
     pub look: Option<Look>,
+    /// What the last search for known values found.
+    pub exposed: Option<Option<Exposed>>,
     pub options: Option<Options>,
     /// What the agent announced. Complete each time.
     pub commands: Option<Vec<AgentCommand>>,
@@ -325,6 +331,7 @@ impl Work {
             && self.outputs.is_empty()
             && self.waiting.is_none()
             && self.look.is_none()
+            && self.exposed.is_none()
             && self.options.is_none()
             && self.commands.is_none()
             && self.settled.is_none()
@@ -707,6 +714,9 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
                 save_look(&tx, entry, look)?;
                 turns::note_changes(&tx, entry, now)?;
             }
+            if let Some(exposed) = &job.work.exposed {
+                entry.session.exposed.clone_from(exposed);
+            }
             if let Some(options) = &job.work.options {
                 save_options(&tx, entry, options)?;
             }
@@ -768,6 +778,7 @@ fn create_session(
             branch: new.branch.clone(),
             worktree: new.worktree,
             changes: None,
+            exposed: None,
             model: new.model.clone(),
             steers: abilities.is_some_and(|abilities| abilities.steers),
             sees_images: abilities.map(|abilities| abilities.sees_images),
@@ -1221,6 +1232,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             environment,
             folder,
             state,
+            cautions,
         } => {
             let row = RowBody::Command {
                 command: command.clone(),
@@ -1231,6 +1243,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
                 exit_code: None,
                 ms: None,
                 hidden: 0,
+                cautions: cautions.clone(),
             };
             insert_row(conn, num, session, row_id, seq, ts, &row)?;
         }
@@ -1347,11 +1360,13 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
     conn.prepare_cached(
         "INSERT INTO sessions
              (num, id, title, project, agent, worktree, status, last_seq, row_count, updated_at,
-              status_at, waiting, settled, branch, changes, model, steers, sees_images)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
+              status_at, waiting, settled, branch, changes, model, steers, sees_images, exposed)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
+             ?19)
          ON CONFLICT (num) DO UPDATE SET status = ?7, last_seq = ?8, row_count = ?9,
              updated_at = ?10, status_at = ?11, waiting = ?12, settled = ?13, branch = ?14,
-             changes = ?15, model = ?16, steers = ?17, sees_images = ?18",
+             changes = ?15, model = ?16, steers = ?17, sees_images = ?18,
+             exposed = ?19",
     )?
     .execute(params![
         entry.num,
@@ -1379,6 +1394,9 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
         s.model,
         s.steers,
         s.sees_images,
+        (s.exposed.as_ref())
+            .map(serde_json::to_string)
+            .transpose()?,
     ])?;
     Ok(())
 }
@@ -1413,13 +1431,14 @@ const SESSION_COLUMNS: &str =
      (SELECT queue FROM live WHERE live.session = sessions.num) AS queue,
      (SELECT project_key FROM live WHERE live.session = sessions.num) AS project_key,
      (SELECT tool_server FROM live WHERE live.session = sessions.num) AS tool_server,
-     status_at, waiting, settled, branch, worktree, changes, model, steers, sees_images";
+     status_at, waiting, settled, branch, worktree, changes, model, steers, sees_images, exposed";
 
 fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let status: String = row.get("status")?;
     let waiting: Option<String> = row.get("waiting")?;
     let folder: Option<String> = row.get("folder")?;
     let changes: Option<String> = row.get("changes")?;
+    let exposed: Option<String> = row.get("exposed")?;
     let queue: Option<String> = row.get("queue")?;
     let mut queue: Queue = queue
         .and_then(|json| serde_json::from_str(&json).ok())
@@ -1458,6 +1477,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
                 branch: row.get("branch")?,
                 worktree: row.get("worktree")?,
                 changes: changes.and_then(|json| serde_json::from_str(&json).ok()),
+                exposed: exposed.and_then(|json| serde_json::from_str(&json).ok()),
                 model: row.get("model")?,
                 steers: row.get("steers")?,
                 sees_images: row.get("sees_images")?,

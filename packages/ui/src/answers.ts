@@ -68,6 +68,19 @@ export function readAll(fields: Field[], draft: Draft): { content: Content } | {
   return { content: Object.fromEntries(answers) };
 }
 
+/** Changes what the user typed in an answer, and not the choices of the agent. */
+export function changeTyped(fields: Field[], { picks, typed }: Draft, content: Content, change: (text: string) => string): Content {
+  const next = { ...content };
+  for (const { key, type } of fields) {
+    const value = next[key];
+    const own = (picks.get(key) ?? []).indexOf(OWN);
+    if (value === undefined || !typed.has(key) || (type !== "text" && own < 0)) continue;
+    if (typeof value === "string") next[key] = change(value);
+    else if (Array.isArray(value)) next[key] = value.map((one, i) => (i === own ? change(one) : one));
+  }
+  return next;
+}
+
 /** What the chat shows afterwards, in the words of the choices. */
 export function answerWords(field: Field, value: Content[string] | undefined): string {
   if (value === undefined) return "No answer";

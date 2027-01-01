@@ -7,7 +7,7 @@ const MINUTE = 60_000;
 const NOW = 100 * 1_440 * MINUTE;
 const session = (id: string, part: Partial<Session> = {}): Session => ({
   id, title: id, project: "shop-web", agent: "a", status: "done", lastSeq: 1, rowCount: 1, updatedAt: 0, live: true,
-  statusAt: NOW, waiting: null, settled: false, branch: null, worktree: false, changes: null, model: null, folder: null, steers: false, ...part,
+  statusAt: NOW, waiting: null, settled: false, branch: null, worktree: false, changes: null, exposed: null, model: null, folder: null, steers: false, ...part,
 });
 
 describe("the list of sessions", () => {

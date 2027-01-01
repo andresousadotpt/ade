@@ -21,6 +21,7 @@ use tokio::io::AsyncBufReadExt;
 use tokio::sync::{Notify, Semaphore};
 
 use crate::agents::{Agents, lock};
+use crate::exposed::{self, Known};
 use crate::git::{self, Git, Problem};
 use crate::model::ChangeCounts;
 use crate::store::{self, LiveSession, Look, Work};
@@ -77,6 +78,21 @@ pub struct Changes {
     more: usize,
 }
 
+impl Changes {
+    pub fn rev(&self) -> i64 {
+        self.rev
+    }
+
+    /// The files that are there, inside the folder of the session.
+    pub fn paths(&self) -> Vec<PathBuf> {
+        let there = self
+            .files
+            .iter()
+            .filter(|file| file.status != Kind::Deleted);
+        there.map(|file| PathBuf::from(&file.path)).collect()
+    }
+}
+
 type Turns = Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>;
 
 /// Makes sure that each session has one look at a time.
@@ -86,6 +102,31 @@ pub struct Looks {
     /// of an approval.
     calls: Turns,
     room: Semaphore,
+    /// One search for values at a time.
+    pub search: Semaphore,
+    /// The same for commands. Each one needs much memory when there are many long values.
+    pub checks: Semaphore,
+    /// The values that are only for one session, for the search in its changes.
+    values: Mutex<HashMap<String, Vec<Known>>>,
+}
+
+impl Looks {
+    pub fn values_of(&self, session: &str) -> Vec<Known> {
+        lock(&self.values).get(session).cloned().unwrap_or_default()
+    }
+
+    pub fn all_values(&self) -> Vec<Known> {
+        lock(&self.values).values().flatten().cloned().collect()
+    }
+
+    pub fn keep_values(&self, session: &str, values: Vec<Known>) {
+        let mut all = lock(&self.values);
+        if values.is_empty() {
+            all.remove(session);
+        } else {
+            all.insert(session.to_owned(), values);
+        }
+    }
 }
 
 impl Default for Looks {
@@ -94,16 +135,33 @@ impl Default for Looks {
             sessions: Mutex::default(),
             calls: Mutex::default(),
             room: Semaphore::new(MAX_LOOKS),
+            search: Semaphore::new(1),
+            checks: Semaphore::new(1),
+            values: Mutex::default(),
         }
     }
 }
 
-/// Looks each time that `wake` says so, but not more often than every 2 seconds.
+/// Looks each time that `wake` says so, or a variable changes, but not more often than every 2
+/// seconds. Then it searches the changes for known values.
 pub async fn watch(agents: Arc<Agents>, session: String, wake: Arc<Notify>) {
     let work = async {
+        let mut variables = agents.variables.values();
+        let mut seen = None;
         loop {
-            wake.notified().await;
-            refresh(&agents, &session).await;
+            tokio::select! {
+                () = wake.notified() => {}
+                Ok(()) = variables.changed() => {}
+            }
+            let searched = match look(&agents, &session).await {
+                Ok(changes) => {
+                    exposed::search(&agents, &session, changes.as_ref(), &mut seen).await
+                }
+                Err(error) => Err(error),
+            };
+            if let Err(error) = searched {
+                log(format_args!("{session}: cannot see the changes: {error:#}"));
+            }
             tokio::time::sleep(PAUSE).await;
         }
     };

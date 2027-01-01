@@ -230,6 +230,8 @@ pub enum ToApp {
     },
     /// The variables, or their last uses, are not what they were.
     Variables,
+    /// Another command of a terminal waits, or one less. Apps ask again.
+    Runs,
     TermExit {
         term_id: u32,
         code: u32,
@@ -964,6 +966,7 @@ async fn send_loop(
     is_phone: bool,
 ) -> Result<()> {
     let mut variables = app.agents.variables.changes();
+    let mut runs = app.terminals.changes();
     let mut commits = app.store.sessions();
     let mut sender = Sender {
         sink,
@@ -1002,6 +1005,10 @@ async fn send_loop(
             changed = variables.changed(), if !is_phone => {
                 changed?;
                 send(sender.sink, &ToApp::Variables).await?;
+            }
+            changed = runs.changed(), if !is_phone => {
+                changed?;
+                send(sender.sink, &ToApp::Runs).await?;
             }
             () = tokio::time::sleep_until(at.unwrap_or_else(Instant::now)), if at.is_some() => {}
         }

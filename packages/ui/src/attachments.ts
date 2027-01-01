@@ -115,8 +115,9 @@ export function detach(draft: string, wanted: readonly number[]): void {
   set(draft, { all: all.filter(({ key }) => !wanted.includes(key)), note: "" });
 }
 
+export type Ready = { images: string[]; comments: ImageComment[]; keys: number[] };
 /** What a message would take with it now, or why it can't go yet. */
-export function readyToSend(draft: string): { images: string[]; comments: ImageComment[]; keys: number[] } | { problem: string } {
+export function readyToSend(draft: string): Ready | { problem: string } {
   const all = attachmentsOf(draft).all;
   const problem = all.some((one) => one.problem !== undefined) ? "An image could not be uploaded. Remove it, or try it again"
     : all.some((one) => !one.image) ? "Wait until the images are uploaded"

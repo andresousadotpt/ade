@@ -33,7 +33,8 @@ const PROXIES: &[&str] = &[
     "FTP_PROXY",
 ];
 
-/// Names that change how programs start or where they connect. No variable may have one.
+/// Names that change how programs start or where they connect. No variable may have one. The list can
+/// never be complete, so the user also sees which secrets nobody has looked at.
 const REFUSED: &[&str] = &[
     "PATH",
     "HOME",
@@ -45,11 +46,33 @@ const REFUSED: &[&str] = &[
     "ENV",
     "BASH_ENV",
     "ZDOTDIR",
+    "PROMPT_COMMAND",
     "NODE_OPTIONS",
+    "NODE_PATH",
     "NODE_EXTRA_CA_CERTS",
     "JAVA_TOOL_OPTIONS",
+    "JDK_JAVA_OPTIONS",
+    "_JAVA_OPTIONS",
+    "DOTNET_STARTUP_HOOKS",
     "RUBYOPT",
+    "RUBYLIB",
     "PERL5OPT",
+    "PERL5LIB",
+    "PERL5DB",
+    "LUA_INIT",
+    "PHPRC",
+    "PHP_INI_SCAN_DIR",
+    "MAKEFLAGS",
+    "GNUMAKEFLAGS",
+    "MFLAGS",
+    "RUSTC",
+    "RUSTDOC",
+    "RUSTC_WRAPPER",
+    "RUSTC_WORKSPACE_WRAPPER",
+    "PSQLRC",
+    "OPENSSL_CONF",
+    "OPENSSL_MODULES",
+    "OPENSSL_ENGINES",
     "SSH_AUTH_SOCK",
     "SSL_CERT_FILE",
     "SSL_CERT_DIR",
@@ -154,6 +177,8 @@ mod tests {
             "NO_PROXY",
             "XDG_CONFIG_HOME",
             "SSL_CERT_FILE",
+            "makeflags",
+            "RUSTC_WRAPPER",
             &"A".repeat(101),
         ] {
             assert!(check_name(bad).is_err(), "{bad}");

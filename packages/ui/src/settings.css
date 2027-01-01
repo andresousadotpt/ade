@@ -71,6 +71,13 @@ dialog .value-label { display: flex; align-items: center; justify-content: space
 .variable-form .form-note { margin-top: 6px; }
 .dialog-error:empty { display: none; }
 .places { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.terminal-help { padding: 12px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--raised); }
+.terminal-help dl { display: grid; gap: 8px; margin: 0; }
+.terminal-help dt { font: 12.5px/20px var(--mono); overflow-wrap: anywhere; user-select: text; }
+.terminal-help dd { margin: 0; font-size: 12.5px; line-height: 18px; color: var(--dim); }
+.terminal-line { display: flex; align-items: center; gap: 8px; margin-top: 8px; }
+.terminal-line code { flex: 1; min-width: 0; overflow-wrap: anywhere; user-select: text; }
+.terminal-line button { flex: none; }
 .drop-zone { display: grid; justify-items: center; gap: 10px; padding: 28px 20px; border: 1px dashed #444444; border-radius: 12px; text-align: center; color: var(--dim); }
 .drop-zone[data-dragged] { border-color: var(--info); }
 .drop-zone p { color: var(--text); }

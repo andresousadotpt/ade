@@ -3,7 +3,7 @@
 //! The output goes through the filter before anything else touches it. What is kept is its start and
 //! its end, because that is where the reasons are.
 
-use std::io::{Write, pipe};
+use std::io::{ErrorKind, PipeReader, Write, pipe};
 use std::os::fd::OwnedFd;
 use std::path::PathBuf;
 use std::process::{Command, Stdio};
@@ -12,10 +12,12 @@ use std::time::{Duration, Instant};
 
 use tokio::io::AsyncReadExt;
 use tokio::net::unix::pipe::Receiver;
+use tokio::sync::mpsc;
 use tokio_util::sync::CancellationToken;
 use zeroize::Zeroizing;
 
 use crate::copies::Running;
+use crate::describe::visible_line;
 use crate::environment;
 use crate::filter::{self, Filter};
 use crate::process::{Group, LAST_OUTPUT};
@@ -25,6 +27,13 @@ use crate::secret::Secret;
 const START: usize = 64 * 1024;
 const END: usize = 960 * 1024;
 const PIECE: usize = 64 * 1024;
+/// After this pause in the output, someone who reads along gets everything that is decided.
+const QUIET: Duration = Duration::from_millis(20);
+
+/// More than this cannot be in a pipe when its command ends.
+const MAX_PIPE: usize = 1024 * 1024;
+/// So long someone waits at most for the output of a program that the command left behind.
+const MAX_LATE: Duration = Duration::from_secs(2);
 
 pub struct Job {
     pub command: String,
@@ -172,6 +181,195 @@ async fn follow(
                     *cut = end.is_err();
                 }
             },
+        }
+    }
+}
+
+// ---- For someone who reads along ----
+
+/// A command of a terminal, without a shell around it.
+pub struct LiveJob {
+    pub command: Vec<String>,
+    /// Opened without following links.
+    pub folder: OwnedFd,
+    pub path: PathBuf,
+    pub plain: Vec<(String, Arc<Secret>)>,
+    pub secrets: Vec<(String, Arc<Secret>)>,
+    /// The server stops.
+    pub stop: CancellationToken,
+    /// Keeps the folder from being deleted.
+    pub in_use: Arc<Running>,
+}
+
+/// What a terminal hears about its command.
+pub enum Part {
+    /// For the user to read.
+    Note(String),
+    Output(Vec<u8>),
+    Errors(Vec<u8>),
+    /// The exit code. Nothing when a signal ended it.
+    End(Option<i32>),
+    /// It did not run, with the reason.
+    NotRun(String),
+}
+
+impl Part {
+    /// One byte for the kind, four for the length, and the content.
+    pub fn into_bytes(self) -> Vec<u8> {
+        let (kind, content) = match self {
+            Self::Note(text) => (1, text.into_bytes()),
+            Self::Output(bytes) => (2, bytes),
+            Self::Errors(bytes) => (3, bytes),
+            Self::End(code) => (4, serde_json::json!({ "code": code }).to_string().into()),
+            Self::NotRun(problem) => (5, problem.into_bytes()),
+        };
+        let length = u32::try_from(content.len()).expect("parts of an output are small");
+        let mut bytes = vec![kind];
+        bytes.extend_from_slice(&length.to_be_bytes());
+        bytes.extend(content);
+        bytes
+    }
+}
+
+/// Runs the command until it ends, or until nobody reads its output any more. Gives the exit code.
+/// An error is for the user to read.
+pub async fn live(job: LiveJob, out: &mpsc::Sender<Part>) -> Result<Option<i32>, String> {
+    let _in_use = job.in_use;
+    let problem = |error: std::io::Error| {
+        let name = visible_line(&job.command[0]).into_owned();
+        if error.kind() == ErrorKind::NotFound {
+            format!("ADE cannot find {name}. It looks in the PATH of its server, and not in yours")
+        } else {
+            format!("ADE cannot start {name}: {error}")
+        }
+    };
+    let streams = || -> std::io::Result<_> {
+        let (output, from_output) = pipe()?;
+        let (errors, from_errors) = pipe()?;
+        let mut command = Command::new(&job.command[0]);
+        let variables = job.plain.iter().chain(&job.secrets);
+        command
+            .args(&job.command[1..])
+            .env_clear()
+            .envs(variables.map(|(name, value)| (name, value.reveal())))
+            .envs(environment::clean())
+            .env("PWD", &job.path)
+            .stdin(Stdio::null())
+            .stdout(from_output)
+            .stderr(from_errors);
+        // The command is gone after this, and with it these ends of the pipes.
+        let group = Group::start(command, Some(job.folder))?;
+        let open = |pipe: PipeReader| Receiver::from_owned_fd(pipe.into());
+        Ok((group, open(output)?, open(errors)?))
+    };
+    let (group, output, errors) = streams().map_err(problem)?;
+    let filter = || {
+        let secrets = job.secrets.iter();
+        Filter::new(secrets.map(|(name, value)| (name.as_str(), &**value)))
+    };
+    let (mut of_output, mut of_errors) = (filter(), filter());
+    let ended = CancellationToken::new();
+    // It can go on without its output, and its output can take longer than it, when the reader is
+    // slow.
+    let all = async {
+        tokio::join!(
+            pass_on(output, &mut of_output, Part::Output, out, &ended),
+            pass_on(errors, &mut of_errors, Part::Errors, out, &ended),
+            async {
+                group.ended().await;
+                ended.cancel();
+            }
+        )
+    };
+    let (output, errors, ()) = tokio::select! {
+        all = all => all,
+        () = out.closed() => (Read::Broken, Read::Broken, ()),
+        () = job.stop.cancelled() => (Read::Broken, Read::Broken, ()),
+    };
+    let code = group.end().await;
+    // A program that crashed can have lost the end of its output.
+    let whole = matches!((&output, &errors), (Read::Whole, Read::Whole));
+    let cut = !whole || code.is_none_or(|code| code > 128);
+    let send = async |part| {
+        tokio::select! {
+            _ = out.send(part) => {}
+            () = job.stop.cancelled() => {}
+        }
+    };
+    for (mut filter, part) in [
+        (of_output, Part::Output as fn(Vec<u8>) -> Part),
+        (of_errors, Part::Errors),
+    ] {
+        let mut rest = Vec::new();
+        filter.finish(cut, &mut rest);
+        if !rest.is_empty() {
+            send(part(rest)).await;
+        }
+    }
+    if matches!(output, Read::Left) || matches!(errors, Read::Left) {
+        let note = "A program that it started still writes. ADE does not wait for that output";
+        send(Part::Note(note.to_owned())).await;
+    }
+    Ok(code)
+}
+
+/// How the reading of a stream ended.
+enum Read {
+    Whole,
+    Broken,
+    /// Something that the command left behind goes on writing.
+    Left,
+}
+
+/// Gives one stream to the reader, without the secrets. After the end of the command, only a program
+/// that left its group can still hold the stream open. Then this waits for a short silence.
+async fn pass_on(
+    mut stream: Receiver,
+    filter: &mut Filter,
+    part: fn(Vec<u8>) -> Part,
+    out: &mpsc::Sender<Part>,
+    ended: &CancellationToken,
+) -> Read {
+    let mut piece = Zeroizing::new(vec![0; filter::PIECE]);
+    let mut waits = false;
+    let mut late = 0;
+    // Without the time in which a slow reader holds this up.
+    let mut waited = Duration::ZERO;
+    loop {
+        let is_late = ended.is_cancelled();
+        let since = Instant::now();
+        let silence = async {
+            ended.cancelled().await;
+            tokio::time::sleep(LAST_OUTPUT).await;
+        };
+        let mut clean = Vec::new();
+        tokio::select! {
+            biased;
+            read = stream.read(&mut piece) => match read {
+                Ok(0) => return Read::Whole,
+                Ok(count) => {
+                    filter.push(&piece[..count], &mut clean);
+                    waits = true;
+                    if ended.is_cancelled() {
+                        late += count;
+                    }
+                }
+                Err(_) => return Read::Broken,
+            },
+            () = tokio::time::sleep(QUIET), if waits => {
+                filter.flush(&mut clean);
+                waits = false;
+            }
+            () = silence => return Read::Broken,
+        }
+        if is_late {
+            waited += since.elapsed();
+        }
+        if !clean.is_empty() && out.send(part(clean)).await.is_err() {
+            return Read::Broken;
+        }
+        if late > MAX_PIPE || waited > MAX_LATE {
+            return Read::Left;
         }
     }
 }

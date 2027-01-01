@@ -6,11 +6,13 @@ import { AboveComposer } from "./above-composer.tsx";
 import { getScreen, loadPanels, panels, start, subscribeScreen } from "./app.ts";
 import { ChatHeader } from "./chat-header.tsx";
 import { Composer } from "./composer.tsx";
+import { KeyWarning } from "./key-warning.tsx";
 import { NewSession } from "./new-session.tsx";
 import { OpenCard } from "./open-card.tsx";
 import { LeftRail, RightRail } from "./rails.tsx";
 import { Sessions } from "./sessions.tsx";
 import { Side } from "./side.tsx";
+import { TerminalRuns } from "./terminal-run.tsx";
 import { Transcript } from "./transcript.tsx";
 
 function App() {
@@ -40,6 +42,8 @@ function App() {
         <RightRail />
       </main>
       {signIn && SignIn && <SignIn key={signIn.agent} agent={signIn.agent} sessionId={signIn.sessionId} />}
+      <TerminalRuns />
+      <KeyWarning />
     </>
   );
 }

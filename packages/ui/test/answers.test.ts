@@ -1,7 +1,7 @@
 import type { Field } from "@ade/client";
 import { describe, expect, it } from "vitest";
 import { FIELDS } from "../../client/test/made.ts";
-import { answerWords, OWN, read, readAll, startDraft } from "../src/answers.ts";
+import { answerWords, changeTyped, OWN, read, readAll, startDraft } from "../src/answers.ts";
 
 const base = { key: "k", title: "K", description: "", required: true };
 const number: Field = { ...base, type: "number", default: null, integer: true, min: 1, max: 9 };
@@ -49,4 +49,17 @@ describe("answers", () => {
     expect(answerWords({ ...base, type: "yes_no", default: null }, false)).toBe("No");
     expect(answerWords(text, undefined)).toBe("No answer");
   });
+});
+
+it("changes only what the user typed in an answer", () => {
+  const own: Field = { ...choices, key: "own", min: null, max: null };
+  const say: Field = { ...text, key: "say", maxLength: null };
+  const draft = startDraft([own, say]);
+  draft.picks.set("own", ["a", OWN]);
+  draft.typed.set("own", "a secret");
+  draft.typed.set("say", "a secret too");
+  const answer = readAll([own, say], draft);
+  if (!("content" in answer)) throw new Error("no answer");
+  expect(changeTyped([own, say], draft, answer.content, (value) => value.replace("a secret", "NAME"))).toEqual({ own: ["a", "NAME"], say: "NAME too" });
+  expect(changeTyped([own], startDraft([own]), { own: ["a"] }, () => "changed")).toEqual({ own: ["a"] });
 });

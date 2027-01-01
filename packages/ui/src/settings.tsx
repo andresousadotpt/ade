@@ -1,6 +1,7 @@
 import type { Computer, Copy } from "@ade/client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import adeLicence from "../../../LICENSE?raw";
+import gitleaksLicence from "../LICENSE-gitleaks?raw";
 import lucideLicence from "../LICENSE-lucide?raw";
 import xtermLicence from "../node_modules/@xterm/xterm/LICENSE?raw";
 import markedLicence from "../node_modules/marked/LICENSE?raw";
@@ -425,6 +426,7 @@ const LICENCES: [name: string, about: string, text: string][] = [
   ["xterm.js", "MIT licence. The terminal", xtermLicence],
   ["marked", "MIT licence. Reads the text of messages", markedLicence],
   ["Lucide", "ISC licence. The icons", lucideLicence],
+  ["gitleaks", "MIT licence. Rules that find keys in a message", gitleaksLicence],
 ];
 const aboutPage = (read: (licence: { name: string; text: string }) => void): Page => page("about", "About", "ADE runs coding agents on your own computers.", "download", [
   { title: "This app", rows: [{ id: "version", name: "Version", about: "", icon: <Icon name="download" />, state: { words: window.ade!.version || "Unknown", tone: "info" } }] },

@@ -8,6 +8,8 @@ Built on 1 January 2027. Tested with the pretend agent, on a Mac and, since the 
 
 **The security review** by an agent that didn't write the code is done. It found no way in which a whole secret leaves in the clear, and none in which an agent approves its own request. It found nine smaller faults: a stop that many calls could hold back, a long command whose end was easy to miss, a count of changed files that could be old, pieces of a key that an import took for names, output that was cut inside of a value, mixed ways to write a value, approvals that outlived a stop or a changed plain variable, and a secret that could be replaced with a plain one. A second look at the fixes found seven more small ones, such as a long word that ran out of the card, and line breaks inside of Base64 that were written as `%0A`. All are fixed. Two of the last fixes have no test of their own: that many calls at once don't delay an approval, and that a stop counts while the filter is slow.
 
+**The warnings and `ade run` had a review of their own**, also by an agent that didn't write them. It found no way for a page, the phone's door or an agent to read a stored value or to answer a card. It found two ways to mislead the user at the approval: an agent could save a part of its command as a secret, so that the card hid that part, and it could add secrets with names that decide what a program runs. It also found a card that promised too much for short values, a secret of an agent that won over a later one of the user, a filter that could block the server for seconds, and seven smaller faults. A second look at the fixes found a way to guess weak values without a limit, a card that could allow a secret that an agent had put in the place of the shown one, and six smaller faults, such as a reader that stood still and held up the end of the server. All are fixed, and what was fixed is in the text below.
+
 **Not done yet:** a try of the finished tools with real agents. Use test values.
 
 Known gaps:
@@ -31,7 +33,10 @@ Programs of the same user can look into each other, and an agent is such a progr
 4. An agent asks to run a command with secrets, and the user approves it. The server runs it and removes the values from its output.
 5. A page with all variables and their recent use, and the import of a `.env` file.
 
-**Later:** other machines, answering from the phone, production values, `ade run` in a terminal, a warning for a secret in a chat message, a check before a commit, a keeper program of its own, the proxy for web keys.
+6. A question before a message with a key in it is sent, and a warning when a known value is in a changed file. See [Warnings](#warnings).
+7. `ade run` and `ade secret set` for the user's own terminal. See [In a terminal](#in-a-terminal).
+
+**Later:** other machines, answering from the phone, production values, a keeper program of its own, the proxy for web keys.
 
 ## Measured with real agents
 
@@ -57,10 +62,11 @@ type Variable = {
   value: string | null                            // only for plain. Never for a secret
   createdAt: number; updatedAt: number
   usedAt: number | null                           // secrets only
+  unseen: boolean                                 // it came from a terminal, and the user hasn't accepted it
 }
 ```
 
-- **Names:** `[A-Za-z_][A-Za-z0-9_]*`, at most 100 characters. Names that change how programs start or where they connect are refused, for everyone: `PATH`, `HOME`, `SHELL`, `USER`, `LOGNAME`, `TMPDIR`, `IFS`, `ENV`, `BASH_ENV`, `ZDOTDIR`, `NODE_OPTIONS`, `JAVA_TOOL_OPTIONS`, `RUBYOPT`, `PERL5OPT`, `SSH_AUTH_SOCK`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, everything that starts with `LD_`, `DYLD_`, `GIT_`, `PYTHON`, `npm_config_`, `XDG_` or `ADE_`, `__CF_USER_TEXT_ENCODING`, and the proxy names. Capital letters don't matter in this check.
+- **Names:** `[A-Za-z_][A-Za-z0-9_]*`, at most 100 characters. Names that change how programs start or where they connect are refused, for everyone: `PATH`, `HOME`, `SHELL`, `USER`, `LOGNAME`, `TMPDIR`, `IFS`, `ENV`, `BASH_ENV`, `ZDOTDIR`, `NODE_OPTIONS`, `JAVA_TOOL_OPTIONS`, `RUBYOPT`, `PERL5OPT`, `PERL5LIB`, `PERL5DB`, `RUBYLIB`, `NODE_PATH`, `LUA_INIT`, `PHPRC`, `PHP_INI_SCAN_DIR`, `JDK_JAVA_OPTIONS`, `_JAVA_OPTIONS`, `DOTNET_STARTUP_HOOKS`, `MAKEFLAGS`, `GNUMAKEFLAGS`, `MFLAGS`, `RUSTC`, `RUSTDOC`, `RUSTC_WRAPPER`, `RUSTC_WORKSPACE_WRAPPER`, `PSQLRC`, `OPENSSL_CONF`, `OPENSSL_MODULES`, `OPENSSL_ENGINES`, `PROMPT_COMMAND`, `SSH_AUTH_SOCK`, `SSL_CERT_FILE`, `SSL_CERT_DIR`, `NODE_EXTRA_CA_CERTS`, everything that starts with `LD_`, `DYLD_`, `GIT_`, `PYTHON`, `npm_config_`, `XDG_` or `ADE_`, `__CF_USER_TEXT_ENCODING`, and the proxy names. Capital letters don't matter in this check. Such a list is never complete, so a secret that came from a terminal is also marked, see below.
 - **Values:** 1 byte to 32 KiB of UTF-8, without a zero. New lines are allowed.
 - **The most specific one wins:** project and environment, then project, then all projects with an environment, then all projects. The same name, project and environment exists only once.
 - **The project's key** is the real path of the main repository, or of the folder when there is no Git. The server notes it when a session starts. A separate copy has the key of its project. Names don't count, because two folders can have the same one. Neither the agent nor a file in the project can choose the key.
@@ -74,14 +80,16 @@ type Variable = {
 
 | Request | Answer |
 | --- | --- |
-| `GET /variables` | `{variables: Variable[]; projects: {key; name}[]; broken: string[]; uses: Use[]}`. `projects` are those of the sessions. `broken` holds ids that can't be opened |
+| `GET /variables` | `{variables: Variable[]; projects: {key; name}[]; broken: string[]; uses: Use[]; programs: string}`. `projects` are those of the sessions. `broken` holds ids that can't be opened. `programs` is the folder of the program `ade` |
 | `POST /variables` | `{variables: {name; kind; value; project: string \| null; environment: Environment \| null}[]; replace: boolean}`, 1 to 200, all or none. An entry that exists: `409` with `{error, names}`, unless `replace`. A secret can't be replaced with a plain one: `400` |
 | `POST /variables/:id` | `{value?; kind?}`. A secret can't become plain: `400` |
+| `POST /variables/:id/accept` | The user says that one from a terminal is right |
 | `POST /variables/:id/remove` | `{ok: true}` |
 
 - Each `POST` answers `{ok: true}`. Wrong input is `400` with `{error}`, and an unknown id `404`. An error never repeats what was sent, not even when the JSON is broken.
 - `project` must be a key from `projects`, or one that a variable has already. Otherwise `400`.
 - There is room for 1,000 variables.
+- When one from a terminal that nobody accepted would win over a new one from the app, the answer is `400`. Otherwise an agent could add a value first, and the user's own would never be used.
 - A key file with something else in it is kept under another name when the next value is saved, and ADE makes a new key.
 - A broken variable counts as missing. ADE never takes a less specific one in its place without a word.
 
@@ -151,13 +159,15 @@ type SecretRow = { type: "secret"; name: string; reason: string; usedFor: string
 ```ts
 type CommandRow = { type: "command"; command: string; names: string[]; environment: Environment; folder: string   // relative, "" for the session's folder
                     state: "waiting" | "running" | "done" | "refused" | "cancelled"
-                    exitCode: number | null; ms: number | null; hidden: number }
+                    exitCode: number | null; ms: number | null; hidden: number; cautions?: Cautions }
+type Cautions = { unseen: string[]; short: string[] }   // names: from a terminal and not accepted, and too short to be removed or with a line that is
 // Events. `state` is "running" when it was allowed before, for this session.
-| { kind: "command"; rowId: string; command: string; names: string[]; environment: Environment; folder: string; state: "waiting" | "running" }
+| { kind: "command"; rowId: string; command: string; names: string[]; environment: Environment; folder: string; state: "waiting" | "running"; cautions?: Cautions }
 | { kind: "command_start"; rowId: string }        // the user allowed it
 | { kind: "command_end"; rowId: string; state: "done" | "refused" | "cancelled"; exitCode: number | null; ms: number | null; hidden: number }
 ```
 
+- A command with the value of any secret in it, in any form that the filter finds, is refused. The user couldn't see all of it. The refusal counts as a request, so that nobody can guess values without a limit.
 - Every name must exist as a secret for this session. Otherwise the tool answers with the missing names, and nobody is asked.
 - `POST /sessions/:id/commands/:rowId` with `{answer: "once" | "session" | "no"; changes?: number | null}`. `session` allows exactly the same command, names, environment and folder again, until the user stops the agent, the session is settled, the server ends, or one of the values changes, also a plain one.
 - `changes` is the `rev` of the session's changed files that the user saw with the command, and `null` without Git. The server looks at the files when the agent asks, and again when the user allows it. When the `rev` isn't the same any more, the answer is `400`, and the row stays open. So a file that changes in the last moment is noticed. Git only knows what it follows: a file that it ignores, or that an agent hid from it, isn't counted. That's why the card always warns.
@@ -168,9 +178,89 @@ type CommandRow = { type: "command"; command: string; names: string[]; environme
 - At most 30 minutes, then it is ended. The output goes to the row's `outputs`, with the first 64 KiB and the last 960 KiB. The agent gets the last 30,000 characters. Before the command has ended, `GET …/output` is `404`.
 - A folder in which a command runs can't be deleted.
 
-**Removing values.** The output goes through a filter before it is stored, sent or given to the agent. It finds the value, and the value as Base64 (both alphabets, all three positions) and hex. In each of them, every character can also be written as in an address (`%2B`, `+` for a space) or as in a JSON text (`\n`, `\u002b`), in any mixture, and also split over two writes. It also finds Base64 and hex that are broken over lines. For a value with several lines it also finds each line. When the output was cut, because the command was stopped, crashed or took too long, the start of a value at its very end goes too, from 3 characters on. Every find becomes `[DATABASE_URL hidden]` and counts in `hidden`. Values and lines under 8 characters are not removed, because that would damage normal text. The app says so when such a secret is saved. The filter also goes over the command in the row and in `Use`.
+**Removing values.** The output goes through a filter before it is stored, sent or given to the agent. It finds the value, and the value as Base64 (both alphabets, all three positions) and hex. In each of them, every character can also be written as in an address (`%2B`, `+` for a space) or as in a JSON text (`\n`, `\u002b`), in any mixture, and also split over two writes. It also finds Base64 and hex that are broken over lines. For a value with several lines it also finds each line. When the output was cut, because the command was stopped, crashed or took too long, the start of a value at its very end goes too, from 3 characters on. Every find becomes `[DATABASE_URL hidden]` and counts in `hidden`. Values and lines under 8 characters are not removed, because that would damage normal text. The app says so when such a secret is saved, and on the card of each command that gets one. The filter also goes over the command in the row and in `Use`.
 
 **What this can't do.** A program that leaves its process group on purpose lives on, as with agents. When the server itself is killed with `SIGKILL`, a command that runs is not ended.
+
+## Warnings
+
+Both warnings prevent accidents. **They can miss a key**, and the app says so. Nothing stops an agent that wants to write a value somewhere.
+
+### A key in a message
+
+- Before a message goes out, the page looks for keys in it. That counts for the composer, the task of a new session, comments on images, and the user's own words in an answer to a question. Nothing leaves the page for this check.
+- The rules are in `key-rules.ts`: a part of the rules of [gitleaks](https://github.com/gitleaks/gitleaks) (MIT) for the most common services, and three more: an address with a password in it, a line of a `.env` file whose name says that it is secret, and the same with "password is". A rule also asks for some disorder in the value, so that `sk_test_xxxxxxxxxxxx` and `your-api-key-here` are no keys.
+- When something is found, a dialog asks: "This message seems to hold a key". It names the service, and never shows the value. **Save as a secret**, **Send as it is**, or go back.
+- **Save as a secret** saves each value with a name that the user can change, and puts the name in the place of the value. Then the message goes out. It is there for the project of the session, or of the folder in the form.
+- On a phone there is no way to save a secret, so the choices are **Send as it is** and **Go back**.
+- Texts that are not sent are only in the memory of the page.
+
+`POST /variables/found` with `{in: {session: string} | {folder: string}; secrets: {name; value}[]; allProjects: boolean; environment: Environment | null}` answers `{ok: true}`. The server finds the key of the project itself. All are saved, or none. An entry that exists with the same value counts as saved. With another value: `409` with `{error, names}`. It is `400` when a more specific variable with another value would still win. Not through the phone's door.
+
+`GET /folder` also answers `project: string`, the name of the project.
+
+### A known value in the changes
+
+```ts
+// In Session. Null: nothing was found
+exposed: { files: { path: string; names: string[] }[]; more: number } | null   // at most 20 files
+```
+
+- After each look at the changes of a session that a real agent works in, the server searches the changed files for every secret that it can open, of all projects, and for the values that are only for this session. It looks for the same forms as the filter for output, so also for Base64 and hex. It looks at the whole file as it is now, and not only at the new lines.
+- It looks again when a file or a secret changes. It reads only the files that changed since the last look. Without a change it reads nothing. With 50 secrets, 500 files of together 64 MiB took 6.9 s the first time on a Linux server, and 2 ms again without a change. One session is searched at a time.
+- It doesn't see: values under 8 characters, files that Git ignores or doesn't count as changed, parts of a file after 8 MiB, more than 500 files or 64 MiB, and a value that was committed and then taken out. Without Git it sees nothing.
+- The app shows it above the composer: "src/config.ts has the value of DATABASE_URL in it. Take it out before you commit or push." with **See changes** and **Hide**. **Hide** is for these files and names, and something new shows the warning again. The value is never shown by the warning. The phone shows the same, without **See changes**.
+
+## In a terminal
+
+```sh
+ade secret set DATABASE_URL          # asks for the value, and hides what is typed
+ade run -- pnpm db:migrate           # runs it with the secrets of this project
+ade run --only DATABASE_URL --environment staging -- pnpm db:migrate
+```
+
+`ade` is a small script at `bin/ade` in the data folder. The server writes it when it starts. The page **Environment** shows the line that adds it to the end of the user's `PATH`. ADE changes no file of the user's shell.
+
+**`ade run` only asks.** A program that an agent starts can also call it, and nothing can tell the two apart. So the server asks in the app each time, runs the command itself, and removes the values from the output. The program `ade` gets only that output. A value under 8 characters is not removed, and neither is such a line of a longer value. The card says so. Because of that:
+
+- The command gets no input. Programs that ask questions don't work with it.
+- It is not in the user's own shell. It gets the clean environment of the server, with its `PATH`, and the folder in which `ade` was started. Aliases and variables of that shell are not there.
+- `ade` ends with the exit code of the command. When `ade` ends, for example with Ctrl+C, or its connection breaks, the command ends, too. There is no time limit. 8 can run at once.
+- Output appears at once, except for its very last characters when they could be the start of a value.
+
+**`ade secret set`** reads the value with the echo turned off, or from a pipe (`ade secret set NAME < file`, without the last new line). A value on the command line is refused, because shells keep it in their history. It is for this project and `development`, unless there is `--all-projects` or `--environment staging` or `both`. It only adds. When the project has a variable with this name already, also a less specific one, it refuses and points to the app. Otherwise an agent could put another value in the place of the user's.
+
+**What came from a terminal is marked**, because an agent can add a secret, too, and some names change what a program does. The card names it, and the page **Environment** asks "Is this yours?" until the user says **Yes** or gives it a new value.
+
+### The door for it
+
+- The file `terminal.json` in the data folder has the port and a token, mode 0600. It is new at each start of the server. The token opens only `secret` and `run` below. They refuse the app's token, an `Origin` and a wrong `Host`. They are not on the phone's port.
+- An agent works as the same user, so it can read this file. It can then ask, and it can add a secret with a new name. It can't read or replace a value, and it can't allow anything.
+- `ade` waits 5 seconds for the server to show that it is the right one.
+
+| Request | Answer |
+| --- | --- |
+| `POST /terminal/hello` | `{nonce}`. `{proof}`: HMAC-SHA256 with the token over `ade-terminal-1`, a new line and the nonce, as hex. No token is needed |
+| `POST /terminal/secret` | `{folder, name, value, allProjects, environment}`. `{ok: true}`, or `400` with `{error}` |
+| `POST /terminal/run` | `{folder, command: string[], only: string[], environment}`. Parts as they come: one byte for the kind, four bytes for the length (big-endian), and the content. Kinds: 1 a word for the user, 2 output, 3 errors, 4 the end as `{"code": number \| null}`, 5 not run, with the reason |
+
+- After a crash, the file is still there, and another program can have the port. So `ade` first asks for the proof, and sends the token or a value only to a server that has the same token, on the same connection.
+- At most 3 can wait for the user, and there can be 60 questions in an hour. Each command counts before the server looks for values in it, also one that is refused then. Otherwise someone could guess values without a limit. 60 secrets can be added in an hour. 100 can wait for a "Yes", or 512 KB.
+- A command with a value in it is refused. When the value came from a terminal, the answer names the secret, because an agent could block `npm test` like this.
+- Only what the card shows is allowed. When another secret in it came from a terminal in the meantime, or one is too short now, the command does not run, and the next card says so.
+- When the reader is slow, the command waits, and nothing of its output is lost. After its end, the server waits for a program that left the group only until there was no output for 0.5 s, and at most 2 s or 1 MB. When the server stops, a reader that stands still has one second.
+- Without `only`, it takes all secrets of the project and for all projects that fit the environment. At most 20. None, or one that can't be opened: it doesn't run, and says why.
+
+### In the app
+
+```ts
+type TerminalRun = { id: string; at: number; command: string; folder: string; project: string; environment: Environment; names: string[]; cautions?: Cautions }
+```
+
+- `{type: "runs"}` tells desktop apps to ask again. Phones don't get it. `GET /runs` answers `{runs: TerminalRun[]; allowed: TerminalRun[]}`: what waits, and what may run again. `POST /runs/:id/forget` takes such a one back. `POST /runs/:id` with `{answer: "once" | "again" | "no"}` answers `{ok: true}`, or `409` when it isn't open any more.
+- A card at the top right of the window, over everything except a dialog, with the same guards as the card for a command: "Run this with DATABASE_URL?", "A program in a terminal is asking. That can be you, or an agent", the whole command, the folder, the project whose secrets it gets, the environment, and the cautions. A first word with `=` in it is in quotes, because it is a program here and no variable. **Don't allow**, **Allow again**, **Allow once**.
+- `again` allows exactly the same command, folder, names and environment until the server ends, one of the values changes, also a plain one, or the user clicks **Stop allowing** on the page **Environment**. It also counts when the files change that the command runs, and the card says so.
+- "Recent use" shows it with "In a terminal". The notification says "A terminal: Needs your approval".
 
 ## The app
 
@@ -187,11 +277,11 @@ Mockups 31, 32 and 33, without servers, because there is only one machine.
 - **Checks before saving**, in the app: a value that starts with `sk_live_` or `rk_live_` ("This looks like a live key"), spaces or a new line at the ends, and under 8 characters.
 - **Import:** choose, drop or paste a `.env` file. It is read in the page. A table with name, secret or plain, and a tick. Values stay hidden. It starts as a secret, except for a few harmless names such as `PORT`, `LOG_LEVEL` and `NODE_ENV`. It says which names exist already. Of lines that it doesn't understand, it shows only the number. Those are also all lines of a key without quotes, and lines that look like the end of one, because their text could be a part of a secret. Afterwards: "Agents can still open the file. Delete it when you no longer need it." ADE doesn't delete it.
 - **A typed value** lives only in its field. It is never in the page's stores, drafts, `localStorage`, the cache of sessions or an error, and the field is emptied after saving, and when the card goes away. No spelling check, no autofill. `data-1p-ignore` and the like keep password managers from saving it.
-- **The phone** shows the lines, and for an open card: "Answer this on your computer". Its door gets no new request.
+- **The phone** shows the lines, and for an open card: "Answer this on your computer". Its door gets no new request. It warns about a key in a message, and about a value in the changes.
 
 ## Test ids
 
-`secret-card`, `secret-value`, `secret-place`, `secret-save`, `secret-session`, `secret-decline`, `command-card`, `command-text`, `command-once`, `command-session`, `command-no`, `command-changes`, `command-long`, `variables-page`, `variable` with `data-name`, `variable-add`, `variable-name`, `variable-value`, `variable-kind`, `variable-project`, `variable-environment`, `variable-save`, `variable-replace`, `variable-remove`, `variable-import`, `import-row`, `import-save`, `variable-use`. For the warnings: `secret-anyway`, `secret-another`, `variable-anyway`, `variable-another`, `variable-remove-sure`, `variable-keep`.
+`secret-card`, `secret-value`, `secret-place`, `secret-save`, `secret-session`, `secret-decline`, `command-card`, `command-text`, `command-once`, `command-session`, `command-no`, `command-changes`, `command-long`, `variables-page`, `variable` with `data-name`, `variable-add`, `variable-name`, `variable-value`, `variable-kind`, `variable-project`, `variable-environment`, `variable-save`, `variable-replace`, `variable-remove`, `variable-import`, `import-row`, `import-save`, `variable-use`. For the warnings: `secret-anyway`, `secret-another`, `variable-anyway`, `variable-another`, `variable-remove-sure`, `variable-keep`. For a key in a message: `key-warning`, `key-found`, `key-name`, `key-place`, `key-save`, `key-send`, `key-back`. For the rest: `exposed`, `exposed-changes`, `exposed-hide`, `terminal-run`, `run-command`, `run-once`, `run-again`, `run-no`, `terminal-help`, `allowed-run`, `allowed-stop`, `variable-accept`.
 
 ## Checks
 

@@ -1,9 +1,10 @@
-import type { Environment, Project, Variable, Variables } from "@ade/client";
+import type { Environment, Project, TerminalRun, Variable, Variables } from "@ade/client";
 import { VariablesExist } from "@ade/client";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type FormEvent, type ReactNode } from "react";
 import { AgentIcon } from "./agent-icon.tsx";
 import { agentName, isMac, openSession } from "./app.ts";
 import { getNow, subscribeNow } from "./clock.ts";
+import { copyText } from "./copy.ts";
 import { client } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
 import { Back, Doubts } from "./doubts.tsx";
@@ -31,6 +32,7 @@ export function useVariables() {
   const sessions = useSyncExternalStore(client.subscribeSessions, client.sessions);
   const now = useSyncExternalStore(subscribeNow, getNow);
   const [answer, setAnswer] = useState<Variables>();
+  const [allowed, setAllowed] = useState<TerminalRun[]>([]);
   const [problem, setProblem] = useState("");
   const [project, setProject] = useState<string>();
   const [open, setOpen] = useState<Open>();
@@ -48,6 +50,18 @@ export function useVariables() {
     if (connected) load();
     return client.onVariables(load);
   }, [connected, load]);
+  useEffect(() => {
+    let stopped = false;
+    const look = () => client.runs().then(({ allowed }) => { if (!stopped) setAllowed(allowed); }, (error: unknown) => console.warn("runs", words(error)));
+    if (connected) void look();
+    const stop = client.onRuns(() => void look());
+    return () => {
+      stopped = true;
+      stop();
+    };
+  }, [connected]);
+  /** Something that needs no dialog. */
+  const ask = (done: Promise<unknown>) => void done.then(load, (error: unknown) => setProblem(words(error)));
   const start = (next: Open) => {
     setDone("");
     setOpen(next);
@@ -57,13 +71,13 @@ export function useVariables() {
     setOpen(undefined);
     load();
   };
-  return { answer, problem, load, agents, sessions, now, project, setProject, open, start, close: () => setOpen(undefined), done, finish };
+  return { answer, allowed, ask, problem, load, agents, sessions, now, project, setProject, open, start, close: () => setOpen(undefined), done, finish };
 }
 
 const ABOUT = "Type a value once, then choose which projects can use it.";
 
 export function environmentPage(state: VariablesState, go: () => void): Page {
-  const { answer, problem, load, agents, sessions, now, start, done } = state;
+  const { answer, allowed, ask, problem, load, agents, sessions, now, start, done } = state;
   const all = answer?.variables ?? [];
   const projects = allProjects(answer?.projects ?? [], all);
   const names = projectNames(projects);
@@ -72,16 +86,17 @@ export function environmentPage(state: VariablesState, go: () => void): Page {
     <button key={key ?? ""} type="button" data-testid="variable-filter" aria-pressed={key === project} onClick={() => state.setProject(key)}>{name}</button>
   );
   const row = (variable: Variable): Row => {
-    const { id, name, kind, value, usedAt } = variable;
+    const { id, name, kind, value, usedAt, unseen } = variable;
     const secret = kind === "secret";
     const broken = answer!.broken.includes(id);
     return {
       id: `variable-${id}`, testId: "variable", dataName: name,
       name: secret || value === null ? name : `${name} = ${value}`, icon: <Icon name={secret ? "lock" : "terminal"} />,
-      about: secret ? `Secret for ${where(variable)}` : `Plain variable for ${where(variable)}. Agents can read it`, words: "environment variable",
-      state: broken ? { words: "Can't be opened", tone: "needs_you" } : secret ? { words: usedAt === null ? "Never used" : `Used ${whenWords(usedAt, now)}`, tone: "info" } : undefined,
+      about: unseen ? `Secret for ${where(variable)}. Someone added it in a terminal, and an agent can do that, too` : secret ? `Secret for ${where(variable)}` : `Plain variable for ${where(variable)}. Agents can read it`, words: "environment variable",
+      state: broken ? { words: "Can't be opened", tone: "needs_you" } : unseen ? { words: "Is this yours?", tone: "needs_you" } : secret ? { words: usedAt === null ? "Never used" : `Used ${whenWords(usedAt, now)}`, tone: "info" } : undefined,
       control: (
         <>
+          {unseen && <button type="button" className="secondary" data-testid="variable-accept" aria-label={`Accept ${name}`} onClick={() => ask(client.acceptVariable(id))}>Yes</button>}
           <button type="button" className="secondary" data-testid="variable-replace" aria-label={`${secret || broken ? "Replace" : "Edit"} ${name}`} onClick={() => start({ do: "change", variable })}>{secret || broken ? "Replace" : "Edit"}</button>
           <button type="button" className="icon-button" data-testid="variable-remove" aria-label={`Delete ${name}`} title="Delete" onClick={() => start({ do: "remove", variable })}><Icon name="remove" /></button>
         </>
@@ -109,12 +124,19 @@ export function environmentPage(state: VariablesState, go: () => void): Page {
     {
       title: "Recent use",
       rows: (answer?.uses ?? []).map((use, i) => ({
-        id: `use-${i}`, testId: "variable-use", name: use.command, icon: <AgentIcon name={agentName(use.agent)} icon={agents?.find(({ id }) => id === use.agent)?.icon} />,
-        about: [`${agentName(use.agent)} used ${list(use.names)}`, use.exitCode === null ? "ended early" : use.exitCode !== 0 && `exit ${use.exitCode}`].filter(Boolean).join(", "),
+        id: `use-${i}`, testId: "variable-use", name: use.command, icon: use.agent === "" ? <Icon name="terminal" /> : <AgentIcon name={agentName(use.agent)} icon={agents?.find(({ id }) => id === use.agent)?.icon} />,
+        about: [use.agent === "" ? `In a terminal, with ${list(use.names)}` : `${agentName(use.agent)} used ${list(use.names)}`, use.exitCode === null ? "ended early" : use.exitCode !== 0 && `exit ${use.exitCode}`].filter(Boolean).join(", "),
         state: { words: whenWords(use.at, now), tone: "info" },
         control: sessions.some(({ id }) => id === use.sessionId) && <button type="button" className="secondary" onClick={() => openSession(use.sessionId)}>Open session</button>,
       })),
       note: <p className="settings-note">{answer?.uses.length === 0 && "No command used a secret yet. "}{PROMISE} So use test values only.</p>,
+    },
+    {
+      title: "In your own terminal", rows: allowed.map((run) => ({
+        id: `allowed-${run.id}`, testId: "allowed-run", name: run.command, icon: <Icon name="terminal" />, about: `May run again in ${shown(run.folder)} with ${list(run.names)}, ${run.environment}`,
+        control: <button type="button" className="secondary" data-testid="allowed-stop" aria-label={`Ask again before ${run.command}`} onClick={() => ask(client.forgetRun(run.id))}>Stop allowing</button>,
+      })),
+      note: answer && <TerminalHelp programs={answer.programs} />,
     },
   ];
   return {
@@ -129,6 +151,27 @@ export function environmentPage(state: VariablesState, go: () => void): Page {
       </div>
     ),
   };
+}
+
+const COMMANDS = [["ade run -- pnpm db:migrate", "Runs a command with the secrets of this project. ADE asks you first"], ["ade secret set DATABASE_URL", "Asks for a new secret, and hides what you type"]] as const;
+/** In quotes for a shell. */
+const quoted = (text: string) => `'${text.replaceAll("'", "'\\''")}'`;
+
+function TerminalHelp({ programs }: { programs: string }) {
+  const [copied, setCopied] = useState(false);
+  // Last, so that nothing in that folder can take the place of another program.
+  const line = `export PATH="$PATH":${quoted(programs)}`;
+  return (
+    <div className="terminal-help" data-testid="terminal-help">
+      <dl>{COMMANDS.map(([command, about]) => <div key={command}><dt>{command}</dt><dd>{about}</dd></div>)}</dl>
+      <p className="settings-note">Your shell finds <span className="code-order">ade</span> after you add this line to its settings, such as <span className="code-order">~/.zshrc</span>. ADE doesn't change that file.</p>
+      <div className="terminal-line">
+        <code className="copy-path code-order">{shown(line)}</code>
+        <button type="button" className="secondary" data-testid="terminal-copy" onClick={() => setCopied(copyText(line))}>{copied ? "Copied" : "Copy"}</button>
+      </div>
+      <p className="settings-note">The command gets no input, and its output comes back without the values. A program of an agent can also ask for this, so look at each command before you allow it.</p>
+    </div>
+  );
 }
 
 /** The open dialog of the page. It is there also while the search shows a variable. */

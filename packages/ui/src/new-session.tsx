@@ -10,6 +10,7 @@ import { useFolderInfo } from "./folder-info.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { imagesIn } from "./image-files.ts";
+import { checkKeys } from "./key-check.ts";
 import { Menu } from "./menu.tsx";
 import { ModelMenu } from "./model-menu.tsx";
 
@@ -68,8 +69,13 @@ export function NewSession({ canClose }: { canClose: boolean }) {
     if ("problem" in ready) throw new Error(ready.problem);
     const { info, problem } = await check(folder);
     if (!info) throw new Error(problem);
+    const text = newSession.text.trim();
+    const clean = await new Promise<((text: string) => string) | undefined>((resolve) => {
+      checkKeys([text], { folder }, info.project, resolve, () => resolve(undefined));
+    });
+    if (!clean) return setStarting(false);
     const wanted = {
-      agent: fields.agent, folder, text: newSession.text.trim(),
+      agent: fields.agent, folder, text: clean(text),
       ...(info.git ? { worktree: fields.worktree ?? true } : {}),
       ...(Object.keys(fields.options).length > 0 ? { options: fields.options } : {}),
       ...(ready.images.length > 0 ? { images: ready.images } : {}),

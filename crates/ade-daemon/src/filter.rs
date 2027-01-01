@@ -69,13 +69,16 @@ pub struct Filter {
     /// How much at the start of `held` belongs to a place that was already removed.
     covered: usize,
     hidden: usize,
+    /// For each secret, whether a place was removed for it.
+    found: Vec<bool>,
 }
 
 /// What a form and a place in the output have in common.
 enum Found {
     Nothing,
-    /// All of it, up to here.
-    Whole(usize),
+    /// All of it, up to here. Read in another way, the output can still end inside of it, after so
+    /// many characters.
+    Whole(usize, Option<usize>),
     /// The output ends after this many characters of it.
     Begun(usize),
 }
@@ -98,6 +101,7 @@ impl Filter {
         }
         let ahead = forms.iter().map(Form::longest).max().unwrap_or(0);
         Self {
+            found: vec![false; names.len()],
             names,
             starts: forms.iter().map(|form| form.start).collect(),
             forms,
@@ -110,9 +114,23 @@ impl Filter {
         }
     }
 
+    /// For another output, with the same secrets.
+    pub fn start_again(&mut self) {
+        self.held.zeroize();
+        self.covered = 0;
+        self.hidden = 0;
+        self.found.fill(false);
+    }
+
     /// How many places were removed so far.
     pub fn hidden(&self) -> usize {
         self.hidden
+    }
+
+    /// The names of the secrets that were removed somewhere.
+    pub fn found(&self) -> impl Iterator<Item = &str> {
+        let all = self.names.iter().zip(&self.found);
+        all.filter(|(_, found)| **found).map(|(name, _)| &**name)
     }
 
     /// Takes the next piece. What is decided goes to `out`.
@@ -130,6 +148,82 @@ impl Filter {
                 self.decide(PIECE, false, out);
             }
         }
+    }
+
+    /// Gives what is decided already, without waiting for a full piece. Only what could be the start
+    /// of a secret stays. For someone who reads along.
+    pub fn flush(&mut self, out: &mut Vec<u8>) {
+        let held = self.held.len();
+        let decided = (0..held).find(|&at| at >= self.covered && self.may_go_on(at));
+        let count = decided.unwrap_or(held);
+        if count > 0 {
+            self.decide(count, false, out);
+        }
+    }
+
+    /// Whether more output could still change what is found at this place.
+    fn may_go_on(&self, at: usize) -> bool {
+        if self.held.len() - at > self.ahead {
+            return false;
+        }
+        self.may_begin(at, at, ['\0'; START], 0, false)
+    }
+
+    /// The same for the forms that begin with `count` characters of `start`, which stand between
+    /// `at` and `place`, with a line break between them if it is `broken`. Looks forms up, because
+    /// someone who reads along waits for this.
+    fn may_begin(
+        &self,
+        at: usize,
+        place: usize,
+        start: [char; START],
+        count: usize,
+        broken: bool,
+    ) -> bool {
+        let held = &self.held[..];
+        if count == START {
+            let may = |form: &Form| match form.compare(held, at) {
+                Found::Begun(_) => true,
+                Found::Whole(end, begun) => end == held.len() || begun.is_some(),
+                Found::Nothing => false,
+            };
+            return ways(start).any(|start| self.starting_with(&start).iter().any(may));
+        }
+        let forms = |broken: bool| {
+            let all = ways(start).flat_map(|way| self.starting_with(&way[..count]));
+            all.filter(move |form| match form.encoding {
+                Encoding::Hex => true,
+                // The other way with small letters is not for these.
+                _ if form.start[..count] != start[..count] => false,
+                Encoding::Plain => !broken,
+                Encoding::Base64 { .. } => true,
+            })
+        };
+        if count > 0 && is_break_begun(held, place) && forms(true).next().is_some() {
+            return true;
+        }
+        let next_line = (count > 0).then(|| after_break(held, place)).flatten();
+        let next_line = next_line.map(|place| (place, true));
+        let mut places = [Some((place, broken)), next_line].into_iter().flatten();
+        places.any(|(place, broken)| {
+            let rest = &held[place..];
+            let can_end = (rest.first()).is_none_or(|c| b"%\\".contains(c) || !c.is_ascii());
+            if can_end && rest.len() < LONGEST_CHAR {
+                let mut last = None;
+                // The same characters stand next to each other.
+                let mut next = (forms(broken).map(|form| form.start[count]))
+                    .filter(|c| last.replace(*c) != Some(*c));
+                if next.any(|c| is_begun(rest, c)) {
+                    return true;
+                }
+            }
+            chars_at(held, place).any(|(c, next)| {
+                let mut start = start;
+                start[count] = c;
+                (count > 0 || self.first[place_of(c)])
+                    && self.may_begin(at, next, start, count + 1, broken)
+            })
+        })
     }
 
     /// Gives the rest. `cut` means that more would have come, so that a secret can have begun at
@@ -158,6 +252,7 @@ impl Filter {
             {
                 out.extend_from_slice(format!("[{} hidden]", self.names[secret]).as_bytes());
                 self.hidden += 1;
+                self.found[secret] = true;
                 covered = end;
             }
             if at >= covered {
@@ -178,8 +273,10 @@ impl Filter {
         let mut longest = None;
         let mut look = |form: &Form| {
             let end = match form.compare(held, at) {
-                Found::Whole(end) => end,
-                Found::Begun(count) if cut && count >= MIN_BEGUN => held.len(),
+                Found::Whole(_, Some(count)) | Found::Begun(count) if cut && count >= MIN_BEGUN => {
+                    held.len()
+                }
+                Found::Whole(end, _) => end,
                 _ => return,
             };
             longest = longest.max(Some((end, Reverse(form.secret))));
@@ -194,22 +291,20 @@ impl Filter {
             // The same start can be read in several ways.
             let mut starts = Vec::new();
             self.each_start(at, ['\0'; START], 0, &mut |start| {
-                let small = start.map(|c| c.to_ascii_lowercase());
-                for start in [start, small] {
+                for start in ways(start) {
                     if self.starts.contains(&start) && !starts.contains(&start) {
                         starts.push(start);
                     }
                 }
             });
             for start in starts {
-                self.starting_with(start).for_each(&mut look);
+                self.starting_with(&start).iter().for_each(&mut look);
             }
         }
         longest.map(|(end, Reverse(secret))| (end, secret))
     }
 
-    /// Each way to read the first characters at a place. Letters of hexadecimal digits can be
-    /// large, so the caller looks for the small ones, too.
+    /// Each way to read the first characters at a place.
     fn each_start(
         &self,
         at: usize,
@@ -229,11 +324,31 @@ impl Filter {
         }
     }
 
-    fn starting_with(&self, start: [char; START]) -> impl Iterator<Item = &Form> {
-        let from = self.forms.partition_point(|form| form.start < start);
-        let forms = self.forms[from..].iter();
-        forms.take_while(move |form| form.start == start)
+    fn starting_with(&self, start: &[char]) -> &[Form] {
+        let begins = |form: &Form| form.start[..start.len()].cmp(start);
+        let from = self.forms.partition_point(|form| begins(form).is_lt());
+        let forms = &self.forms[from..];
+        &forms[..forms.partition_point(|form| begins(form).is_eq())]
     }
+}
+
+/// As it is, and with small letters, as in the forms with hexadecimal digits.
+fn ways(start: [char; START]) -> impl Iterator<Item = [char; START]> {
+    let small = start.map(|c| c.to_ascii_lowercase());
+    [Some(start), (small != start).then_some(small)]
+        .into_iter()
+        .flatten()
+}
+
+/// Whether this value is removed, and each line of it, too. A line of brackets is no secret.
+pub fn is_removed(value: &Secret) -> bool {
+    let says_something = |line: &&str| line.contains(char::is_alphanumeric);
+    let mut lines = value.reveal().lines().map(str::trim);
+    !parts(value.reveal()).is_empty()
+        && lines
+            .by_ref()
+            .filter(says_something)
+            .all(|line| line.chars().count() >= MIN_LENGTH)
 }
 
 /// The place of a character in `Filter::first`. Large and small letters have the same one.
@@ -280,10 +395,11 @@ impl Form {
             }
         }
         let end = places.into_iter().max().unwrap_or(at);
-        Found::Whole(match self.encoding {
+        let end = match self.encoding {
             Encoding::Base64 { open: true } => after_last_digit(held, end),
             _ => end,
-        })
+        };
+        Found::Whole(end, begun)
     }
 
     /// Adds the places after this character, and says whether the output ends in the middle of it.
@@ -795,6 +911,163 @@ mod tests {
         let list = [("PORT", "1234567"), ("X", "abcdefg"), ("URL", URL)];
         assert_eq!(clean(&list, output), (same.clone(), 0));
         assert_eq!(clean(&[], output), (same, 0));
+    }
+
+    #[test]
+    fn a_flush_should_keep_only_what_could_be_a_start() {
+        let list = secrets(&[("A", "made-up-token"), ("B", "made-up-token-and-more")]);
+        let mut filter = filter(&list);
+        let mut step = |text: &str| {
+            let mut out = Vec::new();
+            filter.push(text.as_bytes(), &mut out);
+            filter.flush(&mut out);
+            String::from_utf8(out).unwrap()
+        };
+        assert_eq!(step("one line\n"), "one line\n");
+        assert_eq!(step("x made"), "x ");
+        assert_eq!(step("-up"), "");
+        assert_eq!(step("?\n"), "made-up?\n");
+        // It could still become the longer one.
+        assert_eq!(step("made-up-token"), "");
+        assert_eq!(step("-and-more."), "[B hidden].");
+        assert_eq!(step("made-up-token "), "[A hidden] ");
+        // In Base64, and in hexadecimal digits.
+        assert_eq!(step("= bWFkZS11cC10b2tl"), "= ");
+        assert_eq!(step("bg==\n"), "[A hidden]\n");
+        assert_eq!(step("6d6164652d75702d746f6b65"), "");
+        assert_eq!(step("6e "), "[A hidden] ");
+        let mut rest = Vec::new();
+        filter.finish(false, &mut rest);
+        assert_eq!((rest.as_slice(), filter.hidden()), (&b""[..], 4));
+    }
+
+    #[test]
+    fn a_flush_should_wait_for_the_longest_way_to_read_a_value() {
+        // `%25` is a percent sign in an address, and three characters as it is.
+        let list = secrets(&[("A", "made-up-%25")]);
+        for (output, clean) in [
+            ("made-up-%2525 x", "[A hidden] x"),
+            ("made-up-%25 x", "[A hidden] x"),
+        ] {
+            for split in 1..output.len() {
+                let mut filter = filter(&list);
+                let mut out = Vec::new();
+                filter.push(&output.as_bytes()[..split], &mut out);
+                filter.flush(&mut out);
+                filter.push(&output.as_bytes()[split..], &mut out);
+                filter.finish(false, &mut out);
+                assert_eq!(String::from_utf8(out).unwrap(), clean, "{split}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_value_with_a_short_line_should_not_count_as_removed() {
+        let removed = |value: &str| is_removed(&Secret::new(value.to_owned()));
+        assert!(removed("made-up-token"));
+        assert!(removed("made-up-token\n\nanother-line\n"));
+        assert!(removed("{\n  \"key\": \"made-up\"\n}"));
+        assert!(!removed("s3cr3t7"));
+        assert!(!removed("made-up-token\nhunter2\nanother-line"));
+    }
+
+    /// The slow way, which looks at every form.
+    fn may_go_on(filter: &Filter, at: usize) -> bool {
+        let held = &filter.held;
+        filter
+            .forms
+            .iter()
+            .any(|form| match form.compare(held, at) {
+                Found::Begun(_) => true,
+                Found::Whole(end, begun) => end == held.len() || begun.is_some(),
+                Found::Nothing => false,
+            })
+    }
+
+    #[test]
+    fn looking_forms_up_should_give_the_same_as_looking_at_all() {
+        let list = secrets(&[
+            ("A", "made-up \"wörd\" +"),
+            ("B", "tttttttt\\n%4"),
+            ("C", URL),
+        ]);
+        let value = list[0].1.reveal();
+        let coded = BASE64_STANDARD.encode(format!("x{value}"));
+        let broken = coded.replace('b', "b\r\n").replace('c', "c\\n");
+        let texts = [
+            value.to_owned(),
+            percent(value, ""),
+            hex(value).to_ascii_uppercase(),
+            hex(value).replace('7', "%37\n"),
+            value.replace('ö', "\\u00f6").replace('"', "\\\""),
+            broken,
+            coded,
+            "tttttttt\\\\n%254".to_owned(),
+            "ttttt%74\\u0074t\\n%4 and 50% \\".to_owned(),
+        ];
+        let mut waits = 0;
+        for text in &texts {
+            for end in 1..=text.len() {
+                let mut filter = filter(&list);
+                filter.held.extend_from_slice(&text.as_bytes()[..end]);
+                for at in 0..end {
+                    let slow = may_go_on(&filter, at);
+                    let text = &text.as_bytes()[..end];
+                    assert_eq!(
+                        filter.may_go_on(at),
+                        slow,
+                        "{at} of {}",
+                        String::from_utf8_lossy(text)
+                    );
+                    waits += usize::from(slow);
+                }
+            }
+        }
+        assert!(waits > 300, "{waits}");
+    }
+
+    /// Run it in a release build: `cargo test --release -- --ignored --nocapture a_long_secret`.
+    #[test]
+    #[ignore = "it only measures"]
+    fn a_long_secret_should_not_hold_up_the_output() {
+        let noise = |count: usize| -> String {
+            let next = |last: &u32| Some(last.wrapping_mul(1_103_515_245).wrapping_add(12_345));
+            let numbers = std::iter::successors(Some(7), next);
+            let letter =
+                |n: u32| char::from(b"ABCDEFGHabcdefgh01234567+/xyzXYZ"[(n >> 16) as usize % 32]);
+            numbers.take(count).map(letter).collect()
+        };
+        let lines = |count: usize, width: usize| -> String {
+            let text = noise(count * width);
+            let lines: Vec<_> = (0..count).map(|i| &text[i * width..][..width]).collect();
+            lines.join("\n")
+        };
+        for (about, value) in [
+            ("40 characters", noise(40)),
+            ("26 lines of 64, as in RSA 2048", lines(26, 64)),
+            ("51 lines of 64, as in RSA 4096", lines(51, 64)),
+            ("3,600 lines of 8", lines(3_600, 8)),
+            ("3,600 lines that begin in the same way", {
+                let line = |i| format!("same{i:04}");
+                (0..3_600).map(line).collect::<Vec<_>>().join("\n")
+            }),
+        ] {
+            let list = secrets(&[("KEY", &value)]);
+            let start = std::time::Instant::now();
+            let mut filter = filter(&list);
+            let made = start.elapsed();
+            let output = "some output that says what happens now\n".repeat(4_000);
+            let mut out = Vec::new();
+            filter.push(
+                &output.as_bytes()[..filter.ahead.min(output.len())],
+                &mut out,
+            );
+            let held = filter.held.len();
+            let start = std::time::Instant::now();
+            filter.flush(&mut out);
+            let took = start.elapsed();
+            println!("{about}: made in {made:?}, a flush of {held} bytes in {took:?}");
+        }
     }
 
     #[test]

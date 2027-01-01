@@ -22,6 +22,7 @@ use tokio::sync::watch;
 use zeroize::Zeroizing;
 
 use crate::environment::check_name;
+use crate::exposed::Known;
 use crate::model::Environment;
 use crate::secret::{MAX_VALUE, Secret};
 use crate::store::{Store, now_ms};
@@ -33,6 +34,10 @@ const MAX_KEY_FILE: u64 = 64 * 1024;
 /// How many variables one request can add, and how many there can be.
 pub const MAX_ADDED: usize = 200;
 const MAX_VARIABLES: usize = 1_000;
+/// So that an agent cannot fill the list.
+const MAX_UNSEEN: usize = 100;
+/// All of them together. Long ones make each look at a command slow.
+const MAX_UNSEEN_BYTES: usize = 512 * 1024;
 /// How many uses are kept, and how many the app gets.
 const MAX_USES: i64 = 500;
 const MAX_SHOWN_USES: i64 = 50;
@@ -71,6 +76,9 @@ pub struct Variable {
     created_at: i64,
     updated_at: i64,
     used_at: Option<i64>,
+    /// It came from a terminal, where an agent can add one, too, and the user has not said since
+    /// that it is right.
+    unseen: bool,
 }
 
 /// A command that used secrets.
@@ -103,6 +111,15 @@ pub struct New {
     pub environment: Option<Environment>,
 }
 
+/// Who saves variables.
+enum Source {
+    App {
+        /// Those that exist already get the new value.
+        replace: bool,
+    },
+    Terminal,
+}
+
 /// Why nothing was changed. The texts are for the user to read.
 #[derive(Debug)]
 pub enum Refusal {
@@ -124,6 +141,8 @@ pub struct Usable {
     pub value: Option<Arc<Secret>>,
     /// Another one after each change.
     pub stamp: Stamp,
+    /// From a terminal, and the user has not looked at it.
+    pub unseen: bool,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -149,6 +168,7 @@ struct Entry {
     created_at: i64,
     updated_at: i64,
     used_at: Option<i64>,
+    unseen: bool,
 }
 
 /// What the sealed text says about its value.
@@ -168,6 +188,7 @@ pub struct Variables {
     /// One change at a time, because sealing happens away from the database.
     changing: tokio::sync::Mutex<()>,
     changes: watch::Sender<u64>,
+    values: watch::Sender<u64>,
 }
 
 impl Variables {
@@ -177,6 +198,7 @@ impl Variables {
             keys: data.join("keys"),
             changing: tokio::sync::Mutex::default(),
             changes: watch::Sender::new(0),
+            values: watch::Sender::new(0),
         }
     }
 
@@ -185,7 +207,17 @@ impl Variables {
         self.changes.subscribe()
     }
 
+    /// Changes after every change, and not after a use.
+    pub fn values(&self) -> watch::Receiver<u64> {
+        self.values.subscribe()
+    }
+
     fn changed(&self) {
+        self.values.send_modify(|count| *count += 1);
+        self.was_used();
+    }
+
+    fn was_used(&self) {
         self.changes.send_modify(|count| *count += 1);
     }
 
@@ -216,6 +248,7 @@ impl Variables {
                     created_at: entry.created_at,
                     updated_at: entry.updated_at,
                     used_at: entry.used_at,
+                    unseen: entry.unseen,
                 }
             });
             Ok(List {
@@ -254,6 +287,7 @@ impl Variables {
                 let usable = Usable {
                     kind: entry.kind,
                     rank: entry.rank(),
+                    unseen: entry.unseen,
                     value: value.map(Arc::new),
                     stamp: Stamp::Saved {
                         id: entry.id,
@@ -267,11 +301,48 @@ impl Variables {
         read.await
     }
 
+    /// Every secret that can be opened, of all projects.
+    pub async fn secrets(&self) -> Result<Vec<Known>> {
+        let keys = self.keys.clone();
+        let read = self.store.read(move |conn| {
+            let mut secrets = entries(conn)?;
+            secrets.retain(|entry| entry.kind == Kind::Secret);
+            if secrets.is_empty() {
+                return Ok(Vec::new());
+            }
+            let Some(key) = read_key(&keys) else {
+                return Ok(Vec::new());
+            };
+            let known = secrets.into_iter().filter_map(|entry| {
+                Some(Known {
+                    value: Arc::new(entry.open(&key)?),
+                    name: entry.name,
+                    stamp: Stamp::Saved {
+                        id: entry.id,
+                        rev: entry.rev,
+                    },
+                    unseen: entry.unseen,
+                })
+            });
+            Ok(known.collect())
+        });
+        read.await
+    }
+
     /// Saves all of them, or none. `projects` are the keys that the app can choose from.
     pub async fn save(
         &self,
         new: Vec<New>,
         replace: bool,
+        projects: &HashSet<String>,
+    ) -> Result<Result<(), Refusal>> {
+        self.save_from(Source::App { replace }, new, projects).await
+    }
+
+    async fn save_from(
+        &self,
+        from: Source,
+        new: Vec<New>,
         projects: &HashSet<String>,
     ) -> Result<Result<(), Refusal>> {
         let bad = |text: &str| Ok(Err(Refusal::Bad(text.to_owned())));
@@ -298,9 +369,34 @@ impl Variables {
                 return bad(&format!("{} is there twice", new.name));
             }
         }
+        let unseen = matches!(from, Source::Terminal);
+        if unseen {
+            // Also a less specific one stays what it is.
+            let fits = |new: &&New| known.iter().any(|entry| entry.reaches(new));
+            if let Some(new) = new.iter().find(fits) {
+                return Ok(Err(Refusal::Exists(vec![new.name.clone()])));
+            }
+            let unseen = || known.iter().filter(|entry| entry.unseen);
+            let bytes: usize = unseen().map(|entry| entry.sealed.len()).sum();
+            let more: usize = new.iter().map(|new| new.value.reveal().len()).sum();
+            if unseen().count() >= MAX_UNSEEN || bytes + more > MAX_UNSEEN_BYTES {
+                return bad(
+                    "Many secrets came from terminals. Look at them in Settings, Environment in \
+                     ADE first",
+                );
+            }
+        } else if let Some(new) =
+            (new.iter()).find(|new| known.iter().any(|entry| entry.hides(new)))
+        {
+            return bad(&format!(
+                "A {} that was added in a terminal would win over this one. Look at it in \
+                 Settings, Environment first",
+                new.name
+            ));
+        }
         let same = |new: &New| known.iter().find(|entry| entry.is_at(new)).cloned();
         let exists: Vec<_> = new.iter().filter(|new| same(new).is_some()).collect();
-        if !exists.is_empty() && !replace {
+        if !exists.is_empty() && !matches!(from, Source::App { replace: true }) {
             let names = exists.iter().map(|new| new.name.clone()).collect();
             return Ok(Err(Refusal::Exists(names)));
         }
@@ -329,11 +425,100 @@ impl Variables {
                 created_at: old.as_ref().map_or(now, |old| old.created_at),
                 updated_at: now,
                 used_at: old.and_then(|old| old.used_at),
+                unseen,
             };
             (entry, new.value)
         });
         self.seal_and_write(entries.collect()).await?;
         Ok(Ok(()))
+    }
+
+    /// Saves the keys that the app found in a message. One that is there with the same value counts
+    /// as saved. `project` is where the message goes, also when they are for all projects.
+    pub async fn save_found(
+        &self,
+        found: Vec<(String, Secret)>,
+        project: Option<String>,
+        all_projects: bool,
+        environment: Option<Environment>,
+    ) -> Result<Result<(), Refusal>> {
+        let mut new = Vec::new();
+        let mut exists = Vec::new();
+        let usable = self.usable_in(&project, environment).await?;
+        let project = project.filter(|_| !all_projects);
+        let rank = (project.is_some(), environment.is_some());
+        for (name, value) in found {
+            let others = usable.iter().filter_map(|usable| usable.get(&name));
+            let others: Vec<_> = others.filter(|other| other.rank >= rank).collect();
+            let is_same = |other: &&Usable| {
+                let same = |known: &Arc<Secret>| known.is_same(&value);
+                other.kind == Kind::Secret && other.value.as_ref().is_some_and(same)
+            };
+            if others
+                .iter()
+                .any(|other| other.rank > rank && !is_same(other))
+            {
+                return Ok(Err(Refusal::Bad(format!(
+                    "There is another {name} that wins over this one, for this project or this \
+                     environment. Choose another name"
+                ))));
+            }
+            if others.is_empty() {
+                new.push(New {
+                    name,
+                    kind: Kind::Secret,
+                    value,
+                    project: project.clone(),
+                    environment,
+                });
+            } else if !others.iter().all(is_same) {
+                exists.push(name);
+            }
+        }
+        if !exists.is_empty() {
+            return Ok(Err(Refusal::Exists(exists)));
+        }
+        if new.is_empty() {
+            return Ok(Ok(()));
+        }
+        self.save(new, false, &project.into_iter().collect()).await
+    }
+
+    /// Adds a secret from a terminal. It never takes the place of another one, also not of a less
+    /// specific one, because an agent can ask for this, too.
+    pub async fn add_unseen(&self, new: New) -> Result<Result<(), Refusal>> {
+        let projects = new.project.iter().cloned().collect();
+        self.save_from(Source::Terminal, vec![new], &projects).await
+    }
+
+    /// The user says that one from a terminal is right. False when there is no such variable.
+    pub async fn accept(&self, id: String) -> Result<bool> {
+        let _turn = self.changing.lock().await;
+        let accepted = self.store.write(move |conn| {
+            let count = conn.execute("UPDATE variables SET unseen = 0 WHERE id = ?1", [id])?;
+            Ok(count > 0)
+        })?;
+        let accepted = accepted.await.map_err(|error| anyhow!(error))??;
+        if accepted {
+            self.was_used();
+        }
+        Ok(accepted)
+    }
+
+    /// What wins now, in each environment that a variable would count for.
+    async fn usable_in(
+        &self,
+        project: &Option<String>,
+        environment: Option<Environment>,
+    ) -> Result<Vec<BTreeMap<String, Usable>>> {
+        let both = [Environment::Development, Environment::Staging];
+        let mut usable = Vec::new();
+        for one in both {
+            if environment.is_none_or(|wanted| wanted == one) {
+                usable.push(self.usable(project.clone(), one).await?);
+            }
+        }
+        Ok(usable)
     }
 
     /// Changes the value, the kind, or both.
@@ -371,6 +556,7 @@ impl Variables {
         }
         entry.kind = kind.unwrap_or(entry.kind);
         entry.rev += 1;
+        entry.unseen = false;
         entry.updated_at = now_ms();
         self.seal_and_write(vec![(entry, value)]).await?;
         Ok(Ok(()))
@@ -439,7 +625,7 @@ impl Variables {
             Ok(num)
         })?;
         let num = written.await.map_err(|error| anyhow!(error))??;
-        self.changed();
+        self.was_used();
         Ok(num)
     }
 
@@ -452,7 +638,7 @@ impl Variables {
             Ok(())
         })?;
         written.await.map_err(|error| anyhow!(error))??;
-        self.changed();
+        self.was_used();
         Ok(())
     }
 }
@@ -471,6 +657,24 @@ impl Entry {
 
     fn is_at(&self, new: &New) -> bool {
         self.name == new.name && self.project == new.project && self.environment == new.environment
+    }
+
+    /// Whether both count in some environment.
+    fn meets(&self, new: &New) -> bool {
+        let same = |one| new.environment.is_none_or(|other| one == other);
+        self.name == new.name && self.environment.is_none_or(same)
+    }
+
+    /// Whether the project of the new one has this one already.
+    fn reaches(&self, new: &New) -> bool {
+        self.meets(new) && (self.project.is_none() || self.project == new.project)
+    }
+
+    /// Whether this one came from a terminal, and would win over the new one somewhere.
+    fn hides(&self, new: &New) -> bool {
+        let rank = (new.project.is_some(), new.environment.is_some());
+        let place = new.project.is_none() || self.project == new.project;
+        self.unseen && self.meets(new) && place && self.rank() > rank
     }
 
     fn label(&self) -> Label {
@@ -517,8 +721,9 @@ impl Entry {
     fn write(&self, conn: &Connection) -> Result<()> {
         conn.execute(
             "INSERT OR REPLACE INTO variables
-                 (id, name, kind, project, environment, sealed, rev, created_at, updated_at, used_at)
-             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                 (id, name, kind, project, environment, sealed, rev, created_at, updated_at, unseen,
+                  used_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10,
                  (SELECT used_at FROM variables WHERE id = ?1))",
             params![
                 self.id,
@@ -529,7 +734,8 @@ impl Entry {
                 self.sealed,
                 self.rev,
                 self.created_at,
-                self.updated_at
+                self.updated_at,
+                self.unseen
             ],
         )?;
         Ok(())
@@ -551,6 +757,7 @@ impl Entry {
             created_at: row.get("created_at")?,
             updated_at: row.get("updated_at")?,
             used_at: row.get("used_at")?,
+            unseen: row.get("unseen")?,
         })
     }
 }

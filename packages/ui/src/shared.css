@@ -247,3 +247,21 @@ textarea.value-field[data-secret] { -webkit-text-security: disc; }
 .variable-line .result:empty { display: none; }
 @media (max-width: 1000px) { .variable-line .result { flex: 0 1 auto; min-width: 64px; } }
 .variable-line .since { flex: none; }
+
+/* Keys in a message that is not sent yet. */
+.key-form { display: grid; gap: 14px; }
+.key-form .pill { max-width: 100%; }
+.found-keys { display: grid; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 10px; list-style: none; }
+.found-keys li { display: flex; flex-wrap: wrap; align-items: center; gap: 6px 10px; min-height: 44px; padding: 6px 6px 6px 12px; }
+.found-keys li + li { border-top: 1px solid var(--line); }
+.found-keys .i { color: var(--dim); }
+.found-keys span { flex: 1; min-width: 120px; }
+.found-keys .value-field { flex: 2; min-width: 200px; font: 12.5px/20px var(--mono); }
+
+/* A changed file has the value of a secret in it. */
+.exposed { display: flex; align-items: start; gap: 10px; margin-top: 6px; padding: 9px 8px 9px 14px; border: 1px solid color-mix(in srgb, var(--warning) 50%, transparent); border-radius: 12px; font-size: 13px; line-height: 20px; }
+.exposed > .i { flex: none; margin-top: 2px; color: var(--warning); }
+.exposed > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.exposed p { margin: 0; }
+.exposed ul { margin: 4px 0 0; padding: 0; list-style: none; color: var(--dim); }
+.exposed button { flex: none; padding-block: 2px; }

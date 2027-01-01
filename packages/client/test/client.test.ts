@@ -549,6 +549,36 @@ describe("values and commands", () => {
     expect((await client.variables()).variables).toEqual([]);
     await until(() => news.mock.calls.length === 3);
   });
+
+  it("saves keys that were found in a message, and doesn't replace a value", async () => {
+    const client = connect();
+    await until(() => client.connected);
+    const found = { in: { session: "s1" }, secrets: [{ name: "DATABASE_URL", value: VALUE }], allProjects: false, environment: null };
+    await client.saveFound(found);
+    await client.saveFound(found);
+    expect(server.found).toEqual([found, found]);
+    const refused = await client.saveFound({ ...found, secrets: [{ name: "DATABASE_URL", value: "another one" }] }).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(VariablesExist);
+    expect((refused as VariablesExist).names).toEqual(["DATABASE_URL"]);
+    expect(String(refused)).not.toContain("another one");
+  });
+
+  it("asks again for the commands of a terminal when they change, and after a new connection", async () => {
+    const client = connect();
+    let waiting: string[] = [];
+    client.onRuns(() => void client.runs().then(({ runs }) => (waiting = runs.map(({ id }) => id))));
+    await until(() => client.connected);
+    const run = { at: 1, command: "pnpm db:migrate", folder: "/work", project: "work", environment: "development", names: ["DATABASE_URL"] } as const;
+    server.tellRuns([{ id: "r1", ...run, names: [...run.names] }]);
+    await until(() => waiting.join() === "r1");
+    await client.answerRun("r1", "once");
+    await until(() => waiting.length === 0);
+    expect(server.runAnswers).toEqual([["r1", "once"]]);
+    await expect(client.answerRun("r1", "once")).rejects.toThrow("This is not open any more");
+    server.runs = [{ id: "r2", ...run, names: [...run.names] }];
+    client.restart();
+    await until(() => waiting.join() === "r2");
+  });
 });
 
 describe("the state of a session", () => {

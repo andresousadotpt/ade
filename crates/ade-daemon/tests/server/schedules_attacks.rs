@@ -305,8 +305,9 @@ async fn a_server_killed_right_after_the_start_should_leave_no_rights() {
 /// "After 3 runs in a row that failed it pauses", and the minutes of the day.
 #[tokio::test]
 async fn a_server_that_ends_in_each_run_should_count_them() {
-    for (most, runs) in [(1_440, 3), (20, 2)] {
-        let mut timed = Timed::with(&[], &["--schedule-minute-ms", "20"]);
+    // With a limit, the first run must be seen in its last 5 minutes. So there a minute is longer.
+    for (most, runs, minute) in [(1_440, 3, "20"), (20, 2, "200")] {
+        let mut timed = Timed::with(&[], &["--schedule-minute-ms", minute]);
         let more = json!({ "dayMinutes": most, "minutes": 240 });
         let id = timed.save(&timed.schedule("stubborn", more));
         for count in 1..=runs {

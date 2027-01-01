@@ -107,7 +107,7 @@ span.agent { color: #141414; background: var(--strong); font: 600 10px/1 system-
 .ask-title { flex: 1 1 160px; min-width: 0; font-weight: 600; white-space: pre-wrap; }
 .ask-head .status { flex: none; }
 .ask-folder { font-size: 13px; line-height: 20px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.ask-detail { max-height: 140px; margin: 8px 0 0; padding: 10px 12px; overflow: auto; border-radius: 8px; background: var(--background); font: 12px/18px var(--mono); white-space: pre-wrap; }
+.ask-detail { max-height: 140px; margin: 8px 0 0; padding: 10px 12px; overflow: auto; border-radius: 8px; background: var(--background); font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; }
 .ask-detail.open { max-height: 320px; }
 .add { background: #1d2a22; }
 .del { background: #2d1f20; }

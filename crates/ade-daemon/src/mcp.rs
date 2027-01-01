@@ -446,7 +446,7 @@ async fn ask_session(app: &App, session: &str, call: ToolCall, until: Instant) -
     const BUSY: &str = "ADE is busy. Call this again";
     if matches!(call, ToolCall::Run(_)) {
         // The user reads next to the command how many files have changed.
-        let _ = timeout_at(until, changes::refresh(&app.agents, session)).await;
+        let _ = timeout_at(until, changes::refresh_for_call(&app.agents, session)).await;
     }
     let (reply, told) = oneshot::channel();
     let sent = app.agents.send(session, Command::Tool { call, reply });

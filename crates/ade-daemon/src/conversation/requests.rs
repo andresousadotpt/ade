@@ -16,6 +16,7 @@ use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::{BUSY, Conversation, End};
+use crate::agents::Command;
 use crate::describe::{shorten, visible_line, visible_text};
 use crate::environment::check_name;
 use crate::filter::Filter;
@@ -839,6 +840,10 @@ impl Conversation {
             }
         };
         self.requests.allowed.clear();
+        // These came before the stop.
+        while let Ok(Command::Tool { reply, .. }) = self.calls.try_recv() {
+            let _ = reply.send(now(Answer::ok(STOPPED)));
+        }
         for open in std::mem::take(&mut self.requests.secrets) {
             self.end_secret(&open.row_id, SecretState::Cancelled, None);
             told(open.waiters);

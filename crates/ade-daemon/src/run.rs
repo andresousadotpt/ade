@@ -17,7 +17,7 @@ use zeroize::Zeroizing;
 
 use crate::copies::Running;
 use crate::environment;
-use crate::filter::Filter;
+use crate::filter::{self, Filter};
 use crate::process::{Group, LAST_OUTPUT};
 use crate::secret::Secret;
 
@@ -88,6 +88,8 @@ pub async fn run(job: Job) -> Done {
     };
     drop(in_use);
     let mut rest = Vec::new();
+    // A program that crashed can have lost the end of its output, too.
+    cut |= exit_code.is_none_or(|code| code > 128);
     filter.finish(cut, &mut rest);
     kept.push(&rest);
     let mut output = kept.into_text();
@@ -153,9 +155,16 @@ async fn follow(
             () = group.ended(), if !open => return End::ByItself,
             read = output.read(&mut piece), if open => match read {
                 Ok(count @ 1..) => {
-                    filter.push(&piece[..count], &mut clean);
-                    kept.push(&clean);
-                    clean.clear();
+                    for part in piece[..count].chunks(filter::PIECE) {
+                        filter.push(part, &mut clean);
+                        kept.push(&clean);
+                        clean.clear();
+                        // So that a stop and the time limit count between two parts.
+                        tokio::task::yield_now().await;
+                        if stop.is_cancelled() || limit.is_elapsed() {
+                            break;
+                        }
+                    }
                 }
                 // It can go on without its output.
                 end => {

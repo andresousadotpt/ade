@@ -173,13 +173,14 @@ function CommandCard({ sessionId, row }: { sessionId: string; row: CommandRow })
           {row.folder !== "" && <li><Icon name="folder" /><span>In <span className="code-order">{words(row.folder)}</span></span></li>}
           <li><Icon name="server" /><span>The server runs it, not {agent}</span></li>
           <li><Icon name="lock" /><span>{many ? "The values are" : "The value is"} removed from the output</span></li>
-          {changes?.files !== 0 && (
-            <li className="warn">
-              <Icon name="alert" />
-              <span>{changes ? `${files(changes.files)} changed in this session` : "Without Git, ADE can't tell which files changed"}. Code in {changes?.files === 1 ? "it" : "them"} could reveal the {many ? "values" : "value"}</span>
-              {changes && entry.seeChanges && <button type="button" className="secondary" data-testid="command-changes" onClick={entry.seeChanges}>See changes</button>}
-            </li>
-          )}
+          <li className="warn">
+            <Icon name="alert" />
+            <span>
+              {!changes ? "Without Git, ADE can't tell which files changed. Code that it runs" : changes.files === 0 ? "Git shows no changed files. Code that it runs"
+                : `${files(changes.files)} changed in this session. Code in ${changes.files === 1 ? "it" : "them"}`} could reveal the {many ? "values" : "value"}
+            </span>
+            {changes && changes.files > 0 && entry.seeChanges && <button type="button" className="secondary" data-testid="command-changes" onClick={entry.seeChanges}>See changes</button>}
+          </li>
         </ul>
         <p className="form-note error" role="alert">{problem}</p>
       </div>

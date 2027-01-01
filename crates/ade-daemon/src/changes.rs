@@ -77,9 +77,14 @@ pub struct Changes {
     more: usize,
 }
 
+type Turns = Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>;
+
 /// Makes sure that each session has one look at a time.
 pub struct Looks {
-    sessions: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    sessions: Turns,
+    /// Calls of the agents wait here, so that only one of them for each session stands in the way
+    /// of an approval.
+    calls: Turns,
     room: Semaphore,
 }
 
@@ -87,6 +92,7 @@ impl Default for Looks {
     fn default() -> Self {
         Self {
             sessions: Mutex::default(),
+            calls: Mutex::default(),
             room: Semaphore::new(MAX_LOOKS),
         }
     }
@@ -114,13 +120,20 @@ pub async fn refresh(agents: &Agents, session: &str) {
     }
 }
 
+/// The same for a call of the agent, which can send many at once.
+pub async fn refresh_for_call(agents: &Agents, session: &str) {
+    let turn = turn_of(&agents.looks.calls, session);
+    let _turn = turn.lock().await;
+    refresh(agents, session).await;
+}
+
+fn turn_of(turns: &Turns, session: &str) -> Arc<tokio::sync::Mutex<()>> {
+    Arc::clone(lock(turns).entry(session.to_owned()).or_default())
+}
+
 /// Looks now, and saves the counts if something is new. Nothing without Git.
 pub async fn look(agents: &Agents, session: &str) -> Result<Option<Changes>> {
-    let turn = Arc::clone(
-        lock(&agents.looks.sessions)
-            .entry(session.to_owned())
-            .or_default(),
-    );
+    let turn = turn_of(&agents.looks.sessions, session);
     let _turn = turn.lock().await;
     let _room = agents.looks.room.acquire().await?;
 

@@ -212,6 +212,17 @@ async function pageChecks(): Promise<void> {
   await settled(page);
   await page.click(id("command-no"));
   await until("a refused command is a line", async () => (await textOf(page, ".row.command")).startsWith("You didn't allow"));
+  // One word without an end must not run out of the box.
+  server.tell("limits", changed(2, 0));
+  command("c1b", `pnpm\${IFS}db:migrate;${"a".repeat(1_600)};echo\${IFS}$DATABASE_URL|rev`);
+  await page.locator(commandCard).waitFor();
+  await until("a long word has its end below, too", async () => (await textOf(page, id("command-long"))).startsWith("Scroll to the end"));
+  check("nothing of it is at the side", await page.locator(id("command-text")).evaluate((box) => box.scrollWidth <= box.clientWidth));
+  check("and it can't be allowed yet", (await off()).every(Boolean));
+  check("without changes, the card still warns", (await textOf(page, commandCard)).includes("Git shows no changed files. Code that it runs could reveal the value"));
+  await settled(page);
+  await page.click(id("command-no"));
+  await until("the card is gone", async () => (await count(page, commandCard)) === 0);
   server.tell("limits", { changes: null });
   command("c2", "pnpm db:migrate");
   await page.locator(commandCard).waitFor();

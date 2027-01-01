@@ -62,7 +62,8 @@ COLOUR=#ffffff
     expect(names(`KEY="${key}"\nB=2`)).toEqual([["KEY", "B"], []]);
     expect(names(`KEY=${key.replaceAll("\n", "\\n")}\nB=2`)).toEqual([["KEY", "B"], []]);
     // Without the first line, only the end gives it away.
-    expect(names("c28gaXQgaXMgZmluZQ=\nabcdef==\nbm90IGEga2V5IGF0IGFsbA=\nmyName=\nA1=\nEMPTY=")).toEqual([["myName", "A1", "EMPTY"], [1, 2, 3]]);
+    expect(names("c28gaXQgaXMgZmluZQ=\nabcdef==\nbm90IGEga2V5IGF0IGFsbA=\nB=1\nmyName=\nA1=\nEMPTY=")).toEqual([["B", "myName", "A1", "EMPTY"], [1, 2, 3]]);
+    expect(names("KEY=c28gaXQgaXMgZm\nluZSBhbmQgc28gb\nzGc=\nB=1")).toEqual([["KEY", "B"], [2, 3]]);
   });
 
   it("starts with a secret, except for a few harmless names", () => {

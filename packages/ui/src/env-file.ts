@@ -42,7 +42,7 @@ export function readEnv(text: string): EnvFile {
       }
       continue;
     }
-    if (!found || (ownLine && isRest(start[1]!, found.value))) {
+    if (!found || (ownLine && (isRest(start[1]!, found.value) || (unread.at(-1) === here - 1 && /^[A-Za-z0-9]+={1,2}$/.test(text.trim()))))) {
       unread.push(here);
       continue;
     }

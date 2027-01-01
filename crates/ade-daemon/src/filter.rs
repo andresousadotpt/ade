@@ -23,8 +23,10 @@ use crate::secret::Secret;
 
 /// Shorter values and lines stay, because removing them would damage normal text.
 const MIN_LENGTH: usize = 8;
-/// How much output is collected between two searches.
-const PIECE: usize = 64 * 1024;
+/// How much output is collected between two searches, and so the longest one.
+pub const PIECE: usize = 8 * 1024;
+/// By so many characters, the forms that can begin at a place are looked up.
+const START: usize = 4;
 /// When the output was cut, a secret can have begun at its end. Fewer characters than this stay,
 /// because nearly every text ends with the first letter of something.
 const MIN_BEGUN: usize = 3;
@@ -32,8 +34,8 @@ const MIN_BEGUN: usize = 3;
 struct Form {
     /// Which secret it belongs to.
     secret: usize,
-    /// The first two characters of the text.
-    start: [char; 2],
+    /// The first characters of the text.
+    start: [char; START],
     text: Zeroizing<String>,
     encoding: Encoding,
 }
@@ -57,7 +59,7 @@ pub struct Filter {
     /// Sorted by their text.
     forms: Vec<Form>,
     /// How they start.
-    starts: HashSet<[char; 2]>,
+    starts: HashSet<[char; START]>,
     /// Whether a form starts with this character. All that are not ASCII count as the last one.
     first: [bool; 129],
     /// Output that is not decided yet.
@@ -133,7 +135,9 @@ impl Filter {
     /// Gives the rest. `cut` means that more would have come, so that a secret can have begun at
     /// the end.
     pub fn finish(&mut self, cut: bool, out: &mut Vec<u8>) {
-        self.decide(self.held.len(), cut, out);
+        while !self.held.is_empty() {
+            self.decide(PIECE.min(self.held.len()), cut, out);
+        }
     }
 
     /// All of a text at once.
@@ -172,40 +176,63 @@ impl Filter {
     fn longest_at(&self, at: usize, cut: bool) -> Option<(usize, usize)> {
         let held = &self.held[..];
         let mut longest = None;
-        for (one, next) in chars_at(held, at) {
-            if !self.first[place_of(one)] {
-                continue;
-            }
-            for place in [Some(next), after_break(held, next)].into_iter().flatten() {
-                for (two, _) in chars_at(held, place) {
-                    for form in self.starting_with([one, two]) {
-                        let end = match form.compare(held, at) {
-                            Found::Whole(end) => end,
-                            Found::Begun(count) if cut && count >= MIN_BEGUN => held.len(),
-                            _ => continue,
-                        };
-                        longest = longest.max(Some((end, Reverse(form.secret))));
+        let mut look = |form: &Form| {
+            let end = match form.compare(held, at) {
+                Found::Whole(end) => end,
+                Found::Begun(count) if cut && count >= MIN_BEGUN => held.len(),
+                _ => return,
+            };
+            longest = longest.max(Some((end, Reverse(form.secret))));
+        };
+        if !chars_at(held, at).any(|(c, _)| self.first[place_of(c)]) {
+            return None;
+        }
+        if cut && held.len() - at < START * (LONGEST_CHAR + LONGEST_BREAK) {
+            // The start can be cut, too.
+            self.forms.iter().for_each(look);
+        } else {
+            // The same start can be read in several ways.
+            let mut starts = Vec::new();
+            self.each_start(at, ['\0'; START], 0, &mut |start| {
+                let small = start.map(|c| c.to_ascii_lowercase());
+                for start in [start, small] {
+                    if self.starts.contains(&start) && !starts.contains(&start) {
+                        starts.push(start);
                     }
                 }
+            });
+            for start in starts {
+                self.starting_with(start).for_each(&mut look);
             }
         }
         longest.map(|(end, Reverse(secret))| (end, secret))
     }
 
-    /// The forms with these two characters at the start, where letters of hexadecimal digits can be
-    /// large.
-    fn starting_with(&self, start: [char; 2]) -> impl Iterator<Item = &Form> {
-        let small = start.map(|c| c.to_ascii_lowercase());
-        let starts = [Some(start), (small != start).then_some(small)];
-        let known = starts.into_iter().flatten();
-        known
-            .filter(|start| self.starts.contains(start))
-            .flat_map(|start| {
-                let from = self.forms.partition_point(|form| form.start < start);
-                self.forms[from..]
-                    .iter()
-                    .take_while(move |form| form.start == start)
-            })
+    /// Each way to read the first characters at a place. Letters of hexadecimal digits can be
+    /// large, so the caller looks for the small ones, too.
+    fn each_start(
+        &self,
+        at: usize,
+        mut start: [char; START],
+        count: usize,
+        look: &mut impl FnMut([char; START]),
+    ) {
+        if count == START {
+            return look(start);
+        }
+        let broken = (count > 0).then(|| after_break(&self.held, at)).flatten();
+        for place in [Some(at), broken].into_iter().flatten() {
+            for (c, next) in chars_at(&self.held, place) {
+                start[count] = c;
+                self.each_start(next, start, count + 1, look);
+            }
+        }
+    }
+
+    fn starting_with(&self, start: [char; START]) -> impl Iterator<Item = &Form> {
+        let from = self.forms.partition_point(|form| form.start < start);
+        let forms = self.forms[from..].iter();
+        forms.take_while(move |form| form.start == start)
     }
 }
 
@@ -216,8 +243,8 @@ fn place_of(c: char) -> usize {
 
 impl Form {
     fn new(secret: usize, encoding: Encoding, text: Zeroizing<String>) -> Option<Self> {
-        let mut chars = text.chars();
-        let start = [chars.next()?, chars.next()?];
+        let start: Vec<_> = text.chars().take(START).collect();
+        let start = start.try_into().ok()?;
         (text.len() >= MIN_LENGTH).then_some(Self {
             secret,
             start,
@@ -233,9 +260,11 @@ impl Form {
         let mut begun = None;
         for (count, wanted) in self.text.chars().enumerate() {
             for place in places.drain(..) {
-                let broken = (count > 0 && self.encoding != Encoding::Plain)
-                    .then(|| after_break(held, place))
-                    .flatten();
+                let can_break = count > 0 && self.encoding != Encoding::Plain;
+                if can_break && is_break_begun(held, place) {
+                    begun = Some(count);
+                }
+                let broken = can_break.then(|| after_break(held, place)).flatten();
                 for place in [Some(place), broken].into_iter().flatten() {
                     let ends = self.step(held, place, wanted, &mut next);
                     if ends {
@@ -278,7 +307,7 @@ impl Form {
             Encoding::Plain => self.text.chars().map(longest_char).sum(),
             // With a line break after each one, and the end.
             Encoding::Hex | Encoding::Base64 { .. } => {
-                self.text.len() * (longest_char('=') + 4) + 3 * longest_char('=')
+                self.text.len() * (longest_char('=') + LONGEST_BREAK) + 3 * longest_char('=')
             }
         }
     }
@@ -286,6 +315,8 @@ impl Form {
 
 /// `\ud83d\ude00` or `%F0%9F%98%80`.
 const LONGEST_CHAR: usize = 12;
+/// `\u000d\u000a`.
+const LONGEST_BREAK: usize = 12;
 
 fn longest_char(c: char) -> usize {
     (6 * c.len_utf16()).max(3 * c.len_utf8())
@@ -394,13 +425,26 @@ fn is_begun(rest: &[u8], wanted: char) -> bool {
     }
 }
 
-/// After one line break, if there is one. In a JSON text it is written as letters.
+/// After this character, in any way to write it.
+fn after(held: &[u8], place: usize, wanted: char) -> Option<usize> {
+    let mut chars = chars_at(held, place);
+    chars.find(|(c, _)| *c == wanted).map(|(_, end)| end)
+}
+
+/// After one line break, if there is one.
 fn after_break(held: &[u8], place: usize) -> Option<usize> {
-    let rest = held.get(place..)?;
-    [&b"\r\n"[..], b"\n", b"\\r\\n", b"\\n"]
-        .iter()
-        .find(|end| rest.starts_with(end))
-        .map(|end| place + end.len())
+    let place = after(held, place, '\r').unwrap_or(place);
+    after(held, place, '\n')
+}
+
+/// The output ends in the middle of a line break.
+fn is_break_begun(held: &[u8], place: usize) -> bool {
+    let begun = |place: usize, wanted| {
+        let rest = &held[place..];
+        rest.len() < LONGEST_CHAR && is_begun(rest, wanted)
+    };
+    let after_first = after(held, place, '\r');
+    begun(place, '\r') || begun(place, '\n') || after_first.is_some_and(|place| begun(place, '\n'))
 }
 
 /// Base64 can have one more digit that holds a part of the secret, and then up to two `=`.
@@ -417,14 +461,13 @@ fn after_last_digit(held: &[u8], mut place: usize) -> usize {
     place
 }
 
-/// The value, and each of its lines, when they are long enough.
+/// The value, and each of its lines, when they are long enough. Spaces around them are no secret.
+/// As a part of a form, they would only make the search slow.
 fn parts(value: &str) -> Vec<&str> {
-    let lines = value.lines().flat_map(|line| [line, line.trim()]);
-    let mut parts: Vec<_> = std::iter::once(value)
-        .chain([value.trim()])
-        .chain(lines)
-        .filter(|part| part.chars().count() >= MIN_LENGTH)
-        .collect();
+    let is_long = |part: &&str| part.chars().count() >= MIN_LENGTH;
+    let whole = [value.trim(), value].into_iter().find(is_long);
+    let lines = value.lines().map(str::trim).filter(is_long);
+    let mut parts: Vec<_> = whole.into_iter().chain(lines).collect();
     parts.sort_unstable();
     parts.dedup();
     parts
@@ -571,6 +614,46 @@ mod tests {
     }
 
     #[test]
+    fn line_breaks_can_be_written_in_any_way() {
+        let value = "made-up-".repeat(5);
+        let text = BASE64_STANDARD.encode(&value);
+        let digits: String = value.bytes().map(|byte| format!("{byte:02x}")).collect();
+        let list = secrets(&[("X", &value)]);
+        for end in [
+            "\n",
+            "\r\n",
+            "\\n",
+            "\\r\\n",
+            "%0A",
+            "%0d%0a",
+            "\\u000a",
+            "\\u000D\\u000A",
+        ] {
+            for form in [&text, &digits] {
+                let lines: Vec<_> = form
+                    .as_bytes()
+                    .chunks(20)
+                    .map(String::from_utf8_lossy)
+                    .collect();
+                let output = lines.join(end);
+                assert_eq!(
+                    clean(&[("X", &value)], output.as_bytes()).0,
+                    "[X hidden]",
+                    "{end}"
+                );
+                // Cut in the middle of a break, or anywhere else.
+                for cut in 14..=20 + end.len() {
+                    let mut filter = filter(&list);
+                    let mut out = Vec::new();
+                    filter.push(&output.as_bytes()[..cut], &mut out);
+                    filter.finish(true, &mut out);
+                    assert_eq!(String::from_utf8_lossy(&out), "[X hidden]", "{end} {cut}");
+                }
+            }
+        }
+    }
+
+    #[test]
     fn the_start_of_a_secret_should_go_when_the_output_was_cut() {
         let list = secrets(&[("TOKEN", "made-up=töken"), ("OTHER", "something else")]);
         let cut = |output: &str| {
@@ -690,7 +773,7 @@ mod tests {
         let key =
             "-----BEGIN KEY-----\nMIIEvgIBADANBg\n  kqhkiG9w0BAQ \nshort\n-----END KEY-----\n";
         let list = [("KEY", key)];
-        assert_eq!(clean(&list, key.as_bytes()), ("[KEY hidden]".into(), 1));
+        assert_eq!(clean(&list, key.as_bytes()), ("[KEY hidden]\n".into(), 1));
         let output = "1: MIIEvgIBADANBg\n2: kqhkiG9w0BAQ\n3: short\n";
         let expected = "1: [KEY hidden]\n2: [KEY hidden]\n3: short\n";
         assert_eq!(clean(&list, output.as_bytes()), (expected.into(), 2));

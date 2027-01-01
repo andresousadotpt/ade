@@ -13,6 +13,8 @@ type State = "approval" | "question" | "value" | "command" | "proposal" | "done"
 /** What is new since the last look. Nothing for a session that was not known, such as all of them at the start. */
 export function newsOf(before: Session | undefined, after: Session): State | undefined {
   if (!before || after.settled || after.status === "running") return undefined;
+  // Only the agent that asked needs to know that a helper has ended.
+  if (after.status === "done" && (after.asker || after.link?.helper)) return undefined;
   const state = after.status === "done" ? "done" : after.waiting;
   // A turn can start and end between two looks. Only the time shows that.
   const same = before.status === after.status && before.statusAt === after.statusAt && before.waiting === after.waiting;

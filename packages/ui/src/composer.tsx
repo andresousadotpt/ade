@@ -81,7 +81,7 @@ function Linked({ sessionId, link }: { sessionId: string; link: NonNullable<Sess
   return (
     <div className="composer linked" data-testid="linked">
       <Icon name="link" />
-      <p>Agents on {showHidden(link.name).text} work here, for the session <b>{showHidden(link.title).text}</b>. <span role="status">{problem || (connected || entry.phone ? "" : awayWords(server))}</span></p>
+      <p>{link.helper ? `This agent works for one on ${showHidden(link.name).text}, in its session` : `Agents on ${showHidden(link.name).text} work here, for the session`} <b>{showHidden(link.title).text}</b>. <span role="status">{problem || (connected || entry.phone ? "" : awayWords(server))}</span></p>
       {works && <Stop key={sessionId} sessionId={sessionId} connected={connected} />}
     </div>
   );

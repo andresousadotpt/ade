@@ -51,7 +51,7 @@ pub async fn look(app: &Arc<App>, key: &str, look: Look) -> Told {
 }
 
 /// What ADE knows as a secret never leaves with a look.
-async fn without_values(app: &App, text: String) -> Result<String, String> {
+pub async fn without_values(app: &App, text: String) -> Result<String, String> {
     let known = exposed::known_for_links(&app.agents)
         .await
         .map_err(|error| {

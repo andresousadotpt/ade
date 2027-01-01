@@ -1,8 +1,7 @@
 import type { CommandAnswer, CommandRow, Place, SecretRow } from "@ade/client";
 import { memo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from "react";
 import { AboutValues } from "./cautions.tsx";
-import { useSession } from "./chat-header.tsx";
-import { client, entry } from "./core.ts";
+import { client, entry, useSession } from "./core.ts";
 import { Back, Doubts } from "./doubts.tsx";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
@@ -106,11 +105,14 @@ const files = (count: number) => (count === 1 ? "1 file" : `${count.toLocaleStri
 
 /** The agent wants to run a command with secrets. The whole command is there, and Enter never allows it. */
 function CommandCard({ sessionId, row }: { sessionId: string; row: CommandRow }) {
-  const agent = useAgentName(sessionId);
+  const own = useAgentName(sessionId);
   const { sending, off, problem, setProblem } = useAnswer(sessionId, row.id);
   const card = useRef<HTMLElement>(null);
   // Changes on disk while the card is open are something new to decide on.
   const session = useSession(sessionId);
+  const link = session?.link ?? undefined;
+  // In a session of a link, the other server asks.
+  const agent = link ? words(link.name) : own;
   const changes = session?.changes ?? null;
   const counts = useClickGuard(card, ".question-actions button", `${row.id} ${changes?.rev}`);
   const { end, read, long } = useRead();
@@ -123,15 +125,16 @@ function CommandCard({ sessionId, row }: { sessionId: string; row: CommandRow })
     if (event.key === "Enter") event.preventDefault();
   };
   const label = (picked: CommandAnswer, text: string) => (sending === picked ? "Sending" : text);
-  const link = session?.link ?? undefined;
   const isFile = row.write !== undefined;
+  const { helper } = row;
+  const what = helper ? "task" : isFile ? "text" : "command";
   return (
     <section ref={card} className="question-card value-card" data-testid="command-card" data-row-id={row.id} aria-label={link ? `${agent} wants to use this server` : `${agent} wants to run a command`}>
       <div className="question-body">
         <div>
           {link ? (
             <>
-              <h2>{isFile ? <>Let {agent} write <span className="code-order">{words(row.write!)}</span>?</> : `Let ${agent} run this here?`}</h2>
+              <h2>{helper ? `Let ${words(helper.name)} work here for ${agent}?` : isFile ? <>Let {agent} write <span className="code-order">{words(row.write!)}</span>?</> : `Let ${agent} run this here?`}</h2>
               <p className="question-message">An agent there asks, in its session {words(link.title)}</p>
             </>
           ) : (
@@ -141,9 +144,9 @@ function CommandCard({ sessionId, row }: { sessionId: string; row: CommandRow })
             </>
           )}
         </div>
-        <pre className="ask-detail code-order open" data-testid="command-text" tabIndex={0} aria-label={isFile ? "The whole text" : "The whole command"}>{command.text}<i ref={end} className="text-end" aria-hidden /></pre>
+        <pre className="ask-detail code-order open" data-testid="command-text" tabIndex={0} aria-label={`The whole ${what}`}>{command.text}<i ref={end} className="text-end" aria-hidden /></pre>
         {/* It stays, so that the buttons do not move at the end. */}
-        {long && <p className="form-note" data-testid="command-long">{read ? `This is the whole ${isFile ? "text" : "command"}` : `Scroll to the end of the ${isFile ? "text" : "command"} before you allow it`}</p>}
+        {long && <p className="form-note" data-testid="command-long">{read ? `This is the whole ${what}` : `Scroll to the end of the ${what} before you allow it`}</p>}
         {command.count > 0 && <p className="form-note warning">{command.count === 1 ? "1 hidden character is" : `${command.count} hidden characters are`} shown by code, such as {"<U+202E>"}</p>}
         {link ? <LinkFacts row={row} server={agent} /> : <ul className="facts">
           {row.folder !== "" && <li><Icon name="folder" /><span>In <span className="code-order">{words(row.folder)}</span></span></li>}
@@ -163,7 +166,7 @@ function CommandCard({ sessionId, row }: { sessionId: string; row: CommandRow })
       <div className="question-actions to-end">
         <button type="button" className="refuse" data-testid="command-no" disabled={off} onClick={answer("no")}>{label("no", "Don't allow")}</button>
         {session?.guarded !== true && !link && <button type="button" className="secondary" data-testid="command-session" title="The same command may run again without asking, until you stop the agent, settle this session, or change a variable" disabled={off || !read} onKeyDown={noEnter} onClick={answer("session")}>{label("session", "Allow in this session")}</button>}
-        <button type="button" className="primary" data-testid="command-once" disabled={off || !read} onKeyDown={noEnter} onClick={answer("once")}>{label("once", row.again ? "Allow from now on" : "Allow once")}</button>
+        <button type="button" className="primary" data-testid="command-once" disabled={off || !read} onKeyDown={noEnter} onClick={answer("once")}>{label("once", helper ? "Allow this task" : row.again ? "Allow from now on" : "Allow once")}</button>
       </div>
     </section>
   );
@@ -175,7 +178,13 @@ function LinkFacts({ row, server }: { row: CommandRow; server: string }) {
   return (
     <ul className="facts" data-testid="link-facts">
       <li><Icon name="folder" /><span>In a separate copy of the project{row.folder !== "" && <>, in <span className="code-order">{words(row.folder)}</span></>}. {code && <>With the code of {server} at <span className="code-order">{words(code.commit.slice(0, 7))}</span>{code.uncommitted > 0 && `, and ${files(code.uncommitted)} that ${code.uncommitted === 1 ? "is" : "are"} not committed`}</>}</span></li>
-      {row.write === undefined ? (
+      {row.helper ? (
+        <>
+          {row.helper.model && <li><Icon name="bot" /><span>With the model {words(row.helper.model)}</span></li>}
+          <li><Icon name="shield" /><span>It starts in the mode that asks you here before commands and edits. It gets no secret and no connected app of ADE</span></li>
+          <li className="warn"><Icon name="alert" /><span>It can read what you can read on this server, and {server} gets its answer and its changes</span></li>
+        </>
+      ) : row.write === undefined ? (
         <>
           <li><Icon name="key" /><span>It gets the plain variables of this project, and no secret of ADE</span></li>
           <li className="warn"><Icon name="alert" /><span>It can do everything that you can do on this server. ADE did not look at the code that came from {server}</span></li>

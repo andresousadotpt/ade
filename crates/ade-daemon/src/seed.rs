@@ -168,6 +168,7 @@ fn fill_session(conn: &Connection, rng: &mut Rng, index: usize, total: i64) -> R
             guarded: false,
             items: Vec::new(),
             link: None,
+            asker: None,
         },
     );
     // Each session ends about 40 minutes before the previous one.

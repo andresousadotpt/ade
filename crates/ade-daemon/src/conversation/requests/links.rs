@@ -9,7 +9,7 @@ use tokio::sync::watch;
 
 use super::{
     COMMAND, Conversation, DELETING, MAX_COMMAND, News, OpenCommand, RUN_TIME, Task, Values,
-    inside, now, shown_command, wrong,
+    inside, now, shown_command, shown_id, wrong,
 };
 use crate::copies::Running;
 use crate::describe::visible_line;
@@ -19,9 +19,11 @@ use crate::links::{self, LinkedCall, away};
 use crate::log;
 use crate::mcp::{AwayCall, RunThere, Told, WriteThere};
 use crate::model::{
-    Cautions, CommandState, Environment, EventBody, OnServer, Place, SentCode, Stage, Waiting,
+    Cautions, CommandState, Environment, EventBody, Helper, OnServer, Place, SentCode, Stage,
+    Waiting,
 };
 use crate::run::{self, Done, Job};
+use crate::shared::Target;
 use crate::transcript::row_id;
 
 /// How much can be written into a file, in characters. The user reads it on the card.
@@ -130,6 +132,7 @@ impl Conversation {
             folder,
             write,
             server: Some((target.machine.clone(), project.clone())),
+            helper: None,
         };
         let same = |open: &&mut OpenCommand| open.task == task;
         if let Some(open) = self.requests.commands.iter_mut().find(same) {
@@ -159,6 +162,21 @@ impl Conversation {
         let told = open.wait();
         self.transcript
             .open_own(row_id.clone(), open.body(CommandState::Running), None);
+        self.go_away(&open, links, target, project, None);
+        self.requests.commands.push(open);
+        told
+    }
+
+    /// Lets it happen on the other server.
+    pub(super) fn go_away(
+        &self,
+        open: &OpenCommand,
+        links: Arc<links::Links>,
+        target: Target,
+        project: Option<String>,
+        hands: Option<away::Hands>,
+    ) {
+        let row_id = open.row_id.clone();
         let (tell, runs) = (self.requests.tell.clone(), Arc::clone(&open.runs));
         let news = {
             let (row_id, tell) = (row_id.clone(), tell.clone());
@@ -181,10 +199,24 @@ impl Conversation {
             command: open.task.command.clone(),
             write: open.task.write.as_deref().map(path_text),
             folder: path_text(&open.task.folder),
+            hands,
             stop: open.stop.clone(),
+            id: shown_id(&open.row_id).to_owned(),
         };
+        let helper = open.place.helper.clone();
         self.agents.tasks.spawn(async move {
-            let outcome = away::run(job, news).await;
+            let mut outcome = away::run(job, news).await;
+            if let Some((helper, did)) = helper.zip(outcome.helper.take()) {
+                let _ = tell.send(News::Helper {
+                    row_id: row_id.clone(),
+                    helper: Box::new(Helper {
+                        begins: did.begins,
+                        work: did.work,
+                        ..helper
+                    }),
+                    code: None,
+                });
+            }
             let done = Done {
                 exit_code: outcome.exit_code,
                 ms: outcome.ms,
@@ -199,8 +231,6 @@ impl Conversation {
                 problem: outcome.problem,
             });
         });
-        self.requests.commands.push(open);
-        told
     }
 
     /// Something on another server went on.
@@ -255,6 +285,7 @@ impl Conversation {
             folder,
             write,
             server: None,
+            helper: None,
         };
         if let Err(problem) = self.open_folder(&task) {
             return wrong(problem);
@@ -272,6 +303,7 @@ impl Conversation {
             server: None,
             code: Some(call.code),
             again,
+            helper: None,
         };
         let row_id = row_id(COMMAND);
         let mut open = self.opened(row_id.clone(), task, place);
@@ -292,7 +324,7 @@ impl Conversation {
         told
     }
 
-    fn opened(&self, row_id: String, task: Task, place: Place) -> OpenCommand {
+    pub(super) fn opened(&self, row_id: String, task: Task, place: Place) -> OpenCommand {
         OpenCommand {
             row_id,
             task,
@@ -302,6 +334,7 @@ impl Conversation {
             runs: Arc::new(watch::Sender::new(false)),
             stop: self.agents.stop.child_token(),
             remember: None,
+            working: None,
         }
     }
 
@@ -386,7 +419,7 @@ impl Conversation {
 }
 
 impl OpenCommand {
-    fn body(&self, state: CommandState) -> EventBody {
+    pub(super) fn body(&self, state: CommandState) -> EventBody {
         let nothing = Values::default();
         EventBody::Command {
             row_id: self.row_id.clone(),

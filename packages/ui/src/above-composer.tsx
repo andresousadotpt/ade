@@ -4,6 +4,7 @@ import { putBack } from "./composer-text.ts";
 import { client, list, useConnected } from "./core.ts";
 import { Exposed } from "./exposed.tsx";
 import { outsideWords } from "./outside-text.ts";
+import { HelperStrip } from "./helper-strip.tsx";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { countOf } from "./image-comments.ts";
@@ -17,6 +18,7 @@ export const AboveComposer = memo(function AboveComposer({ sessionId }: { sessio
   return (
     <div className="above-composer">
       <Exposed key={`exposed-${sessionId}`} sessionId={sessionId} />
+      <HelperStrip key={`helpers-${sessionId}`} sessionId={sessionId} />
       <PlanLine key={`plan-${sessionId}`} sessionId={sessionId} />
       <WaitingMessages key={`waiting-${sessionId}`} sessionId={sessionId} />
     </div>

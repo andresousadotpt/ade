@@ -58,7 +58,8 @@ const session = shape({
   folder: nullOr(text),
   steers: flag,
   seesImages: maybe(flag),
-  link: maybe(shape({ machine: text, name: text, session: text, title: text })),
+  link: maybe(shape({ machine: text, name: text, session: text, title: text, helper: optional(flag) })),
+  asker: maybe(text),
 });
 const part = shape({ used: number, total: number });
 

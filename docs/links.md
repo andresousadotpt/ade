@@ -37,6 +37,7 @@ Not tried: two real computers, Tailscale, a Mac, real agents, and the real Git L
 - The rule is the shared item `access/<to>/<from>`, with the yes of [shared settings](shared-settings.md#access-waits-for-a-yes). So every server can take a link away, at once. More access waits until somebody says yes in an app that uses the server that is opened up.
 - What counts there is the least of: the shared item, every other version of it that was made at the same time, and the yes.
 - **When a link is removed, or allows less**, the server that is opened up ends every task of that link: a command that runs is stopped with everything that it started in its group, and a card that waits goes away. The same when one of the two leaves the group, or when its history is split.
+- **When nobody asks about a task for 15 minutes**, it ends, too: then the other server is gone, or has forgotten it. A server that was ended in the middle sends a stop for what was open when it starts again.
 - Questions are asked on the server that is opened up, in its own session. An agent can read the key of its own server, so a yes that comes from there would be worth nothing.
 
 ```ts
@@ -82,6 +83,8 @@ Only there when a link leads away from this server. An agent that is running see
 | `run_on_server` | Runs a shell command on the code of this session |
 | `write_on_server` | Writes a file into the copy there, such as settings that only that server needs. At most 4,000 characters |
 
+An agent can also hand a task to an agent there. See [helpers.md](helpers.md#on-another-server).
+
 `command_result` and **Stop** work for these, too. A look gives no file that Git ignores or that looks like a secret, no output of commands, no messages and no title of a session that has text of other people, no title that came from another server, and at most 30,000 characters: the start of a file, and the end of a chat. Both servers look at this limit.
 
 ## Between the servers
@@ -94,7 +97,9 @@ Only there when a link leads away from this server. An agent that is running see
 | `{look: {project, session?, path?, list?}}` | read | `{text}` |
 | `{have: {project, commits}}` | ask | `{have: string[]}` |
 | `{piece: {upload, at, data}}` | ask | A part of the Git data, at most 2 MB, in base64. One upload for each server at a time |
-| `{start: {task, project, from, code, upload?, command?, write?, folder?}}` | ask | `{task}`. The server that asks makes the id, so asking twice starts one task |
+| `{start: {task, project, from, code, upload?, command?, write?, folder?, agent?}}` | ask | `{task}`. The server that asks makes the id, so asking twice starts one task. With `agent`, the command is a task for [a helper](helpers.md) |
+| `{agents: {}}` | ask | The agents there and their models |
+| `{work: {task, at}}` | ask | What a helper did, as Git data, one part after the other |
 | `{wait: {task, seen}}` | | The state of the task, when it isn't `seen` any more, or after 5 seconds |
 | `{stop: {task}}` | | Ends it |
 

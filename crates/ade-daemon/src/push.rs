@@ -406,6 +406,8 @@ struct Light {
     settled: bool,
     live: bool,
     link: Option<User>,
+    #[serde(default)]
+    asker: Option<String>,
 }
 
 /// Another server, whose agents use the session.
@@ -417,6 +419,8 @@ struct User {
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Seen {
     linked: bool,
+    /// It works for another agent here.
+    helps: bool,
     status: Status,
     status_at: i64,
     waiting: Option<Waiting>,
@@ -472,6 +476,7 @@ impl Watch {
     fn note(&mut self, session: &Light, wait: Duration) {
         let seen = Seen {
             linked: session.link.is_some(),
+            helps: session.asker.is_some(),
             status: session.status,
             status_at: session.status_at,
             waiting: session.waiting,
@@ -489,7 +494,7 @@ impl Watch {
         // The end of its work is news for the agent there, and not for the user.
         let is_news = match seen.status {
             Status::Running => false,
-            Status::Done => !seen.linked,
+            Status::Done => !seen.linked && !seen.helps,
             Status::NeedsYou => true,
         };
         if self.started && session.live && !seen.settled && is_news {
@@ -652,6 +657,7 @@ impl From<&Session> for Light {
             link: session.link.as_ref().map(|link| User {
                 name: link.name.clone(),
             }),
+            asker: session.asker.clone(),
         }
     }
 }
@@ -887,6 +893,7 @@ mod tests {
             settled: false,
             live: true,
             link: None,
+            asker: None,
         }
     }
 

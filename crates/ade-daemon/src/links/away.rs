@@ -1,7 +1,7 @@
 //! The side of the agent that asks: it finds the server and the project there, sends the code, and
 //! follows a task until it has ended.
 
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::Arc;
 use std::time::Duration;
 
@@ -13,13 +13,17 @@ use serde_json::{Value, json};
 use tokio::time::{Instant, sleep, timeout};
 use tokio_util::sync::CancellationToken;
 
-use super::code::{self, Snapshot};
+use super::code::{self, MAX_LEFT, MAX_PACK, Snapshot, Work};
+use super::helper::Did;
 use super::look;
-use super::{Links, MAX_PROJECTS, Outcome, Progress, end_of};
+use super::{Links, MAX_PIECE, MAX_PROJECTS, Outcome, Progress, end_of};
 use crate::App;
-use crate::agents::Agents;
+use crate::agents::{Agents, lock};
+use crate::conversation::shown_id;
 use crate::describe::{shorten, visible_line, visible_text};
 use crate::exposed;
+
+use crate::helpers::{self, WHOLE_TIME};
 use crate::log;
 use crate::mcp::LookCall;
 use crate::model::{SentCode, Stage};
@@ -37,13 +41,20 @@ const SHORT: Duration = Duration::from_secs(30);
 const PAUSE: Duration = Duration::from_secs(3);
 /// How long to wait when an answer came at once and has nothing new.
 const REST: Duration = Duration::from_secs(5);
+/// Between two changes of an agent.
+const BREATH: Duration = Duration::from_millis(250);
 /// How long that server may take until the task begins.
 const PREPARE_TIME: Duration = Duration::from_secs(10 * 60);
 /// How long a command may run there. That server ends it after 30 minutes by itself.
 const RUN_TIME: Duration = Duration::from_secs(35 * 60);
+/// The same for an agent, which that server ends after 60 minutes.
+const HELP_TIME: Duration = Duration::from_secs(65 * 60);
+/// How often an agent can change between work and waiting. More is no news.
+const MAX_CHANGES: usize = 500;
 /// Of the name of a project or a system.
 const MAX_NAME: usize = 100;
 const MAX_PROBLEM: usize = 1_000;
+const MAX_AGENTS: usize = 50;
 /// How long somebody who stops a command waits for the other server to hear of it.
 const STOP_TIME: Duration = Duration::from_secs(8);
 /// When this server stops itself.
@@ -74,7 +85,21 @@ pub struct Job {
     pub write: Option<String>,
     /// Inside the folder of the session.
     pub folder: String,
+    /// The command is a task for this agent there.
+    pub hands: Option<Hands>,
     pub stop: CancellationToken,
+    /// What the task is called there. It is also in the chat here, so that ADE can still end it
+    /// after a crash.
+    pub id: String,
+}
+
+/// An agent of the other server, which gets a task.
+pub struct Hands {
+    pub agent: String,
+    pub model: Option<String>,
+    pub title: String,
+    /// The session of a helper that goes on, and the last commit of it that is here.
+    pub again: Option<(String, String)>,
 }
 
 impl Links {
@@ -245,6 +270,79 @@ pub async fn servers(app: &App, session: &str) -> Result<String, String> {
     Ok(text.trim_end().to_owned())
 }
 
+/// An agent there, and its model as its name and its value.
+pub struct AgentThere {
+    pub id: String,
+    pub name: String,
+    pub model: Option<(String, String)>,
+}
+
+/// The agent that a helper there should be. An error is for the agent that asks.
+pub async fn agent_there(
+    links: &Links,
+    server: &str,
+    agent: &str,
+    model: Option<&str>,
+) -> Result<AgentThere, String> {
+    let agent = agent.trim();
+    let target = links.target(server).await?;
+    let all = agents_of(links, &target).await?;
+    let agent = all
+        .iter()
+        .find(|one| one.id == agent)
+        .or_else(|| all.iter().find(|one| one.name == agent))
+        .ok_or("There is no such agent. Call list_agents with the server")?;
+    let model = match model.map(str::trim) {
+        None => None,
+        Some(wanted) => {
+            let models = || agent.models.iter();
+            let found = models().find(|(value, _)| value == wanted);
+            let found = found.or_else(|| models().find(|(_, name)| name == wanted));
+            let (value, name) = found.ok_or_else(|| {
+                format!(
+                    "{} does not offer this model there. Call list_agents with the server",
+                    agent.name
+                )
+            })?;
+            Some((name.clone(), value.clone()))
+        }
+    };
+    Ok(AgentThere {
+        id: agent.id.clone(),
+        name: agent.name.clone(),
+        model,
+    })
+}
+
+/// What `list_agents` says about another server.
+pub async fn agents(links: &Links, server: &str) -> Result<String, String> {
+    let target = links.target(server).await?;
+    let all = agents_of(links, &target).await?;
+    let name = visible_line(&target.name);
+    Ok(format!("On {name}:\n{}", helpers::words(&all, None)))
+}
+
+async fn agents_of(links: &Links, target: &Target) -> Result<Vec<helpers::Shown>, String> {
+    #[derive(Deserialize)]
+    struct There {
+        agents: Vec<helpers::Shown>,
+    }
+    let ask = json!({ "agents": {} });
+    let mut there: There = links.ask(target, ask, Duration::ZERO).await?;
+    there.agents.truncate(MAX_AGENTS);
+    let short = |text: &mut String| *text = shorten(visible_line(text).into_owned(), MAX_NAME);
+    for agent in &mut there.agents {
+        agent.models.truncate(MAX_AGENTS);
+        short(&mut agent.id);
+        short(&mut agent.name);
+        for (value, name) in &mut agent.models {
+            short(value);
+            short(name);
+        }
+    }
+    Ok(there.agents)
+}
+
 pub async fn look(app: &App, session: &str, call: LookCall) -> Result<String, String> {
     #[derive(Deserialize)]
     struct Text {
@@ -289,12 +387,12 @@ pub async fn look(app: &App, session: &str, call: LookCall) -> Result<String, St
 
 /// Does everything until the task has ended. `news` hears how it goes.
 pub async fn run(job: Job, news: impl Fn(Stage, Option<String>, Option<Box<SentCode>>)) -> Outcome {
-    let id = crate::random_id();
+    let id = &job.id;
     let mut started = false;
     let done = tokio::select! {
         biased;
         () = job.stop.cancelled() => None,
-        done = go(&job, &id, &mut started, &news) => Some(done),
+        done = go(&job, id, &mut started, &news) => Some(done),
     };
     match done {
         Some(Ok(outcome)) => outcome,
@@ -305,7 +403,7 @@ pub async fn run(job: Job, news: impl Fn(Stage, Option<String>, Option<Box<SentC
         None => Outcome {
             stopped: true,
             problem: match started {
-                true => stop(&job, &id).await,
+                true => stop(&job, id).await,
                 false => None,
             },
             ..Outcome::default()
@@ -338,6 +436,24 @@ async fn stop(job: &Job, id: &str) -> Option<String> {
         "{} did not hear of the stop yet, so the command may still run there",
         visible_line(&job.target.name)
     ))
+}
+
+/// Ends the tasks that were open when this server went away in the middle: here, they are over.
+pub fn stop_lost(links: &Arc<Links>, agents: &Agents, lost: Vec<(String, String)>) {
+    for (machine, row_id) in lost {
+        let (links, stop) = (Arc::clone(links), agents.stop.clone());
+        let ask = json!({ "stop": { "task": shown_id(&row_id) } });
+        agents.tasks.spawn(async move {
+            // Without a link, nothing of it works there any more.
+            let Ok(target) = links.target(&machine).await else {
+                return;
+            };
+            tokio::select! {
+                () = stop.cancelled() => {}
+                _ = links.ask::<Value>(&target, ask, PATIENCE) => {}
+            }
+        });
+    }
 }
 
 async fn go(
@@ -373,11 +489,29 @@ async fn go(
     let session = session.ok_or("This session is gone")?;
     let folder = session.folder.ok_or("This session has no folder")?;
     let folder = Path::new(&folder);
-    let search = async |root, paths| exposed::with_values(agents, root, paths).await;
-    let Snapshot { code, inside } = code::snapshot(folder, search, &links.free_file()).await?;
-    news(Stage::Sends, None, Some(Box::new(code.clone())));
+    let again = job.hands.as_ref().and_then(|hands| hands.again.as_ref());
+    let Snapshot { code, inside } = match again {
+        // It works with what it has already.
+        Some((_, commit)) => Snapshot {
+            code: SentCode {
+                commit: commit.clone(),
+                uncommitted: 0,
+                left_out: Vec::new(),
+                more: 0,
+            },
+            inside: PathBuf::new(),
+        },
+        None => {
+            let search = |root, paths| exposed::with_values(agents, root, paths);
+            let snapshot = code::snapshot(folder, search, &links.free_file()).await?;
+            news(Stage::Sends, None, Some(Box::new(snapshot.code.clone())));
+            snapshot
+        }
+    };
 
-    let upload = {
+    let upload = if again.is_some() {
+        None
+    } else {
         let commits = code::candidates(folder, &code.commit).await?;
         let ask = json!({ "have": { "project": project.id, "commits": commits } });
         let Have { have } = links.ask(target, ask, SHORT).await?;
@@ -399,6 +533,12 @@ async fn go(
         "command": job.command,
         "write": job.write.as_deref().map(in_project),
         "folder": in_project(&job.folder).trim_end_matches('/'),
+        "agent": job.hands.as_ref().map(|hands| json!({
+            "id": hands.agent,
+            "model": hands.model,
+            "title": hands.title,
+            "helper": hands.again.as_ref().map(|(session, _)| session),
+        })),
     });
     *started = true;
     links
@@ -407,7 +547,11 @@ async fn go(
     news(Stage::Prepares, None, None);
 
     let (mut seen, mut stage) = (0, Stage::Prepares);
-    let mut runs_since = None;
+    let mut runs_since: Option<Instant> = None;
+    // An agent works and waits in turns.
+    let (mut ran, mut changes) = (Duration::ZERO, 0);
+    let helps = job.hands.is_some();
+    let most = if helps { HELP_TIME } else { RUN_TIME };
     let began = Instant::now();
     loop {
         if stage == Stage::Prepares && began.elapsed() > PREPARE_TIME {
@@ -415,7 +559,13 @@ async fn go(
                 "{name} took more than 10 minutes to begin, so ADE gave up"
             ));
         }
-        if runs_since.is_some_and(|since: Instant| since.elapsed() > RUN_TIME) {
+        if began.elapsed() > WHOLE_TIME + PATIENCE {
+            return Err(format!(
+                "It did not end in 24 hours on {name}, so ADE gave up"
+            ));
+        }
+        let runs = runs_since.map_or(Duration::ZERO, |since| since.elapsed());
+        if ran + runs > most {
             return Err(format!(
                 "Could not check how it ended. {name} does not say that it did"
             ));
@@ -429,6 +579,18 @@ async fn go(
         // It only goes forward, so that no answer is worth a second note.
         match progress {
             Progress::Prepares => {}
+            Progress::Waits { session }
+                if helps
+                    && stage == Stage::Runs
+                    && changes < MAX_CHANGES
+                    && is_session(&session) =>
+            {
+                (stage, changes) = (Stage::Waits, changes + 1);
+                ran += runs_since
+                    .take()
+                    .map_or(Duration::ZERO, |since| since.elapsed());
+                news(stage, Some(session), None);
+            }
             Progress::Waits { session } if stage == Stage::Prepares && is_session(&session) => {
                 stage = Stage::Waits;
                 news(stage, Some(session), None);
@@ -459,14 +621,101 @@ async fn go(
                 {
                     news(Stage::Runs, Some(session), None);
                 }
+                outcome.helper = match outcome.helper.take() {
+                    Some(did) if helps => {
+                        let done = fetch(job, id, folder, &code.commit, did).await;
+                        done.unwrap_or_else(|problem| {
+                            // The answer is worth something without it.
+                            outcome.output.push_str(&format!(
+                                "\n\n[ADE has no work of this helper: {problem}]"
+                            ));
+                            None
+                        })
+                    }
+                    _ => None,
+                };
                 return Ok(*outcome);
             }
         }
         // A server that works as it should waits with such an answer.
         if stage == before && asked.elapsed() < Duration::from_secs(1) {
             sleep(REST).await;
+        } else if helps {
+            // It can change often.
+            sleep(BREATH).await;
         }
     }
+}
+
+/// Gets what a helper did there, and looks at it. Nothing of what the other server says about it
+/// counts, but the names of what stayed there.
+async fn fetch(
+    job: &Job,
+    id: &str,
+    folder: &Path,
+    sent: &str,
+    did: Did,
+) -> Result<Option<Did>, String> {
+    #[derive(Deserialize)]
+    struct Piece {
+        data: String,
+        size: usize,
+    }
+    const UNREADABLE: &str = "ADE cannot read what the other server sent";
+    let begins = did.begins.unwrap_or_else(|| sent.to_owned());
+    let Some(there) = did.work else {
+        return Ok(Some(Did {
+            begins: Some(begins),
+            work: None,
+        }));
+    };
+    let goes_on = job
+        .hands
+        .as_ref()
+        .is_some_and(|hands| hands.again.is_some());
+    if !code::is_commit(&there.commit)
+        || !code::is_commit(&begins)
+        || (!goes_on && begins != sent)
+        || there.left_out.len() > MAX_LEFT
+    {
+        return Err(UNREADABLE.to_owned());
+    }
+    let mut work = Work {
+        commit: begins.clone(),
+        ..Work::default()
+    };
+    if there.commit != begins {
+        // Only the last one that was asked for is kept there.
+        let one = {
+            let mut all = lock(&job.links.fetches);
+            Arc::clone(all.entry(job.target.machine.clone()).or_default())
+        };
+        let _one = one.lock().await;
+        let mut pack = Vec::new();
+        loop {
+            let ask = json!({ "work": { "task": id, "at": pack.len() } });
+            let Piece { data, size } = job.links.ask(&job.target, ask, SHORT).await?;
+            let data = BASE64_STANDARD.decode(data).map_err(|_| UNREADABLE)?;
+            let end = pack.len() + data.len();
+            // Small pieces would take forever.
+            let is_small = data.len() < MAX_PIECE / 2 && end < size;
+            if data.is_empty() || size > MAX_PACK || end > size || is_small {
+                return Err(UNREADABLE.to_owned());
+            }
+            pack.extend(data);
+            if pack.len() == size {
+                break;
+            }
+        }
+        code::take(folder, Some(pack), &there.commit, Some(&begins)).await?;
+        work = code::check_work(folder, &begins, &there.commit).await?;
+    }
+    let left = there.left_out.iter().map(|name| code::left_name(name));
+    (work.left_out, work.more) = (left.collect(), there.more);
+    Ok(Some(Did {
+        work: helpers::note(&begins, work),
+        begins: Some(begins),
+    }))
 }
 
 fn without_colours(text: &str) -> String {

@@ -44,9 +44,11 @@ export type Session = {
   seesImages?: boolean | null;
   /** Agents of another server use it. Nobody here answers in it. `docs/links.md` says more. */
   link?: Linked | null;
+  /** The session whose agent started this one as a helper. `docs/helpers.md` says more. */
+  asker?: string | null;
 };
 /** `name` is what that server was called here when the session began. */
-export type Linked = { machine: string; name: string; session: string; title: string };
+export type Linked = { machine: string; name: string; session: string; title: string; /** An agent of this server works in it, for the one there. */ helper?: boolean };
 
 /** `more` is the number of files that were left out. */
 export type Exposed = { files: { path: string; names: string[] }[]; more: number };
@@ -73,7 +75,7 @@ export type When = "next_step" | "after_turn";
  */
 export type ImageComment = { image: string; x: number; y: number; width: number; height: number; text: string };
 
-export type Waiting = { id: string; text: string; images: Image[]; files?: string[]; comments?: ImageComment[]; when: When; from?: "ade"; outside?: Outside };
+export type Waiting = { id: string; text: string; images: Image[]; files?: string[]; comments?: ImageComment[]; when: When; from?: "ade" | "asker"; outside?: Outside };
 export type PlanEntry = { text: string; status: "pending" | "in_progress" | "completed" };
 
 /** An image of a session, and the index of its row. */
@@ -125,7 +127,22 @@ export type CommandPlace = {
   code?: SentCode;
   /** After a yes, the same command needs no other one. */
   again?: boolean;
+  /** It is a task for another agent, and the command is its text. */
+  helper?: Helper;
 };
+/** An agent that works for the one of this session. `agent` is its id on its server. `session` is on this server; on another one it is in `server`. */
+export type Helper = {
+  title: string; agent: string; name: string; model: string | null; session: string | null;
+  /** The commit that it began with. */
+  begins: string | null;
+  /** It needs the user. */
+  waits: boolean;
+  /** It has text of other people, so the agent that asked got nothing of it. */
+  withheld: boolean;
+  work: HelperWork | null;
+};
+/** What it did, as one commit. `names`: the first of the files. `brought`: the user brought it into the folder of this session. */
+export type HelperWork = { commit: string; files: number; added: number; removed: number; names: string[]; leftOut: string[]; more: number; brought: boolean };
 /** `session` is the one there. */
 export type OnServer = { machine: string; name: string; stage: Stage; session: string | null };
 /** The code is on its way, the other server makes its copy ready, somebody has to say yes there, or it runs. */
@@ -169,7 +186,7 @@ export type NoticeLevel = "info" | "error";
 export type NoticeAction = "sign_in";
 
 export type AdeEvent = { seq: number; ts: number } & (
-  | { kind: "user"; rowId: string; text: string; images?: Image[]; files?: string[]; comments?: ImageComment[]; from?: "ade"; outside?: Outside }
+  | { kind: "user"; rowId: string; text: string; images?: Image[]; files?: string[]; comments?: ImageComment[]; from?: "ade" | "asker"; outside?: Outside }
   | { kind: "text_start"; rowId: string }
   | { kind: "text_delta"; rowId: string; text: string }
   | { kind: "text_end"; rowId: string }
@@ -188,6 +205,7 @@ export type AdeEvent = { seq: number; ts: number } & (
   | { kind: "secret_end"; rowId: string; state: SecretEnd; savedFor: Place | null }
   | ({ kind: "command"; rowId: string; state: "waiting" | "running" } & Command)
   | { kind: "command_start"; rowId: string }
+  | { kind: "helper"; rowId: string; helper: Helper }
   | { kind: "command_away"; rowId: string; stage: Stage; session: string | null; code: SentCode | null }
   | { kind: "command_end"; rowId: string; state: CommandEnd; exitCode: number | null; ms: number | null; hidden: number; problem?: string }
   | ({ kind: "proposal"; rowId: string } & Proposal)
@@ -196,7 +214,7 @@ export type AdeEvent = { seq: number; ts: number } & (
 );
 
 export type Row = { id: string; index: number; firstSeq: number; lastSeq: number; ts: number } & (
-  | { type: "user"; text: string; images?: Image[]; files?: string[]; comments?: ImageComment[]; from?: "ade"; outside?: Outside }
+  | { type: "user"; text: string; images?: Image[]; files?: string[]; comments?: ImageComment[]; from?: "ade" | "asker"; outside?: Outside }
   | { type: "text"; text: string; done: boolean }
   | {
       type: "tool";

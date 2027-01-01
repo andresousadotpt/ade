@@ -31,8 +31,10 @@ use crate::App;
 use crate::agents::{Command, lock};
 use crate::changes;
 use crate::connected::Entry;
+use crate::helpers;
 use crate::http::{host_is_local, refuse};
-use crate::links::{LinkedCall, away};
+use crate::links::LinkedCall;
+use crate::links::away::{self, AgentThere};
 use crate::model::Environment;
 
 /// The largest request.
@@ -55,8 +57,10 @@ const SERVERS: &str = "linked_servers";
 const LOOK: &str = "look_on_server";
 const RUN_THERE: &str = "run_on_server";
 const WRITE_THERE: &str = "write_on_server";
+const AGENTS: &str = "list_agents";
+const HELPER: &str = "start_helper";
 /// Each tool with its arguments.
-const TOOLS: [(&str, &[&str]); 10] = [
+const TOOLS: [(&str, &[&str]); 12] = [
     (LIST, &["environment"]),
     (SECRET, &["name", "reason", "used_for", "environment"]),
     (RUN, &["shell_command", "names", "environment", "folder"]),
@@ -67,6 +71,13 @@ const TOOLS: [(&str, &[&str]); 10] = [
     (LOOK, &["server", "project", "session", "path", "list"]),
     (RUN_THERE, &["server", "shell_command", "project", "folder"]),
     (WRITE_THERE, &["server", "path", "text", "project"]),
+    (AGENTS, &["server"]),
+    (
+        HELPER,
+        &[
+            "title", "task", "agent", "model", "server", "project", "helper",
+        ],
+    ),
 ];
 
 const INSTRUCTIONS: &str = "ADE keeps the user's variables and secrets. Never ask for a secret in \
@@ -271,12 +282,37 @@ pub enum ToolCall {
     Linked(Box<LinkedCall>),
     /// Something for another server.
     Away(AwayCall),
+    /// A task for another agent.
+    Helper(HelperCall),
 }
 
 /// What needs no session to answer it.
 enum OwnCall {
     Servers,
     Look(LookCall),
+    Agents(AgentsCall),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct AgentsCall {
+    server: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct HelperCall {
+    pub title: String,
+    pub task: String,
+    pub agent: Option<String>,
+    pub model: Option<String>,
+    pub server: Option<String>,
+    pub project: Option<String>,
+    /// The id of a helper that goes on.
+    pub helper: Option<String>,
+    /// What the other server says about this agent. ADE fills it in.
+    #[serde(skip)]
+    pub there: Option<AgentThere>,
 }
 
 #[derive(Deserialize)]
@@ -387,6 +423,8 @@ pub enum What {
         id: String,
         runs: Arc<watch::Sender<bool>>,
     },
+    /// A helper, by its id.
+    Helper(String),
 }
 
 impl What {
@@ -401,6 +439,10 @@ impl What {
             Self::Command { id, runs } if *runs.borrow() => format!(
                 "Command {id} is running. {THEN} it has ended. You can also call {RESULT} with \
                  this id."
+            ),
+            Self::Helper(id) => format!(
+                "The helper {id} is not done yet. {THEN} it has ended. You can also call {RESULT} \
+                 with this id."
             ),
             Self::Command { id, .. } => format!(
                 "Command {id} is waiting, because the user has not answered yet. {THEN} it has \
@@ -599,7 +641,10 @@ async fn answer(
     Some(Ok(match request.method.as_str() {
         "initialize" => initialize(request.params(), INSTRUCTIONS),
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": list(has_links(app).await) }),
+        "tools/list" => {
+            let helpers = helpers::may_start(&app.agents, session);
+            json!({ "tools": list(has_links(app).await, helpers) })
+        }
         "tools/call" => match read_call(request.params()) {
             Ok(Ok(Read::Session(call))) => shown(ask_session(app, session, call, until).await),
             Ok(Ok(Read::Own(call))) => {
@@ -667,6 +712,7 @@ fn read_call(params: &str) -> Result<Result<Read, String>, &'static str> {
     let own = match params.name.as_str() {
         SERVERS => Some(read(json).map(|None {}| OwnCall::Servers)),
         LOOK => Some(read(json).map(OwnCall::Look)),
+        AGENTS => Some(read(json).map(OwnCall::Agents)),
         _ => None,
     };
     if let Some(own) = own {
@@ -683,6 +729,7 @@ fn read_call(params: &str) -> Result<Result<Read, String>, &'static str> {
         REPLY => read(json).map(ToolCall::ProposeReply),
         RUN_THERE => read(json).map(|call| ToolCall::Away(AwayCall::Run(call))),
         WRITE_THERE => read(json).map(|call| ToolCall::Away(AwayCall::Write(call))),
+        HELPER => read(json).map(ToolCall::Helper),
         _ => return Err("unknown tool"),
     };
     Ok(call.map(Read::Session))
@@ -703,6 +750,14 @@ async fn ask_server(app: &App, session: &str, call: OwnCall) -> Answer {
     let answer = match call {
         OwnCall::Servers => away::servers(app, session).await,
         OwnCall::Look(call) => away::look(app, session, call).await,
+        OwnCall::Agents(AgentsCall {
+            server: Some(server),
+        }) => away::agents(&app.links, &server).await,
+        OwnCall::Agents(_) => {
+            let own = app.agents.session(session).map(|session| session.agent);
+            let all = helpers::shown(&app.agents, false).await;
+            all.map(|all| helpers::words(&all, own.as_deref()))
+        }
     };
     match answer {
         Ok(text) => Answer::ok(text),
@@ -717,6 +772,18 @@ async fn ask_session(app: &App, session: &str, call: ToolCall, until: Instant) -
     if matches!(call, ToolCall::Run(_)) {
         // The user reads next to the command how many files have changed.
         let _ = timeout_at(until, changes::refresh_for_call(&app.agents, session)).await;
+    }
+    let mut call = call;
+    if let ToolCall::Helper(call) = &mut call
+        && let (Some(server), Some(agent), None) = (&call.server, &call.agent, &call.helper)
+    {
+        // Here, because the other server can take its time, and the session has to hear the user.
+        let there = away::agent_there(&app.links, server, agent, call.model.as_deref());
+        call.there = match timeout_at(until, there).await {
+            Ok(Ok(there)) => Some(there),
+            Ok(Err(problem)) => return Answer::error(problem),
+            Err(_) => return Answer::error("The other server did not answer in time"),
+        };
     }
     let (reply, told) = oneshot::channel();
     let sent = app.agents.send(session, Command::Tool { call, reply });
@@ -742,7 +809,7 @@ async fn ask_session(app: &App, session: &str, call: ToolCall, until: Instant) -
     }
 }
 
-fn list(with_links: bool) -> Value {
+fn list(with_links: bool, with_helpers: bool) -> Value {
     let environment = json!({
         "type": "string",
         "enum": ["development", "staging"],
@@ -806,9 +873,9 @@ fn list(with_links: bool) -> Value {
         ),
         tool(
             RESULT,
-            "Gives the result of a command of run_with_secrets or run_on_server that was waiting \
-             or running.",
-            json!({ "id": text("The id of the command") }),
+            "Waits for the end of a helper, or of a command of run_with_secrets or run_on_server \
+             that was waiting or running, and gives the result.",
+            json!({ "id": text("The id of the command or the helper") }),
             &["id"],
         ),
         tool(
@@ -836,6 +903,49 @@ fn list(with_links: bool) -> Value {
             &["text"],
         ),
     ];
+    if with_helpers {
+        let there =
+            text("The name of another server, from linked_servers. Without one, it is this one");
+        tools.extend([
+            tool(
+                AGENTS,
+                "Lists the agents that can help you, with their models.",
+                json!({ "server": there }),
+                &[],
+            ),
+            tool(
+                HELPER,
+                "Hands a part of your work to another agent, which works at the same time as you, \
+                 in a copy of its own of your code as it is now. Use it for work that stands on \
+                 its own, or when another model fits better. At most 3 work at once. It answers \
+                 at once with an id: call command_result with it to get the answer of the helper, \
+                 and the commit with its work. Nothing that it changes comes into your files by \
+                 itself. The user sees what it does, and answers what it asks.",
+                json!({
+                    "title": text("What it does, in a few words for the user"),
+                    "task": text(
+                        "Everything that it needs to know: the goal, the files, how to check it, \
+                         and what it should answer. It does not know this chat"
+                    ),
+                    "agent": text(
+                        "The id of the agent, from list_agents. Without one, it is the same as \
+                         you. Needed on another server"
+                    ),
+                    "model": text("The model, from list_agents. Without one, it is the same as yours, or the usual one of another agent"),
+                    "server": there,
+                    "project": text(
+                        "On another server: the name or the id of the project there. Without one, \
+                         it is the same project as in this session"
+                    ),
+                    "helper": text(
+                        "The id of a helper that has ended. It goes on with this task, and knows \
+                         what it did before. Leave out its agent, its model and its server"
+                    ),
+                }),
+                &["title", "task"],
+            ),
+        ]);
+    }
     if !with_links {
         return Value::Array(tools);
     }
@@ -1028,9 +1138,11 @@ mod tests {
 
     #[test]
     fn the_list_should_have_the_same_arguments_as_the_rule() {
-        let listed = list(true);
+        let listed = list(true, true);
         let listed = listed.as_array().unwrap();
         assert_eq!(listed.len(), TOOLS.len());
+        let short = [list(false, true), list(true, false), list(false, false)];
+        assert_eq!(short.map(|all| all.as_array().unwrap().len()), [8, 10, 6]);
         for (tool, arguments) in TOOLS {
             let found = listed.iter().find(|listed| listed["name"] == tool).unwrap();
             let schema = &found["inputSchema"];

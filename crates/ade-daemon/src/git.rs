@@ -62,6 +62,8 @@ pub struct Git {
     now: Option<String>,
     /// Another list of files than the one of the user.
     index: Option<PathBuf>,
+    /// The data of the repository, when `folder` stands in for its files.
+    data: Option<PathBuf>,
     /// Where new objects go, and where the others are.
     objects: Option<[PathBuf; 2]>,
     /// The settings of all filters, also those of the user.
@@ -117,6 +119,7 @@ impl Git {
             protocols: None,
             now: None,
             index: None,
+            data: None,
             objects: None,
             filters: BTreeSet::new(),
         };
@@ -163,6 +166,12 @@ impl Git {
     /// Works with this list of files, and leaves the one of the user alone.
     pub fn use_index(&mut self, file: PathBuf) {
         self.index = Some(file);
+    }
+
+    /// Works with the files in this folder, in place of those of the repository.
+    pub fn use_files(&mut self, folder: PathBuf, data: PathBuf) {
+        self.folder = folder;
+        self.data = Some(data);
     }
 
     /// More time, for work that is known to be slow.
@@ -317,6 +326,10 @@ impl Git {
             command.envs(self.now.iter().map(|now| (name, now)));
         }
         command.envs(self.index.iter().map(|file| ("GIT_INDEX_FILE", file)));
+        if let Some(data) = &self.data {
+            command.env("GIT_DIR", data);
+            command.env("GIT_WORK_TREE", &self.folder);
+        }
         if let Some([new, known]) = &self.objects {
             command.env("GIT_OBJECT_DIRECTORY", new);
             command.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", quoted(known));

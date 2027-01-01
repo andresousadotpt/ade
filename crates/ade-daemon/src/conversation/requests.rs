@@ -5,6 +5,7 @@
 //! it in a tool call gets the answer there. When nobody waits any more, the agent gets a message
 //! from ADE instead. So no answer of the user is lost.
 
+mod helpers;
 mod links;
 
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
@@ -17,6 +18,8 @@ use serde_json::Value;
 use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
+pub(super) use self::helpers::FromLink;
+use self::helpers::Handed;
 use super::{BUSY, Conversation, End};
 use crate::agents::Command;
 use crate::connected::{AppCall, Asked, Verdict};
@@ -28,7 +31,7 @@ use crate::mcp::{
     Answer, Later, ReplyCall, RequestCall, RunCall, SecretCall, Told, ToolCall, What,
 };
 use crate::model::{
-    Author, Cautions, Choice, CommandState, Environment, EventBody, OptionKind, Place,
+    Author, Cautions, Choice, CommandState, Environment, EventBody, Helper, OptionKind, Place,
     ProposalState, Proposed, Queued, RowBody, SavedFor, SecretState, SentCode, Stage, Waiting,
     When,
 };
@@ -125,6 +128,8 @@ struct Task {
     write: Option<PathBuf>,
     /// On this server, in this project there.
     server: Option<(String, Option<String>)>,
+    /// The command is a task for another agent.
+    helper: Option<Handed>,
 }
 
 struct OpenCommand {
@@ -139,6 +144,8 @@ struct OpenCommand {
     stop: CancellationToken,
     /// After a yes, this command needs no other one: of this machine, in this project.
     remember: Option<(String, String)>,
+    /// A helper that works has a place among those of its session.
+    working: Option<crate::helpers::Place>,
 }
 
 /// A tool of an account, as the user saw it.
@@ -179,6 +186,12 @@ pub enum News {
         refused: bool,
         /// Why it could not run to its end.
         problem: Option<String>,
+    },
+    /// More is known about a helper.
+    Helper {
+        row_id: String,
+        helper: Box<Helper>,
+        code: Option<Box<SentCode>>,
     },
     /// It is on another server, and went on there.
     Away {
@@ -260,11 +273,18 @@ impl Requests {
 
     /// Counts a new request. An error is for the agent to read.
     fn count(&mut self) -> Result<(), Answer> {
-        if self.proposals.len() + self.secrets.len() + self.commands.len() >= MAX_OPEN {
+        // Helpers have a limit of their own.
+        let commands = self.commands.iter().filter(|o| o.task.helper.is_none());
+        if self.proposals.len() + self.secrets.len() + commands.count() >= MAX_OPEN {
             return Err(Answer::error(format!(
                 "{MAX_OPEN} requests of this session are open already. Wait until one is done"
             )));
         }
+        self.count_time()
+    }
+
+    /// The same for what can go on beside other requests.
+    fn count_time(&mut self) -> Result<(), Answer> {
         self.times.retain(|time| time.elapsed() < HOUR);
         if self.times.len() >= MAX_IN_AN_HOUR {
             return Err(Answer::error(format!(
@@ -312,20 +332,24 @@ fn later(waiters: &mut Waiters, what: What) -> Told {
 impl OpenCommand {
     /// The user has nothing to say about it any more.
     fn goes(&self) -> bool {
-        self.task.server.is_some() || *self.runs.borrow()
+        self.task.server.is_some() || self.working.is_some() || *self.runs.borrow()
     }
 
     fn wait(&mut self) -> Told {
-        let what = What::Command {
-            id: shown_id(&self.row_id).to_owned(),
-            runs: Arc::clone(&self.runs),
+        let id = shown_id(&self.row_id).to_owned();
+        let what = match self.working {
+            Some(_) => What::Helper(id),
+            None => What::Command {
+                id,
+                runs: Arc::clone(&self.runs),
+            },
         };
         later(&mut self.waiters, what)
     }
 }
 
 /// The id of a command as the agent knows it.
-fn shown_id(row_id: &str) -> &str {
+pub fn shown_id(row_id: &str) -> &str {
     row_id
         .strip_prefix(COMMAND)
         .and_then(|id| id.strip_prefix('-'))
@@ -367,6 +391,7 @@ impl Conversation {
             | ToolCall::ProposeRequest(_)
             | ToolCall::ProposeReply(_)
             | ToolCall::Away(_)
+            | ToolCall::Helper(_)
                 if self.user_stops =>
             {
                 wrong("The user stopped the agent, so ADE does nothing. End your turn now")
@@ -377,7 +402,11 @@ impl Conversation {
             ToolCall::ProposeRequest(call) => now(self.propose_request(call)),
             ToolCall::ProposeReply(call) => now(self.propose_reply(call).await),
             ToolCall::Away(call) => self.ask_away(call).await,
-            ToolCall::Linked(call) => self.ask_linked(*call).await,
+            ToolCall::Helper(call) => self.ask_for_helper(call).await,
+            ToolCall::Linked(mut call) => match call.helper.take() {
+                Some(helper) => self.ask_helper(*call, *helper).await,
+                None => self.ask_linked(*call).await,
+            },
         };
         // When the caller has gone, the answer of the user becomes a message.
         let _ = reply.send(told);
@@ -564,8 +593,9 @@ impl Conversation {
         if let Err(problem) = check_command(&self.agents, task.command.clone()).await {
             return wrong(problem);
         }
-        let allowed = (self.requests.allowed.iter())
-            .any(|(other, stamps)| *other == task && *stamps == values.stamps);
+        let mut allowed = self.requests.allowed.iter();
+        let allowed = allowed.any(|(other, stamps)| *other == task && *stamps == values.stamps);
+        let allowed = allowed && !self.is_guarded();
         let row_id = row_id(COMMAND);
         let shown = shown_command(&task, &values);
         let cautions = values.cautions.clone();
@@ -578,6 +608,7 @@ impl Conversation {
             runs: Arc::new(watch::Sender::new(false)),
             stop: self.agents.stop.child_token(),
             remember: None,
+            working: None,
         };
         let told = open.wait();
         if allowed && let Err(problem) = self.start(&open, values).await {
@@ -644,6 +675,7 @@ impl Conversation {
             folder,
             write: None,
             server: None,
+            helper: None,
         })
     }
 
@@ -809,7 +841,12 @@ impl Conversation {
         else {
             return Ok(wrong("This session has no command with this id"));
         };
-        self.forget_news(&has_ended(&row_id));
+        self.forget_end(&row_id, &place);
+        if place.helper.is_some() {
+            let answer = output.unwrap_or_default();
+            let answer = helpers::told(&place, state, problem.as_deref(), &answer);
+            return Ok(now(answer));
+        }
         Ok(now(match state {
             _ if problem.is_some() => Answer::error(problem.unwrap_or_default()),
             CommandState::Done if place.server.is_some() => {
@@ -949,6 +986,14 @@ impl Conversation {
             let open = self.requests.commands.remove(position);
             self.end_command(&open.row_id, CommandState::Refused, None, None);
             self.tell_agent(open.waiters, Answer::ok(REFUSED), has_ended(&open.row_id));
+        } else if self.requests.commands[position].task.helper.is_some() {
+            if self.requests.commands[position].stop.is_cancelled() {
+                return Err(NotTaken::Bad(
+                    "This was stopped, or its link was taken back".to_owned(),
+                ));
+            }
+            let open = self.requests.commands.remove(position);
+            self.begin_for_link(open);
         } else {
             let open = &self.requests.commands[position];
             let values = self.values(&open.task).await.map_err(NotTaken::Bad)?;
@@ -1281,6 +1326,11 @@ impl Conversation {
                 session,
                 code,
             } => return self.went_on(row_id, stage, session, code),
+            News::Helper {
+                row_id,
+                helper,
+                code,
+            } => return self.learned(row_id, helper, code),
         };
         let commands = &mut self.requests.commands;
         let Some(position) = commands.iter().position(|open| open.row_id == row_id) else {
@@ -1295,7 +1345,13 @@ impl Conversation {
         self.end_command(&row_id, state, Some(&done), problem.clone());
         self.transcript.output(row_id.clone(), done.output.clone());
         // After a stop, those who waited know it already.
-        if !open.stop.is_cancelled() {
+        if let Some(helper) = open.place.helper.as_ref()
+            && !open.stop.is_cancelled()
+        {
+            let answer = helpers::told(&open.place, state, problem.as_deref(), &done.output);
+            let news = helpers::ended(&row_id, helper);
+            self.tell_agent(open.waiters, answer, news);
+        } else if !open.stop.is_cancelled() {
             let text = result(
                 done.exit_code,
                 done.ms.unwrap_or_default(),
@@ -1477,17 +1533,21 @@ fn result(exit_code: Option<i32>, ms: u64, hidden: usize, output: &str) -> Strin
         text.push_str(" It printed nothing.");
         return text;
     }
-    let start = (output.char_indices().rev())
-        .nth(MAX_OUTPUT - 1)
-        .map_or(0, |(start, _)| start);
-    if start > 0 {
+    let end = end_of(output);
+    if end.len() < output.len() {
         text.push_str(&format!(
             " These are the last {MAX_OUTPUT} characters of its output."
         ));
     }
     text.push_str("\n\n");
-    text.push_str(&output[start..]);
+    text.push_str(end);
     text
+}
+
+/// As much of a text as an agent gets.
+fn end_of(text: &str) -> &str {
+    let start = text.char_indices().rev().nth(MAX_OUTPUT - 1);
+    &text[start.map_or(0, |(start, _)| start)..]
 }
 
 #[cfg(test)]

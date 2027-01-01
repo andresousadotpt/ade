@@ -13,6 +13,7 @@ mod codehosts;
 mod events;
 mod files;
 mod hacked;
+mod helpers;
 mod install;
 mod install_attacks;
 mod issues;

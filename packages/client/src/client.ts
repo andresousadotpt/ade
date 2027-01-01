@@ -279,7 +279,8 @@ export class AdeClient {
     return this.#prefix + id;
   }
   #own(session: Session): Session {
-    return this.#prefix ? { ...session, id: this.#in(session.id) } : session;
+    if (!this.#prefix) return session;
+    return { ...session, id: this.#in(session.id), ...(session.asker ? { asker: this.#in(session.asker) } : {}) };
   }
   #out(id: string): string {
     return id.startsWith(this.#prefix) ? id.slice(this.#prefix.length) : id;
@@ -658,6 +659,9 @@ export class AdeClient {
       if (view) this.#setProblem(view, wordsOf(error));
     }
   }
+
+  /** Changes the files of the session as a helper did in its copy: all of them, or none. */
+  bringIn = async (sessionId: string, rowId: string): Promise<number> => (await this.#post<{ files: number }>(`/sessions/${encodeURIComponent(sessionId)}/bring-in`, { rowId })).files;
 
   stopTurn(sessionId: string): boolean {
     const view = this.#views.get(sessionId);

@@ -20,10 +20,13 @@ use crate::conversation::{Approval, Conversation, News, SecretAnswer, Taken};
 use crate::copies::InUse;
 use crate::describe::visible_line;
 use crate::git::{self, Git, Place};
+use crate::helpers::Helping;
 use crate::images::Images;
 use crate::links::Links;
 use crate::mcp::{self, Told, ToolCall, Tools};
-use crate::model::{AgentCommand, Content, Image, ProposalState, Said, Session, Status, When};
+use crate::model::{
+    AgentCommand, Author, Content, Image, ProposalState, Said, Session, Status, When,
+};
 use crate::options::{self, Chosen, Offer};
 use crate::outside::Outside;
 use crate::process::Program;
@@ -119,6 +122,11 @@ pub enum Command {
     },
     /// A command that the user approved went on, or has ended.
     News(News),
+    /// From now on, the session counts as one that has read text of other people: nothing that was
+    /// allowed for longer counts any more, and its agent ends. An error when it works.
+    Guard {
+        reply: Reply,
+    },
     /// Gives up what is open, and forgets what counts only for this session, because the user
     /// settles it. An error when it works.
     Settle {
@@ -160,6 +168,23 @@ pub struct Task {
     pub options: Chosen,
     /// What other people wrote, with a title for the session.
     pub outside: Option<(String, Outside)>,
+    /// Another agent asks for it, and not the user.
+    pub begin: Option<Begin>,
+}
+
+/// How a helper begins. `docs/helpers.md` is the contract.
+pub struct Begin {
+    /// The session whose agent asked.
+    pub asker: String,
+    pub title: String,
+    /// The name of the project, because the folder can be a copy with another one.
+    pub project: String,
+    /// Its key.
+    pub key: Option<String>,
+    /// The code of that session as it was then.
+    pub commit: String,
+    /// The task can repeat what other people wrote.
+    pub guarded: bool,
 }
 
 /// An agent that this server can start.
@@ -189,6 +214,8 @@ pub struct Agents {
     pub connected: Arc<Connected>,
     /// The way to other servers. It is there before the first session.
     pub links: OnceLock<Arc<Links>>,
+    /// The agents that work for another one now.
+    pub helping: Arc<Helping>,
     room: Arc<Semaphore>,
     contacts: Mutex<HashMap<String, Contact>>,
     /// The last sign-in for each agent.
@@ -302,6 +329,7 @@ impl Agents {
             tools: Arc::new(parts.tools),
             connected: Arc::new(parts.connected),
             links: OnceLock::new(),
+            helping: Arc::default(),
             room: Arc::new(Semaphore::new(MAX_PROCESSES)),
             contacts: Mutex::default(),
             claims: Mutex::default(),
@@ -427,6 +455,7 @@ impl Agents {
             text: task.text,
             images: task.images,
             outside,
+            from: task.begin.as_ref().map(|_| Author::Asker),
             ..Said::default()
         };
         if self.program(&agent).is_none() {
@@ -435,6 +464,7 @@ impl Agents {
         let Some(mut title) = title(&said) else {
             return Ok(Err("write a task first".to_owned()));
         };
+        let named = named.or_else(|| task.begin.as_ref().map(|begin| begin.title.clone()));
         if let Some(named) = named.as_deref().map(visible_line)
             && !named.trim().is_empty()
         {
@@ -443,6 +473,10 @@ impl Agents {
         if let Some(outside) = &said.outside
             && let Err(problem) = outside.check().and_then(|()| self.may_read(&agent))
         {
+            return Ok(Err(problem));
+        }
+        let guarded = task.begin.as_ref().is_some_and(|begin| begin.guarded);
+        if guarded && let Err(problem) = self.may_read(&agent) {
             return Ok(Err(problem));
         }
         let folder = match check_folder(&task.folder) {
@@ -458,15 +492,25 @@ impl Agents {
         } else {
             options::model_name(&options::with_choices(offers, &task.options))
         };
-        let project = Path::new(&folder).file_name().unwrap_or_default();
+        let project = match &task.begin {
+            Some(begin) => begin.project.clone(),
+            None => {
+                let name = Path::new(&folder).file_name().unwrap_or_default();
+                name.to_string_lossy().into_owned()
+            }
+        };
         let mut new = NewSession {
-            project: project.to_string_lossy().into_owned(),
+            project,
             title,
             agent,
             // Before there is a copy, which has the key of its project.
-            project_key: project::key(Path::new(&folder)),
+            project_key: match &task.begin {
+                Some(begin) => begin.key.clone(),
+                None => project::key(Path::new(&folder)),
+            },
             tool_server: mcp::new_server_name(),
             link: None,
+            asker: task.begin.as_ref().map(|begin| begin.asker.clone()),
             folder,
             worktree: task.worktree,
             branch: None,
@@ -482,7 +526,10 @@ impl Agents {
                 &new.project,
                 folder,
                 &new.title,
-                worktrees::From::Head,
+                match task.begin {
+                    Some(begin) => worktrees::From::Commit(begin.commit),
+                    None => worktrees::From::Head,
+                },
                 &self.stop,
             );
             let copy = match made.await {
@@ -509,7 +556,7 @@ impl Agents {
         transcript.user(&said);
         let work = Work {
             create: Some(new),
-            guard: said.outside.is_some(),
+            guard: said.outside.is_some() || guarded,
             item: said.outside.as_ref().map(|outside| outside.item.clone()),
             ..transcript.take()
         };
@@ -658,6 +705,18 @@ impl Agents {
     /// Gives up what a session has open, before the user settles it.
     pub async fn settle(&self, id: &str) -> Result<(), String> {
         self.ask_idle(id, |reply| Command::Settle { reply }).await
+    }
+
+    /// Notes that text of other people comes into a session, before it does.
+    pub async fn guard(self: &Arc<Self>, id: &str) -> Result<(), String> {
+        const BUSY: &str = "ADE is busy. Try again";
+        let (reply, guarded) = oneshot::channel();
+        let sent = self.send(id, Command::Guard { reply });
+        sent.map_err(|_| BUSY)?;
+        match tokio::time::timeout(END_TIME, guarded).await {
+            Ok(Ok(guarded)) => guarded,
+            _ => Err(BUSY.to_owned()),
+        }
     }
 
     /// Asks a session for something, if anyone looks after it.

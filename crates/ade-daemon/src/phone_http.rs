@@ -24,9 +24,9 @@ use tokio::net::TcpListener;
 
 use crate::agents::folder_state;
 use crate::http::{
-    Failure, Folder, MAX_MESSAGE, NewSession, add_image, agent_options, agents, find_files, folder,
-    image, output, projects, refuse, rows, session_changes, session_commands, session_images,
-    session_turns, sessions, start_session,
+    Failure, Folder, MAX_MESSAGE, NewSession, add_image, agent_options, agents, bring_in,
+    find_files, folder, image, output, projects, refuse, rows, session_changes, session_commands,
+    session_images, session_turns, sessions, start_session,
 };
 use crate::lines::Line;
 use crate::phone_files::AppFiles;
@@ -152,6 +152,10 @@ fn router(app: &Arc<App>) -> Router {
             ),
         )
         .route("/sessions/{id}/changes", get(session_changes))
+        .route(
+            "/sessions/{id}/bring-in",
+            post(bring_in).route_layer(axum::middleware::from_fn(take_time)),
+        )
         .route("/sessions/{id}/rows", get(rows))
         .route("/sessions/{id}/rows/{row_id}/output", get(output))
         .route("/sessions/{id}/turns", get(session_turns))

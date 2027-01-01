@@ -28,7 +28,7 @@ use crate::git;
 use crate::log;
 use crate::model::{
     AgentCommand, AskState, ChangeCounts, CommandState, Environment, Event, EventBody, Exposed,
-    Image, Level, Linked, ProposalState, QuestionState, Queue, Reply, Row, RowBody, Said,
+    Helper, Image, Level, Linked, ProposalState, QuestionState, Queue, Reply, Row, RowBody, Said,
     SecretState, SentCode, Session, Status, Step, ToolState, Turn, Waiting,
 };
 use crate::options::{self, Chosen, Offer};
@@ -75,6 +75,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     sees_images INTEGER,
     guarded    INTEGER NOT NULL DEFAULT 0,
     link       TEXT,
+    asker      TEXT,
     items      TEXT
 );
 -- json is the complete event, exactly as it is sent.
@@ -328,6 +329,7 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "sees_images", "INTEGER"),
     ("sessions", "guarded", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "link", "TEXT"),
+    ("sessions", "asker", "TEXT"),
     ("sessions", "items", "TEXT"),
     ("live", "base", "TEXT"),
     ("copies", "is_foreign", "INTEGER NOT NULL DEFAULT 0"),
@@ -504,6 +506,8 @@ pub struct NewSession {
     pub tool_server: String,
     /// It is for agents of another server.
     pub link: Option<Linked>,
+    /// The session whose agent asked for it.
+    pub asker: Option<String>,
 }
 
 /// What the server must know to continue a session with a real agent.
@@ -542,6 +546,9 @@ pub struct Store {
     writer: SyncSender<Job>,
     readers: Mutex<Vec<Connection>>,
     sessions: watch::Receiver<Sessions>,
+    /// Commands and helpers on other servers that were open when the last server here ended: the
+    /// machine, and the row.
+    lost: Mutex<Vec<(String, String)>>,
 }
 
 /// The next events for a socket.
@@ -576,7 +583,7 @@ impl Store {
         add_new_columns(&mut conn)?;
 
         let mut sessions = load_sessions(&conn)?;
-        end_interrupted(&mut conn, &mut sessions)?;
+        let lost = end_interrupted(&mut conn, &mut sessions)?;
         let (publish, committed) = watch::channel(sessions.clone());
         let (writer, jobs) = sync_channel(1024);
         std::thread::Builder::new()
@@ -587,7 +594,12 @@ impl Store {
             writer,
             readers: Mutex::default(),
             sessions: committed,
+            lost: Mutex::new(lost),
         }))
+    }
+
+    pub fn take_lost(&self) -> Vec<(String, String)> {
+        std::mem::take(&mut *crate::agents::lock(&self.lost))
     }
 
     /// The committed state. It changes after each commit, never before.
@@ -944,6 +956,7 @@ fn create_session(
             guarded: false,
             items: Vec::new(),
             link: new.link.clone(),
+            asker: new.asker.clone(),
         },
     );
     entry.project_key.clone_from(&new.project_key);
@@ -1048,23 +1061,31 @@ fn save_options(conn: &Connection, entry: &mut Entry, new: &Options) -> Result<(
 }
 
 /// Ends the turns that a previous server left open, and everything that waits for the user. Made-up
-/// sessions are left alone.
-fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions) -> Result<()> {
+/// sessions are left alone. Gives what may still run on other servers.
+fn end_interrupted(
+    conn: &mut Connection,
+    sessions: &mut Sessions,
+) -> Result<Vec<(String, String)>> {
+    let mut lost = Vec::new();
     let tx = conn.transaction()?;
     let working = |entry: &&mut Entry| entry.session.live && entry.session.status != Status::Done;
     for entry in sessions.values_mut().filter(working) {
-        let open: Vec<(String, String)> = tx
+        let open: Vec<(String, String, Option<String>)> = tx
             .prepare(
-                "SELECT id, body ->> 'type' FROM rows WHERE session = ?1
+                "SELECT id, body ->> 'type', body ->> '$.server.machine' FROM rows WHERE session = ?1
                    AND (body ->> 'done' = 0
                         OR body ->> 'state' IN ('running', 'open', 'waiting'))
                  ORDER BY idx",
             )?
-            .query_map([entry.num], |row| Ok((row.get(0)?, row.get(1)?)))?
+            .query_map([entry.num], |row| {
+                Ok((row.get(0)?, row.get(1)?, row.get(2)?))
+            })?
             .collect::<rusqlite::Result<_>>()?;
+        let far = open.iter();
+        lost.extend(far.filter_map(|(row_id, _, far)| Some((far.clone()?, row_id.clone()))));
         let mut bodies: Vec<EventBody> = open
             .into_iter()
-            .map(|(row_id, kind)| match kind.as_str() {
+            .map(|(row_id, kind, _)| match kind.as_str() {
                 "text" => EventBody::TextEnd { row_id },
                 "ask" => EventBody::AskEnd {
                     row_id,
@@ -1126,7 +1147,8 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions) -> Result<()>
         turns::save(&tx, entry, Some(now_ms()))?;
         save_session(&tx, entry)?;
     }
-    Ok(tx.commit()?)
+    tx.commit()?;
+    Ok(lost)
 }
 
 /// Saves one event, and updates its row and `entry`. The caller saves `entry` and commits.
@@ -1486,6 +1508,14 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             }
             finish_row(conn, num, row_id, seq, &row)?;
         }
+        EventBody::Helper { row_id, helper } => {
+            let mut row = read_body(conn, num, row_id)?;
+            let RowBody::Command { place, .. } = &mut row else {
+                bail!("news of a helper in a row that is not one");
+            };
+            place.helper = Some(Helper::clone(helper));
+            finish_row(conn, num, row_id, seq, &row)?;
+        }
         EventBody::CommandEnd {
             row_id,
             state: new,
@@ -1595,9 +1625,9 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
         "INSERT INTO sessions
              (num, id, title, project, agent, worktree, status, last_seq, row_count, updated_at,
               status_at, waiting, settled, branch, changes, model, steers, sees_images, exposed,
-              guarded, items, link)
+              guarded, items, link, asker)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22)
+             ?19, ?20, ?21, ?22, ?23)
          ON CONFLICT (num) DO UPDATE SET status = ?7, last_seq = ?8, row_count = ?9,
              updated_at = ?10, status_at = ?11, waiting = ?12, settled = ?13, branch = ?14,
              changes = ?15, model = ?16, steers = ?17, sees_images = ?18,
@@ -1638,6 +1668,7 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
             .then(|| serde_json::to_string(&s.items))
             .transpose()?,
         s.link.as_ref().map(serde_json::to_string).transpose()?,
+        s.asker,
     ])?;
     Ok(())
 }
@@ -1673,7 +1704,7 @@ const SESSION_COLUMNS: &str =
      (SELECT project_key FROM live WHERE live.session = sessions.num) AS project_key,
      (SELECT tool_server FROM live WHERE live.session = sessions.num) AS tool_server,
      status_at, waiting, settled, branch, worktree, changes, model, steers, sees_images, exposed,
-     guarded, items, link";
+     guarded, items, link, asker";
 
 fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let status: String = row.get("status")?;
@@ -1731,6 +1762,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
                     .and_then(|json| serde_json::from_str(&json).ok())
                     .unwrap_or_default(),
                 link: link.and_then(|json| serde_json::from_str(&json).ok()),
+                asker: row.get("asker")?,
             },
         )
     })

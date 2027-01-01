@@ -30,7 +30,7 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Message as FarMessage};
 
 use crate::agents::lock;
-use crate::http::{Failure, MAX_MESSAGE, NewSession, refuse};
+use crate::http::{BringIn, Failure, MAX_MESSAGE, NewSession, refuse};
 use crate::lines::Line;
 use crate::phones::{Closing, Connection, Known, Presence};
 use crate::shared::link::{Way, parse_address};
@@ -122,6 +122,7 @@ enum Kind {
     Upload,
     Folder,
     Start,
+    Bring,
 }
 
 /// The same requests as at the door for phones. `path` is without the first `/`.
@@ -150,6 +151,7 @@ fn kind_of(method: &Method, path: &str) -> Option<Kind> {
         (&Method::GET, ["folder"]) => Some(Kind::Folder),
         (&Method::POST, ["images"]) => Some(Kind::Upload),
         (&Method::POST, ["sessions"]) => Some(Kind::Start),
+        (&Method::POST, ["sessions", _, "bring-in"]) => Some(Kind::Bring),
         _ => None,
     }
 }
@@ -213,6 +215,14 @@ pub async fn ask(
                 Failure(StatusCode::BAD_REQUEST, text.to_owned())
             })?;
             question.body = body.to_bytes();
+        }
+        Kind::Bring => {
+            line.give(LONG);
+            let read = Json::<BringIn>::from_request(request, &()).await;
+            let bad = |error: JsonRejection| Failure(StatusCode::BAD_REQUEST, error.body_text());
+            let Json(wanted) = read.map_err(bad)?;
+            let body = serde_json::to_vec(&wanted).context("what comes in as JSON")?;
+            question.body = body.into();
         }
         Kind::Start => {
             line.give(LONG);
@@ -597,6 +607,9 @@ mod tests {
         assert_eq!(get("images/a1"), Some(Kind::Image));
         assert_eq!(get("folder"), Some(Kind::Folder));
         assert_eq!(kind_of(&Method::POST, "sessions"), Some(Kind::Start));
+        let brings = "sessions/live-1/bring-in";
+        assert_eq!(kind_of(&Method::POST, brings), Some(Kind::Bring));
+        assert_eq!(get(brings), None);
         for bad in [
             "",
             "variables",

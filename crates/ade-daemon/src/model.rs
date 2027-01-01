@@ -54,8 +54,10 @@ pub struct Session {
     pub guarded: bool,
     /// The issues and requests that it belongs to.
     pub items: Vec<CodeRef>,
-    /// Agents of another server use it. It has no agent of its own.
+    /// Agents of another server use it.
     pub link: Option<Linked>,
+    /// The session here whose agent started it. `docs/helpers.md` is the contract.
+    pub asker: Option<String>,
 }
 
 /// Who uses a session from another server. `docs/links.md` is the contract.
@@ -67,9 +69,51 @@ pub struct Linked {
     /// The session of the agent, on its own server.
     pub session: String,
     pub title: String,
+    /// It has an agent of this server, which works for that one. Otherwise it has none.
+    #[serde(default)]
+    pub helper: bool,
 }
 
-/// More about a command that has to do with a link.
+/// A task for another agent. The command is what it has to do.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Helper {
+    pub title: String,
+    /// Its id, on its server.
+    pub agent: String,
+    pub name: String,
+    pub model: Option<String>,
+    /// On this server. On another one, it is next to the name of the server.
+    pub session: Option<String>,
+    /// The commit that it began with.
+    pub begins: Option<String>,
+    /// It needs the user.
+    pub waits: bool,
+    /// It has read what other people wrote, so the agent that asked hears nothing of it.
+    pub withheld: bool,
+    pub work: Option<HelperWork>,
+}
+
+/// What it did, as one commit on top of the one that it began with.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct HelperWork {
+    pub commit: String,
+    pub files: usize,
+    pub added: usize,
+    pub removed: usize,
+    /// The first of the files.
+    #[serde(default)]
+    pub names: Vec<String>,
+    /// The first of those that are not in it, because they look like secrets.
+    pub left_out: Vec<String>,
+    /// How many more.
+    pub more: usize,
+    /// The user brought it into the folder of the session that asked.
+    pub brought: bool,
+}
+
+/// More about a command that has to do with a link or with another agent.
 #[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Place {
     /// It writes this file, and the command is the content.
@@ -84,6 +128,9 @@ pub struct Place {
     /// After a yes, the same command needs no other one.
     #[serde(default, skip_serializing_if = "std::ops::Not::not")]
     pub again: bool,
+    /// It is a task for another agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper: Option<Helper>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
@@ -184,6 +231,8 @@ pub enum When {
 #[serde(rename_all = "snake_case")]
 pub enum Author {
     Ade,
+    /// The agent that this session works for.
+    Asker,
 }
 
 /// What the user says to the agent, or ADE itself.
@@ -600,6 +649,11 @@ pub enum EventBody {
         stage: Stage,
         session: Option<String>,
         code: Option<Box<SentCode>>,
+    },
+    /// More is known about a task for another agent.
+    Helper {
+        row_id: String,
+        helper: Box<Helper>,
     },
     CommandEnd {
         row_id: String,

@@ -5,8 +5,9 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { AboveComposer } from "../src/above-composer.tsx";
 import { Composer } from "../src/composer.tsx";
-import { client, useServer } from "../src/core.ts";
+import { client, useServer, useServers } from "../src/core.ts";
 import { Dialog } from "../src/dialog.tsx";
+import { foldHelpers } from "../src/helper-words.ts";
 import { showHidden } from "../src/hidden-characters.ts";
 import { Icon } from "../src/icons.tsx";
 import { awayWords, serverName } from "../src/server-words.ts";
@@ -36,7 +37,7 @@ function Unreachable({ sessionId }: { sessionId?: string }) {
 /** In a place that is always there: after each sleep it shows for a moment, and nothing may move for that. */
 const Updating = () => <span role="status" data-testid="freshness">Updating…</span>;
 
-function Group({ name, title, sessions }: { name: string; title: string; sessions: Session[] }) {
+function Group({ name, title, sessions, working }: { name: string; title: string; sessions: Session[]; working: ReadonlyMap<string, number> }) {
   const [open, setOpen] = useState(name !== "settled");
   if (sessions.length === 0) return null;
   return (
@@ -44,7 +45,7 @@ function Group({ name, title, sessions }: { name: string; title: string; session
       {name === "settled" ? (
         <button type="button" className="group-title" aria-expanded={open} onClick={() => setOpen(!open)}>{title}<span>{sessions.length}</span><Icon name={open ? "down" : "right"} /></button>
       ) : <h2 className="group-title">{title}<span>{sessions.length}</span></h2>}
-      {open && sessions.map((session) => <SessionRow key={session.id} session={session} open={false} pick={openSession} />)}
+      {open && sessions.map((session) => <SessionRow key={session.id} session={session} open={false} pick={openSession} helpers={working.get(session.id)} />)}
     </section>
   );
 }
@@ -52,7 +53,8 @@ function Group({ name, title, sessions }: { name: string; title: string; session
 function Sessions({ offer, canInstall, covered }: { offer: boolean; canInstall: boolean; covered: boolean }) {
   const sessions = useSyncExternalStore(client.subscribeSessions, client.sessions);
   const link = useLink();
-  const groups = groupSessions(sessions);
+  const folded = foldHelpers(sessions, useServers());
+  const groups = groupSessions(folded.sessions);
   return (
     <section className="list" data-testid="sessions" inert={covered}>
       <header>
@@ -71,7 +73,7 @@ function Sessions({ offer, canInstall, covered }: { offer: boolean; canInstall: 
             </div>
           </aside>
         )}
-        {GROUPS.map(([name, title]) => <Group key={name} name={name} title={title} sessions={groups[name]} />)}
+        {GROUPS.map(([name, title]) => <Group key={name} name={name} title={title} sessions={groups[name]} working={folded.working} />)}
         {link === "connected" && sessions.length === 0 && <p className="empty">No sessions yet. Start the first one on your computer.</p>}
       </div>
       <button type="button" className="fab" aria-label="New session" data-testid="new" onClick={openForm}><Icon name="plus" size={24} /></button>

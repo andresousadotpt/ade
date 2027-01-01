@@ -16,7 +16,8 @@ export function AwayCard({ sessionId, row, server }: { sessionId: string; row: C
   const there = useServers().find(({ id }) => id === server.machine);
   const runs = row.state === "running";
   const { title, steps } = taskWords(row, server);
-  const session = server.session !== null && there && there.state === "ready" ? `${there.key}${there.key === "" ? "" : "~"}${server.session}` : undefined;
+  // On a phone, its card can't be answered.
+  const session = !entry.phone && server.session !== null && there && there.state === "ready" ? `${there.key}${there.key === "" ? "" : "~"}${server.session}` : undefined;
   return (
     <section className="away-card" data-testid="away-card" data-state={row.problem === undefined ? row.state : "problem"} data-stage={server.stage} aria-label={title}>
       <header>
@@ -48,7 +49,7 @@ function Step({ icon, tone, side, children }: { icon: IconName; tone: string; si
 const Left = ({ code }: { code: SentCode }) => <Step icon="lock" tone="" side="They look like secrets">{leftWords(code)}</Step>;
 
 /** Only this is drawn again each second, and only while the card is on screen. */
-function Clock({ since }: { since: number }) {
+export function Clock({ since }: { since: number }) {
   const [now, setNow] = useState(Date.now);
   useEffect(() => {
     const timer = setInterval(() => setNow(Date.now()), 1_000);

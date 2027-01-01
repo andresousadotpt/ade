@@ -18,7 +18,7 @@ import { PlanList } from "./plan.tsx";
 import { age } from "./session-list.ts";
 import { shorten } from "./tool-output.ts";
 import { Chosen, FoldLine, Result } from "./turn-parts.tsx";
-import { CommandLine, FromAde, ProposalLine, SecretLine } from "./variable-lines.tsx";
+import { CommandLine, FromAde, FromAsker, ProposalLine, SecretLine } from "./variable-lines.tsx";
 import { closeViewer, getShown, subscribeViewer, type Shown } from "./viewer-store.ts";
 
 export const Transcript = memo(function Transcript() {
@@ -71,7 +71,7 @@ const RowView = memo(function RowView({ view, index, fold, bare, result }: { vie
   }
   const content = (
     <>
-      {row.type === "user" ? row.from ? <FromAde sessionId={view.id} row={row} /> : <UserMessage sessionId={view.id} row={row} />
+      {row.type === "user" ? row.from === "ade" ? <FromAde sessionId={view.id} row={row} /> : row.from ? <FromAsker sessionId={view.id} row={row} /> : <UserMessage sessionId={view.id} row={row} />
         : row.type === "text" ? <Markdown text={row.text} />
         : row.type === "images" ? <ImageGroup sessionId={view.id} row={row.index} images={row.images} />
         : row.type === "plan" ? <section className="plan-box" aria-label="Plan"><h2>Plan</h2><PlanList entries={row.entries} /></section>
@@ -87,7 +87,7 @@ const RowView = memo(function RowView({ view, index, fold, bare, result }: { vie
     </>
   );
   return (
-    <div ref={element} className={`row ${row.type === "user" && row.from ? "from-ade" : row.type}`} data-testid="row" data-index={index}>
+    <div ref={element} className={`row ${row.type === "user" && row.from === "ade" ? "from-ade" : row.type}`} data-testid="row" data-index={index}>
       {line ? <>{line}<div className="under">{content}</div></> : content}
     </div>
   );

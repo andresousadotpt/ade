@@ -311,6 +311,33 @@ textarea.value-field[data-secret] { -webkit-text-security: disc; }
 .away-output { display: inline-flex; align-items: center; gap: 6px; padding: 0; color: var(--dim); }
 .away-output:hover { color: var(--text); }
 .away-card .output { margin: 0; }
+/* A part of the work that another agent does, from the mockup 11. */
+.helper-card { gap: 0; padding: 0; }
+.helper-head { display: flex; align-items: center; gap: 14px; width: 100%; min-height: 58px; padding: 8px 14px 8px 16px; border-radius: 12px; text-align: start; }
+button.helper-head:hover { background: var(--control); }
+.helper-head > .i { flex: none; color: var(--dim); }
+.helper-words { flex: 1; min-width: 0; }
+.helper-words b { display: block; font-weight: 400; line-height: 20px; overflow-wrap: anywhere; }
+.helper-words small { display: block; font-size: 13px; line-height: 18px; color: var(--dim); overflow-wrap: anywhere; }
+.helper-head .status { flex: none; font-variant-numeric: tabular-nums; }
+.helper-head .status.over { color: var(--dim); }
+.helper-card > :is(ul, footer, .form-note, .helper-answer) { margin: 0 16px 12px; }
+/* As high as the button before it. */
+.brought { display: inline-flex; align-items: center; gap: 6px; min-height: 28px; font-size: 13px; color: var(--ok); }
+.helper-answer { max-height: 480px; padding: 10px 14px; overflow-y: auto; border-radius: 8px; background: var(--background); }
+.task-from { margin: 0 0 4px; font-size: 13px; line-height: 18px; color: var(--dim); }
+/* How many work for a session in the list. */
+.session-line .counts.with-icon { display: inline-flex; align-items: center; gap: 4px; }
+/* Above the field for messages. */
+.helpers { margin-top: 6px; border: 1px solid var(--border); border-radius: 12px; }
+.helpers ul { max-height: 30vh; margin: 0; padding: 0; overflow-y: auto; list-style: none; }
+.helper-line, .helpers li { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 3px 4px 3px 14px; }
+.helper-line { color: var(--dim); }
+.helper-line b { font-weight: 400; color: var(--text); }
+.helpers li, .helper-line + .helper-line { border-top: 1px solid var(--line); }
+.helpers .cut { flex: 1; }
+.helpers .status { flex: none; }
+.helpers button { flex: none; display: inline-flex; align-items: center; gap: 6px; padding-block: 2px; }
 .command-problem { margin: 0 0 6px 24px; }
 .composer.linked { display: flex; flex-direction: row; align-items: center; gap: 12px; min-height: 52px; padding: 10px 12px 10px 16px; color: var(--dim); }
 .composer.linked p { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }

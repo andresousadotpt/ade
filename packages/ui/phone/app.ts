@@ -240,6 +240,7 @@ export function start(): void {
   entry.endpoint = endpoint;
   entry.other = other;
   entry.seeChanges = openChanges;
+  entry.openSession = openSession;
   entry.signedOut = () => void signedOut();
   list.waits = true;
   fit();

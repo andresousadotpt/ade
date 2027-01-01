@@ -1,3 +1,4 @@
+import { useSession } from "../src/core.ts";
 import { useAgentName, useCard } from "../src/use-card.ts";
 import { Icon } from "../src/icons.tsx";
 import { QuestionCard } from "../src/question.tsx";
@@ -7,7 +8,9 @@ import { list } from "../src/variables.ts";
 /** A question can be answered here. Values and commands with secrets can't: the phone's door has no such request. */
 export function OpenCard({ sessionId }: { sessionId: string }) {
   const row = useCard(sessionId);
-  const agent = useAgentName(sessionId);
+  const own = useAgentName(sessionId);
+  const link = useSession(sessionId)?.link;
+  const agent = link ? showHidden(link.name).text : own;
   if (!row) return null;
   if (row.type === "question") return <QuestionCard key={`${sessionId}:${row.id}`} sessionId={sessionId} row={row} />;
   if (row.type === "proposal") {
@@ -22,7 +25,7 @@ export function OpenCard({ sessionId }: { sessionId: string }) {
     );
   }
   const value = row.type === "secret";
-  const wants = row.type === "secret" ? `needs ${showHidden(row.name).text}` : row.names.length > 0 ? `wants to run a command with ${showHidden(list(row.names)).text}` : row.write === undefined ? "wants to run a command here" : `wants to write ${showHidden(row.write).text} here`;
+  const wants = row.type === "secret" ? `needs ${showHidden(row.name).text}` : row.helper ? "wants to let an agent work here" : row.names.length > 0 ? `wants to run a command with ${showHidden(list(row.names)).text}` : row.write === undefined ? "wants to run a command here" : `wants to write ${showHidden(row.write).text} here`;
   return (
     <section className="question-card elsewhere" data-testid={value ? "secret-card" : "command-card"} role="status">
       <Icon name={value ? "key" : "alert"} size={20} />

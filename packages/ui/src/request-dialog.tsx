@@ -3,9 +3,8 @@ import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "rea
 import { accountName, hostName } from "./account-words.ts";
 import { AppIcon } from "./app-icon.tsx";
 import { openMarket } from "./app.ts";
-import { useSession } from "./chat-header.tsx";
 import { HiddenNote, KeyNote, sendProblem } from "./comment-form.tsx";
-import { client, useServer } from "./core.ts";
+import { client, useServer, useSession } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
 import { Icon } from "./icons.tsx";
 import { asWhom, OpenThere } from "./issue-detail.tsx";

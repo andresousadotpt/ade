@@ -193,8 +193,11 @@ fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
                 command,
                 state: CommandState::Done,
                 exit_code,
+                place,
                 ..
-            } => checks.ran(index, command, exit_code.map(i64::from)),
+            } if place.helper.is_none() => {
+                checks.ran(index, command, exit_code.map(i64::from));
+            }
             RowBody::Images { images } => turn.images += images.len(),
             _ => {}
         }

@@ -5,7 +5,9 @@
 
 pub mod app;
 pub mod away;
+pub mod bring;
 pub mod code;
+mod helper;
 mod look;
 mod pack;
 
@@ -33,6 +35,7 @@ use tokio::sync::{oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use self::code::{MAX_HAVE, MAX_LEFT, MAX_PACK, is_commit};
+use self::helper::{Did, Wanted};
 use self::look::Look;
 use crate::App;
 use crate::about;
@@ -44,7 +47,7 @@ use crate::http::Failure;
 use crate::lines::Line;
 use crate::log;
 use crate::mcp::{self, Told as Asked, ToolCall, What};
-use crate::model::{CommandState, Linked, RowBody, SentCode, Status};
+use crate::model::{CommandState, Helper, Linked, RowBody, SentCode, Status};
 use crate::project;
 use crate::projects;
 use crate::shared::Shared;
@@ -62,6 +65,8 @@ const WAIT: Duration = Duration::from_secs(5);
 pub const MAX_PIECE: usize = 2 * 1024 * 1024;
 /// How long the result of a task can be asked for, and how long parts of code wait for the rest.
 const KEPT: Duration = Duration::from_secs(60 * 60);
+/// After this time without a question about a task, it ends. The other server gives up earlier.
+const ALONE: Duration = Duration::from_secs(15 * 60);
 const HOUR: Duration = Duration::from_secs(60 * 60);
 const DAY: Duration = Duration::from_secs(24 * 60 * 60);
 /// These are for each machine, so that one of them can't take the place of the others.
@@ -93,6 +98,12 @@ pub struct Links {
     /// The first commits of each project. They don't change.
     roots: tokio::sync::Mutex<HashMap<String, Vec<String>>>,
     count: AtomicU64,
+    /// The work of a helper on its way, by the machine that gets it.
+    packs: Mutex<HashMap<String, helper::Pack>>,
+    /// Only one work at a time comes in, because that is what the other side keeps.
+    fetches: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Tasks that were stopped before they came, as in `tasks`.
+    stopped: Mutex<HashMap<(String, String), Instant>>,
 }
 
 #[derive(Default)]
@@ -116,7 +127,10 @@ struct Task {
     end: CancellationToken,
     /// The session there, and the project here.
     of: (String, String),
+    is_helper: bool,
     last: Mutex<Instant>,
+    /// What a helper did.
+    kept: Mutex<Option<helper::Kept>>,
 }
 
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -142,6 +156,9 @@ pub struct Outcome {
     pub output: String,
     /// It could not run.
     pub problem: Option<String>,
+    /// It was the task of an agent.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub helper: Option<Did>,
 }
 
 impl Outcome {
@@ -164,6 +181,8 @@ pub struct LinkedCall {
     pub allowed: bool,
     /// After a yes, it needs no other one: of this machine, in this project.
     pub remember: Option<(String, String)>,
+    /// The command is a task for the agent of the session.
+    pub helper: Option<Box<Helper>>,
     pub end: CancellationToken,
 }
 
@@ -190,6 +209,12 @@ enum Ask {
     Stop {
         task: String,
     },
+    Agents {},
+    /// What a helper did.
+    Work {
+        task: String,
+        at: usize,
+    },
 }
 
 #[derive(Deserialize)]
@@ -205,6 +230,8 @@ struct Start {
     write: Option<String>,
     #[serde(default)]
     folder: String,
+    /// The command is a task for this agent.
+    agent: Option<Wanted>,
 }
 
 #[derive(Deserialize)]
@@ -250,9 +277,7 @@ async fn answer(app: &Arc<App>, from: &str, ask: Value) -> Told {
     // Also without a link: it only ends a task, or hears that the task has ended.
     match &ask {
         Ask::Stop { task } => {
-            if let Some(task) = links.task(from, task) {
-                task.end.cancel();
-            }
+            links.stop(from, task);
             return Ok(json!({}));
         }
         Ask::Wait { task, seen } => {
@@ -301,6 +326,17 @@ async fn answer(app: &Arc<App>, from: &str, ask: Value) -> Told {
             links.take_piece(from, &upload, at, &data)?;
             Ok(json!({}))
         }
+        Ask::Agents {} => {
+            acts(right.level)?;
+            helper::agents(app).await
+        }
+        Ask::Work { task, at } => {
+            let key = links.task(from, &task).map(|task| task.of.1.clone());
+            let id = project_id(&key.unwrap_or_default());
+            let (_, level) = links.project(&right, &id).await.map_err(failed)??;
+            acts(level)?;
+            helper::piece(links, from, &task, at).await
+        }
         Ask::Start(start) => {
             let (key, level) = links
                 .project(&right, &start.project)
@@ -336,6 +372,9 @@ impl Links {
             lately: Mutex::default(),
             roots: tokio::sync::Mutex::default(),
             count: AtomicU64::new(0),
+            packs: Mutex::default(),
+            fetches: Mutex::default(),
+            stopped: Mutex::default(),
         })
     }
 
@@ -355,7 +394,7 @@ impl Links {
     }
 
     /// A path for a file that nobody else uses.
-    fn free_file(&self) -> PathBuf {
+    pub fn free_file(&self) -> PathBuf {
         let number = self.count.fetch_add(1, Ordering::Relaxed);
         self.folder.join(format!("{number}.part"))
     }
@@ -363,6 +402,21 @@ impl Links {
     fn task(&self, from: &str, id: &str) -> Option<Arc<Task>> {
         let tasks = lock(&self.tasks);
         tasks.get(&(from.to_owned(), id.to_owned())).cloned()
+    }
+
+    fn stop(&self, from: &str, id: &str) {
+        // One lock, so that a start is before or after it.
+        let tasks = lock(&self.tasks);
+        let name = (from.to_owned(), id.to_owned());
+        if let Some(task) = tasks.get(&name) {
+            return task.end.cancel();
+        }
+        let mut stopped = lock(&self.stopped);
+        stopped.retain(|_, time| time.elapsed() < ALONE);
+        let own = stopped.keys().filter(|(machine, _)| machine == from);
+        if own.count() < MAX_TASKS && id.len() <= MAX_ID {
+            stopped.insert(name, Instant::now());
+        }
     }
 
     async fn used(&self, from: &str) -> Result<()> {
@@ -551,7 +605,9 @@ impl Links {
                 tasks.remove(&name);
             }
             let is_busy = |((machine, _), task): (&(String, String), &Arc<Task>)| {
-                machine == from && task.of == of && !task.has_ended()
+                // Each helper has a session of its own.
+                let is_helper = start.agent.is_some() || task.is_helper;
+                machine == from && task.of == of && !is_helper && !task.has_ended()
             };
             if tasks.iter().any(is_busy) {
                 return Err(
@@ -575,12 +631,18 @@ impl Links {
                 state: watch::Sender::new((0, Progress::Prepares)),
                 end: link.child_token(),
                 of,
+                is_helper: start.agent.is_some(),
                 last: Mutex::new(Instant::now()),
+                kept: Mutex::default(),
             });
+            if lock(&self.stopped).remove(&name).is_some() {
+                task.end.cancel();
+            }
             tasks.insert(name, Arc::clone(&task));
             task
         };
         let (app, from) = (Arc::clone(app), from.to_owned());
+        tokio::spawn(end_when_alone(Arc::clone(&task), ALONE));
         // Tracked, so that no half of a copy stays when the server stops.
         let tasks = app.tasks.clone();
         tasks.spawn(async move {
@@ -592,10 +654,34 @@ impl Links {
             // When the link is gone, that is the reason, whatever else went wrong.
             task.tell(match link.is_cancelled() && !app.stop.is_cancelled() {
                 true => Outcome::problem(GONE),
-                false => end,
+                false => without_values(&app, end).await,
             });
         });
         Ok(())
+    }
+}
+
+/// The problem can be in the words of an agent, and then a secret can be in it.
+async fn without_values(app: &App, end: Progress) -> Progress {
+    let Progress::Ended(mut outcome) = end else {
+        return end;
+    };
+    if let Some(problem) = outcome.problem.take() {
+        let clean = look::without_values(app, problem).await;
+        outcome.problem = Some(clean.unwrap_or_else(|problem| problem));
+    }
+    Progress::Ended(outcome)
+}
+
+/// The other server asks how a task goes, until it has ended. When it does not for so long, it has
+/// given up, or was started again.
+async fn end_when_alone(task: Arc<Task>, time: Duration) {
+    while !task.has_ended() {
+        let alone = lock(&task.last).elapsed();
+        if alone >= time {
+            return task.end.cancel();
+        }
+        tokio::time::sleep(time - alone).await;
     }
 }
 
@@ -624,25 +710,33 @@ async fn work(
     from: &str,
     key: String,
     level: Level,
-    start: Start,
+    mut start: Start,
 ) -> Result<Outcome, String> {
     let links = &app.links;
-    let failed = |error: anyhow::Error| {
-        log(format_args!("cannot do a task of a link: {error:#}"));
-        "That server has a problem. Try again".to_owned()
-    };
+    let failed = |error: anyhow::Error| failed_with("do a task of a link", &error);
+    let wanted = start.agent.take();
+    if task.end.is_cancelled() {
+        return Ok(stopped(None));
+    }
+    if wanted.as_ref().is_some_and(Wanted::goes_on) {
+        // It works with what it has already.
+        return helper::work(app, task, from, &key, level, start, wanted).await;
+    }
     let pack = match &start.upload {
         Some(upload) => Some(links.take_upload(from, upload)?),
         None => None,
     };
     let of = (from.to_owned(), start.from.session.clone(), key.clone());
-    if links.session_of(of).await.map_err(failed)?.is_none() {
+    if wanted.is_some() || links.session_of(of).await.map_err(failed)?.is_none() {
         // Before anything of the code stays here.
         links.has_room(from).await?;
     }
-    code::take(Path::new(&key), pack, &start.code.commit).await?;
+    code::take(Path::new(&key), pack, &start.code.commit, None).await?;
     if task.end.is_cancelled() {
         return Ok(stopped(None));
+    }
+    if wanted.is_some() {
+        return helper::work(app, task, from, &key, level, start, wanted).await;
     }
     let session = session_for(app, from, &key, &start).await?;
     if task.end.is_cancelled() {
@@ -667,9 +761,16 @@ async fn work(
         code: start.code,
         allowed,
         remember: (level == Level::Auto).then(|| (from.to_owned(), key)),
+        helper: None,
         end: task.end.clone(),
     };
     follow(app, task, session, call).await
+}
+
+/// The words for the other server. The reason is for the log here.
+fn failed_with(what: &str, error: &anyhow::Error) -> String {
+    log(format_args!("cannot {what}: {error:#}"));
+    "That server has a problem. Try again".to_owned()
 }
 
 fn stopped(session: Option<String>) -> Outcome {
@@ -756,6 +857,7 @@ async fn follow(
         hidden,
         output: end_of(output),
         problem,
+        helper: None,
     })
 }
 
@@ -851,7 +953,9 @@ async fn session_for(
             name,
             session: start.from.session.clone(),
             title,
+            helper: false,
         }),
+        asker: None,
     };
     let work = Work {
         create: Some(new),
@@ -960,4 +1064,31 @@ pub async fn remember(
         Ok::<_, anyhow::Error>(())
     };
     store.write(write)?.await.context("not saved")?
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[tokio::test]
+    async fn a_task_should_end_when_nobody_asks_about_it() {
+        let task = Arc::new(Task {
+            state: watch::Sender::new((0, Progress::Prepares)),
+            end: CancellationToken::new(),
+            of: Default::default(),
+            is_helper: true,
+            last: Mutex::new(Instant::now()),
+            kept: Mutex::default(),
+        });
+        let time = Duration::from_millis(300);
+        let ends = tokio::spawn(end_when_alone(Arc::clone(&task), time));
+        let begins = Instant::now();
+        while begins.elapsed() < time * 2 {
+            *lock(&task.last) = Instant::now();
+            tokio::time::sleep(Duration::from_millis(20)).await;
+        }
+        assert!(!task.end.is_cancelled());
+        task.end.cancelled().await;
+        ends.await.unwrap();
+    }
 }

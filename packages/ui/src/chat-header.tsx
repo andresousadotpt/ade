@@ -2,14 +2,11 @@ import { memo, useSyncExternalStore } from "react";
 import { AgentIcon, useAgent } from "./agent-icon.tsx";
 import { isMac, openFind } from "./app.ts";
 import { copyText } from "./copy.ts";
-import { client, entry, useServer } from "./core.ts";
+import { client, entry, useServer, useSession } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { Menu } from "./menu.tsx";
 import { serverName } from "./server-words.ts";
-
-/** Undefined for a session that this server does not have. */
-export const useSession = (id: string | undefined) => useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === id));
 
 export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: string | undefined }) {
   const session = useSession(sessionId);

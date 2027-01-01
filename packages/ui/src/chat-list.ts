@@ -1,3 +1,4 @@
+import { helperLines } from "./helper-words.ts";
 import { taskWords } from "./task-words.ts";
 import type { Row, Runs, SessionView } from "@ade/client";
 import { answerWords } from "./answers.ts";
@@ -86,9 +87,10 @@ export function estimateHeight(row: Row | undefined, width: number): number {
     const answers = row.state === "answered" ? row.fields.reduce((sum, field) => sum + wrappedLines(answerWords(field, row.content?.[field.key]), wide * 0.65) * line + 4, 6) : line;
     return 42 + (row.message ? wrappedLines(row.message, wide) * line : 0) + answers;
   }
+  if (row.type === "command" && row.helper && (row.server || row.helper.session !== null || row.state !== "waiting")) return (78 + (helperLines(row).length > 0 ? 8 + 30 * helperLines(row).length : 0) + (row.state === "done" ? 36 : 0)) * scale;
   if (row.type === "command" && row.server) return (96 + 30 * taskWords(row, row.server).steps.length + (row.code?.leftOut.length ? 30 : 0) + (row.state === "running" ? 0 : 30)) * scale;
   // As high before the answer as after it.
-  if (row.type === "secret" || row.type === "command" || row.type === "proposal" || (row.type === "user" && row.from)) return tool + 4;
+  if (row.type === "secret" || row.type === "command" || row.type === "proposal" || (row.type === "user" && row.from === "ade")) return tool + 4;
   if (row.type === "notice") return wrappedLines(row.text, Math.max(20, (width - 14) / letter)) * line + (row.action ? 20 : 12);
   if (row.type === "images") return groupHeight(row.images, width) + 16;
   if (row.type === "plan") return row.entries.reduce((sum, { text }) => sum + wrappedLines(text, Math.max(20, (width - 54) / letter)) * line + 4, 54);
@@ -96,7 +98,7 @@ export function estimateHeight(row: Row | undefined, width: number): number {
   if (row.type === "text") return wrappedLines(row.text, perLine) * line + 32;
   const pictures = row.images ? smallHeight(row.images.length, width) : 0;
   const comments = row.comments ? row.comments.reduce((sum, { text }) => sum + wrappedLines(text, perLine - 4) * line + 4, 0) + new Set(row.comments.map(({ image }) => image)).size * line + 8 : 0;
-  return (row.text === "" ? 16 : wrappedLines(row.text, perLine) * line + 44) + pictures + comments + (row.outside ? line + 8 : 0);
+  return (row.text === "" ? 16 : wrappedLines(row.text, perLine) * line + 44) + pictures + comments + (row.outside ? line + 8 : 0) + (row.from ? line : 0);
 }
 
 /** The last visible row of the latest turn, if that turn is over and there is a result to show. */

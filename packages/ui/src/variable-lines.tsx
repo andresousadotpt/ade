@@ -2,6 +2,9 @@ import type { CommandRow, ProposalRow, Row, SecretRow } from "@ade/client";
 import { useSyncExternalStore } from "react";
 import { getNow, subscribeNow } from "./clock.ts";
 import { showHidden } from "./hidden-characters.ts";
+import { HelperCard } from "./helper-card.tsx";
+import { askerOf, taskFrom } from "./helper-words.ts";
+import { client, useSession } from "./core.ts";
 import { Icon } from "./icons.tsx";
 import { proposalWords } from "./proposal-words.ts";
 import { age } from "./session-list.ts";
@@ -43,6 +46,9 @@ export function ProposalLine({ row }: { row: ProposalRow }) {
 }
 
 export function CommandLine({ sessionId, row }: { sessionId: string; row: CommandRow }) {
+  const visits = useSession(sessionId)?.link != null;
+  // In the session that another server uses, its yes is a line like any other.
+  if (row.helper && !visits) return <HelperCard sessionId={sessionId} row={row} helper={row.helper} />;
   return row.server ? <AwayCard sessionId={sessionId} row={row} server={row.server} /> : <OwnCommand sessionId={sessionId} row={row} />;
 }
 
@@ -63,6 +69,13 @@ function OwnCommand({ sessionId, row }: { sessionId: string; row: CommandRow }) 
       {open && <pre className="output code-order" data-testid="command-output">{text}</pre>}
     </>
   );
+}
+
+/** The agent of another session wrote this task. */
+export function FromAsker({ sessionId, row }: { sessionId: string; row: Extract<Row, { type: "user" }> }) {
+  const session = useSession(sessionId);
+  const asker = useSession(session && askerOf(session, client.servers()));
+  return <div className="bubble" data-testid="from-asker"><p className="task-from">{taskFrom(session, asker)}</p>{showHidden(row.text).text}</div>;
 }
 
 /** ADE wrote this to the agent, so it is no message of the user. */

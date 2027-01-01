@@ -19,7 +19,7 @@ export const Status = memo(function Status({ session }: { session: Session }) {
 }, (a, b) => same(a.session, b.session));
 
 /** One session in the list of the desktop or the phone. */
-export const SessionRow = memo(function SessionRow({ session, open, pick }: { session: Session; open: boolean; pick: (id: string) => void }) {
+export const SessionRow = memo(function SessionRow({ session, open, pick, helpers = 0 }: { session: Session; open: boolean; pick: (id: string) => void; /** How many agents work for it now. */ helpers?: number }) {
   const server = useServer(session.id);
   const agent = useAgent(session.agent, session.id);
   const { letters, colour } = badge(session.project);
@@ -35,12 +35,13 @@ export const SessionRow = memo(function SessionRow({ session, open, pick }: { se
       <span className="session-line">
         <Icon name={server?.key ? "server" : "laptop"} size={14} />
         <span className="computer">{serverName(server)}</span>
+        {helpers > 0 && <span className="counts with-icon" data-testid="helper-count" role="img" aria-label={helpers === 1 ? "1 helper works" : `${helpers} helpers work`} title={helpers === 1 ? "1 helper works" : `${helpers} helpers work`}><Icon name="bot" size={14} />{helpers}</span>}
         {changes && counts(changes) !== "" && <span className="counts">{counts(changes)}</span>}
         <AgentIcon name={agent?.name ?? session.agent} icon={agent?.icon} />
       </span>
     </button>
   );
-}, (a, b) => a.open === b.open && same(a.session, b.session));
+}, (a, b) => a.open === b.open && a.helpers === b.helpers && same(a.session, b.session));
 
 /** The number of rows changes up to four times a second and is not shown. */
 const same = (a: Session, b: Session) =>

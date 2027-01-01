@@ -9,7 +9,7 @@
 mod requests;
 
 pub use requests::{
-    Approval, MAX_PROPOSED, MAX_REQUEST_TITLE, News, NotTaken, SecretAnswer, Taken,
+    Approval, MAX_PROPOSED, MAX_REQUEST_TITLE, News, NotTaken, SecretAnswer, Taken, shown_id,
 };
 
 use std::collections::VecDeque;
@@ -28,6 +28,7 @@ use crate::agents::{Agents, Command, FULL, lock};
 use crate::comments;
 use crate::connected::Entry;
 use crate::describe::visible_line;
+use crate::helpers;
 use crate::mcp::{self, Access};
 use crate::mentions::{self, Part};
 use crate::model::{
@@ -41,7 +42,7 @@ use crate::store::{self, Abilities, Options, Saved, Work};
 use crate::transcript::{Closed, TooMuch, Transcript, no_answer, no_reply};
 use crate::variables::Kind;
 use crate::{log, project};
-use requests::Requests;
+use requests::{FromLink, Requests};
 
 /// How long an agent may take to start, and to answer everything except a prompt.
 const SETUP_TIME: Duration = Duration::from_secs(60);
@@ -186,6 +187,9 @@ pub struct Conversation {
     hurried: bool,
     /// What the agent asked ADE for.
     requests: Requests,
+    /// What an agent of another server wants done here. Without it, nothing may start in a session
+    /// that a link uses.
+    from_link: Option<FromLink>,
     /// A text that other people wrote comes with the next commit, and belongs to this.
     guard: Option<CodeRef>,
     /// What the user chose, such as the model.
@@ -229,6 +233,7 @@ impl Conversation {
             halted: false,
             hurried: false,
             requests: Requests::default(),
+            from_link: None,
             guard: None,
             chosen: Chosen::new(),
             look,
@@ -242,6 +247,11 @@ impl Conversation {
         }
         if let Some(entry) = self.agents.store.sessions().borrow().get(&self.id) {
             self.queue = Queue::clone(&entry.queue);
+        }
+        if self.is_linked() {
+            // From before the last start. The link does not know of it any more.
+            self.pause();
+            self.save();
         }
         if let Some((transcript, said, received)) = first {
             self.transcript = transcript;
@@ -340,7 +350,16 @@ impl Conversation {
                     Ok(())
                 }
                 Ok(Next::Command(Command::Settle { reply })) => {
-                    let _ = reply.send(self.settle().await);
+                    let settled = self.settle().await;
+                    if settled.is_ok() {
+                        // What it still does in the background cannot ask for anything new.
+                        self.end_agent().await;
+                    }
+                    let _ = reply.send(settled);
+                    Ok(())
+                }
+                Ok(Next::Command(Command::Guard { reply })) => {
+                    let _ = reply.send(self.guard_now().await);
                     Ok(())
                 }
                 Ok(Next::Command(Command::SetOption {
@@ -392,11 +411,7 @@ impl Conversation {
 
     /// An error is for the user to read.
     fn check(&self, said: &Said) -> Result<(), String> {
-        if self.is_linked() {
-            return Err(
-                "Agents of another server use this session. Nobody here answers".to_owned(),
-            );
-        }
+        self.only_here()?;
         let agent = self.agent_id();
         if self.agents.program(&agent).is_none() {
             return Err(format!("this server has no agent \"{agent}\""));
@@ -413,7 +428,23 @@ impl Conversation {
         Ok(())
     }
 
-    /// Agents of another server use this session, and no agent of this one.
+    /// An error is for the user to read.
+    fn only_here(&self) -> Result<(), String> {
+        let session = self.agents.session(&self.id);
+        match session.and_then(|session| session.link) {
+            None => Ok(()),
+            Some(link) if link.helper => Err(
+                "This agent works for one of another server. You can answer what it asks, and \
+                 stop it"
+                    .to_owned(),
+            ),
+            Some(_) => {
+                Err("Agents of another server use this session. Nobody here answers".to_owned())
+            }
+        }
+    }
+
+    /// Agents of another server use this session.
     fn is_linked(&self) -> bool {
         let session = self.agents.session(&self.id);
         session.is_some_and(|session| session.link.is_some())
@@ -434,6 +465,19 @@ impl Conversation {
         }
     }
 
+    /// The same, for such a text that comes without a message, while nothing works.
+    async fn guard_now(&mut self) -> Result<(), String> {
+        if self.transcript.has_open_asks() || !self.queue.messages.is_empty() {
+            return Err(BUSY.to_owned());
+        }
+        self.requests.forget_allowed();
+        self.transcript.guard();
+        // It began with other rights, and can still do something in the background.
+        self.end_agent().await;
+        self.save_now().await?;
+        helpers::guard(&self.agents, &self.id).await
+    }
+
     /// Checks that a message can go to the agent, and saves it. The messages that wait follow it.
     async fn accept(&mut self, said: &Said) -> Result<(), String> {
         self.check(said)?;
@@ -445,6 +489,7 @@ impl Conversation {
 
     /// Finds the message that waits for a sign-in, and saves that it goes to the agent again.
     async fn accept_again(&mut self) -> Result<Said, String> {
+        self.only_here()?;
         let num = self.agents.store.session_num(&self.id).unwrap_or_default();
         let refused = self
             .agents
@@ -463,11 +508,25 @@ impl Conversation {
 
     /// The next message may start a turn now.
     fn has_due(&self) -> bool {
-        !self.queue.paused && !self.queue.messages.is_empty() && !self.transcript.has_open_asks()
+        !self.queue.paused
+            && !self.queue.messages.is_empty()
+            && !self.transcript.has_open_asks()
+            && (!self.is_linked() || self.may_work_for_link())
+    }
+
+    /// The link that wanted this is still there, and that agent waits for it.
+    fn may_work_for_link(&self) -> bool {
+        let from = self.from_link.as_ref();
+        from.is_some_and(|from| !from.end.is_cancelled())
     }
 
     /// Nothing starts by itself any more.
     fn pause(&mut self) {
+        if self.is_linked() && !self.queue.messages.is_empty() {
+            // Nobody here can go on with it.
+            self.queue.messages.clear();
+            self.queue_changed = true;
+        }
         if !self.queue.paused && !self.queue.messages.is_empty() {
             self.queue.paused = true;
             self.queue_changed = true;
@@ -716,6 +775,10 @@ impl Conversation {
             }
             End::Stopped | End::Failed(_) => self.end_agent().await,
             End::Reason(_) | End::Refused(_) | End::NotAccepted(_) => {}
+        }
+        if self.from_link.take().is_some() {
+            // Nothing goes on when the task is over.
+            self.end_agent().await;
         }
         let ended_well = match &end {
             End::Reason(reason) if reason == "end_turn" => true,
@@ -1029,7 +1092,8 @@ impl Conversation {
 
         let can = started.agent_capabilities;
         let mut servers = Vec::new();
-        if can.mcp_capabilities.http {
+        // Otherwise a link could lead on to what it does not allow.
+        if can.mcp_capabilities.http && !self.is_linked() {
             let apps = &agents.connected;
             let apps = apps.for_project(project_key.as_deref(), &tool_server).await;
             let opened = agents.tools.open(&self.id, &tool_server, apps.clone());
@@ -1433,6 +1497,10 @@ impl Conversation {
                     let outcome = json!({ "outcome": "selected", "optionId": option });
                     self.transcript.tool(ask.tool, false, bytes)?;
                     self.answer(&id, &json!({ "outcome": outcome }))?;
+                } else if let Some(option) = self.allowed_by_link(&ask) {
+                    let outcome = json!({ "outcome": "selected", "optionId": option });
+                    self.transcript.tool(ask.tool, false, bytes)?;
+                    self.answer(&id, &json!({ "outcome": outcome }))?;
                 } else if let Some(id) = self.transcript.ask(id, ask, bytes)? {
                     self.answer(&id, &no_answer())?;
                 }
@@ -1467,6 +1535,16 @@ impl Conversation {
         }
         self.save();
         Ok(())
+    }
+
+    /// The yes of a link that allows everything, for as long as it does.
+    fn allowed_by_link(&self, ask: &acp::Permission) -> Option<String> {
+        if !self.may_work_for_link() || !self.from_link.as_ref()?.full {
+            return None;
+        }
+        let mut options = ask.options.iter();
+        let once = options.find(|option| option.kind == OptionKind::AllowOnce)?;
+        Some(once.option_id.clone())
     }
 
     /// The answer to a question about a tool of ADE itself, or about one of an app: yes, because
@@ -1524,7 +1602,10 @@ impl Conversation {
             } => {
                 let _ = reply.send(self.wait(said, when).await);
             }
-            Command::Retry { reply, .. } | Command::End { reply } | Command::Settle { reply } => {
+            Command::Retry { reply, .. }
+            | Command::End { reply }
+            | Command::Settle { reply }
+            | Command::Guard { reply } => {
                 let _ = reply.send(Err(BUSY.to_owned()));
             }
             Command::Tool { call, reply } => self.tool_call(call, reply).await?,

@@ -166,7 +166,7 @@ export class PhoneDoor {
 
   /** What a phone may ask of any server. */
   async #pass(server: FakeServer, path: string, req: IncomingMessage, res: ServerResponse, json: (status: number, body: unknown) => void): Promise<void> {
-    const open = req.method === "POST" ? path === "/images" || path === "/sessions" : req.method === "GET" && (path === "/agents" || path === "/projects" || path === "/folder" || /^\/agents\/[^/]+\/options$/.test(path) || /^\/images\/\w+$/.test(path) || /^\/sessions\/[^/]+\/(rows|turns$|images$|find$|commands$|changes$)/.test(path));
+    const open = req.method === "POST" ? path === "/images" || path === "/sessions" || /^\/sessions\/[^/]+\/bring-in$/.test(path) : req.method === "GET" && (path === "/agents" || path === "/projects" || path === "/folder" || /^\/agents\/[^/]+\/options$/.test(path) || /^\/images\/\w+$/.test(path) || /^\/sessions\/[^/]+\/(rows|turns$|images$|find$|commands$|changes$)/.test(path));
     if (!open) return json(404, { error: "Not here" });
     const url = new URL(req.url!, this.address);
     url.pathname = path;

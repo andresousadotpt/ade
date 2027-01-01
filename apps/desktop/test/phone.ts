@@ -826,6 +826,24 @@ async function chat(): Promise<void> {
     server.tell("limits", { status: "running", waiting: null });
     await until("the card goes", async () => (await page.locator(id("command-card")).count()) === 0);
 
+    // An agent that works for this one
+    const helper = { title: "Write a benchmark", agent: "a", name: "Pretend", model: "Small", session: "helper-1", begins: "b", waits: true, withheld: false, work: null };
+    server.add("helper-1", { kind: "user", rowId: "task", text: "Write a benchmark for the orders report", from: "asker" });
+    server.tell("helper-1", { title: "Write a benchmark", asker: "limits", status: "needs_you", waiting: "approval" });
+    server.add("limits", { kind: "command", rowId: "help", command: "Write a benchmark for the orders report", names: [], environment: "development", folder: "", state: "running", helper });
+    await until("the card of the helper is there", async () => ((await page.locator(id("helper-card")).textContent().catch(() => "")) ?? "").includes("Approve"));
+    check("the helpers fit on the phone, and can be touched", (await fits(page)) && (await small(page, 44, ".rows")).length === 0 && (await small(page, 44, ".above-composer")).length === 0, [...await small(page, 44, ".rows"), ...await small(page, 44, ".above-composer")]);
+    await shot(page, "7-phone-helper");
+    await tap(page, id("helper-row-open"));
+    await page.locator(id("from-asker")).waitFor();
+    await tap(page, id("open-asker"));
+    await page.locator(id("helper-card")).waitFor();
+    server.tell("helper-1", { status: "done", waiting: null });
+    server.add("limits", { kind: "helper", rowId: "help", helper: { ...helper, waits: false, work: { commit: "c", files: 2, added: 30, removed: 1, names: ["src/limits.ts", "src/limits.test.ts"], leftOut: [], more: 0, brought: false } } }, { kind: "command_end", rowId: "help", state: "done", exitCode: null, ms: 65_000, hidden: 0 });
+    await tap(page, id("helper-bring"));
+    await page.locator(id("helper-brought")).waitFor();
+    check("its work can be brought in from the phone", (await page.locator(id("helper-row")).count()) === 0 && (await fits(page)));
+
     // The phone warns too, but it can't save a secret
     const key = `sk_${"test_"}51MadeUpForThisPhone0001`;
     const prompts = () => server.received.filter((m) => m.type === "prompt");

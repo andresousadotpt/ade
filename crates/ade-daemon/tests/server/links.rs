@@ -22,7 +22,7 @@ fn shared(home: &Home) -> Value {
     home.server.get("/shared").json()
 }
 
-async fn until(home: &Home, what: &str, is_so: impl Fn(&Value) -> bool) -> Value {
+pub async fn until(home: &Home, what: &str, is_so: impl Fn(&Value) -> bool) -> Value {
     let end = Instant::now() + PATIENCE;
     loop {
         let now = shared(home);
@@ -65,7 +65,7 @@ impl Member {
     }
 
     /// The sessions that others use.
-    fn guests(&self) -> Vec<Value> {
+    pub fn guests(&self) -> Vec<Value> {
         let all = self.home.server.get("/sessions").json();
         let all = all["sessions"].as_array().unwrap().iter();
         let linked = all.filter(|session| !session["link"].is_null());
@@ -88,7 +88,7 @@ impl Member {
         }
     }
 
-    fn rows(&self, session: &str) -> Vec<Value> {
+    pub fn rows(&self, session: &str) -> Vec<Value> {
         let path = format!("/sessions/{session}/rows?limit=200");
         let page = self.home.server.get(&path).json();
         page["rows"].as_array().unwrap().clone()
@@ -165,7 +165,7 @@ fn look(arguments: Value) -> String {
 }
 
 /// The last thing that the agent heard.
-fn heard(chat: &Chat<'_>) -> String {
+pub fn heard(chat: &Chat<'_>) -> String {
     let rows = chat.page()["rows"].as_array().unwrap().clone();
     let last = rows.iter().rfind(|row| row["type"] == "text");
     let last = last.unwrap_or_else(|| panic!("nothing in {rows:#?}"));
@@ -173,14 +173,14 @@ fn heard(chat: &Chat<'_>) -> String {
 }
 
 impl Chat<'_> {
-    async fn does(&mut self, wanted: &str) -> String {
+    pub async fn does(&mut self, wanted: &str) -> String {
         self.say(wanted).await;
         heard(self)
     }
 }
 
 /// The copy of the only linked session.
-fn copy_of(member: &Member) -> PathBuf {
+pub fn copy_of(member: &Member) -> PathBuf {
     let guests = member.guests();
     assert_eq!(guests.len(), 1);
     guests[0]["folder"].as_str().unwrap().into()

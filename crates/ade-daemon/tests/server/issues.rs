@@ -20,7 +20,7 @@ fn item() -> Value {
     })
 }
 
-fn outside(text: &str) -> Value {
+pub fn outside(text: &str) -> Value {
     json!({ "item": item(), "parts": [
         { "title": "Issue #94, by mira-k", "text": text },
         { "id": "c12", "title": "by tomas-r", "text": "Same here" },

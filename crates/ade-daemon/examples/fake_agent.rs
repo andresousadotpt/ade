@@ -831,12 +831,13 @@ impl Agent {
 
     fn start(&mut self, params: &Value, how: &'static str) {
         let servers = params["mcpServers"].as_array().unwrap();
-        assert_eq!(servers.is_empty(), flag("--no-tools"));
+        // A session that works for another server has none.
+        assert!(servers.is_empty() || !flag("--no-tools"));
         self.tools = servers.first().map(ToolServer::read);
         self.apps = servers.iter().skip(1).map(ToolServer::read).collect();
         if let Some(tools) = &self.tools {
-            // More when a link leads to another server.
-            assert!([6, 10].contains(&tools.greet().0.len()));
+            // More with helpers, and when a link leads to another server.
+            assert!([6, 8, 10, 12].contains(&tools.greet().0.len()));
         }
         self.started = how;
         self.folder = params["cwd"].as_str().unwrap().to_owned();

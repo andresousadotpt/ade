@@ -155,4 +155,6 @@ export const useServers = (): Server[] => useSyncExternalStore(client.subscribeS
 export const useSelf = (): Server => useSyncExternalStore(client.subscribeServers, client.self);
 /** The server of a session, with its name and its state. */
 export const useServer = (sessionId?: string): Server | undefined => useSyncExternalStore(client.subscribeServers, () => serverByKey(keyIn(sessionId)));
+/** Undefined for a session that this server does not have. */
+export const useSession = (id: string | undefined) => useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === id));
 export const useConnected = (sessionId?: string): boolean => useSyncExternalStore(client.subscribeConnected, () => client.isConnected(sessionId));

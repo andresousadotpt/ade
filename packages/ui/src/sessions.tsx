@@ -1,7 +1,8 @@
 import type { Session } from "@ade/client";
 import { memo, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { isMac, newSessionForm, openSession } from "./app.ts";
-import { client } from "./core.ts";
+import { client, useServers } from "./core.ts";
+import { foldHelpers } from "./helper-words.ts";
 import { Icon } from "./icons.tsx";
 import { FilterLine, FilterMenu, isFiltered } from "./session-filter.tsx";
 import { groupSessions, type Filter } from "./session-list.ts";
@@ -20,9 +21,14 @@ export const Sessions = memo(function Sessions({ openId, creating }: { openId: s
   useEffect(() => client.subscribeServers(() => { if (kept.server !== undefined && !client.server(kept.server)) limit({ ...kept, server: undefined }); }), []);
   const filtered = isFiltered(filter);
   const field = useRef<HTMLInputElement>(null);
-  const groups = groupSessions(sessions, query, filter);
-  const waiting = sessions.filter((s) => s.status === "needs_you" && !s.settled).length;
-  const row = (session: Session) => <SessionRow key={session.id} session={session} open={session.id === openId && !creating} pick={openSession} />;
+  const servers = useServers();
+  // Helpers are in the one that they work for, until the user looks for something.
+  const folded = foldHelpers(sessions, servers);
+  const looks = query.trim() !== "" || filtered;
+  const groups = groupSessions(looks ? sessions : folded.sessions, query, filter);
+  const shownId = openId === undefined || looks ? openId : folded.top(openId);
+  const waiting = folded.sessions.filter((s) => s.status === "needs_you" && !s.settled).length;
+  const row = (session: Session) => <SessionRow key={session.id} session={session} open={session.id === shownId && !creating} pick={openSession} helpers={folded.working.get(session.id)} />;
   const found = Object.values(groups).some((group) => group.length > 0);
   const keyDown = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.nativeEvent.isComposing) return;

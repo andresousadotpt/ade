@@ -1,7 +1,6 @@
 import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
 import { markPainted } from "./bench.ts";
-import { useSession } from "./chat-header.tsx";
-import { entry } from "./core.ts";
+import { entry, useSession } from "./core.ts";
 import { Line, summary } from "./diff-line.tsx";
 import { lineOf, placeAt, type DiffDoc, type FileSummary, type Place } from "./diff-lines.ts";
 import { showHidden } from "./hidden-characters.ts";

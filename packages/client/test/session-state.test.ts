@@ -89,6 +89,18 @@ describe("folding events into rows", () => {
     expect([state.row(1), state.card?.id]).toMatchObject([{ write: "a.txt" }, "w"]);
   });
 
+  it("follows a task of a helper", () => {
+    const { state } = empty();
+    const helper = { title: "Write a benchmark", agent: "a", name: "Pretend", model: null, session: null, begins: null, waits: false, withheld: false, work: null };
+    state.apply({ seq: 1, ts: 5, kind: "command", rowId: "c", command: "task", names: [], environment: "development", folder: "", state: "running", helper });
+    const code = { commit: "abc", uncommitted: 0, leftOut: [".env"], more: 0 };
+    state.apply({ seq: 2, ts: 6, kind: "command_away", rowId: "c", stage: "runs", session: null, code });
+    expect(state.row(0)).toMatchObject({ helper, code });
+    expect(state.row(0)).not.toHaveProperty("server");
+    state.apply({ seq: 3, ts: 7, kind: "helper", rowId: "c", helper: { ...helper, session: "s-9", waits: true } });
+    expect(state.row(0)).toMatchObject({ code, helper: { session: "s-9", waits: true } });
+  });
+
   it("builds approvals and notices, and changes the target of a tool", () => {
     const { state } = empty();
     const options = [{ id: "y", name: "Yes", kind: "allow_once" as const }];

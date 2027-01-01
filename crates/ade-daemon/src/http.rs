@@ -81,6 +81,7 @@ fn routes() -> Router<Arc<App>> {
         .route("/sessions/{id}/options", get(session_options))
         .route("/sessions/{id}/commands", get(session_commands))
         .route("/sessions/{id}/settle", post(settle))
+        .route("/sessions/{id}/bring-in", post(bring_in))
         .route("/sessions/{id}/rows", get(rows))
         .route("/sessions/{id}/rows/{row_id}/output", get(output))
         .route("/sessions/{id}/turns", get(session_turns))
@@ -400,6 +401,7 @@ async fn start_with(
         worktree: request.worktree,
         options: request.options,
         outside,
+        begin: None,
     };
     // Goes on when the app is gone, so that no half of a copy stays behind.
     let agents = Arc::clone(&app.agents);
@@ -521,6 +523,28 @@ async fn settle(
             "only a session that is done, and where no message waits, can be settled".to_owned(),
         )),
     }
+}
+
+#[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct BringIn {
+    row_id: String,
+}
+
+/// Changes the files of the session as a helper did in its copy.
+pub async fn bring_in(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Result<Json<BringIn>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    let request = request.map_err(|error| Failure(StatusCode::BAD_REQUEST, error.body_text()))?;
+    let row_id = request.0.row_id;
+    // Goes on when the app is gone, so that no half of it stays.
+    let (tasks, app) = (app.tasks.clone(), Arc::clone(&app));
+    let brought = tasks.spawn(async move { crate::helpers::bring_in(&app, &id, row_id).await });
+    let files = brought.await.map_err(|error| anyhow!(error))?;
+    let files = files.map_err(|problem| Failure(StatusCode::CONFLICT, problem))?;
+    Ok(Json(json!({ "files": files })))
 }
 
 #[derive(Deserialize)]

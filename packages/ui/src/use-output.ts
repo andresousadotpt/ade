@@ -32,5 +32,7 @@ export function useOutput(sessionId: string, row: CommandRow) {
   const command = showHidden(row.command).text;
   if (row.write !== undefined) return { open, toggle, text: command === "" ? "[No text]" : command };
   const rest = ran ? (output === undefined ? "Loading the output" : output === "" ? "[No output]" : output) : row.state === "running" ? "[The output is here when the command has ended]" : "";
+  // The task is in the chat of the helper.
+  if (row.helper && row.state !== "waiting") return { open, toggle, text: rest };
   return { open, toggle, text: `$ ${command}${rest && `\n${rest}`}` };
 }

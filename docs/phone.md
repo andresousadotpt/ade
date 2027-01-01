@@ -98,6 +98,7 @@ On the **phone's** port:
 | `GET /folder?path=` | As on the desktop, for a path from `/projects` and no other one. Added so that the phone can say that changes stay behind |
 | `GET /agents/:id/options` | As on the desktop. Added to choose the model |
 | `POST /sessions` | As on the desktop, with a `folder` from `/projects`. For a project with Git, the agent always gets a separate copy. Added to start a session. A phone may write to an agent anyway, so this gives it no new rights, except in which project |
+| `POST /sessions/:id/bring-in` | As on the desktop, see [helpers.md](helpers.md#for-the-app). It changes files in the folder of the session, only to what a helper of this session did, and only when they still fit. Added because the card of a helper is in the chat |
 | `GET /sessions/:id/changes` | As on the desktop. Added to check the work. It shows the lines of changed files |
 | `GET /shared` | `{me, machines: {id, name, lastSeen, client}[]}`. Added to choose a server. No addresses, settings or variables |
 | `/far/:machine/…`, `/far/:machine/ws` | The same requests on another server of the group, see below |

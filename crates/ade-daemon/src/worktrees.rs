@@ -23,6 +23,8 @@ const MAX_TRIES: usize = 1_000;
 pub enum From {
     /// What the project has now.
     Head,
+    /// This commit is from here.
+    Commit(String),
     /// This commit came from another server, so no filter of the user runs on it.
     Elsewhere(String),
 }
@@ -56,10 +58,10 @@ pub async fn make(
     let is_foreign = matches!(from, From::Elsewhere(_)) || git::is_foreign(folder);
     let most = match &from {
         From::Elsewhere(commit) => Some(code::most(&git, commit).await.map_err(failed)?),
-        From::Head => None,
+        From::Commit(_) | From::Head => None,
     };
     let base = match from {
-        From::Elsewhere(commit) => Some(commit),
+        From::Commit(commit) | From::Elsewhere(commit) => Some(commit),
         From::Head => place.head,
     };
     let base = base.ok_or("this project has no commit yet, so there is nothing to copy")?;

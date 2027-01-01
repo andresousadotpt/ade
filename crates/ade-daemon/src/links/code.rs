@@ -3,7 +3,7 @@
 //! The one that sends makes a commit of what is there now, without touching the branch or the list
 //! of files of the user. The one that gets it checks everything before a file is written.
 
-use std::collections::BTreeSet;
+use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
@@ -18,7 +18,9 @@ use crate::log;
 use crate::model::SentCode;
 
 pub const MAX_PACK: usize = 50 * 1024 * 1024;
-const TIME: Duration = Duration::from_secs(120);
+pub const TIME: Duration = Duration::from_secs(120);
+/// Git compares no lines in files above this size. That can take much more memory than the file.
+pub const BIG_FILE: (&str, &str) = ("core.bigFileThreshold", "1m");
 /// How many commits are asked about. The other side needs to know only one that is close.
 const MAX_ASKED: usize = 400;
 pub const MAX_HAVE: usize = 1_000;
@@ -35,6 +37,23 @@ static UNPACKS: tokio::sync::Semaphore = tokio::sync::Semaphore::const_new(1);
 /// The least that a file takes on a disk.
 const BLOCK: u64 = 4096;
 const MAX_ROOTS: usize = 20;
+/// How often ADE begins again when files change while it reads them.
+const TRIES: usize = 3;
+const CHANGES: &str = "The files change all the time, so ADE cannot make a copy of them. Try again";
+
+/// Everything that changed since a commit, as one on top of it.
+#[derive(Debug, Default, PartialEq)]
+pub struct Work {
+    /// The same one when nothing changed.
+    pub commit: String,
+    pub files: usize,
+    pub added: usize,
+    pub removed: usize,
+    /// The first of the files.
+    pub names: Vec<String>,
+    pub left_out: Vec<String>,
+    pub more: usize,
+}
 
 pub struct Snapshot {
     pub code: SentCode,
@@ -97,9 +116,9 @@ pub fn is_commit(text: &str) -> bool {
 /// Makes a commit of everything in the repository of this folder that Git doesn't ignore. `search`
 /// says which of these files have the value of a secret in them. `index` is a free path for a list
 /// of files.
-pub async fn snapshot(
+pub async fn snapshot<S: Future<Output = Result<WithValues, String>>>(
     folder: &Path,
-    search: impl AsyncFnOnce(PathBuf, Vec<PathBuf>) -> Result<WithValues, String>,
+    search: impl Fn(PathBuf, Vec<PathBuf>) -> S,
     index: &Path,
 ) -> Result<Snapshot, String> {
     let mut git = Git::new(folder, TIME).await.map_err(failed)?;
@@ -123,68 +142,98 @@ pub async fn snapshot(
         "--no-renames",
         "--ignore-submodules=dirty",
     ];
-    let changed = git.answer(status).await.map_err(failed)?;
-    // As bytes, because a name can be anything.
-    let changed: Vec<_> = changed
-        .split(|&byte| byte == 0)
-        .filter_map(|entry| Some((entry.get(..2)?, OsStr::from_bytes(entry.get(3..)?))))
-        .collect();
-    let paths = changed.iter().map(|(_, path)| path.into()).collect();
-    let exposed = search(place.root.clone(), paths).await?;
-    let (left, sent): (Vec<_>, Vec<_>) = changed.into_iter().partition(|(state, path)| {
-        let is_gone = state.trim_ascii() == b"D";
-        let has_value = [&exposed.files, &exposed.names].map(|all| all.contains(Path::new(path)));
-        !is_gone && (looks_secret(&path.to_string_lossy()) || has_value.contains(&true))
-    });
-    let shown = left.iter().map(|(_, path)| Path::new(path));
-    let shown = shown.filter(|path| !exposed.names.contains(*path));
-    let left_out: Vec<_> = shown
-        .take(MAX_LEFT)
-        .map(|path| left_name(&path.to_string_lossy()))
-        .collect();
-    let mut code = SentCode {
-        commit: head.clone(),
-        uncommitted: sent.len(),
-        more: left.len() - left_out.len(),
-        left_out,
-    };
-    if sent.is_empty() {
+    for _ in 0..TRIES {
+        let changed = git.answer(status).await.map_err(failed)?;
+        // As bytes, because a name can be anything. One that is only gone from the list of Git is
+        // in it twice.
+        let changed: BTreeSet<_> = changed
+            .split(|&byte| byte == 0)
+            .filter_map(|entry| Some(OsStr::from_bytes(entry.get(3..)?)))
+            .collect();
+        let paths: Vec<_> = changed.iter().map(PathBuf::from).collect();
+        let searched = look_at(&place.root, paths.clone()).await?;
+        let exposed = search(place.root.clone(), paths).await?;
+        let (left, sent): (Vec<_>, Vec<_>) = changed.into_iter().partition(|path| {
+            let has_value =
+                [&exposed.files, &exposed.names].map(|all| all.contains(Path::new(path)));
+            !searched.is_gone(path)
+                && (looks_secret(&path.to_string_lossy()) || has_value.contains(&true))
+        });
+        let (left_out, more) = names_left(&left, &exposed);
+        let mut code = SentCode {
+            commit: head.clone(),
+            uncommitted: sent.len(),
+            more,
+            left_out,
+        };
+        if !sent.is_empty() {
+            let words = "What was not committed yet";
+            let made = commit_all(&place.root, &head, &left, &searched, index, words).await?;
+            let Some(work) = made else { continue };
+            code.commit = work.commit;
+        }
         return Ok(Snapshot { code, inside });
     }
+    Err(CHANGES.to_owned())
+}
 
+/// Makes a commit of a tree on top of `parent`, without touching a branch or the list of files of
+/// the user. What is in `left` stays as it is in `parent`. Gives nothing when something would be in
+/// it that is not as it was in `searched`: a file changed in the meantime.
+async fn commit_all(
+    root: &Path,
+    parent: &str,
+    left: &[&OsStr],
+    searched: &Searched,
+    index: &Path,
+    words: &str,
+) -> Result<Option<Work>, String> {
+    let mut git = Git::new(root, TIME).await.map_err(failed)?;
     let _gone = Remove(index);
     let own = git.line(["rev-parse", "--git-path", "index"]).await;
-    let own = place.root.join(own.map_err(failed)?);
-    // With it, Git reads only the files that changed.
-    let copied = copy_index(&own, index).await;
+    let own = root.join(own.map_err(failed)?);
+    // With it, Git reads only the files that changed. When there is none, it reads all.
+    let _ = copy_index(&own, index).await;
     git.use_index(index.to_owned());
-    if copied.is_err() {
-        git.answer(["read-tree", &head]).await.map_err(failed)?;
-    }
+    let ignored = [
+        "ls-files",
+        "-z",
+        "--cached",
+        "--ignored",
+        "--exclude-standard",
+    ];
+    let ignored = git.answer(ignored).await.map_err(failed)?;
+    // What counts is what is in the files. The list can have something else, which nobody looked at.
+    let as_before = ["read-tree", "--reset", "-i", parent];
+    git.answer(as_before).await.map_err(failed)?;
     let with = |start: &str, path: &OsStr| {
         let mut wanted = OsString::from(start);
         wanted.push(path);
         wanted
     };
     let add = ["add", "--all", "--", ":/"].map(OsString::from);
-    let out = left
-        .iter()
-        .map(|(_, path)| with(":(top,exclude,literal)", path));
+    let out = left.iter().map(|path| with(":(top,exclude,literal)", path));
     git.answer(add.into_iter().chain(out))
         .await
         .map_err(failed)?;
-    if !left.is_empty() {
-        // The user may have added them already.
-        let reset = ["reset", "--quiet", &head, "--"].map(OsString::from);
-        let paths = left.iter().map(|(_, path)| with(":(top,literal)", path));
-        git.answer(reset.into_iter().chain(paths))
+    // Somebody added these by hand, although Git ignores them.
+    let ignored = ignored.split(|&byte| byte == 0).map(OsStr::from_bytes);
+    let ignored = ignored.filter(|path| {
+        let is_left = || left.iter().any(|left| Path::new(left) == Path::new(path));
+        searched.has(path) && !searched.is_gone(path) && !is_left()
+    });
+    let ignored: Vec<_> = ignored.collect();
+    for some in ignored.chunks(100) {
+        let add = ["add", "--force", "--"].map(OsString::from);
+        let some = some.iter().map(|path| with(":(top,literal)", path));
+        git.answer(add.into_iter().chain(some))
             .await
             .map_err(failed)?;
     }
     let tree = git.line(["write-tree"]).await.map_err(failed)?;
     // The same code is the same commit each time.
     let time = git
-        .line(["show", "--no-patch", "--format=%ct", &head, "--"])
+        .line(["show", "--no-patch", "--format=%ct", parent, "--"])
         .await;
     let time = time.map_err(failed)?.trim().parse::<i64>().unwrap_or(0);
     git.commit_at(time.saturating_mul(1_000));
@@ -192,19 +241,198 @@ pub async fn snapshot(
         ("user.name", "ADE"),
         ("user.email", "ade@localhost"),
         ("commit.gpgSign", "false"),
+        BIG_FILE,
     ] {
         git.set(name, value);
     }
-    let commit = [
-        "commit-tree",
-        &tree,
-        "-p",
-        &head,
-        "-m",
-        "What was not committed yet",
+    let commit = ["commit-tree", &tree, "-p", parent, "-m", words];
+    let commit = git.line(commit).await.map_err(failed)?;
+    let (work, all) = changes(&git, parent, &commit).await?;
+    if !all.iter().all(|path| searched.has(path)) {
+        return Ok(None);
+    }
+    // One that was gone, and was there only while Git read the files.
+    let there = [
+        "diff-tree",
+        "-r",
+        "-z",
+        "--name-only",
+        "--no-renames",
+        "--diff-filter=d",
     ];
-    code.commit = git.line(commit).await.map_err(failed)?;
-    Ok(Snapshot { code, inside })
+    let there = git
+        .answer(there.into_iter().chain([parent, &*commit]))
+        .await;
+    let there = there.map_err(failed)?;
+    let mut there = there.split(|&byte| byte == 0).map(OsStr::from_bytes);
+    if there.any(|path| searched.is_gone(path)) {
+        return Ok(None);
+    }
+    let now = look_at(root, searched.0.keys().cloned().collect()).await?;
+    Ok((now == *searched).then_some(work))
+}
+
+/// The files that are searched for secrets, and how each one was right before. Nothing for one that
+/// is not there.
+#[derive(PartialEq)]
+struct Searched(BTreeMap<PathBuf, Option<Look>>);
+
+/// The disk, the file, its size, and when something about it changed last.
+type Look = (u64, u64, u64, [i64; 2]);
+
+impl Searched {
+    fn has(&self, path: impl AsRef<Path>) -> bool {
+        self.0.contains_key(path.as_ref())
+    }
+
+    fn is_gone(&self, path: impl AsRef<Path>) -> bool {
+        matches!(self.0.get(path.as_ref()), Some(None))
+    }
+}
+
+async fn look_at(root: &Path, paths: Vec<PathBuf>) -> Result<Searched, String> {
+    let root = root.to_owned();
+    let all = tokio::task::spawn_blocking(move || {
+        let look = |path: &Path| {
+            // What is behind a link is not in this project, and Git doesn't take it either.
+            let mut above = path.ancestors().skip(1);
+            let is_behind = above.any(|folder| {
+                let is_part = !folder.as_os_str().is_empty();
+                is_part && root.join(folder).is_symlink()
+            });
+            let found = root.join(path).symlink_metadata().ok();
+            let found = found.filter(|_| !is_behind)?;
+            let time = [found.ctime(), found.ctime_nsec()];
+            Some((found.dev(), found.ino(), found.size(), time))
+        };
+        let all = paths.into_iter().map(|path| {
+            let found = look(&path);
+            (path, found)
+        });
+        Searched(all.collect())
+    });
+    all.await.map_err(|_| CHANGES.to_owned())
+}
+
+/// Makes one commit of everything in the repository of this folder that is not as in `begins`, and
+/// that Git doesn't ignore. Commits that came after it are in it, too, and not before it.
+pub async fn work<S: Future<Output = Result<WithValues, String>>>(
+    folder: &Path,
+    begins: &str,
+    search: impl Fn(PathBuf, Vec<PathBuf>) -> S,
+    index: &Path,
+) -> Result<Work, String> {
+    let git = Git::new(folder, TIME).await.map_err(failed)?;
+    let place = git.place().await.map_err(failed)?;
+    let root = place.ok_or("The folder has no Git any more")?.root;
+    // So that every path means the same.
+    let git = Git::new(&root, TIME).await.map_err(failed)?;
+    let differs = [
+        "diff",
+        "--name-status",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+        "--ignore-submodules=dirty",
+        begins,
+        "--",
+    ];
+    let others = ["ls-files", "-z", "--others", "--exclude-standard"];
+    for _ in 0..TRIES {
+        let changed = git.answer(differs).await.map_err(failed)?;
+        let new = git.answer(others).await.map_err(failed)?;
+        let mut parts = changed.split(|&byte| byte == 0);
+        let mut all = BTreeSet::new();
+        while let (Some(_), Some(path)) = (parts.next(), parts.next()) {
+            all.insert(OsStr::from_bytes(path));
+        }
+        let new = new.split(|&byte| byte == 0).filter(|path| !path.is_empty());
+        all.extend(new.map(OsStr::from_bytes));
+        let searched = look_at(&root, all.iter().map(PathBuf::from).collect()).await?;
+        let mut left: Vec<_> = all.into_iter().collect();
+        // One that is gone has nothing that could go anywhere.
+        left.retain(|path| !searched.is_gone(path));
+        let exposed = search(root.clone(), left.iter().map(PathBuf::from).collect()).await?;
+        left.retain(|path| {
+            let has_value =
+                [&exposed.files, &exposed.names].map(|all| all.contains(Path::new(path)));
+            looks_secret(&path.to_string_lossy()) || has_value.contains(&true)
+        });
+        let (left_out, more) = names_left(&left, &exposed);
+        let mut work = Work {
+            commit: begins.to_owned(),
+            ..Work::default()
+        };
+        if !searched.0.is_empty() {
+            let words = "The work of a helper";
+            let made = commit_all(&root, begins, &left, &searched, index, words).await?;
+            let Some(made) = made else { continue };
+            if made.files > 0 {
+                work = made;
+            }
+        }
+        (work.left_out, work.more) = (left_out, more);
+        return Ok(work);
+    }
+    Err(CHANGES.to_owned())
+}
+
+/// What is different from one commit to the other, with the names of all files.
+async fn changes(git: &Git, from: &str, to: &str) -> Result<(Work, BTreeSet<PathBuf>), String> {
+    let args = [
+        "diff-tree",
+        "-r",
+        "--numstat",
+        "-z",
+        "--no-renames",
+        "--no-ext-diff",
+        "--no-textconv",
+        from,
+        to,
+    ];
+    let listed = git.answer(args).await.map_err(failed)?;
+    let mut work = Work {
+        commit: to.to_owned(),
+        ..Work::default()
+    };
+    let mut all = BTreeSet::new();
+    for line in listed.split(|&byte| byte == 0).filter(|l| !l.is_empty()) {
+        let mut parts = line.splitn(3, |&byte| byte == b'\t');
+        // A binary file has no lines.
+        let mut count = || {
+            let count = parts.next().and_then(|n| std::str::from_utf8(n).ok());
+            count.and_then(|n| n.parse::<usize>().ok()).unwrap_or(0)
+        };
+        work.files += 1;
+        work.added += count();
+        work.removed += count();
+        let path = PathBuf::from(OsStr::from_bytes(parts.next().unwrap_or_default()));
+        if work.names.len() < MAX_LEFT {
+            work.names.push(left_name(&path.to_string_lossy()));
+        }
+        all.insert(path);
+    }
+    Ok((work, all))
+}
+
+/// Looks at work that came from another server, as one commit on top of `begins`.
+pub async fn check_work(folder: &Path, begins: &str, commit: &str) -> Result<Work, String> {
+    let mut git = Git::new(folder, TIME).await.map_err(failed)?;
+    git.set(BIG_FILE.0, BIG_FILE.1);
+    changes(&git, begins, commit).await.map(|(work, _)| work)
+}
+
+/// The names of the first files that stay behind, and how many more there are. One with a value in
+/// its name only counts.
+fn names_left(left: &[&OsStr], exposed: &WithValues) -> (Vec<String>, usize) {
+    let shown = left.iter().map(Path::new);
+    let shown = shown.filter(|path| !exposed.names.contains(*path));
+    let shown = shown.take(MAX_LEFT);
+    let shown: Vec<_> = shown
+        .map(|path| left_name(&path.to_string_lossy()))
+        .collect();
+    let more = left.len() - shown.len();
+    (shown, more)
 }
 
 /// The name of a file that stayed behind, for people.
@@ -315,8 +543,14 @@ pub async fn pack(folder: &Path, commit: &str, have: &[String]) -> Result<Vec<u8
 }
 
 /// Takes what another server sent into this project, and makes sure that the commit is all there,
-/// and not too large for a copy. Nothing of it stays when it isn't.
-pub async fn take(folder: &Path, pack: Option<Vec<u8>>, commit: &str) -> Result<(), String> {
+/// and not too large for a copy. With `parent`, it also has to be the only commit on top of that
+/// one. Nothing of it stays when it isn't.
+pub async fn take(
+    folder: &Path,
+    pack: Option<Vec<u8>>,
+    commit: &str,
+    parent: Option<&str>,
+) -> Result<(), String> {
     let failed = |problem: Problem| format!("ADE cannot use the code that came: {problem}");
     let mut git = Git::new(folder, TIME).await.map_err(failed)?;
     git.without_filters();
@@ -349,6 +583,13 @@ pub async fn take(folder: &Path, pack: Option<Vec<u8>>, commit: &str) -> Result<
     let kind = git.line(["cat-file", "-t", commit]).await;
     if kind.map_err(failed)? != "commit" {
         return Err("The code that came is not complete".to_owned());
+    }
+    if let Some(parent) = parent {
+        let parents = ["rev-list", "--parents", "--max-count=1", commit, "--"];
+        let parents = git.line(parents).await.map_err(failed)?;
+        if parents != format!("{commit} {parent}") {
+            return Err("The work that came does not fit to the code that was sent".to_owned());
+        }
     }
     let all = ["rev-list", "--objects", "--quiet", commit, "--not", "--all"];
     git.answer(all).await.map_err(failed)?;
@@ -648,9 +889,9 @@ mod tests {
         assert!(data.len() < 4_000, "{}", data.len());
         // Nothing that is cut, changed, or not all there.
         let cut = data[..data.len() - 30].to_vec();
-        assert!(take(&b, Some(cut), commit).await.is_err());
-        assert!(take(&b, None, commit).await.is_err());
-        take(&b, Some(data), commit).await.unwrap();
+        assert!(take(&b, Some(cut), commit, None).await.is_err());
+        assert!(take(&b, None, commit, None).await.is_err());
+        take(&b, Some(data), commit, None).await.unwrap();
 
         let copy = place.join("copy");
         let to = copy.to_str().unwrap();
@@ -676,5 +917,158 @@ mod tests {
         assert_eq!(read("dist/cache"), "kept");
         assert_eq!(git(&b, &["rev-parse", "other"]), other);
         assert_eq!(git(&copy, &["symbolic-ref", "--short", "HEAD"]), "ade/x");
+    }
+
+    #[tokio::test]
+    async fn work_should_be_what_is_in_the_files() {
+        let folder = tempfile::tempdir().unwrap();
+        let (top, index) = (folder.path(), folder.path().join(".git/other"));
+        git(top, &["init", "-q"]);
+        std::fs::write(top.join(".gitignore"), "out/\n").unwrap();
+        std::fs::write(top.join("a"), "a\n").unwrap();
+        std::fs::write(top.join("b"), "b\n").unwrap();
+        std::fs::create_dir(top.join("out")).unwrap();
+        std::fs::write(top.join("out/made"), "1\n").unwrap();
+        std::fs::write(top.join("out/other"), "1\n").unwrap();
+        git(top, &["add", "-A"]);
+        let who = ["-c", "user.name=a", "-c", "user.email=a@example.com"];
+        git(top, &[&who[..], &["commit", "-qm", "first"]].concat());
+        let first = git(top, &["rev-parse", "HEAD"]);
+        // Each list entry says something else than the file, and Git is told to trust the list.
+        for name in ["a", "new"] {
+            std::fs::write(top.join(name), "hidden\n").unwrap();
+            git(top, &["add", name]);
+            git(top, &["update-index", "--assume-unchanged", name]);
+            std::fs::write(top.join(name), "seen\n").unwrap();
+        }
+        // Git ignores it, but somebody added it.
+        git(top, &["add", "-f", "out/made"]);
+        std::fs::write(top.join("b"), vec![b'\n'; 2 << 20]).unwrap();
+        let none = async |_, _| Ok(WithValues::default());
+        let work = work(top, &first, none, &index).await.unwrap();
+        assert_eq!(work.names, ["a", "b", "new", "out/made"]);
+        // A file of this size has no lines.
+        assert_eq!((work.files, work.added, work.removed), (4, 3, 1));
+        let show = |name: &str| git(top, &["show", &format!("{}:{name}", work.commit)]);
+        assert_eq!((show("a"), show("new")), ("seen".into(), "seen".into()));
+    }
+
+    /// `git rm --cached`, and the file stays on the disk.
+    #[tokio::test]
+    async fn a_file_that_git_forgot_should_be_searched() {
+        let folder = tempfile::tempdir().unwrap();
+        let (top, index) = (folder.path(), folder.path().join(".git/other"));
+        let write = |name: &str, text: &str| std::fs::write(top.join(name), text).unwrap();
+        git(top, &["init", "-q"]);
+        for name in [".env", "local.conf", "gone", "a"] {
+            write(name, "first\n");
+        }
+        std::fs::create_dir(top.join("made")).unwrap();
+        write("made/x", "1\n");
+        git(top, &["add", "-A"]);
+        git(top, &["commit", "-qm", "first"]);
+        let first = git(top, &["rev-parse", "HEAD"]);
+        git(top, &["rm", "-q", "--cached", ".env", "local.conf"]);
+        write(".gitignore", ".env\nlocal.conf\nx\n");
+        write(".env", "real\n");
+        write("local.conf", "VALUE\n");
+        std::fs::remove_file(top.join("gone")).unwrap();
+        // Git takes nothing that is behind a link.
+        std::fs::rename(top.join("made"), top.join("real")).unwrap();
+        std::os::unix::fs::symlink("real", top.join("made")).unwrap();
+        let search = async |root: PathBuf, paths: Vec<PathBuf>| {
+            let has_value = |path: &PathBuf| {
+                std::fs::read_to_string(root.join(path)).is_ok_and(|text| text.contains("VALUE"))
+            };
+            Ok(WithValues {
+                files: paths.into_iter().filter(has_value).collect(),
+                ..WithValues::default()
+            })
+        };
+        let sent = snapshot(top, search, &index).await.unwrap().code;
+        let work = work(top, &first, search, &index).await.unwrap();
+        for (commit, left) in [(sent.commit, sent.left_out), (work.commit, work.left_out)] {
+            assert_eq!(left, [".env", "local.conf"]);
+            for name in [".env", "local.conf"] {
+                assert_eq!(git(top, &["show", &format!("{commit}:{name}")]), "first");
+            }
+            let all = git(top, &["ls-tree", "-r", "--name-only", &commit]);
+            assert_eq!(all, ".env\n.gitignore\na\nlocal.conf\nmade");
+        }
+    }
+
+    #[tokio::test]
+    async fn a_file_that_changes_should_be_searched_again() {
+        let folder = tempfile::tempdir().unwrap();
+        let (top, index) = (folder.path(), folder.path().join(".git/other"));
+        let write = |text: &str| std::fs::write(top.join("a"), text).unwrap();
+        git(top, &["init", "-q"]);
+        write("first\n");
+        git(top, &["add", "-A"]);
+        git(top, &["commit", "-qm", "first"]);
+        let first = git(top, &["rev-parse", "HEAD"]);
+        write("second\n");
+        // An agent writes right after the search.
+        let count = std::cell::Cell::new(0);
+        let search = async |times: usize| {
+            count.set(count.get() + 1);
+            if count.get() <= times {
+                write(&format!("{} more\n", count.get()));
+            }
+            Ok(WithValues::default())
+        };
+        let done = work(top, &first, |_, _| search(2), &index).await.unwrap();
+        assert_eq!(count.get(), 3);
+        let show = |commit: &str| git(top, &["show", &format!("{commit}:a")]);
+        assert_eq!(show(&done.commit), "2 more");
+        count.set(0);
+        let sent = snapshot(top, |_, _| search(1), &index).await.unwrap();
+        assert_eq!(
+            (count.get(), show(&sent.code.commit)),
+            (2, "1 more".to_owned())
+        );
+        count.set(0);
+        let problem = work(top, &first, |_, _| search(9), &index).await;
+        assert_eq!(problem.unwrap_err(), CHANGES);
+    }
+
+    /// A tracked file that is gone, and that a program makes and deletes again and again.
+    #[tokio::test(flavor = "multi_thread")]
+    async fn a_file_that_comes_and_goes_should_be_searched() {
+        use std::sync::atomic::{AtomicBool, Ordering};
+        let folder = tempfile::tempdir().unwrap();
+        let (top, index) = (folder.path(), folder.path().join(".git/other"));
+        git(top, &["init", "-q"]);
+        for i in 0..50 {
+            std::fs::write(top.join(format!("f{i}")), "x\n").unwrap();
+        }
+        std::fs::write(top.join(".env"), "KEY=example\n").unwrap();
+        git(top, &["add", "-A"]);
+        git(top, &["commit", "-qm", "first"]);
+        let first = git(top, &["rev-parse", "HEAD"]);
+        std::fs::remove_file(top.join(".env")).unwrap();
+        std::fs::write(top.join("f1"), "more\n").unwrap();
+        let ends = std::sync::Arc::new(AtomicBool::new(false));
+        let (env, end) = (top.join(".env"), ends.clone());
+        let program = std::thread::spawn(move || {
+            while !end.load(Ordering::Relaxed) {
+                std::fs::write(&env, "KEY=real\n").unwrap();
+                std::thread::sleep(Duration::from_millis(3));
+                std::fs::remove_file(&env).unwrap();
+                std::thread::sleep(Duration::from_millis(3));
+            }
+        });
+        let none = async |_, _| Ok(WithValues::default());
+        let mut leaked = 0;
+        for _ in 0..60 {
+            // It can also say that the files change all the time.
+            if let Ok(work) = work(top, &first, none, &index).await {
+                let all = git(top, &["log", "-1", "-p", &*work.commit]);
+                leaked += usize::from(all.contains("KEY=real"));
+            }
+        }
+        ends.store(true, Ordering::Relaxed);
+        program.join().unwrap();
+        assert_eq!(leaked, 0);
     }
 }

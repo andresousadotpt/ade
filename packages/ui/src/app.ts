@@ -10,6 +10,7 @@ import { commandFor } from "./keys.ts";
 import { measureText, setMetrics } from "./metrics.ts";
 import { watchForNotices } from "./news.ts";
 import { nextWaiting } from "./session-list.ts";
+import { foldHelpers } from "./helper-words.ts";
 import type { PageId } from "./settings-pages.ts";
 import { getSetup, runsHere, saveStep } from "./role.ts";
 import { showTextSize } from "./text-size.ts";
@@ -124,7 +125,7 @@ function keyDown(event: KeyboardEvent): void {
   if (command === "new") return newSessionForm();
   if (command === "find") return openFind();
   if (command === "next") {
-    const next = nextWaiting(client.sessions(), nextScreen.creating ? undefined : nextScreen.sessionId);
+    const next = nextWaiting(foldHelpers(client.sessions(), client.servers()).sessions, nextScreen.creating ? undefined : nextScreen.sessionId);
     if (next !== undefined) openSession(next);
     return;
   }

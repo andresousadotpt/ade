@@ -22,6 +22,7 @@ mod files;
 mod filter;
 mod find;
 mod git;
+mod helpers;
 mod http;
 mod image_header;
 mod images;
@@ -467,6 +468,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
     links.know_copies().await?;
     let links = Arc::new(links);
     let _ = agents.links.set(Arc::clone(&links));
+    links::away::stop_lost(&links, &agents, store.take_lost());
     let installs = Installs::new(&shared, args.servers, tasks.clone(), stop.clone());
     let every = Duration::from_secs(args.backup_seconds);
     let app = Arc::new(App {

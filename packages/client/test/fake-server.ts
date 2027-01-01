@@ -198,6 +198,14 @@ export class FakeServer {
     if (/^\/(sessions|agents)\/[^/]+\/options$/.test(url.pathname)) return json(200, { options: this.options });
     if (/^\/sessions\/[^/]+\/commands$/.test(url.pathname)) return json(200, { commands: this.commands });
     if (/^\/sessions\/[^/]+\/find$/.test(url.pathname)) return json(200, { paths: this.files.filter((path) => path.includes(url.searchParams.get("q") ?? "")), more: false });
+    const brings = /^\/sessions\/([^/]+)\/bring-in$/.exec(url.pathname)?.[1];
+    if (brings && req.method === "POST") {
+      const { rowId } = JSON.parse(Buffer.concat(await req.toArray()).toString()) as { rowId: string };
+      const row = this.rows(brings).find(({ id }) => id === rowId);
+      if (row?.type !== "command" || !row.helper?.work || row.helper.work.brought) return json(409, { error: "There is nothing to bring in" });
+      this.add(brings, { kind: "helper", rowId, helper: { ...row.helper, work: { ...row.helper.work, brought: true } } });
+      return json(200, { files: row.helper.work.files });
+    }
     const settle = /^\/sessions\/([^/]+)\/settle$/.exec(url.pathname)?.[1];
     if (settle && req.method === "POST") {
       const { settled } = JSON.parse(Buffer.concat(await req.toArray()).toString()) as { settled: boolean };
@@ -352,7 +360,7 @@ export class FakeServer {
         rows.push({ ...base, type: "ask", title: e.title, detail: e.detail, detailBytes: e.detailBytes, options: e.options, state: "open", answer: null });
       else if (e.kind === "question") rows.push({ ...base, type: "question", message: e.message, fields: e.fields, state: "open", content: null });
       else if (e.kind === "secret") rows.push({ ...base, type: "secret", name: e.name, reason: e.reason, usedFor: e.usedFor, environment: e.environment, project: e.project, state: "waiting", savedFor: null });
-      else if (e.kind === "command") rows.push({ ...base, type: "command", command: e.command, names: e.names, environment: e.environment, folder: e.folder, state: e.state, exitCode: null, ms: null, hidden: 0, ...(({ write, server, code, again }) => ({ write, server, code, again }))(e) });
+      else if (e.kind === "command") rows.push({ ...base, type: "command", command: e.command, names: e.names, environment: e.environment, folder: e.folder, state: e.state, exitCode: null, ms: null, hidden: 0, ...(({ write, server, code, again }) => ({ write, server, code, again }))(e), ...(e.helper ? { helper: e.helper } : {}) });
       else if (e.kind === "proposal") rows.push({ ...base, type: "proposal", what: e.what, title: e.title, text: e.text, to: e.to, commentId: e.commentId, item: e.item, state: "waiting", url: null });
       else if (e.kind === "notice") rows.push({ ...base, type: "notice", level: e.level, text: e.text, ...(e.action ? { action: e.action } : {}) });
       else {
@@ -360,6 +368,7 @@ export class FakeServer {
         row.lastSeq = e.seq;
         if (e.kind === "text_delta" && row.type === "text") row.text += e.text;
         if (e.kind === "text_end" && row.type === "text") row.done = true;
+        if (e.kind === "helper" && row.type === "command") row.helper = e.helper;
         if (e.kind === "tool_update" && row.type === "tool") Object.assign(row, { verb: e.verb, target: e.target });
         if (e.kind === "ask_end" && row.type === "ask") Object.assign(row, { state: e.answer === null ? "cancelled" : "answered", answer: e.answer });
         if (e.kind === "question_end" && row.type === "question") Object.assign(row, { state: e.result, content: e.content });

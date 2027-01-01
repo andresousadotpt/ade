@@ -123,6 +123,15 @@ impl Machine {
         }
     }
 
+    /// Until every other one has all changes. Their number of machines can be right before that.
+    pub async fn until_the_others_know(&self) {
+        let know = |now: &Value| {
+            let mut all = now["machines"].as_array().unwrap().iter();
+            all.all(|one| one["id"] == now["me"] || one["missing"] == 0)
+        };
+        self.until("machines that know everything", know).await;
+    }
+
     pub async fn until_it_has(&self, item: &str, content: Value) {
         let has = |now: &Value| item_of(now, item) == content;
         self.until(&format!("{item} = {content}"), has).await;

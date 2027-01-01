@@ -28,9 +28,7 @@ async fn a_removed_machine_should_not_throw_out_third_ones() {
     first
         .server()
         .post("/shared/remove", &json!({ "machine": hacked.id }));
-    for one in [&second, &third] {
-        one.until("removal", |now| count(now) == 3).await;
-    }
+    first.until_the_others_know().await;
     let ids = [second.id(), third.id()];
     let mut thief = Pretend::new(7, &second);
     thief.group.clone_from(&hacked.group);
@@ -79,7 +77,7 @@ async fn a_removed_machine_should_not_fill_the_disk() {
     first
         .server()
         .post("/shared/remove", &json!({ "machine": hacked.id }));
-    second.until("removal", |now| count(now) == 2).await;
+    first.until_the_others_know().await;
     let bytes = || -> i64 {
         database(&second)
             .query_row("SELECT sum(length(body)) FROM shared_changes", [], |row| {

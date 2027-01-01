@@ -15,7 +15,7 @@ use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tempfile::TempDir;
 
-use crate::support::{Answer, Server, TOKEN, raw};
+use crate::support::{Answer, Server, TOKEN, lasting_port, raw};
 
 const PATIENCE: Duration = Duration::from_secs(20);
 
@@ -64,6 +64,9 @@ impl Machine {
     }
 
     pub fn start_with(&mut self, more: &[&str]) {
+        if self.port == 0 {
+            self.port = lasting_port();
+        }
         let port = self.port.to_string();
         let flags = [&["--machine-port", &port], more].concat();
         let server = Server::start_with(self.folder.path(), &flags, Some(TOKEN));

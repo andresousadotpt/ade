@@ -5,6 +5,7 @@ use std::io::{BufRead, BufReader, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
+use std::sync::atomic::{AtomicU16, Ordering};
 use std::time::Duration;
 
 use futures_util::{SinkExt, StreamExt};
@@ -16,6 +17,20 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 pub const TOKEN: &str = "made-up-token-for-tests";
 const PROGRAM: &str = env!("CARGO_BIN_EXE_ade-daemon");
 pub const PATIENCE: Duration = Duration::from_secs(20);
+
+/// A port that is still free when a server starts for the second time. The system gives ports above
+/// 32768 to others, so one of those can be gone in between.
+pub fn lasting_port() -> u16 {
+    static NEXT: AtomicU16 = AtomicU16::new(0);
+    loop {
+        let count = NEXT.fetch_add(1, Ordering::Relaxed);
+        let start = u16::try_from(std::process::id() % 10_000).unwrap();
+        let port = 20_000 + (start + count) % 10_000;
+        if std::net::TcpListener::bind(("127.0.0.1", port)).is_ok() {
+            return port;
+        }
+    }
+}
 
 pub fn seed(folder: &Path, sessions: usize, events: usize) {
     let status = Command::new(PROGRAM)

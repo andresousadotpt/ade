@@ -20,11 +20,12 @@ const tailnet = join(folder, "tailnet.json");
 const peer = (name: string, OS: string, Online: boolean) => ({ DNSName: `${name}.example.ts.net.`, OS, Online });
 writeFileSync(tailnet, JSON.stringify({ BackendState: "Running", Self: peer("hetzner-1", "linux", true), Peer: { a: peer("hetzner-1", "linux", true), b: peer("mac-mini", "macOS", true), c: peer("old-laptop", "linux", false) } }, null, 2));
 
-const freePort = () => new Promise<number>((done) => {
-  const server = createServer().listen(0, "127.0.0.1", () => {
-    const { port } = server.address() as { port: number };
-    server.close(() => done(port));
-  });
+/** Below the ports that the system gives to others, so it is still free when the server starts again. */
+const freePort = (): Promise<number> => new Promise((done) => {
+  const port = 30_000 + Math.floor(Math.random() * 2_000);
+  const server = createServer();
+  server.once("error", () => done(freePort()));
+  server.listen(port, "127.0.0.1", () => server.close(() => done(port)));
 });
 /** What carries the port to the other computers. It can say that the server there is an old one. */
 class Carrier {

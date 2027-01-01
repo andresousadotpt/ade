@@ -8,7 +8,7 @@ use serde_json::{Value, json};
 use crate::agents::Home;
 use crate::changes::repository;
 use crate::phones::{Phone, close_code, connect, home_with};
-use crate::support::{PATIENCE, Server};
+use crate::support::{PATIENCE, Server, lasting_port};
 
 /// Two servers in one group, and a phone of the first one.
 pub struct Two {
@@ -41,9 +41,10 @@ fn name(server: &Server, name: &str) -> String {
 impl Two {
     /// The far one lets the app of the near one in, or not.
     pub fn new(allowed: bool, more: &[&str]) -> Self {
+        let port = lasting_port().to_string();
         let door = ["--machine-port", "0"];
         let (_app, near) = home_with(&[&door, more].concat());
-        let far = Home::with(&[], &door);
+        let far = Home::with(&[], &["--machine-port", &port]);
         let me = name(&near.server, "This Mac");
         let id = name(&far.server, "hetzner-1");
         let made = near.server.post("/shared/invite", &json!({})).json();

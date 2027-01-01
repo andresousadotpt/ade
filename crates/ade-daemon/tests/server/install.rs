@@ -12,7 +12,7 @@ use serde_json::{Value, json};
 use tempfile::TempDir;
 
 use crate::shared::{count, machine_of};
-use crate::support::{Answer, PATIENCE, Server, TOKEN, assert_ends, raw};
+use crate::support::{Answer, PATIENCE, Server, TOKEN, assert_ends, lasting_port, raw};
 
 const PROGRAM: &str = env!("CARGO_BIN_EXE_ade-daemon");
 
@@ -36,15 +36,10 @@ fn program(path: &Path, version: &str, start: &str) {
     fs::set_permissions(path, PermissionsExt::from_mode(0o700)).unwrap();
 }
 
-fn free_port() -> u16 {
-    let listener = std::net::TcpListener::bind("127.0.0.1:0").unwrap();
-    listener.local_addr().unwrap().port()
-}
-
 impl Both {
     pub fn new(more: &[(&str, &str)]) -> Self {
         let tools = Path::new(env!("CARGO_MANIFEST_DIR")).join("tests/pretend-computer");
-        let both = Self::with(&tools, free_port(), more);
+        let both = Self::with(&tools, lasting_port(), more);
         both.offer("0.1.0", "true");
         both
     }

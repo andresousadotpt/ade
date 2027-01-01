@@ -4,7 +4,7 @@
 use std::io::{BufRead, BufReader, Write};
 use std::net::TcpListener;
 use std::sync::atomic::{AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex};
+use std::sync::{Arc, Barrier, Mutex};
 
 use ed25519_dalek::SigningKey;
 use serde_json::{Value, json};
@@ -224,25 +224,36 @@ async fn a_machine_that_gives_wrong_answers_should_not_be_asked_all_the_time() {
     second.join(&first, "hetzner-1");
     let asked = Arc::new(AtomicUsize::new(0));
     let (door, count) = (first.port, Arc::clone(&asked));
+    let meeting = Arc::new(Barrier::new(2));
+    let (at_first, there) = (Mutex::new(true), Arc::clone(&meeting));
     let port = between(move |request| {
         count.fetch_add(1, Ordering::SeqCst);
-        let mut answer = request.forward(door);
-        if request.path != "/machine/challenge" {
-            answer.signature = "00".repeat(64);
+        if request.path == "/machine/challenge" {
+            return request.forward(door);
         }
+        if std::mem::take(&mut *at_first.lock().unwrap()) {
+            there.wait();
+            there.wait();
+        }
+        let mut answer = request.forward(door);
+        answer.signature = "00".repeat(64);
         answer
     });
     place(&first, "This Mac", port);
+    // News that comes while it waits for the answer is no reason to ask again.
+    meeting.wait();
+    second.set("setting/during", json!(1));
+    meeting.wait();
     let sees_it = |now: &Value| machine_of(now, &first.id())["problem"].is_string();
     second.until("problem", sees_it).await;
-    let before = asked.load(Ordering::SeqCst);
     for i in 0..10 {
         second.set("setting/a", json!(i));
         // The first one asks when it has something to say, and that works.
         first.set("setting/b", json!(i));
         first.until_it_has("setting/a", json!(i)).await;
     }
-    assert_eq!(asked.load(Ordering::SeqCst), before);
+    // One question, with the one for its challenge.
+    assert_eq!(asked.load(Ordering::SeqCst), 2);
     // For another address, it doesn't wait.
     let other = card("This Mac", first.port);
     second.set(&format!("machine/{}", first.id()), other);

@@ -1092,7 +1092,7 @@ impl Shared {
                     (state.me.clone(), state.log.clone(), state.card(id).1)
                 };
                 let copied = link::copy(&me, &mut log, id, &addresses).await;
-                self.copied(&me, &log.group, id, copied).await
+                self.copied(&me, &log.group, id, &addresses, copied).await
             };
             match again.await {
                 Ok(true) => {}
@@ -1109,7 +1109,14 @@ impl Shared {
     }
 
     /// Keeps what came out of copying. True when there is something new since it began.
-    async fn copied(&self, me: &Me, group: &str, id: &str, copied: Copied) -> Result<bool> {
+    async fn copied(
+        &self,
+        me: &Me,
+        group: &str,
+        id: &str,
+        asked: &[String],
+        copied: Copied,
+    ) -> Result<bool> {
         let mut state = self.state().await?;
         // It left that group in the meantime.
         if state.me.id != me.id || state.log.group != group {
@@ -1126,9 +1133,10 @@ impl Shared {
         }
         let last = copied.offer.map(|there| there.last());
         let end = copied.end.err();
+        let has_moved = state.card(id).1 != asked;
         let peer = state.peers.entry(id.to_owned()).or_default();
         // It would be the same the next time, and each try can wake the other one.
-        let is_stuck = matches!(end, Some(Problem::Stuck | Problem::Wrong));
+        let is_stuck = matches!(end, Some(Problem::Stuck | Problem::Wrong)) && !has_moved;
         peer.wait = match is_stuck {
             true => (peer.wait * 2).clamp(STUCK, MOST_STUCK),
             false => Duration::ZERO,
@@ -1142,7 +1150,8 @@ impl Shared {
             peer.last_seen = Some(now_ms());
         }
         self.save_seen(id, peer).await?;
-        let again = std::mem::take(&mut peer.again);
+        // News doesn't make it better. It goes there after the wait.
+        let again = std::mem::take(&mut peer.again) && !is_stuck;
         peer.busy = again;
         if news {
             self.changed();

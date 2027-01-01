@@ -148,7 +148,7 @@ Four rules do most of the work:
 
 ## Mockups
 
-The design file is [design/ade.figcraft](design/ade.figcraft).
+The design file is [design/ade.figcraft](design/ade.figcraft). A picture of each screen is in [design/mockups](design/mockups).
 
 | Screens | Content |
 | --- | --- |

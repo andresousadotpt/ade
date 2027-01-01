@@ -33,6 +33,10 @@
 .server-way small, .tick small { display: block; font-size: 12.5px; line-height: 18px; color: var(--dim); }
 .invitation code { max-height: 92px; overflow-y: auto; word-break: break-all; }
 .variable-form label.tick:not(.segments label) { display: flex; align-items: start; gap: 10px; }
+.restore-from { display: grid; gap: 10px; min-width: 0; margin: 0; padding: 0; border: 0; }
+.restore-from legend { padding: 0; }
+.restore-part { max-height: 92px; overflow-y: auto; overflow-wrap: anywhere; }
+.restore-part > span { display: block; }
 .tick input { flex: none; width: 14px; height: 14px; margin: 4px 0 0; accent-color: var(--text); }
 @container (max-width: 760px) {
   .server-rows > li { grid-template-columns: minmax(0, 1fr) 120px auto 32px; }
@@ -53,3 +57,7 @@ label.server-way:has(:disabled) { opacity: 0.45; cursor: default; }
 .install-log > div + div { margin-top: 10px; }
 .install-log code { color: var(--text); overflow-wrap: anywhere; }
 .install-log pre { margin: 2px 0 0; font: inherit; white-space: pre-wrap; overflow-wrap: anywhere; }
+.kit-words { display: grid; grid-template-rows: repeat(8, auto); grid-auto-flow: column; grid-auto-columns: 1fr; gap: 2px 16px; margin: 0; padding: 14px 14px 14px 40px; border-radius: 10px; font: 13px/26px var(--mono); background: var(--background); user-select: text; }
+.kit-words li::marker { color: var(--dim); }
+.settings-page section > .form-note { margin-top: 9px; }
+.settings-page section > .form-note > button { margin: 8px 8px 0 0; }

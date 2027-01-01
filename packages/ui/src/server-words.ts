@@ -42,6 +42,17 @@ export function span(from: number, now: number): string {
 }
 export const seenWords = (lastSeen: number | null, now: number): string => (lastSeen === null ? "Never reached" : now - lastSeen < MINUTE ? "Last seen now" : `Last seen ${span(lastSeen, now)} ago`);
 
+/** How far the copy of the shared settings on a server is, as this computer knows it. */
+export function copyWords({ key, machine }: Server): { words: string; tone: "allowed" | "info" | "needs_you" } {
+  const missing = key === "" ? 0 : (machine?.missing ?? undefined);
+  if (missing === undefined) return { words: "Not known yet", tone: "info" };
+  return missing === 0 ? { words: "Up to date", tone: "allowed" } : { words: `${missing} ${missing === 1 ? "change" : "changes"} behind`, tone: "needs_you" };
+}
+export function behindWords(servers: Server[]): string {
+  const behind = servers.filter((server) => copyWords(server).tone === "needs_you").length;
+  return behind === 0 ? "" : `${behind} behind`;
+}
+
 export type Counts = { running: number; waiting: number };
 export function countSessions(sessions: readonly Session[]): Counts {
   const open = sessions.filter(({ settled }) => !settled);

@@ -9,16 +9,20 @@ type Kind = Variable["kind"];
 export const PROMISE = "ADE never sends a secret to an agent. Commands that you approve can use it, and code that they run could reveal it.";
 /** The server takes this many at once. */
 export const MOST = 200;
+/** And keeps this many. */
+export const MOST_SAVED = 1_000;
 const LONGEST = { name: 100, value: 32 * 1_024 };
 /** The server doesn't remove shorter values from the output, because that would damage normal text. */
 const SHORT = 8;
 
-/** The server refuses the same names: they change how programs start, or where they connect. */
-const RESERVED = new Set([
-  "PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR", "IFS", "ENV", "BASH_ENV", "ZDOTDIR", "NODE_OPTIONS", "JAVA_TOOL_OPTIONS", "RUBYOPT", "PERL5OPT", "SSH_AUTH_SOCK",
-  "SSL_CERT_FILE", "SSL_CERT_DIR", "NODE_EXTRA_CA_CERTS", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY",
+/** The server refuses the same names, in `environment.rs`: they change how programs start, or where they connect. */
+export const RESERVED = new Set([
+  "PATH", "HOME", "SHELL", "USER", "LOGNAME", "TMPDIR", "IFS", "ENV", "BASH_ENV", "ZDOTDIR", "PROMPT_COMMAND", "NODE_OPTIONS", "NODE_PATH", "NODE_EXTRA_CA_CERTS",
+  "JAVA_TOOL_OPTIONS", "JDK_JAVA_OPTIONS", "_JAVA_OPTIONS", "DOTNET_STARTUP_HOOKS", "RUBYOPT", "RUBYLIB", "PERL5OPT", "PERL5LIB", "PERL5DB", "LUA_INIT", "PHPRC",
+  "PHP_INI_SCAN_DIR", "MAKEFLAGS", "GNUMAKEFLAGS", "MFLAGS", "RUSTC", "RUSTDOC", "RUSTC_WRAPPER", "RUSTC_WORKSPACE_WRAPPER", "PSQLRC", "OPENSSL_CONF", "OPENSSL_MODULES",
+  "OPENSSL_ENGINES", "SSH_AUTH_SOCK", "SSL_CERT_FILE", "SSL_CERT_DIR", "__CF_USER_TEXT_ENCODING", "HTTP_PROXY", "HTTPS_PROXY", "ALL_PROXY", "NO_PROXY", "FTP_PROXY",
 ]);
-const RESERVED_START = /^(LD_|DYLD_|GIT_|PYTHON|NPM_CONFIG_|ADE_|XDG_)/;
+export const RESERVED_STARTS = ["LD_", "DYLD_", "GIT_", "PYTHON", "NPM_CONFIG_", "ADE_", "XDG_"];
 
 /** Why a name can't be used. */
 export function nameProblem(name: string): string | undefined {
@@ -26,7 +30,7 @@ export function nameProblem(name: string): string | undefined {
   if (!/^[A-Za-z_][A-Za-z0-9_]*$/.test(name)) return "Use only letters without accents, digits and _, and no digit at the start";
   if (name.length > LONGEST.name) return `Use at most ${LONGEST.name} characters`;
   const capitals = name.toUpperCase();
-  return RESERVED.has(capitals) || RESERVED_START.test(capitals) ? "This name changes how programs start or connect, so ADE doesn't take it" : undefined;
+  return RESERVED.has(capitals) || RESERVED_STARTS.some((start) => capitals.startsWith(start)) ? "This name changes how programs start or connect, so ADE doesn't take it" : undefined;
 }
 
 /** Why a value can't be saved. */

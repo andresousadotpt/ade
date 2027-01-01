@@ -3,6 +3,8 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import adeLicence from "../../../LICENSE?raw";
 import gitleaksLicence from "../LICENSE-gitleaks?raw";
 import lucideLicence from "../LICENSE-lucide?raw";
+import scureLicence from "../node_modules/@scure/bip39/LICENSE?raw";
+import ageLicence from "../node_modules/age-encryption/LICENSE?raw";
 import xtermLicence from "../node_modules/@xterm/xterm/LICENSE?raw";
 import markedLicence from "../node_modules/marked/LICENSE?raw";
 import reactLicence from "../node_modules/react/LICENSE?raw";
@@ -355,6 +357,8 @@ const LICENCES: [name: string, about: string, text: string][] = [
   ["React", "MIT licence. Draws the app", reactLicence],
   ["xterm.js", "MIT licence. The terminal", xtermLicence],
   ["marked", "MIT licence. Reads the text of messages", markedLicence],
+  ["age-encryption", "BSD licence. Locks variables and backups", ageLicence],
+  ["noble and scure", "MIT licence. The encryption under it, and the 24 words", scureLicence],
   ["Lucide", "ISC licence. The icons", lucideLicence],
   ["gitleaks", "MIT licence. Rules that find keys in a message", gitleaksLicence],
 ];

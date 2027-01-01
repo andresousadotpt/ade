@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { About, Agent, AgentCommand, AgentOption, FolderInfo, RowsPage, ServerMessage, Session, Shared, SignInState, TerminalRun, Turn, Variables } from "./protocol.ts";
+import type { About, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Restored, RowsPage, ServerMessage, Session, Shared, SignInState, TerminalRun, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -116,6 +116,15 @@ export const readVariables = checked<Variables>("its variables", shape({ variabl
 
 const machine = shape({ id: text, name: text, addresses: listOf(text), lastSeen: nullOr(number), lastChange: nullOr(number), missing: nullOr(number), problem: nullOr(text), control: flag, host: maybe(text), recipient: maybe(text) });
 export const readShared = checked<Shared>("its group", shape({ me: text, machines: distinct(machine), door: nullOr(number), removedBy: nullOr(text), variables: optional(listOf(shape({ id: text, machine: text, at: number }))), removed: optional(distinct(shape({ id: text, name: text, at: number }))) }));
+
+const count = shape({ settings: number, variables: number, others: number });
+export const readBackup = checked<BackupState>("its backup", shape({
+  computer: text, kit: nullOr(shape({ at: number, works: flag })), has: count, removed: flag, leftOut: number, missing: listOf(shape({ machine: text, count: number })), fileAt: nullOr(number),
+  repository: nullOr(shape({ url: text, savedAt: nullOr(number), problem: nullOr(text) })),
+}));
+export const readBackupFiles = checked<BackupFiles>("the backups of a repository", shape({ files: listOf(shape({ name: text, data: text })), more: number }));
+const some = shape({ settings: number, variables: listOf(text) });
+export const readRestored = checked<Restored>("what it restored", shape({ settings: number, variables: number, kept: some, refused: some }));
 
 const isMessage = shape({ type: text });
 /** What is in each message that ADE reads. The rest of an event is for one session only, and so an error there is, too. */

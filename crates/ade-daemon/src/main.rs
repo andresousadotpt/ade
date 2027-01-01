@@ -4,6 +4,7 @@
 mod about;
 mod acp;
 mod agents;
+mod backup;
 mod changes;
 mod checks;
 mod comments;
@@ -71,6 +72,7 @@ use tokio_util::task::TaskTracker;
 
 use crate::about::Meter;
 use crate::agents::{Agents, Parts};
+use crate::backup::Backup;
 use crate::images::Images;
 use crate::install::Installs;
 use crate::load::Load;
@@ -118,6 +120,9 @@ struct ServeArgs {
     /// How long a sign-in may go on without success. Only for tests
     #[arg(long, hide = true, default_value_t = 600)]
     sign_in_seconds: u64,
+    /// How long to wait between two backups that come by themselves. Only for tests
+    #[arg(long, hide = true, default_value_t = 86_400)]
+    backup_seconds: u64,
     /// How long a call of ADE's tools waits for the user. Only for tests
     #[arg(long, hide = true, default_value_t = 45, value_parser = clap::value_parser!(u64).range(1..=45))]
     tool_seconds: u64,
@@ -209,6 +214,7 @@ pub struct App {
     phones: Arc<Phones>,
     shared: Arc<Shared>,
     installs: Arc<Installs>,
+    backup: Backup,
     meter: Meter,
     /// None without a port for phones.
     phone_door: Option<Door>,
@@ -402,7 +408,9 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
         stop.clone(),
     )?;
     let installs = Installs::new(&shared, args.servers, tasks.clone(), stop.clone());
+    let every = Duration::from_secs(args.backup_seconds);
     let app = Arc::new(App {
+        backup: Backup::new(&args.data, Arc::clone(&store), every),
         installs,
         phones,
         terminals,
@@ -441,6 +449,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
     }
     app.tasks.spawn(Arc::clone(&app.shared).run());
     app.tasks.spawn(spread::run(Arc::clone(&app)));
+    app.tasks.spawn(backup::run(Arc::clone(&app)));
     // Small messages must not wait for the previous one to be confirmed.
     let listener = listener.tap_io(|stream| {
         if let Err(error) = stream.set_nodelay(true) {

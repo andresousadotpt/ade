@@ -60,8 +60,12 @@ impl Machine {
     }
 
     pub fn start(&mut self) {
+        self.start_with(&[]);
+    }
+
+    pub fn start_with(&mut self, more: &[&str]) {
         let port = self.port.to_string();
-        let flags = ["--machine-port", &port];
+        let flags = [&["--machine-port", &port], more].concat();
         let server = Server::start_with(self.folder.path(), &flags, Some(TOKEN));
         self.port = server.ready["machinePort"].as_u64().unwrap() as u16;
         self.server = Some(server);

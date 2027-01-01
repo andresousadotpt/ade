@@ -22,7 +22,7 @@ Built on 1 January 2027. Tested with three real servers on one computer, and wit
 
 ## Not included
 
-- **A way back when all holders are gone.** That comes with the backup.
+- **A way back when all holders are gone.** That is the [backup](backup.md).
 - **Answers on a card in a chat, and a key that was found in a message.** They go to the server of that session, over the connection that the app has with it. They aren't sealed on the way. Tailscale or SSH encrypts that connection.
 - **Hiding how much there is.** See "What others can see".
 

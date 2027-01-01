@@ -14,7 +14,8 @@ import { AddServer } from "./add-server.tsx";
 import { CarryHelp } from "./carry-help.tsx";
 import { InstallServer, type Wanted } from "./install.tsx";
 import { isOlder } from "./install-words.ts";
-import { addressProblem, addressWords, awayWords, countSessions, countWords, cpuWords, facts, keyWords, memoryWords, seenWords, serverName, span, STATES } from "./server-words.ts";
+import { addressProblem, addressWords, awayWords, behindWords, countSessions, countWords, cpuWords, facts, keyWords, memoryWords, seenWords, serverName, span, STATES } from "./server-words.ts";
+import { SharedPage } from "./shared-page.tsx";
 import { groupSessions } from "./session-list.ts";
 import { useAllVariables } from "./use-variables.ts";
 import { list } from "./variables.ts";
@@ -91,7 +92,7 @@ export default function Servers({ page }: { page: ServersPage }) {
     return () => window.removeEventListener("keydown", keyDown);
   }, []);
   const move = (event: KeyboardEvent) => moveFocus(event, [...nav.current!.querySelectorAll<HTMLElement>("button")]);
-  const item = (name: string, icon: "servers" | "key" | "laptop" | "server", to: ServersPage, current: boolean, testId: string, side: string) => (
+  const item = (name: string, icon: "servers" | "sync" | "key" | "laptop" | "server", to: ServersPage, current: boolean, testId: string, side: string) => (
     <button key={testId + name} type="button" data-testid={testId} data-name={name} aria-current={current || undefined} onClick={() => openServers(to)}>
       <Icon name={icon} /><span className="cut">{name}</span>{side && <small>{side}</small>}
     </button>
@@ -107,11 +108,13 @@ export default function Servers({ page }: { page: ServersPage }) {
         <h1>Servers</h1>
         <div className="settings-group">
           {item("All servers", "servers", "all", page === "all", "servers-all", String(servers.length))}
+          {item("Shared settings", "sync", "shared", page === "shared", "servers-shared", behindWords(servers))}
           {item("Environment", "key", "environment", page === "environment", "servers-environment", "")}
           {servers.map((server) => item(serverName(server), server.key === "" ? "laptop" : "server", { server: server.key }, on === server, "servers-one", side(server)))}
         </div>
       </nav>
       {page === "environment" ? <EnvironmentPage servers={servers} />
+        : page === "shared" ? <SharedPage servers={servers} />
         : on ? <OneServer key={on.key} server={on} sessions={sessions} remove={() => setRemoving(on)} install={(task) => setInstalling({ task, server: on })} />
         : <AllServers servers={servers} sessions={sessions} add={() => setAdding(true)} remove={setRemoving} />}
       {adding && <AddServer close={() => setAdding(false)} />}

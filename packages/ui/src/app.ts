@@ -26,8 +26,8 @@ entry.seeChanges = () => withPanels(() => showTool("changes"));
 
 /** A sign-in dialog. The session is the one that waits for it, if there is one. */
 export type SignInScreen = { agent: string; sessionId: string | undefined; /** By its key. */ server: string };
-/** A page of Servers: all of them, their variables, or one server by its key. */
-export type ServersPage = "all" | "environment" | { server: string };
+/** A page of Servers: all of them, what they share, their variables, or one server by its key. */
+export type ServersPage = "all" | "shared" | "environment" | { server: string };
 export type Screen = {
   signIn: SignInScreen | undefined;
   /** The agent of the last sign-in from the form that succeeded. */

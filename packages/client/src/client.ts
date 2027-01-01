@@ -1,10 +1,10 @@
 import type { Cache } from "./cache.ts";
-import { readAbout, readAgents, readCommands, readFolder, readOptions, readPage, readRuns, readSaved, readSession, readSessions, readShared, readTurns, readVariables } from "./check.ts";
+import { readAbout, readAgents, readBackup, readBackupFiles, readCommands, readFolder, readOptions, readPage, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { About, AdeEvent, Agent, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Tailnet, TerminalRuns, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -978,6 +978,24 @@ export class AdeClient {
   runInstall = (id: string, task: "install" | "update" | "remove", { name, address }: { name: string; address: string }): Promise<Install> => this.#post(`/installs/${encodeURIComponent(id)}/go`, { task, name, address });
   /** Ends what it does there, and forgets it. */
   stopInstall = (id: string): Promise<unknown> => this.#post(`/installs/${encodeURIComponent(id)}/stop`);
+
+  // Backups of this computer. Only its own app may ask. The words of the user never go to a server.
+
+  backup = async (): Promise<BackupState> => readBackup(await this.#look("/backup"));
+  setKit = async (kit: { recipient: string; signer: string; permit: Signed }): Promise<BackupState> => readBackup(await this.#post("/backup/kit", kit));
+  /** Ends the backups, also those to the repository. What was saved stays where it is. */
+  removeKit = async (): Promise<BackupState> => readBackup(await this.#post("/backup/kit/remove"));
+  /** An encrypted file. */
+  async backupFile(): Promise<Blob> {
+    const response = await this.#request("/backup/file", { method: "POST" });
+    return response.ok ? new Blob([await response.arrayBuffer()], { type: "application/octet-stream" }) : this.#answer(response);
+  }
+  /** Saves a first backup there. When that doesn't work, nothing is changed. */
+  setRepository = async (url: string | null): Promise<BackupState> => readBackup(await this.#post("/backup/repository", { url }));
+  saveBackup = async (): Promise<BackupState> => readBackup(await this.#post("/backup/save"));
+  fetchBackups = async (url: string): Promise<BackupFiles> => readBackupFiles(await this.#post("/backup/fetch", { url }));
+  /** What is there already stays as it is. All or none of the rest. */
+  restoreBackup = async (parts: { settings: { item: string; content: string }[]; variables: NewVariable[] }): Promise<Restored> => readRestored(await this.#post("/backup/restore", parts));
 
   about = async (): Promise<About> => readAbout(await this.#look("/about"));
 

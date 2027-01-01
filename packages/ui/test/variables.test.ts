@@ -1,7 +1,8 @@
 import type { CommandRow, SecretRow, Variable } from "@ade/client";
 import { describe, expect, it } from "vitest";
 import { readEnv, startsPlain } from "../src/env-file.ts";
-import { allProjects, commandWords, doubts, list, nameProblem, placeWords, projectNames, sameAs, secretWords, usableBy, valueProblem, whenWords } from "../src/variables.ts";
+import rust from "../../../crates/ade-daemon/src/environment.rs?raw";
+import { allProjects, commandWords, doubts, list, nameProblem, placeWords, projectNames, RESERVED, RESERVED_STARTS, sameAs, secretWords, usableBy, valueProblem, whenWords } from "../src/variables.ts";
 
 /** Names with their values. */
 const values = (text: string) => Object.fromEntries(readEnv(text).entries.map(({ name, value }) => [name, value]));
@@ -72,6 +73,12 @@ COLOUR=#ffffff
 });
 
 describe("before saving", () => {
+  it("refuses the same names as the server", () => {
+    const listOf = (name: string) => [...rust.split(`const ${name}: &[&str] = &[`)[1]!.split("];")[0]!.matchAll(/"([^"]+)"/g)].map(([, one]) => one);
+    expect([...RESERVED]).toEqual([...listOf("REFUSED"), ...listOf("PROXIES")]);
+    expect(RESERVED_STARTS).toEqual(listOf("REFUSED_STARTS"));
+  });
+
   it("refuses names that no variable may have", () => {
     for (const good of ["DATABASE_URL", "_x", "a1", "x".repeat(100), "HOMEPAGE", "PATHS", "GITHUB_TOKEN"]) expect(nameProblem(good)).toBeUndefined();
     for (const bad of ["", "1A", "A-B", "A B", "É", "x".repeat(101), "path", "Ld_Preload", "DYLD_X", "GIT_DIR", "PYTHONPATH", "npm_config_registry", "ADE_TOKEN", "XDG_CONFIG_HOME", "logname", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "https_proxy", "NODE_OPTIONS"]) expect(nameProblem(bad), bad).toBeTypeOf("string");

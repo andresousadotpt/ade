@@ -114,7 +114,11 @@ pub(super) fn is_gone(entry: &Entry) -> bool {
 
 /// The variable and its server. Nothing for what is no variable, because nobody can take that away.
 pub(super) fn parts(item: &str) -> Option<(&str, &str)> {
-    let (id, machine) = item.strip_prefix(VARIABLE)?.split_once('/')?;
+    id_and_machine(item.strip_prefix(VARIABLE)?)
+}
+
+pub(super) fn id_and_machine(both: &str) -> Option<(&str, &str)> {
+    let (id, machine) = both.split_once('/')?;
     is_id(id).then_some((id, machine))
 }
 
@@ -123,7 +127,7 @@ pub fn is_id(id: &str) -> bool {
     id.len() == 16 && id.bytes().all(is_hex)
 }
 
-fn read_box(text: &str) -> Option<Vec<u8>> {
+pub(super) fn read_box(text: &str) -> Option<Vec<u8>> {
     let sealed = STANDARD.decode(text).ok()?;
     (sealed.len() <= MAX_BOX && sealed.starts_with(BEGINS)).then_some(sealed)
 }
@@ -153,7 +157,7 @@ impl State {
     }
 
     /// Signs all of these, or none.
-    fn sign_all(&self, items: Vec<(String, Value)>) -> Result<Vec<Arc<Entry>>, Failure> {
+    pub(super) fn sign_all(&self, items: Vec<(String, Value)>) -> Result<Vec<Arc<Entry>>, Failure> {
         if self.is_split() {
             return Err(bad(SPLIT));
         }

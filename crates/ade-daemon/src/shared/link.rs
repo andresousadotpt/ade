@@ -482,19 +482,24 @@ impl Line {
     }
 }
 
-/// The name and the addresses of a machine. Nothing here can be trusted to fit.
-pub fn card(log: &Log, machine: &str) -> (String, Vec<String>) {
+/// The name in what was said about a machine. It can't be trusted to fit.
+pub fn name_in(said: &Entry) -> Option<String> {
     #[derive(Deserialize)]
     struct Name {
         name: String,
     }
+    let card: Name = serde_json::from_str(said.change.content.get()).ok()?;
+    crate::phones::clean_name(&card.name).ok()
+}
+
+/// The name and the addresses of a machine. Nothing here can be trusted to fit.
+pub fn card(log: &Log, machine: &str) -> (String, Vec<String>) {
     #[derive(Deserialize)]
     struct Addresses {
         addresses: Vec<String>,
     }
     let (named, placed) = log.about(machine);
-    let name = named.and_then(|one| serde_json::from_str::<Name>(one.change.content.get()).ok());
-    let name = name.and_then(|card| crate::phones::clean_name(&card.name).ok());
+    let name = named.and_then(|one| name_in(&one));
     let placed =
         placed.and_then(|one| serde_json::from_str::<Addresses>(one.change.content.get()).ok());
     let addresses = placed.into_iter().flat_map(|card| card.addresses);

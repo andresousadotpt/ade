@@ -1,12 +1,13 @@
 //! Keeps the variables of this server and the shared settings together: takes what an app sealed for
-//! this server, and gives the others locked copies of what is here. `docs/server-variables.md` is
-//! the contract.
+//! this server, and gives the others locked copies of what is here. `docs/server-variables.md` and
+//! `docs/backup.md` are the contracts.
 
 use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 
+use crate::shared::saves::Wanted;
 use crate::{App, log};
 
 /// After an error, such as a full disk.
@@ -38,6 +39,37 @@ pub async fn run(app: Arc<App>) {
 }
 
 async fn once(app: &App) -> Result<()> {
+    give_and_take(app).await?;
+    save_for_kits(app).await
+}
+
+/// Seals the variables for the kits of other computers, and says which kit this one has.
+async fn save_for_kits(app: &App) -> Result<()> {
+    let kit = app.backup.recipient().await?;
+    let said = app.shared.say_kit(kit.as_deref()).await;
+    said.map_err(|failure| anyhow!(failure.1))?;
+    let Some(wanted) = app.shared.wanted_saves().await? else {
+        return Ok(());
+    };
+    let Wanted {
+        group,
+        kits,
+        asked,
+        said,
+    } = wanted;
+    let saves = app
+        .agents
+        .variables
+        .seal_for_kits(&kits, asked, said)
+        .await?;
+    if saves.is_empty() {
+        return Ok(());
+    }
+    let said = app.shared.say_saves(&group, &kits, saves).await;
+    said.map_err(|failure| anyhow!(failure.1))
+}
+
+async fn give_and_take(app: &App) -> Result<()> {
     let variables = &app.agents.variables;
     let mine = app.shared.my_variables(&variables.taken().await?).await?;
     // Opening them takes a while, and the user can save something in between.

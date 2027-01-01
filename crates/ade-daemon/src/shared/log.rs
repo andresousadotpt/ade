@@ -63,6 +63,17 @@ pub fn is_removal(content: &RawValue) -> bool {
     removal.is_ok_and(|removal| removal.removed)
 }
 
+/// Whether this adds a machine that was there already, so that it stays when the one goes that
+/// brought it in.
+fn is_again(content: &RawValue) -> bool {
+    #[derive(Deserialize)]
+    struct Add {
+        #[serde(default)]
+        again: bool,
+    }
+    serde_json::from_str::<Add>(content.get()).is_ok_and(|add| add.again)
+}
+
 #[derive(Debug, PartialEq, Eq)]
 pub enum Taken {
     New,
@@ -214,6 +225,11 @@ impl Log {
         self.order.iter().filter(|machine| self.is_member(machine))
     }
 
+    /// Everyone who is in the group, or was.
+    pub fn ever(&self) -> impl Iterator<Item = &String> {
+        self.order.iter()
+    }
+
     /// Whether it is in the group, or was.
     pub fn knows(&self, machine: &str) -> bool {
         self.chains.contains_key(machine)
@@ -282,6 +298,39 @@ impl Log {
             .filter(|one| !there.contains(one.as_str()))
             .cloned()
             .collect()
+    }
+
+    /// For each machine that the group ever had: everyone who would never have come into it without
+    /// that one, as seen from `me`. It makes no difference who was removed since then.
+    pub fn came_through(
+        &self,
+        me: &str,
+        believed: impl Fn(&str) -> bool,
+    ) -> BTreeMap<String, BTreeSet<String>> {
+        let mut added = BTreeMap::<_, Vec<_>>::new();
+        for ((target, by), add) in &self.adds {
+            // It only kept one that had come in through somebody else. It says so itself: what
+            // others signed about that machine can be made up later.
+            if believed(by) && is_again(&add.change.content) {
+                continue;
+            }
+            added.entry(by.as_str()).or_default().push(target.as_str());
+        }
+        let through = |machine: &String| {
+            let mut there = BTreeSet::new();
+            // Nobody can add the first machine.
+            let mut open = vec![self.order[0].as_str(), me];
+            while let Some(one) = open.pop() {
+                if one != machine && there.insert(one) {
+                    open.extend(added.get(one).into_iter().flatten());
+                }
+            }
+            let others = self.order.iter().filter(|one| *one != machine);
+            let others = others.filter(|one| !there.contains(one.as_str()));
+            (machine.clone(), others.cloned().collect())
+        };
+        let all = self.order.iter().filter(|machine| *machine != me);
+        all.map(through).collect()
     }
 
     /// `known` are numbers that the other one has given already, when that brought nothing new.
@@ -779,7 +828,7 @@ impl Log {
     }
 
     /// What these changes of one item come to. There is at most one of each machine.
-    fn item_of<'a>(&self, all: impl Iterator<Item = &'a Arc<Entry>>) -> Option<Item> {
+    pub fn item_of<'a>(&self, all: impl Iterator<Item = &'a Arc<Entry>>) -> Option<Item> {
         let all: Vec<_> = all.collect();
         let after = |later: &Entry, entry: &Entry| {
             // Two that say to have known each other can't both be right. Who was removed is not

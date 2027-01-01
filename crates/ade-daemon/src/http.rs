@@ -116,6 +116,7 @@ pub fn router(app: &Arc<App>) -> Router {
     }
     router
         .merge(crate::install::routes())
+        .merge(crate::backup::routes())
         // Written out, so that the guard also stands before unknown addresses after the merge.
         .fallback(async || StatusCode::NOT_FOUND)
         .layer(from_fn_with_state(Arc::clone(app), guard))
@@ -663,12 +664,19 @@ async fn search_text(
 
 /// Reads a request that can hold a secret. The error says nothing about what was sent.
 pub async fn read_private<T: DeserializeOwned>(body: Body) -> Result<T, Failure> {
+    read_private_up_to(body, MAX_VARIABLES_BODY).await
+}
+
+pub async fn read_private_up_to<T: DeserializeOwned>(
+    body: Body,
+    most: usize,
+) -> Result<T, Failure> {
     let bad = |message: &str| Failure(StatusCode::BAD_REQUEST, message.to_owned());
     let mut parts = body.into_data_stream();
     let mut json = Zeroizing::new(Vec::new());
     while let Some(part) = parts.next().await {
         let part = part.map_err(|_| bad("the request did not arrive completely"))?;
-        if json.len() + part.len() > MAX_VARIABLES_BODY {
+        if json.len() + part.len() > most {
             let message = "the request is too large".to_owned();
             return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE, message));
         }
@@ -689,16 +697,27 @@ fn given<'de, T: Deserialize<'de>, D: Deserializer<'de>>(from: D) -> Result<Opti
     T::deserialize(from).map(Some)
 }
 
+/// For an answer that has no place for names.
+pub fn refusal(refusal: Refusal) -> Failure {
+    match refusal {
+        Refusal::Unknown => not_found("variable"),
+        Refusal::Bad(message) => Failure(StatusCode::BAD_REQUEST, message),
+        Refusal::Exists(_) => {
+            let message = "some of these exist already".to_owned();
+            Failure(StatusCode::CONFLICT, message)
+        }
+    }
+}
+
 fn saved(result: Result<(), Refusal>) -> Result<Response, Failure> {
     match result {
         Ok(()) => Ok(Json(json!({ "ok": true })).into_response()),
-        Err(Refusal::Unknown) => Err(not_found("variable")),
-        Err(Refusal::Bad(message)) => Err(Failure(StatusCode::BAD_REQUEST, message)),
         Err(Refusal::Exists(names)) => {
             let error = "some of these exist already";
             let answer = Json(json!({ "error": error, "names": names }));
             Ok((StatusCode::CONFLICT, answer).into_response())
         }
+        Err(other) => Err(refusal(other)),
     }
 }
 

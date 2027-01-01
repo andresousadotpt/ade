@@ -13,6 +13,7 @@ mod link;
 mod log;
 pub mod over_ssh;
 mod pass;
+pub mod saves;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Write};
@@ -44,6 +45,7 @@ use self::log::{
     ACCESS, Batch, Level, Log, MACHINE, Numbers, Offer, Refused, level_of, machine_item, removal,
 };
 pub use self::pass::Passes;
+use self::saves::{KIT, SAVED};
 use crate::http::Failure;
 use crate::phones::clean_name;
 use crate::secret::Secret;
@@ -62,7 +64,7 @@ const INVITATION_TIME: Duration = Duration::from_secs(10 * 60);
 const INVITATION: &str = "ade-invitation-1.";
 /// How old the time may be at which a machine was last seen, in the database.
 const SEEN_PAUSE: i64 = 5 * 60 * 1000;
-const SETTING: &str = "setting/";
+pub const SETTING: &str = "setting/";
 
 pub struct Shared {
     store: Arc<Store>,
@@ -176,7 +178,7 @@ impl State {
     /// Machines have a list of their own. Access of one that is gone means nothing any more.
     fn is_shown(&self, item: &str) -> bool {
         let Some(both) = item.strip_prefix(ACCESS) else {
-            return ![MACHINE, KEY, VARIABLE]
+            return ![MACHINE, KEY, VARIABLE, KIT, SAVED]
                 .iter()
                 .any(|kind| item.starts_with(kind));
         };
@@ -246,7 +248,7 @@ impl State {
     /// their own place, and what was sealed for others is worth nothing in another group.
     fn settings(&self) -> Vec<(String, Value)> {
         let items = self.log.items().filter(|(name, item)| {
-            ![MACHINE, ACCESS, KEY, VARIABLE]
+            ![MACHINE, ACCESS, KEY, VARIABLE, KIT, SAVED]
                 .iter()
                 .any(|kind| name.starts_with(kind))
                 && item.content().get() != "null"
@@ -261,7 +263,7 @@ impl State {
     }
 }
 
-fn sign_next(me: &Me, log: &Log, item: &str, content: &Value) -> Result<Arc<Entry>> {
+fn sign_next(me: &Me, log: &Log, item: &str, content: &impl Serialize) -> Result<Arc<Entry>> {
     let entries = log.entries(&me.id);
     let change = Change {
         group: log.group.clone(),
@@ -383,7 +385,8 @@ impl Shared {
         self.changes.subscribe()
     }
 
-    fn changed(&self) {
+    /// Makes the app ask again.
+    pub fn changed(&self) {
         self.changes.send_modify(|count| *count += 1);
     }
 
@@ -569,7 +572,13 @@ impl Shared {
             return self.leave().await;
         }
         if !state.is_member(machine) {
-            return Err(bad(GONE));
+            // Somebody else removed it, whom this computer doesn't believe. Now it is out of the
+            // backups, too.
+            if !state.for_backup().iter().any(|one| *one == machine) {
+                return Err(bad(GONE));
+            }
+            let item = machine_item(machine);
+            return self.sign_and_add(&mut state, &item, &removal()).await;
         }
         self.take_out(&mut state, machine).await
     }
@@ -588,7 +597,9 @@ impl Shared {
             .into_iter()
             .map(|other| {
                 let (name, addresses) = link::card(&state.log, &other);
-                (machine_item(&other), about(&name, &addresses))
+                let mut add = about(&name, &addresses);
+                add["again"] = true.into();
+                (machine_item(&other), add)
             });
         for (item, content) in others.chain([(machine_item(machine), removal())]) {
             let next = sign_next(&state.me, &log, &item, &content)
@@ -1402,7 +1413,7 @@ impl Shared {
     }
 }
 
-fn read_key(file: &Path) -> Result<Option<SigningKey>> {
+pub fn read_key(file: &Path) -> Result<Option<SigningKey>> {
     let text = match std::fs::read(file) {
         Ok(text) => Zeroizing::new(text),
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
@@ -1417,7 +1428,7 @@ fn read_key(file: &Path) -> Result<Option<SigningKey>> {
 
 /// A new file each time, so that nobody has it open with other rights. On the disk before its name
 /// is there.
-fn write_key(file: &Path, key: &[u8; 32]) -> Result<()> {
+pub fn write_key(file: &Path, key: &[u8; 32]) -> Result<()> {
     let new = file.with_extension("new");
     let _ = std::fs::remove_file(&new);
     let mut options = std::fs::OpenOptions::new();

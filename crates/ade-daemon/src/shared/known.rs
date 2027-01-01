@@ -82,7 +82,7 @@ impl State {
     }
 
     /// Whether what this machine says about others counts here.
-    fn believes(&self, machine: &str) -> bool {
+    pub(super) fn believes(&self, machine: &str) -> bool {
         machine == self.me.id || self.may_control(machine)
     }
 

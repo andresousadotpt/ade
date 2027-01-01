@@ -23,6 +23,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::{oneshot, watch};
 
+use crate::backup;
 use crate::log;
 use crate::model::{
     AgentCommand, AskState, ChangeCounts, CommandState, Environment, Event, EventBody, Exposed,
@@ -445,6 +446,7 @@ impl Store {
         conn.pragma_update(None, "fullfsync", true)?;
         conn.execute_batch(SCHEMA)?;
         conn.execute_batch(shared::SCHEMA)?;
+        conn.execute_batch(backup::SCHEMA)?;
         add_new_columns(&mut conn)?;
 
         let mut sessions = load_sessions(&conn)?;

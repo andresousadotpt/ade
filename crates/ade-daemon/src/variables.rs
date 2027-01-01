@@ -26,6 +26,7 @@ use crate::exposed::Known;
 use crate::model::Environment;
 use crate::secret::{MAX_VALUE, Secret};
 use crate::shared::boxes::{News, OwnBox, Sealed, Told};
+use crate::shared::saves::{Said, Save, Sealing, short_print};
 use crate::store::{Store, now_ms};
 use crate::{log, project};
 
@@ -701,13 +702,18 @@ impl Entry {
 
     /// The label on one line, and then the value.
     fn seal(&self, key: &Recipient, value: &Secret) -> Result<Vec<u8>> {
+        self.seal_for(std::slice::from_ref(key), value)
+    }
+
+    /// Any of these keys opens it.
+    fn seal_for(&self, keys: &[Recipient], value: &Secret) -> Result<Vec<u8>> {
         let label = serde_json::to_vec(&self.label())?;
         let room = label.len() + 1 + value.reveal().len();
         let mut text = Zeroizing::new(Vec::with_capacity(room));
         text.extend_from_slice(&label);
         text.push(b'\n');
         text.extend_from_slice(value.reveal().as_bytes());
-        age::encrypt(key, &text).map_err(|_| anyhow!("cannot seal a value"))
+        seal_text(keys, &text)
     }
 
     /// Nothing when this is not the right key, or when the value belongs to something else.
@@ -761,6 +767,18 @@ impl Entry {
             unseen: row.get("unseen")?,
         })
     }
+}
+
+/// Seals a text. Any of these keys opens it.
+pub fn seal_text(keys: &[Recipient], text: &[u8]) -> Result<Vec<u8>> {
+    let keys = keys.iter().map(|key| key as &dyn age::Recipient);
+    let sealing = age::Encryptor::with_recipients(keys);
+    let sealing = sealing.map_err(|_| anyhow!("cannot seal a value"))?;
+    let mut sealed = Vec::with_capacity(text.len() + 8 * 1024);
+    let mut writer = sealing.wrap_output(&mut sealed)?;
+    writer.write_all(text)?;
+    writer.finish()?;
+    Ok(sealed)
 }
 
 /// The label and the value, as one text.
@@ -1097,6 +1115,174 @@ impl Variables {
     }
 }
 
+// ---- Backups ----
+
+/// A variable as it goes into a backup.
+pub struct Kept {
+    pub id: String,
+    pub name: String,
+    pub kind: Kind,
+    pub project: Option<String>,
+    pub environment: Option<Environment>,
+    pub value: Secret,
+    pub rev: i64,
+    pub updated_at: i64,
+}
+
+/// What came back from a backup, what was there already, and what this ADE doesn't take.
+pub struct Restored {
+    pub saved: usize,
+    pub kept: Vec<String>,
+    pub refused: Vec<String>,
+}
+
+impl Variables {
+    /// Everything that the user has accepted, and how many cannot be opened.
+    pub async fn for_backup(&self) -> Result<(Vec<Kept>, usize)> {
+        let keys = self.keys.clone();
+        let read = self.store.read(move |conn| {
+            let mut all = entries(conn)?;
+            all.retain(|entry| !entry.unseen);
+            let (count, key) = (all.len(), read_key(&keys));
+            let kept = all.into_iter().filter_map(|entry| {
+                Some(Kept {
+                    value: entry.open(key.as_ref()?)?,
+                    id: entry.id,
+                    name: entry.name,
+                    kind: entry.kind,
+                    project: entry.project,
+                    environment: entry.environment,
+                    rev: entry.rev,
+                    updated_at: entry.updated_at,
+                })
+            });
+            let kept: Vec<_> = kept.collect();
+            let closed = count - kept.len();
+            Ok((kept, closed))
+        });
+        read.await
+    }
+
+    /// Seals for the kits of others what they don't have yet. `said` is what they have. What nobody
+    /// gets is said to be there, when somebody `asked` for it.
+    pub async fn seal_for_kits(
+        &self,
+        kits: &[String],
+        asked: bool,
+        mut said: BTreeMap<String, Said>,
+    ) -> Result<Vec<Save>> {
+        let prints: Vec<_> = kits.iter().map(|kit| short_print(kit)).collect();
+        let to = kits.iter().map(|kit| kit.parse::<Recipient>());
+        let to = to.collect::<Result<Vec<_>, _>>();
+        let to = to.map_err(|_| anyhow!("this is no key"))?;
+        let keys = self.keys.clone();
+        let read = self.store.read(move |conn| {
+            let mut all = entries(conn)?;
+            all.retain(|entry| !entry.unseen);
+            let mut saves = Vec::new();
+            let mut key = None;
+            for entry in all {
+                let wanted = Said {
+                    rev: entry.rev,
+                    kits: prints.clone(),
+                };
+                let said = said.remove(&entry.id);
+                let closed = Sealing::Closed { rev: entry.rev };
+                if to.is_empty() {
+                    if said.map_or(asked, |said| !said.kits.is_empty()) {
+                        saves.push((entry.id, closed));
+                    }
+                    continue;
+                }
+                if said.as_ref() == Some(&wanted) {
+                    continue;
+                }
+                // A backup without one that can't be opened says so.
+                let key = key.get_or_insert_with(|| read_key(&keys)).as_ref();
+                if let Some(value) = key.and_then(|key| entry.open(key)) {
+                    let sealed = entry.seal_for(&to, &value)?;
+                    let rev = entry.rev;
+                    saves.push((entry.id, Sealing::Sealed { rev, bytes: sealed }));
+                } else if said.is_none() {
+                    saves.push((entry.id, closed));
+                }
+            }
+            saves.extend(said.into_keys().map(|id| (id, Sealing::Gone)));
+            Ok(saves)
+        });
+        read.await
+    }
+
+    /// Saves what a backup has, and keeps what is there. All or none, apart from names and values that
+    /// ADE doesn't take. Another server can have put those there, and it can't stop the rest.
+    pub async fn restore(&self, new: Vec<New>) -> Result<Result<Restored, Refusal>> {
+        let bad = |text: &str| Ok(Err(Refusal::Bad(text.to_owned())));
+        let _turn = self.changing.lock().await;
+        let known = self.store.read(entries).await?;
+        let is_taken = |new: &New| check_name(&new.name).is_ok() && new.value.check().is_ok();
+        let (new, refused): (Vec<_>, Vec<_>) = new.into_iter().partition(is_taken);
+        let mut places = HashSet::new();
+        for new in &new {
+            if new.project.as_deref().is_some_and(|key| !is_folder(key)) {
+                return bad(&format!("{}: its project is not a folder", new.name));
+            }
+            if !places.insert((&new.name, &new.project, new.environment)) {
+                return bad(&format!("{} is there twice", new.name));
+            }
+        }
+        let is_there = |new: &New| known.iter().any(|entry| entry.is_at(new));
+        let (there, new): (Vec<_>, Vec<_>) = new.into_iter().partition(is_there);
+        if let Some(new) = new
+            .iter()
+            .find(|new| known.iter().any(|one| one.hides(new)))
+        {
+            return bad(&format!(
+                "A {} that was added in a terminal would win over the one of the backup. Look at \
+                 it in Settings, Environment first",
+                new.name
+            ));
+        }
+        if known.len() + new.len() > MAX_VARIABLES {
+            return bad("There is room for 1,000 variables. Delete some first");
+        }
+        let now = now_ms();
+        let entries = new.into_iter().map(|new| {
+            let entry = Entry {
+                id: crate::random_id(),
+                name: new.name,
+                kind: new.kind,
+                project: new.project,
+                environment: new.environment,
+                sealed: Vec::new(),
+                rev: 0,
+                created_at: now,
+                updated_at: now,
+                // The value is an old one, and nobody knows how old.
+                value_at: 0,
+                used_at: None,
+                unseen: false,
+            };
+            (entry, new.value)
+        });
+        let entries: Vec<_> = entries.collect();
+        let saved = entries.len();
+        if saved > 0 {
+            self.seal_and_write(entries).await?;
+        }
+        let names = |all: Vec<New>| all.into_iter().map(|one| one.name).collect();
+        Ok(Ok(Restored {
+            saved,
+            kept: names(there),
+            refused: names(refused),
+        }))
+    }
+}
+
+/// The key of a project is the path of its folder.
+fn is_folder(project: &str) -> bool {
+    project.starts_with('/') && project.len() <= MAX_PROJECT
+}
+
 /// Puts a variable that came from an app in its place. The answer says why not.
 fn put(
     conn: &Connection,
@@ -1129,7 +1315,7 @@ fn put(
         return Ok(Some("its name or its value is not allowed"));
     }
     let project = label.project.as_deref();
-    if project.is_some_and(|key| !key.starts_with('/') || key.len() > MAX_PROJECT) {
+    if project.is_some_and(|key| !is_folder(key)) {
         return Ok(Some("its project is not a folder"));
     }
     let is_secret = |entry: Option<&Entry>| entry.is_some_and(|one| one.kind == Kind::Secret);

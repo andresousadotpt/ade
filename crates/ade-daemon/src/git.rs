@@ -7,17 +7,18 @@
 use std::collections::{BTreeMap, BTreeSet};
 use std::ffi::{OsStr, OsString};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
+use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process_group};
-use tokio::io::{AsyncRead, AsyncReadExt, BufReader};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt, BufReader};
 use tokio::process::{Child, ChildStdout, Command};
 use tokio::time::Instant;
 
 use crate::describe::visible_line;
-use crate::process::own_variables;
+use crate::process::{own_variables, without_terminal};
 
 /// How long everything that one request needs may take.
 pub const TIME: Duration = Duration::from_secs(10);
@@ -53,6 +54,10 @@ pub struct Git {
     /// Settings that win over those of the repository.
     settings: Vec<(OsString, OsString)>,
     until: Instant,
+    /// It may reach other computers, in these ways.
+    protocols: Option<&'static str>,
+    /// The time of new commits, without the time zone of the user.
+    now: Option<String>,
 }
 
 /// What Git knows about a folder.
@@ -81,6 +86,8 @@ impl Git {
                 .map(|(name, value)| (name.into(), value.into()))
                 .into(),
             until: Instant::now() + time,
+            protocols: None,
+            now: None,
         };
         let args = ["config", "-z", "--show-scope", "--get-regexp"];
         let pattern = r"^(ade|core|credential|filter|hook|lfs)\.";
@@ -88,6 +95,22 @@ impl Git {
         let off = programs_off(&found).ok_or(Problem::Missing)?;
         git.settings.extend(off);
         Ok(git)
+    }
+
+    /// Lets it reach other computers, with what the user has set up for that. Nothing may ask the
+    /// user anything, because nobody would see it.
+    pub fn allow_network(&mut self) {
+        self.protocols = Some("https:ssh");
+    }
+
+    /// Wins over every setting of the same name.
+    pub fn set(&mut self, name: &str, value: &str) {
+        self.settings.push((name.into(), value.into()));
+    }
+
+    /// New commits say this time, and not where the user is.
+    pub fn commit_at(&mut self, ms: i64) {
+        self.now = Some(format!("@{} +0000", ms / 1_000));
     }
 
     /// More time, for work that is known to be slow.
@@ -129,13 +152,30 @@ impl Git {
         &self,
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
     ) -> Result<Vec<u8>, Problem> {
-        let mut running = self.start(args, Stdio::piped())?;
-        let errors = running.child.stderr.take();
+        self.ask(args, None, MAX_ANSWER).await
+    }
+
+    /// Like `answer`, with something to read for Git, and with another limit.
+    pub async fn ask(
+        &self,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+        input: Option<&[u8]>,
+        most: usize,
+    ) -> Result<Vec<u8>, Problem> {
+        let from = input.map_or_else(Stdio::null, |_| Stdio::piped());
+        let mut running = self.start_with(args, from, Stdio::piped())?;
+        let (stdin, errors) = (running.child.stdin.take(), running.child.stderr.take());
+        let give = async {
+            if let (Some(mut stdin), Some(input)) = (stdin, input) {
+                // When it ends early, its own words say why.
+                let _ = stdin.write_all(input).await;
+            }
+        };
         let mut answer = Vec::new();
         let work = async {
-            let mut output = (&mut running.output).take(MAX_ANSWER as u64);
+            let mut output = (&mut running.output).take(most as u64);
             let reading = output.read_to_end(&mut answer);
-            let (read, errors) = tokio::join!(reading, start_of_errors(errors));
+            let (read, errors, ()) = tokio::join!(reading, start_of_errors(errors), give);
             let status = running.child.wait().await;
             match (read, status) {
                 (Ok(_), Ok(status)) if status.success() => Ok(()),
@@ -174,14 +214,28 @@ impl Git {
         args: impl IntoIterator<Item = impl AsRef<OsStr>>,
         errors: Stdio,
     ) -> Result<Running, Problem> {
-        let mut command = Command::new("git");
+        self.start_with(args, Stdio::null(), errors)
+    }
+
+    fn start_with(
+        &self,
+        args: impl IntoIterator<Item = impl AsRef<OsStr>>,
+        input: Stdio,
+        errors: Stdio,
+    ) -> Result<Running, Problem> {
+        let mut command = std::process::Command::new("git");
+        match self.protocols {
+            // Its session is a group, too.
+            Some(_) => without_terminal(&mut command),
+            None => _ = command.process_group(0),
+        }
+        let mut command = Command::from(command);
         command
             .args(["--no-pager", "--no-optional-locks"])
             .args(args)
             .current_dir(&self.folder)
-            .process_group(0)
             .kill_on_drop(true)
-            .stdin(Stdio::null())
+            .stdin(input)
             .stdout(Stdio::piped())
             .stderr(errors);
         let given = std::env::vars_os().map(|(name, _)| name);
@@ -198,11 +252,22 @@ impl Git {
             .env("GIT_NO_LAZY_FETCH", "1")
             // Older versions do not know the line before. No protocol has this name, so this also
             // keeps them from getting anything from elsewhere.
-            .env("GIT_ALLOW_PROTOCOL", "none")
+            .env("GIT_ALLOW_PROTOCOL", self.protocols.unwrap_or("none"))
             .env("GIT_CONFIG_COUNT", self.settings.len().to_string());
+        for name in ["GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"] {
+            command.envs(self.now.iter().map(|now| (name, now)));
+        }
         for (index, (name, value)) in self.settings.iter().enumerate() {
             command.env(format!("GIT_CONFIG_KEY_{index}"), name);
             command.env(format!("GIT_CONFIG_VALUE_{index}"), value);
+        }
+        if self.protocols.is_some() {
+            let nobody = "/usr/bin/false";
+            command
+                .env("GIT_ASKPASS", nobody)
+                .env("SSH_ASKPASS", nobody)
+                .env("SSH_ASKPASS_REQUIRE", "never")
+                .env("GCM_INTERACTIVE", "never");
         }
         let mut child = command.spawn().map_err(|error| match error.kind() {
             std::io::ErrorKind::NotFound if self.folder.is_dir() => Problem::Missing,

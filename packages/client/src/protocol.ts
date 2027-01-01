@@ -401,6 +401,32 @@ export type Shared = {
   /** Servers that were removed, and had variables. */
   removed?: { id: string; name: string; at: number }[];
 };
+/** A text, and who stands behind it. */
+export type Signed = { body: string; signature: string };
+/** The backups of this computer, as `docs/backup.md` says. */
+export type BackupState = {
+  /** The key that signs them. The words of the user have to say yes to it. */
+  computer: string;
+  /** Without one, there are no backups. */
+  kit: { at: number; /** False when the key that the words said yes to is gone. Then no backup can be made. */ works: boolean } | null;
+  has: { settings: number; variables: number; /** Of other servers. */ others: number };
+  /** Somebody removed this computer from its group, so new backups have no variables of other servers. */
+  removed: boolean;
+  /** Settings that have no room in it. */
+  leftOut: number;
+  /** Variables that are not in it, by the id of their server. */
+  missing: { machine: string; count: number }[];
+  /** Not in the group any more, and still in new backups: this computer doesn't believe who removed them. */
+  former: { machine: string; name: string }[];
+  fileAt: number | null;
+  repository: { url: string; savedAt: number | null; problem: string | null; /** It saves nothing by itself until the user says so. */ waits: boolean } | null;
+};
+/** From a repository. `data` is Base64. */
+export type BackupFile = { name: string; data: string };
+/** The small ones first. `more`: how many others are in the repository, and had no room. */
+export type BackupFiles = { files: BackupFile[]; more: number };
+/** How much was saved, what was there already and stays, and what this ADE doesn't know or doesn't take. */
+export type Restored = { settings: number; variables: number; kept: { settings: number; variables: string[] }; refused: { settings: number; variables: string[] } };
 /** The computers of the user's Tailscale network, as `docs/install.md` says. */
 export type Tailnet = {
   state: "missing" | "signed-out" | "stopped" | "ready" | "unknown";

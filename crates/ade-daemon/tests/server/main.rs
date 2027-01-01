@@ -2,6 +2,11 @@
 
 mod agents;
 mod attacks;
+mod backup;
+mod backup_attacks;
+mod backup_attacks_again;
+mod backup_attacks_fourth;
+mod backup_attacks_third;
 mod changes;
 mod chat;
 mod events;

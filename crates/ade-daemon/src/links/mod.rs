@@ -571,7 +571,8 @@ impl Links {
             }
             lately.push_back(Instant::now());
             let task = Arc::new(Task {
-                state: watch::Sender::new((1, Progress::Prepares)),
+                // 0 is what the other server has seen, so that its first question waits for news.
+                state: watch::Sender::new((0, Progress::Prepares)),
                 end: link.child_token(),
                 of,
                 last: Mutex::new(Instant::now()),

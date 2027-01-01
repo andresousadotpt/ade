@@ -579,3 +579,22 @@ async fn nobody_should_write_to_a_session_that_another_server_uses() {
         assert!(text.starts_with("Tool error"), "{path}: {text}");
     }
 }
+
+/// An answer without news would make the other server rest, because that looks like a broken one.
+#[tokio::test]
+async fn a_quick_command_should_not_wait() {
+    let [_, hetzner, mini] = &three().await;
+    mini.allow(hetzner, "full", Value::Null).await;
+    let mut chat = hetzner.home.start("hello").await;
+    chat.done().await;
+    let mut times = Vec::new();
+    for _ in 0..3 {
+        let began = Instant::now();
+        let text = chat.does(&run("echo quick")).await;
+        assert!(text.contains("quick"), "{text}");
+        times.push(began.elapsed());
+    }
+    // The rest is 5 seconds. A computer that is busy can be slow once, but not each time.
+    let best = times.iter().min().unwrap();
+    assert!(*best < Duration::from_secs(4), "{times:?}");
+}

@@ -956,12 +956,14 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             text,
             images,
             files,
+            comments,
             from,
         } => {
             let row = RowBody::User {
                 text: text.clone(),
                 images: images.clone(),
                 files: files.clone(),
+                comments: comments.clone(),
                 from: *from,
             };
             session.settled = false;
@@ -1692,11 +1694,13 @@ pub fn read_refused_message(conn: &Connection, num: i64) -> Result<Option<Said>>
                 text,
                 images,
                 files,
+                comments,
                 from,
             }) => Some(Said {
                 text,
                 images,
                 files,
+                comments,
                 from,
             }),
             _ => None,

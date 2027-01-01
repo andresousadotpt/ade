@@ -370,6 +370,8 @@ const SHORTCUTS: Record<string, Shortcut[]> = {
     ["image-size", "Fit, or real size", "", "0 1", "0 1"],
     ["image-zoom", "Larger or smaller", "", "+ −", "+ −"],
     ["image-move", "Move the image", "", "⇧ and arrows", "Shift and arrows"],
+    ["image-comment", "Comment on the image", "The arrows then move a cross, and Enter writes", "C", "C"],
+    ["image-compare", "Compare it with another one", "", "D", "D"],
     ["image-copy", "Copy or save the image", "", "⌘C ⌘S", "Ctrl+C Ctrl+S"],
   ],
 };

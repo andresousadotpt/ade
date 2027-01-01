@@ -93,7 +93,8 @@ export function estimateHeight(row: Row | undefined, width: number): number {
   const perLine = Math.max(20, (row.type === "user" ? Math.min(width * 0.75, 440) - 28 : width) / letter);
   if (row.type === "text") return wrappedLines(row.text, perLine) * line + 32;
   const pictures = row.images ? smallHeight(row.images.length, width) : 0;
-  return (row.text === "" ? 16 : wrappedLines(row.text, perLine) * line + 44) + pictures;
+  const comments = row.comments ? row.comments.reduce((sum, { text }) => sum + wrappedLines(text, perLine - 4) * line + 4, 0) + new Set(row.comments.map(({ image }) => image)).size * line + 8 : 0;
+  return (row.text === "" ? 16 : wrappedLines(row.text, perLine) * line + 44) + pictures + comments;
 }
 
 /** The last visible row of the latest turn, if that turn is over and changed files. */

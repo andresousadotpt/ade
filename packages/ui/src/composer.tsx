@@ -147,11 +147,11 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
     const ready = readyToSend(sessionId);
     if (client.isSending(sessionId) || (!text && !attached)) return;
     if ("problem" in ready) return sayAbout(sessionId, ready.problem);
-    const { images, keys } = ready;
+    const { images, comments, keys } = ready;
     const files = [...new Set(mentionsIn(text, filesOf(sessionId)).map(({ path }) => path))];
     const when = agent === "steers" && !other ? "next_step" : "after_turn";
     // The text stays until the server has it, so a refused message is never lost.
-    void sendPrompt(sessionId, text, { images, files, ...(works ? { when, now: agent === "working" && other } : {}) }, works).then(({ ok }) => {
+    void sendPrompt(sessionId, text, { images, files, comments, ...(works ? { when, now: agent === "working" && other } : {}) }, works).then(({ ok }) => {
       if (!ok) return;
       detach(sessionId, keys);
       const element = field.current?.dataset.session === sessionId ? field.current : undefined;

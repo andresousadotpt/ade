@@ -111,7 +111,11 @@ fn visit(
 /// The texts of a row that the chat shows, apart from its output.
 fn shown(body: &RowBody) -> Vec<&str> {
     match body {
-        RowBody::User { text, .. } | RowBody::Text { text, .. } | RowBody::Notice { text, .. } => {
+        RowBody::User { text, comments, .. } => {
+            let comments = comments.iter().map(|comment| &*comment.text);
+            comments.chain([&**text]).collect()
+        }
+        RowBody::Text { text, .. } | RowBody::Notice { text, .. } => {
             vec![text]
         }
         RowBody::Images { .. } => Vec::new(),

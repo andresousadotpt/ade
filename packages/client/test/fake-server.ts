@@ -376,7 +376,7 @@ export class FakeServer {
       subscribed.delete(message.sessionId);
     } else if (message.type === "prompt") {
       const { sessionId, text, when = "after_turn" } = message;
-      const files = message.files ? { files: message.files } : {};
+      const files = { ...(message.files ? { files: message.files } : {}), ...(message.comments ? { comments: message.comments } : {}) };
       const images = this.#imagesOf(message.images);
       if (this.busy.has(sessionId)) this.wait(sessionId, [...this.waiting(sessionId).messages, { id: `w${this.received.length}`, text, images: images.images ?? [], ...files, when }]);
       else this.add(sessionId, { kind: "user", rowId: `u${this.lastSeq(sessionId) + 1}`, text, ...images, ...files });

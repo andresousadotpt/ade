@@ -23,6 +23,7 @@ use tokio::time::Instant;
 
 use crate::acp::{self, Broken, Message, Settings, Steered, ToolContent, Update};
 use crate::agents::{Agents, Command, FULL, lock};
+use crate::comments;
 use crate::describe::visible_line;
 use crate::mcp::{self, Access};
 use crate::mentions::{self, Part};
@@ -441,6 +442,7 @@ impl Conversation {
             text: said.text,
             images: said.images,
             files: said.files,
+            comments: said.comments,
             when,
             from: said.from,
         };
@@ -583,6 +585,9 @@ impl Conversation {
                 let text = format!("The user added an image: {}", path.display());
                 json!({ "type": "text", "text": text })
             });
+            if let Some(text) = comments::for_agent(image, &said.comments) {
+                blocks.push(json!({ "type": "text", "text": text }));
+            }
         }
         Ok(blocks.into())
     }

@@ -150,6 +150,69 @@ async fn an_agent_that_sees_no_images_should_get_the_path() {
 }
 
 #[tokio::test]
+async fn comments_should_reach_the_agent_after_their_image() {
+    let home = Home::new(&[]);
+    let upload = |name: &str, file: &[u8]| {
+        let answer = home.server.upload(&format!("/images?name={name}"), file);
+        answer.json()["image"]["id"].as_str().unwrap().to_owned()
+    };
+    let (one, two) = (
+        upload("one.png", &png(400, 200)),
+        upload("two.png", &png(50, 60)),
+    );
+    let mut chat = home.start("hello").await;
+    chat.done().await;
+    let comment = |image: &str, x: i64, text: &str| json!({ "image": image, "x": x, "y": 0, "width": 0, "height": 0, "text": text });
+    let prompt = |text: &str, comments: Value| json!({ "type": "prompt", "text": text, "images": [one, two], "comments": comments });
+
+    let comments = json!([
+        comment(&two, 1_000, "Blue"),
+        comment(&one, 5, "Larger"),
+        comment(&two, 0, "Red")
+    ]);
+    chat.command(prompt("", comments.clone())).await;
+    let said = text(&chat.done().await);
+    let parts = [
+        "[image/png, 24 bytes]",
+        "\"one.png\" (400 × 200 pixels)",
+        "1. The point at the top left, 0.5% across and 0% down: Larger",
+        "[image/png, 24 bytes]",
+        "\"two.png\" (50 × 60 pixels)",
+        "1. The point at the top right, 100% across and 0% down: Blue",
+        "2. The point at the top left, 0% across and 0% down: Red",
+    ];
+    let mut rest = &*said;
+    for part in parts {
+        rest = rest.split_once(part).unwrap_or_else(|| panic!("{said}")).1;
+    }
+    let page = chat.page();
+    let rows = page["rows"].as_array().unwrap();
+    let row = rows.iter().rfind(|row| row["type"] == "user").unwrap();
+    assert_eq!(row["comments"], comments);
+    assert!(rows[0].get("comments").is_none());
+
+    // Nothing is sent when one of them is wrong.
+    let count = rows.len();
+    for bad in [
+        comment(&one, 1_001, "x"),
+        comment("other", 0, "x"),
+        comment(&one, 0, " "),
+    ] {
+        chat.command(prompt("x", json!([bad]))).await;
+        chat.error().await;
+    }
+    assert_eq!(chat.page()["rows"].as_array().unwrap().len(), count);
+
+    // A message that waits keeps them.
+    chat.command(json!({ "type": "prompt", "text": "slow 300" }))
+        .await;
+    chat.command(prompt("later", comments.clone())).await;
+    let waiting = chat.waiting(|w| messages(w) == ["later"]).await;
+    assert_eq!(waiting["messages"][0]["comments"], comments);
+    chat.turns_end(4).await;
+}
+
+#[tokio::test]
 async fn images_of_the_agent_should_be_shown_or_named() {
     let home = Home::new(&[]);
     let mut chat = home.start("image 3").await;

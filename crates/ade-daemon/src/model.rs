@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::comments::Comment;
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -105,6 +106,7 @@ pub struct Said {
     pub images: Vec<Image>,
     /// The paths that the user chose from the list, inside the folder of the session.
     pub files: Vec<String>,
+    pub comments: Vec<Comment>,
     pub from: Option<Author>,
 }
 
@@ -114,6 +116,7 @@ impl From<Queued> for Said {
             text: message.text,
             images: message.images,
             files: message.files,
+            comments: message.comments,
             from: message.from,
         }
     }
@@ -136,6 +139,8 @@ pub struct Queued {
     pub images: Vec<Image>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub comments: Vec<Comment>,
     pub when: When,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<Author>,
@@ -365,6 +370,8 @@ pub enum EventBody {
         images: Vec<Image>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         files: Vec<String>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        comments: Vec<Comment>,
         #[serde(skip_serializing_if = "Option::is_none")]
         from: Option<Author>,
     },
@@ -504,6 +511,8 @@ pub enum RowBody {
         images: Vec<Image>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        comments: Vec<Comment>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<Author>,
     },

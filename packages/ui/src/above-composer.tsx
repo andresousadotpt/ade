@@ -4,6 +4,7 @@ import { putBack } from "./composer-text.ts";
 import { client, list } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
+import { countOf } from "./image-comments.ts";
 import { PlanLine } from "./plan.tsx";
 
 /** Rows before "3 more". */
@@ -62,7 +63,7 @@ function WaitingMessages({ sessionId }: { sessionId: string }) {
   );
 }
 
-function textOf({ text, images }: Waiting): string {
+function textOf({ text, images, comments = [] }: Waiting): string {
   const pictures = images.length === 0 ? "" : images.length === 1 ? "1 image" : `${images.length} images`;
-  return showHidden([text.replace(/\s+/g, " ").trim(), pictures].filter(Boolean).join(", ")).text;
+  return showHidden([text.replace(/\s+/g, " ").trim(), pictures, comments.length > 0 && countOf(comments.length)].filter(Boolean).join(", ")).text;
 }

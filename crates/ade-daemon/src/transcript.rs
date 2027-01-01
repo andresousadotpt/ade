@@ -155,6 +155,7 @@ impl Transcript {
             text: said.text.clone(),
             images: said.images.clone(),
             files: said.files.clone(),
+            comments: said.comments.clone(),
             from: said.from,
         });
     }

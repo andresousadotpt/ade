@@ -31,7 +31,7 @@ Tried once with each real agent on 1 January 2027, with small tasks in a tempora
 6. Settings with search, the list of separate copies, and notifications.
 7. `@` for files and `/` for commands in the composer.
 
-**Later:** comments on images, comparing images, find in a session, checks in the result card, pull requests.
+**Later:** checks in the result card, pull requests. Since then, [finding text](find.md), and [comments on images and comparing two](image-comments.md) were added.
 
 **Only show what works**, as in sessions.md.
 
@@ -60,7 +60,7 @@ type Image = { id: string; type: "image/png" | "image/jpeg" | "image/gif" | "ima
 
 - In the chat: the sizes in [08-chat-experience.md](research/08-chat-experience.md#recommendation-thumbnails).
 - In the composer: paste, drop or the **Attach** button. 56 px tiles with a remove button and progress.
-- The viewer is mockup 19 without comments and compare: the whole session's images, a strip at the bottom, zoom, fit, 1:1, copy, save, and the keys from the same report. Escape closes it and gives the focus back.
+- The viewer is mockup 19, and [image-comments.md](image-comments.md) says how comments and comparing work: the whole session's images, a strip at the bottom, zoom, fit, 1:1, copy, save, and the keys from the same report. Escape closes it and gives the focus back.
 - The phone shows images and can attach them, also from the camera. Its viewer has pinch zoom and swipe.
 
 ## Waiting messages

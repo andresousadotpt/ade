@@ -1,5 +1,6 @@
-import type { Image } from "@ade/client";
+import type { Image, ImageComment } from "@ade/client";
 import { client, frameStore } from "./core.ts";
+import { MOST_COMMENTS, withKeys, type Comment } from "./image-comments.ts";
 import { refusal } from "./image-files.ts";
 import { drawSmall } from "./pictures.ts";
 
@@ -14,6 +15,8 @@ export type Attachment = {
   image: Image | undefined;
   problem: string | undefined;
   preview: string | undefined;
+  /** What the user wrote about places on it. */
+  comments: readonly Comment[];
 };
 type Kept = Attachment & { file: Blob | undefined; upload: AbortController | undefined };
 type List = { all: readonly Kept[]; note: string };
@@ -49,7 +52,7 @@ export function attach(draft: string, files: readonly File[]): void {
   for (const file of files) {
     const problem = before.length + added.length >= MOST ? `At most ${MOST} images fit in one message` : refusal(file);
     if (problem !== undefined) problems.push(problem);
-    else added.push({ key: ++keys, name: file.name || "Image", part: 0, image: undefined, problem: undefined, preview: undefined, file, upload: undefined });
+    else added.push({ key: ++keys, name: file.name || "Image", part: 0, image: undefined, problem: undefined, preview: undefined, comments: [], file, upload: undefined });
   }
   set(draft, { all: [...before, ...added], note: [...new Set(problems)].join(". ") });
   for (const one of added) {
@@ -62,10 +65,33 @@ export function attach(draft: string, files: readonly File[]): void {
 }
 
 /** Images that the server already has, from a message that the user takes back. */
-export function attachKept(draft: string, images: readonly Image[]): void {
+export function attachKept(draft: string, images: readonly Image[], comments: readonly ImageComment[] = []): void {
   if (images.length === 0) return;
-  const kept = images.map((image): Kept => ({ key: ++keys, name: image.name, part: 1, image, problem: undefined, preview: undefined, file: undefined, upload: undefined }));
+  const kept = images.map((image): Kept => ({ key: ++keys, name: image.name, part: 1, image, problem: undefined, preview: undefined, comments: withKeys(comments.filter((one) => one.image === image.id)), file: undefined, upload: undefined }));
   set(draft, { all: [...kept, ...(lists.get(draft)?.all ?? [])] });
+}
+
+/** Comments go with their image, which comes along when it is not there yet. Says why when they can't. */
+export function addComments(draft: string, wanted: readonly { image: Image; comments: readonly Comment[] }[]): string | undefined {
+  const { all } = lists.get(draft) ?? NOTHING;
+  const next = [...all];
+  for (const { image, comments } of wanted) {
+    const at = next.findIndex((one) => one.image?.id === image.id);
+    if (at >= 0) next[at] = { ...next[at]!, comments: [...next[at]!.comments, ...comments] };
+    else next.push({ key: ++keys, name: image.name, part: 1, image, problem: undefined, preview: undefined, comments, file: undefined, upload: undefined });
+  }
+  if (next.length > MOST) return `At most ${MOST} images fit in one message`;
+  if (next.reduce((sum, one) => sum + one.comments.length, 0) > MOST_COMMENTS) return `At most ${MOST_COMMENTS} comments fit in one message`;
+  set(draft, { all: next, note: "" });
+  return undefined;
+}
+
+/** Changes the comments of an image in the message. The image goes when it was only there for them. */
+export function changeComments(draft: string, key: number, comments: readonly Comment[]): void {
+  const one = lists.get(draft)?.all.find((a) => a.key === key);
+  if (!one) return;
+  if (comments.length === 0 && one.comments.length > 0 && !one.preview) detach(draft, [key]);
+  else change(draft, key, { comments });
 }
 
 export function upload(draft: string, key: number): void {
@@ -90,13 +116,17 @@ export function detach(draft: string, wanted: readonly number[]): void {
 }
 
 /** What a message would take with it now, or why it can't go yet. */
-export function readyToSend(draft: string): { images: string[]; keys: number[] } | { problem: string } {
+export function readyToSend(draft: string): { images: string[]; comments: ImageComment[]; keys: number[] } | { problem: string } {
   const all = attachmentsOf(draft).all;
   const problem = all.some((one) => one.problem !== undefined) ? "An image could not be uploaded. Remove it, or try it again"
     : all.some((one) => !one.image) ? "Wait until the images are uploaded"
     : all.length > MOST ? `At most ${MOST} images fit in one message` : undefined;
   if (problem !== undefined) return { problem };
-  return { images: all.map(({ image }) => image!.id), keys: all.map(({ key }) => key) };
+  return {
+    images: [...new Set(all.map(({ image }) => image!.id))],
+    comments: all.flatMap(({ image, comments }) => comments.map(({ x, y, width, height, text }) => ({ image: image!.id, x, y, width, height, text }))),
+    keys: all.map(({ key }) => key),
+  };
 }
 export const sayAbout = (draft: string, note: string): void => set(draft, { note });
 

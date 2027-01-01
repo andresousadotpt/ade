@@ -3,8 +3,10 @@ import { attach, attachmentsOf, detach, subscribeAttachments, upload } from "./a
 import { entry } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon, type IconName } from "./icons.tsx";
+import { countOf } from "./image-comments.ts";
 import { TYPES } from "./image-files.ts";
 import { Picture } from "./picture.tsx";
+import { openViewer } from "./viewer-store.ts";
 
 export const useAttachments = (draft: string) => useSyncExternalStore(subscribeAttachments, () => attachmentsOf(draft));
 
@@ -16,8 +18,17 @@ export const Attached = memo(function Attached({ draft, blind }: { draft: string
     <div className="attached">
       {all.length > 0 && (
         <ul aria-label="Images">
-          {all.map(({ key, name, part, image, problem, preview }) => {
+          {all.map(({ key, name, part, image, problem, preview, comments }) => {
             const words = showHidden(name).text;
+            if (image && comments.length > 0) return (
+              <li key={key} className="commented" data-testid="commented" data-state="ready">
+                <button type="button" title={`Open ${words}`} onClick={() => openViewer({ sessionId: draft, row: -1, nth: 0, id: image.id })} disabled={entry.phone}>
+                  <span className="tile">{preview ? <img src={preview} alt="" draggable={false} /> : <Picture image={image} width={40} height={40} cut />}</span>
+                  <span className="cut">{words}<small>{countOf(comments.length)}</small></span>
+                </button>
+                <button type="button" className="remove" aria-label={`Remove ${words} and its comments`} onClick={() => detach(draft, [key])}><Icon name="close" size={12} /></button>
+              </li>
+            );
             return (
               <li key={key} title={problem ?? words} data-state={problem !== undefined ? "failed" : image ? "ready" : "uploading"}>
                 {preview ? <img src={preview} alt={words} draggable={false} /> : image ? <Picture image={image} width={56} height={56} cut /> : <span className="only-read">{words}</span>}

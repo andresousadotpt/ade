@@ -11,9 +11,13 @@ export function composerIs(next: Field): () => void {
   return () => { if (field === next) field = undefined; };
 }
 
+export function focusComposer(sessionId: string): void {
+  if (field?.sessionId === sessionId) field.element.focus();
+}
+
 /** Puts a message back to change it. What is there already stays, below it. */
-export function putBack(sessionId: string, { text, images, files = [] }: Waiting): void {
-  attachKept(sessionId, images);
+export function putBack(sessionId: string, { text, images, files = [], comments = [] }: Waiting): void {
+  attachKept(sessionId, images, comments);
   keepFiles(sessionId, files);
   const here = field?.sessionId === sessionId ? field : undefined;
   const there = here ? here.element.value : (drafts.get(sessionId) ?? "");

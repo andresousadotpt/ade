@@ -26,6 +26,7 @@ use tokio_util::sync::DropGuard;
 use tokio_util::task::TaskTracker;
 
 use crate::agents::{Command, Reply, lock};
+use crate::comments::{self, Comment};
 use crate::copies::Place;
 use crate::model::{Content, EventBody, Queue, Queued, Said, Session, Turn, When};
 use crate::phones::{self, Closing, Presence};
@@ -74,6 +75,8 @@ enum FromApp {
         /// Paths in the folder of the session.
         #[serde(default)]
         files: Vec<String>,
+        #[serde(default)]
+        comments: Vec<Comment>,
         when: Option<When>,
     },
     WaitingRemove {
@@ -565,10 +568,15 @@ async fn read_loop(
                 text,
                 images,
                 files,
+                comments,
                 when,
             } => {
                 let received = std::time::Instant::now();
-                let found = match app.agents.check_files(&session_id, &files).await {
+                let checked = match comments::check(&comments, &images) {
+                    Ok(()) => app.agents.check_files(&session_id, &files).await,
+                    Err(problem) => Err(problem),
+                };
+                let found = match checked {
                     Ok(()) => app.agents.images.find(images).await,
                     Err(problem) => Err(problem),
                 };
@@ -578,6 +586,7 @@ async fn read_loop(
                             text,
                             images,
                             files,
+                            comments,
                             from: None,
                         };
                         if app.agents.is_live(&session_id) {
@@ -853,6 +862,7 @@ fn prompt(
         text: said.text,
         images: said.images,
         files: said.files,
+        comments: said.comments,
         from: said.from,
     };
     let queued = app.store.append(&session_id, vec![message]);

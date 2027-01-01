@@ -212,6 +212,121 @@ try {
   await attached.locator(".remove").click();
   await until("an image can be taken away", async () => (await attached.count()) === 0);
 
+  {
+    // Comments on an image
+    const stage = viewer.locator(".viewer-stage");
+    const isShown = (name: string) => until(`${name} is shown`, async () => (await viewer.locator("h2").textContent()) === name && (await stage.getAttribute("data-busy")) === null && (await stage.locator("img").count()) === 1);
+    const at = async (x: number, y: number) => { const box = (await stage.locator("img").first().boundingBox())!; return { x: box.x + box.width * x, y: box.y + box.height * y }; };
+    const drag = async (from: { x: number; y: number }, to: { x: number; y: number }) => { await page.mouse.move(from.x, from.y); await page.mouse.down(); await page.mouse.move((from.x + to.x) / 2, (from.y + to.y) / 2); await page.mouse.move(to.x, to.y); await page.mouse.up(); };
+    /** Where the marks are on the image, in thousandths. */
+    const marks = async () => {
+      const image = (await stage.locator("img").first().boundingBox())!;
+      const boxes = await stage.locator(".mark").evaluateAll((all) => all.map((e) => { const { x, y, width, height } = e.getBoundingClientRect(); return { x, y, width, height }; }));
+      return boxes.map(({ x, y, width, height }) => [(x - image.x) / image.width, (y - image.y) / image.height, width / image.width, height / image.height].map((part) => Math.round(part * 1000)));
+    };
+    const field = page.locator(id("comment-field"));
+    const pins = page.locator(id("pin"));
+    const near = (a: number[], b: number[]) => a.length === b.length && a.every((n, i) => Math.abs(n - b[i]!) <= 3);
+    await tiles.nth(1).click();
+    await isShown("checkout-after.png");
+    await page.keyboard.press("c");
+    await page.locator(id("comments")).waitFor();
+    await until("the image has made room for the comments", async () => (await stage.evaluate((e) => e.clientWidth)) < 1200);
+    await drag(await at(0.9, 0.97), await at(0.1, 0.8));
+    await field.waitFor();
+    check("dragging chooses an area in any direction", near((await marks())[0]!, [100, 800, 800, 170]), await marks());
+    await page.keyboard.type("Make both buttons look the same. Nobody should feel pushed to accept.");
+    await shot(page, "2a-comment");
+    await page.keyboard.press("Enter");
+    await until("Enter saves the comment", async () => (await pins.count()) === 1 && (await field.count()) === 0);
+    await page.keyboard.press("1");
+    await until("the image is large", async () => (await page.locator(id("viewer-percent")).textContent()) === "100%");
+    check("the area stays on its part of the image", near((await marks())[0]!, [100, 800, 800, 170]), await marks());
+    const box = (await stage.boundingBox())!;
+    const spot = { x: box.x + 200, y: box.y + 150 };
+    const image = (await stage.locator("img").boundingBox())!;
+    const wanted = [((spot.x - image.x) / image.width) * 1000, ((spot.y - image.y) / image.height) * 1000, 0, 0];
+    await page.mouse.click(spot.x, spot.y);
+    await field.waitFor();
+    await page.keyboard.type("Too small");
+    await page.keyboard.press("Enter");
+    await until("a click makes a point", async () => (await pins.count()) === 2);
+    check("a point is where the click was, also in a large image", near((await marks())[1]!, wanted), [await marks(), wanted]);
+    await page.keyboard.press("+");
+    await page.keyboard.press("0");
+    check("and when all of it fits again", near((await marks())[1]!, wanted), await marks());
+    for (const key of ["ArrowDown", "ArrowDown", "ArrowLeft", "Shift+ArrowRight", "Shift+ArrowRight", "Shift+ArrowDown", "Enter"]) await page.keyboard.press(key);
+    await field.waitFor();
+    check("the keyboard makes an area, too", near((await marks()).at(-1)!, [490, 510, 20, 10]), await marks());
+    await page.keyboard.type("Wrong place");
+    await page.keyboard.press("Enter");
+    await until("three comments are in the list", async () => (await page.locator(`${id("comments")} li`).count()) === 3);
+    await pins.nth(2).click();
+    await page.click(id("comment-remove"));
+    await until("a comment can be removed", async () => (await pins.count()) === 2);
+    await pins.nth(1).click();
+    check("a number opens its comment", (await field.inputValue()) === "Too small");
+    await field.fill("Say that the total includes tax.");
+    await page.keyboard.press("Enter");
+    await until("a comment can be changed", async () => (await page.locator(`${id("comments")} li`).nth(1).textContent()) === "2Say that the total includes tax.");
+    await shot(page, "2b-comments");
+    await page.keyboard.press("Escape");
+    await page.keyboard.press("Escape");
+    await until("Escape leaves the comments, and then the viewer", async () => (await viewer.count()) === 0);
+    await tiles.nth(1).click();
+    await isShown("checkout-after.png");
+    check("comments wait in the viewer", (await pins.count()) === 2);
+    await page.click(id("comments-add"));
+    await until("the comments are in the composer", async () => (await page.locator(id("commented")).textContent()) === "checkout-after.png2 comments" && (await viewer.count()) === 0);
+    await until("the focus is in the composer", () => page.evaluate(() => document.activeElement?.getAttribute("data-testid") === "composer"));
+    await page.locator(`${id("commented")} button`).first().click();
+    await isShown("checkout-after.png");
+    check("the chip opens the image with its comments", (await pins.count()) === 2 && (await page.locator(id("comments-add")).count()) === 0);
+    await page.keyboard.press("Escape");
+    await until("the viewer is closed", async () => (await viewer.count()) === 0);
+    await page.fill(composer, "Please change these two things");
+    await shot(page, "2c-comments-in-composer");
+    await page.press(composer, "Enter");
+    await until("the message has the comments", async () => (await page.locator(id("said-comments")).count()) === 1 && (await page.locator(id("commented")).count()) === 0);
+    const sent = server.received.findLast((m) => m.type === "prompt")!;
+    check("the server gets the image, the places and the words", sent.type === "prompt" && sent.images?.join() === images.after.id && sent.comments?.length === 2 && sent.comments.every((one) => one.image === images.after.id)
+      && near([sent.comments[0]!.x, sent.comments[0]!.y, sent.comments[0]!.width, sent.comments[0]!.height], [100, 800, 800, 170]) && sent.comments[1]!.text === "Say that the total includes tax.", sent);
+    await shot(page, "2d-comments-sent");
+
+    // Comparing two images
+    await tiles.nth(1).click();
+    await isShown("checkout-after.png");
+    const transforms = () => stage.locator("img").evaluateAll((all) => all.map((e) => (e as HTMLElement).style.transform));
+    const two = () => until("two images are shown", async () => (await stage.locator("img").count()) === 2 && (await stage.getAttribute("data-busy")) === null);
+    await page.keyboard.press("d");
+    await two();
+    check("the two of a pair are beside each other, the older one first", (await stage.getAttribute("data-way")) === "side" && (await stage.locator(".tile-label").allTextContents()).join() === "Before,After" && (await stage.locator("img").first().getAttribute("alt")) === "checkout-before.png");
+    await shot(page, "2e-side-by-side");
+    await page.keyboard.press("1");
+    await page.mouse.move(box.x + 1000, box.y + 300);
+    await page.mouse.wheel(0, 120);
+    await until("both are large", async () => (await page.locator(id("viewer-percent")).textContent()) === "100%");
+    check("both images move together", new Set(await transforms()).size === 1, await transforms());
+    await page.click(id("compare-slider"));
+    const slider = page.locator(id("slider"));
+    await slider.waitFor();
+    await page.keyboard.press("0");
+    check("the slider has the focus", await slider.evaluate((e) => document.activeElement === e));
+    const line = () => slider.evaluate((e) => Number(e.getAttribute("aria-valuenow")));
+    await page.keyboard.press("ArrowRight");
+    check("the arrows move the line", (await line()) === 52, await line());
+    const wide = (await stage.boundingBox())!;
+    await drag({ x: wide.x + wide.width * 0.52, y: wide.y + 200 }, { x: wide.x + wide.width * 0.47, y: wide.y + 300 });
+    check("the mouse moves it, and not the images", Math.abs((await line()) - 47) <= 1 && (await page.locator(id("viewer-fit")).getAttribute("aria-pressed")) === "true", await line());
+    await shot(page, "2f-slider");
+    await viewer.locator(".strip button").nth(0).click();
+    await until("another image can be chosen", async () => ((await viewer.locator("header p").textContent()) ?? "").startsWith("Sizes differ: 1600 × 1000 and 750 × 1334"));
+    await page.keyboard.press("Escape");
+    await until("Escape shows one image again", async () => (await stage.locator("img").count()) === 1);
+    await page.keyboard.press("Escape");
+    await until("and then closes the viewer", async () => (await viewer.count()) === 0);
+  }
+
   // Messages that wait, and the plan
   server.busy.add("limits");
   server.add("limits", { kind: "user", rowId: "l-u", text: "Each API key should get at most 100 requests a minute." });

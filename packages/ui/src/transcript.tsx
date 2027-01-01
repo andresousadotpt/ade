@@ -1,4 +1,4 @@
-import { mentionsIn, type QuestionRow, type Row, type SessionView } from "@ade/client";
+import { mentionsIn, type Image, type ImageComment, type QuestionRow, type Row, type SessionView } from "@ade/client";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type MouseEvent } from "react";
 import { answerWords } from "./answers.ts";
 import { Ask } from "./ask.tsx";
@@ -95,8 +95,24 @@ function UserMessage({ sessionId, row }: { sessionId: string; row: Extract<Row, 
   return (
     <>
       {row.images && <SmallImages sessionId={sessionId} row={row.index} images={row.images} />}
+      {row.comments && <SaidComments comments={row.comments} images={row.images ?? []} />}
       {(row.text !== "" || !row.images) && <div className="bubble">{row.files ? <WithFiles sessionId={sessionId} text={row.text} files={row.files} /> : row.text}</div>}
     </>
+  );
+}
+
+/** The comments of a message, with the numbers that the agent got. */
+function SaidComments({ comments, images }: { comments: ImageComment[]; images: Image[] }) {
+  const on = images.map((image) => ({ image, comments: comments.filter((comment) => comment.image === image.id) })).filter(({ comments }) => comments.length > 0);
+  return (
+    <div className="said-comments" data-testid="said-comments">
+      {on.map(({ image, comments }, i) => (
+        <section key={i}>
+          <h4 className="cut">{showHidden(image.name || "Image").text}</h4>
+          <ol>{comments.map(({ text }, i) => <li key={i}><span className="number" aria-hidden data-number={i + 1} /><p>{text}</p></li>)}</ol>
+        </section>
+      ))}
+    </div>
   );
 }
 
@@ -126,7 +142,7 @@ function ViewerPlace() {
   useEffect(() => {
     if (shown && !Viewer) import("./viewer.tsx").then((module) => setViewer(() => module.default), () => closeViewer(shown));
   }, [shown, Viewer]);
-  return shown && Viewer ? <Viewer key={`${shown.sessionId}:${shown.row}:${shown.nth}`} first={shown} /> : null;
+  return shown && Viewer ? <Viewer key={`${shown.sessionId}:${shown.row}:${shown.nth}:${shown.id}`} first={shown} /> : null;
 }
 
 /** A question in the chat. The card above the composer is where it is answered. */

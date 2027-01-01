@@ -891,6 +891,7 @@ impl Conversation {
             text: news,
             images: Vec::new(),
             files: Vec::new(),
+            comments: Vec::new(),
             when: When::NextStep,
             from: Some(Author::Ade),
         });

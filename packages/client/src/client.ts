@@ -3,7 +3,7 @@ import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { AdeEvent, Agent, AgentCommand, Changes, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, Image, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Row, RowsPage, SecretAnswer, ServerMessage, Session, Turn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { AdeEvent, Agent, AgentCommand, Changes, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, Image, ImageComment, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Row, RowsPage, SecretAnswer, ServerMessage, Session, Turn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -60,7 +60,7 @@ type Sending = {
 };
 /** A message that the user takes back to change it. */
 type Taking = { message: Waiting; afterSeq: number; done: (message: Waiting | undefined) => void };
-export type PromptOptions = { images?: string[]; /** Paths that the user chose, inside the folder of the session. */ files?: string[]; when?: When; /** Stops the agent, or lets it read this at the next step. */ now?: boolean };
+export type PromptOptions = { images?: string[]; /** Paths that the user chose, inside the folder of the session. */ files?: string[]; /** On images of this message. */ comments?: ImageComment[]; when?: When; /** Stops the agent, or lets it read this at the next step. */ now?: boolean };
 /** Messages that wait for the agent. Paused: nothing starts by itself. */
 export type WaitingList = { paused: boolean; messages: Waiting[] };
 const NOTHING_WAITS: WaitingList = { paused: false, messages: [] };
@@ -373,14 +373,14 @@ export class AdeClient {
   // What the user asks. Nothing is kept to send later: by then it could mean something else.
 
   /** Ends when the message is in the session, or when it is certain or likely that it is not. */
-  prompt(sessionId: string, text: string, { images = [], files = [], when, now = false }: PromptOptions = {}): Promise<PromptResult> {
+  prompt(sessionId: string, text: string, { images = [], files = [], comments = [], when, now = false }: PromptOptions = {}): Promise<PromptResult> {
     const view = this.#views.get(sessionId);
     if (!view) return Promise.resolve({ ok: false, message: "This session is not open" });
     if (view.sending) return Promise.resolve({ ok: false, message: "The last message is still on its way" });
     this.#setProblem(view, "");
     const known = this.#sessions.find((s) => s.id === sessionId);
     const afterSeq = view.state.loaded ? view.state.lastSeq : (known?.lastSeq ?? 0);
-    if (!this.#connection.send({ type: "prompt", sessionId, text, ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}), ...(when ? { when } : {}) })) {
+    if (!this.#connection.send({ type: "prompt", sessionId, text, ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}), ...(comments.length > 0 ? { comments } : {}), ...(when ? { when } : {}) })) {
       this.#setProblem(view, OFFLINE);
       return Promise.resolve({ ok: false, message: OFFLINE });
     }

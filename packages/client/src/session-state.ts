@@ -100,7 +100,7 @@ export class SessionState {
     }
     const { seq, ts, rowId } = event;
     if (event.kind === "user") {
-      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "user", text: event.text, ...(event.images?.length ? { images: event.images } : {}), ...(event.files?.length ? { files: event.files } : {}), ...(event.from ? { from: event.from } : {}) });
+      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "user", text: event.text, ...(event.images?.length ? { images: event.images } : {}), ...(event.files?.length ? { files: event.files } : {}), ...(event.comments?.length ? { comments: event.comments } : {}), ...(event.from ? { from: event.from } : {}) });
       return;
     }
     if (event.kind === "plan") this.plan = event.entries;

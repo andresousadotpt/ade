@@ -4,6 +4,7 @@
 mod acp;
 mod agents;
 mod changes;
+mod comments;
 mod content;
 mod conversation;
 mod copies;

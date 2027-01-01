@@ -1,14 +1,16 @@
 import type { Cache } from "./cache.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, type FrameHost } from "./frame.ts";
-import type { AdeEvent, Agent, DiffFile, Endpoint, NewSession, Row, RowsPage, ServerMessage, Session } from "./protocol.ts";
+import type { AdeEvent, Agent, DiffFile, Endpoint, NewSession, PhoneCode, Phones, Row, RowsPage, ServerMessage, Session } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
 import { Terminals } from "./terminals.ts";
 
 export type ClientOptions = {
-  endpoint: () => Promise<Endpoint>;
+  endpoint: (again: boolean) => Promise<Endpoint>;
+  /** The server no longer knows this device. The connection has stopped, and forget() deletes the rest. */
+  onSignedOut?: () => void;
   cache?: Cache;
   /** Wraps every screen update of a frame, so that React can draw them together. */
   batch?: (update: () => void) => void;
@@ -34,6 +36,8 @@ const PROMPT_TIMEOUT = 10_000;
 const OFFLINE = "Not sent. Reconnecting";
 const MAYBE_STARTED = "The connection was lost. The session may have started, so look in the list before you try again";
 
+/** "unreachable" after an attempt that failed. Before that, an answer may still come. */
+export type Link = "connected" | "connecting" | "unreachable";
 export type PromptResult = { ok: true } | { ok: false; message: string };
 /** `bytes` is the size as the server sent it, to compare with the size that a row promises. */
 export type FullText = { text: string; bytes: number };
@@ -121,7 +125,7 @@ export class AdeClient {
   #sessions: Session[] = [];
   #sessionsChanged = false;
   #sessionListeners = new Set<Listener>();
-  #connectedShown = false;
+  #linkShown: Link = "connecting";
   #connectedListeners = new Set<Listener>();
 
   #agents: Agent[] | undefined;
@@ -145,12 +149,14 @@ export class AdeClient {
   constructor(options: ClientOptions) {
     this.#options = options;
     this.#connection = new Connection({
-      endpoint: () => (this.#endpoint = options.endpoint()),
+      endpoint: (again) => (this.#endpoint = options.endpoint(again)),
       createSocket: options.createSocket,
       random: options.random,
       onMessage: (message) => this.#received(message),
       onBinary: (data) => this.terminals.received(data),
       onClose: () => this.#disconnected(),
+      onFailed: () => this.requestFrame(),
+      onSignedOut: () => options.onSignedOut?.(),
     });
     this.terminals = new Terminals((message) => this.#connection.send(message));
     this.signIns = new SignIns((message) => this.#connection.send(message), () => this.#requestChange());
@@ -178,6 +184,39 @@ export class AdeClient {
     this.requestFrame();
   }
 
+  /** The page slept, so nothing that was under way can be trusted. */
+  restart(): void {
+    for (const view of this.#views.values()) this.#abortPages(view);
+    this.#connection.restart();
+    this.requestFrame();
+  }
+
+  /** Stops, and deletes everything that this device knows, in memory and on the disk. It can start again after that. */
+  async forget(): Promise<void> {
+    this.#connection.stop();
+    clearTimeout(this.#saveTimer);
+    this.#saveTimer = undefined;
+    this.#toSave.clear();
+    for (const view of this.#views.values()) {
+      view.syncTurn++;
+      this.#abortPages(view);
+      this.#sent(view, { ok: false, message: "" });
+      this.ledger.forget(view.id);
+    }
+    this.#views.clear();
+    this.#active = undefined;
+    this.#sessions = [];
+    this.#agents = undefined;
+    this.#sessionsChanged = this.#agentsChanged = this.#requestsChanged = true;
+    this.requestFrame();
+    await this.#options.cache?.clear();
+  }
+
+  #abortPages(view: SessionView): void {
+    for (const request of view.pages.values()) request.abort();
+    view.pages.clear();
+  }
+
   get connected(): boolean {
     return this.#connection.connected;
   }
@@ -201,7 +240,9 @@ export class AdeClient {
 
   sessions = (): Session[] => this.#sessions;
   subscribeSessions = (listener: Listener) => subscribeTo(this.#sessionListeners, listener);
-  isConnected = (): boolean => this.#connectedShown;
+  isConnected = (): boolean => this.#linkShown === "connected";
+  link = (): Link => this.#linkShown;
+  /** For the two functions above. */
   subscribeConnected = (listener: Listener) => subscribeTo(this.#connectedListeners, listener);
 
   /** Undefined until loadAgents() has an answer. */
@@ -255,7 +296,7 @@ export class AdeClient {
   #close(view: SessionView): void {
     this.#views.delete(view.id);
     view.syncTurn++;
-    for (const request of view.pages.values()) request.abort();
+    this.#abortPages(view);
     if (view.subscribed) this.#connection.send({ type: "unsubscribe", sessionId: view.id });
     this.#toSave.delete(view);
     this.#store(view);
@@ -276,6 +317,7 @@ export class AdeClient {
       this.#setProblem(view, OFFLINE);
       return Promise.resolve({ ok: false, message: OFFLINE });
     }
+    this.#connection.check();
     return new Promise((resolve) => {
       const timer = setTimeout(() => this.#sent(view, { ok: false, message: "The server did not confirm the message" }), PROMPT_TIMEOUT);
       view.sending = { text, afterSeq, lost: false, done: (result) => { clearTimeout(timer); resolve(result); } };
@@ -297,6 +339,7 @@ export class AdeClient {
     const view = this.#views.get(sessionId);
     if (!view || !this.canAnswer(sessionId) || view.answering.has(rowId)) return false;
     if (!this.#connection.send({ type: "answer", sessionId, rowId, optionId })) return false;
+    this.#connection.check();
     view.answering.set(rowId, optionId);
     this.#setProblem(view, "");
     this.#requestChange();
@@ -455,9 +498,9 @@ export class AdeClient {
   // HTTP
 
   async #request(path: string, init: RequestInit = {}): Promise<Response> {
-    const { url, token } = await (this.#endpoint ?? this.#options.endpoint());
-    const headers = { Authorization: `Bearer ${token}`, ...(init.body ? { "Content-Type": "application/json" } : {}) };
-    return (this.#options.fetch ?? fetch)(url + path, { ...init, headers, cache: "no-store", credentials: "omit" });
+    const { url, token } = await (this.#endpoint ?? this.#options.endpoint(false));
+    const headers = { ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }), ...(init.body ? { "Content-Type": "application/json" } : {}) };
+    return (this.#options.fetch ?? fetch)(url + path, { ...init, headers, cache: "no-store", credentials: token === undefined ? "same-origin" : "omit" });
   }
 
   async #get(path: string, signal?: AbortSignal): Promise<Response> {
@@ -512,6 +555,20 @@ export class AdeClient {
 
   async diff(): Promise<DiffFile[]> {
     return (await this.#json<{ files: DiffFile[] }>("/diff/bench")).files;
+  }
+
+  // Phones that may connect. Only the desktop may ask this. Names and codes are never logged or saved.
+
+  phones = (): Promise<Phones> => this.#json("/phones");
+  newPhoneCode = (): Promise<PhoneCode> => this.#post("/phones/code");
+  removePhone = (id: string): Promise<unknown> => this.#post(`/phones/${encodeURIComponent(id)}/remove`);
+
+  /** Throws an error whose message can be shown. */
+  async #post<T>(path: string): Promise<T> {
+    const response = await this.#request(path, { method: "POST" });
+    const body = (await response.json().catch(() => ({}))) as T & { error?: string };
+    if (!response.ok) throw new Error(body.error || `The server answered with an error (${response.status})`);
+    return body;
   }
 
   // Socket
@@ -660,8 +717,9 @@ export class AdeClient {
         this.#sessionsChanged = false;
         for (const listener of this.#sessionListeners) listener();
       }
-      if (this.#connectedShown !== this.connected) {
-        this.#connectedShown = this.connected;
+      const link = this.connected ? "connected" : this.#connection.failed > 0 ? "unreachable" : "connecting";
+      if (this.#linkShown !== link) {
+        this.#linkShown = link;
         for (const listener of this.#connectedListeners) listener();
       }
       if (this.#agentsChanged) {

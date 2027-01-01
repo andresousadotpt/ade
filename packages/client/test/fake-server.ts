@@ -1,11 +1,12 @@
-import { createServer, type Server } from "node:http";
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
+import type { PhoneDoor } from "./fake-phone-door.ts";
 import type { AdeEvent, ClientMessage, NewSession, Row, ServerMessage, Session } from "../src/protocol.ts";
 
 type NewEvent = AdeEvent extends infer E ? (E extends unknown ? Omit<E, "seq" | "ts"> : never) : never;
 
-/** The contracts from docs/speed-test.md and docs/real-agent.md, kept in memory, with ways to misbehave. */
+/** The contracts from docs/speed-test.md, docs/real-agent.md and docs/phone.md, kept in memory, with ways to misbehave. */
 export class FakeServer {
   readonly token = "test-token";
   url = "";
@@ -24,6 +25,8 @@ export class FakeServer {
   readonly texts = new Map<string, string>();
   readonly requests: string[] = [];
   readonly received: ClientMessage[] = [];
+  /** Where phones connect, if there is such a place. */
+  phones: PhoneDoor | undefined;
 
   #events = new Map<string, AdeEvent[]>();
   #sockets = new Map<WebSocket, Set<string>>();
@@ -38,33 +41,50 @@ export class FakeServer {
       if (req.method === "OPTIONS") return void res.writeHead(204).end();
       this.requests.push(url.pathname + url.search);
       if (req.headers.authorization !== `Bearer ${this.token}`) return void res.writeHead(401).end();
-      const json = (status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
-      if (url.pathname === "/agents") return json(200, { agents: this.agents });
-      if (url.pathname === "/sessions" && req.method === "POST") {
-        const { folder, text } = JSON.parse(Buffer.concat(await req.toArray()).toString()) as NewSession;
-        if (folder !== "/work") return json(400, { error: "This folder does not exist" });
-        const id = `new${this.#events.size}`;
-        this.add(id, { kind: "user", rowId: "u1", text });
-        return json(200, { session: this.session(id) });
+      if (url.pathname.startsWith("/phones")) {
+        const [status, body] = this.phones?.manage(req.method!, url.pathname) ?? (url.pathname === "/phones" ? [200, { address: null, port: null, phones: [] }] : [409, { error: "Phones are off" }]);
+        return void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
       }
-      const output = /^\/sessions\/[^/]+\/rows\/([^/]+)\/output$/.exec(url.pathname);
-      if (output && this.texts.has(output[1]!)) return void res.writeHead(200).end(this.texts.get(output[1]!));
-      const match = /^\/sessions\/([^/]+)\/rows$/.exec(url.pathname);
-      if (!match) return void res.writeHead(404).end();
-      const id = match[1]!;
-      const all = this.rows(id);
-      const limit = Math.min(200, Number(url.searchParams.get("limit") ?? 100));
-      const start = url.searchParams.has("start") ? Number(url.searchParams.get("start")) : Math.max(0, all.length - limit);
-      const body = JSON.stringify({ session: this.session(id), rows: all.slice(start, start + limit), seq: this.lastSeq(id) });
-      await this.beforeRows();
-      res.writeHead(200, { "content-type": "application/json" }).end(body);
+      await this.handle(req, res, url);
     });
     this.#ws = new WebSocketServer({ server: this.#http, path: "/ws" });
-    this.#ws.on("connection", (socket) => {
-      socket.on("error", () => {});
-      socket.on("message", (data) => this.#message(socket, JSON.parse(String(data)) as ClientMessage));
-      socket.on("close", () => this.#sockets.delete(socket));
+    this.#ws.on("connection", (socket) => this.accept(socket));
+  }
+
+  /** Answers what the desktop and a phone may both ask, and making a session. */
+  async handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
+    const json = (status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
+    if (url.pathname === "/agents") return json(200, { agents: this.agents });
+    if (url.pathname === "/sessions" && req.method === "POST") {
+      const { folder, text } = JSON.parse(Buffer.concat(await req.toArray()).toString()) as NewSession;
+      if (folder !== "/work") return json(400, { error: "This folder does not exist" });
+      const id = `new${this.#events.size}`;
+      this.add(id, { kind: "user", rowId: "u1", text });
+      return json(200, { session: this.session(id) });
+    }
+    const output = /^\/sessions\/[^/]+\/rows\/([^/]+)\/output$/.exec(url.pathname);
+    if (output && this.texts.has(output[1]!)) return void res.writeHead(200).end(this.texts.get(output[1]!));
+    const match = /^\/sessions\/([^/]+)\/rows$/.exec(url.pathname);
+    if (!match) return void res.writeHead(404).end();
+    const id = match[1]!;
+    const all = this.rows(id);
+    const limit = Math.min(200, Number(url.searchParams.get("limit") ?? 100));
+    const start = url.searchParams.has("start") ? Number(url.searchParams.get("start")) : Math.max(0, all.length - limit);
+    const body = JSON.stringify({ session: this.session(id), rows: all.slice(start, start + limit), seq: this.lastSeq(id) });
+    await this.beforeRows();
+    res.writeHead(200, { "content-type": "application/json" }).end(body);
+  }
+
+  /** With `known`, the cookie was right, so `hello` has no token. */
+  accept(socket: WebSocket, known = false, allowed?: ReadonlySet<ClientMessage["type"]>): void {
+    socket.on("error", () => {});
+    socket.on("message", (data) => {
+      const message = JSON.parse(String(data)) as ClientMessage;
+      if (!allowed || allowed.has(message.type)) return this.#message(socket, message, known);
+      this.received.push(message);
+      socket.send(JSON.stringify({ type: "error", message: "A phone can't do this" } satisfies ServerMessage));
     });
+    socket.on("close", () => this.#sockets.delete(socket));
   }
 
   async start(): Promise<this> {
@@ -84,6 +104,10 @@ export class FakeServer {
   drop(): void {
     for (const socket of this.#sockets.keys()) socket.terminate();
     this.#sockets.clear();
+  }
+
+  close(code: number): void {
+    for (const socket of this.#sockets.keys()) socket.close(code);
   }
 
   get connections(): number {
@@ -158,17 +182,19 @@ export class FakeServer {
     if (sent.length > 0) socket.send(JSON.stringify({ type: "events", sessionId, events: sent } satisfies ServerMessage));
   }
 
-  #message(socket: WebSocket, message: ClientMessage): void {
+  #message(socket: WebSocket, message: ClientMessage, known: boolean): void {
     this.received.push(message);
     const subscribed = this.#sockets.get(socket);
     if (message.type === "hello") {
-      if (message.token !== this.token) return socket.terminate();
+      if (known ? message.token !== undefined : message.token !== this.token) return socket.terminate();
       this.#sockets.set(socket, new Set());
       socket.send(JSON.stringify({ type: "ready", sessions: [...this.#events.keys()].map((id) => this.session(id)) }));
     } else if (!subscribed) {
       socket.terminate();
     } else if (message.type === this.lose) {
       // Lost.
+    } else if (message.type === "ping") {
+      socket.send(JSON.stringify({ type: "pong", id: message.id } satisfies ServerMessage));
     } else if (message.type === this.refuse) {
       // Says what it is about: a session, or a sign-in and its terminal.
       const { sessionId, agent, termId } = message as { sessionId?: string; agent?: string; termId?: number };

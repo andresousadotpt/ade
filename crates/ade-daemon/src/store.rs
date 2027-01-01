@@ -85,6 +85,14 @@ CREATE TABLE IF NOT EXISTS live (
     folder        TEXT NOT NULL,
     agent_session TEXT
 );
+-- Connected phones. key_hash is the SHA-256 of the key, which only the phone has.
+CREATE TABLE IF NOT EXISTS phones (
+    id           TEXT PRIMARY KEY,
+    name         TEXT NOT NULL,
+    key_hash     BLOB NOT NULL,
+    added_at     INTEGER NOT NULL,
+    last_seen_at INTEGER NOT NULL
+);
 ";
 
 /// A session and its number in the database.
@@ -147,9 +155,21 @@ struct Append {
     replies: Vec<oneshot::Sender<Result<i64, String>>>,
 }
 
+#[expect(
+    clippy::large_enum_variant,
+    reason = "nearly every job is the large one, and a box would cost time for each event"
+)]
+enum Job {
+    Append(Append),
+    /// Anything that is not part of a session.
+    Other(Other),
+}
+
+type Other = Box<dyn FnOnce(&Connection) + Send>;
+
 pub struct Store {
     path: PathBuf,
-    writer: SyncSender<Append>,
+    writer: SyncSender<Job>,
     readers: Mutex<Vec<Connection>>,
     sessions: watch::Receiver<Sessions>,
 }
@@ -229,12 +249,28 @@ impl Store {
     fn queue(&self, session: &str, work: Work, join: bool) -> Result<Saved> {
         let (reply, answer) = oneshot::channel();
         self.writer
-            .try_send(Append {
+            .try_send(Job::Append(Append {
                 session: session.to_owned(),
                 work,
                 join,
                 replies: vec![reply],
-            })
+            }))
+            .map_err(|_| anyhow!("the server is too busy to save this"))?;
+        Ok(answer)
+    }
+
+    /// Queues `work` for the writer thread, which has the only connection that writes. Once
+    /// queued, it runs even if nobody waits for the answer.
+    pub fn write<T: Send + 'static>(
+        &self,
+        work: impl FnOnce(&Connection) -> Result<T> + Send + 'static,
+    ) -> Result<oneshot::Receiver<Result<T>>> {
+        let (reply, answer) = oneshot::channel();
+        let work = move |conn: &Connection| {
+            let _ = reply.send(work(conn));
+        };
+        self.writer
+            .try_send(Job::Other(Box::new(work)))
             .map_err(|_| anyhow!("the server is too busy to save this"))?;
         Ok(answer)
     }
@@ -284,20 +320,28 @@ pub fn newest_first(sessions: &Sessions) -> Vec<Session> {
 
 fn write_loop(
     mut conn: Connection,
-    jobs: &Receiver<Append>,
+    jobs: &Receiver<Job>,
     mut sessions: Sessions,
     publish: &watch::Sender<Sessions>,
 ) {
     let mut last_commit: Option<Instant> = None;
     while let Ok(first) = jobs.recv() {
-        let mut batch = vec![first];
+        let mut batch = match first {
+            Job::Append(job) => vec![job],
+            Job::Other(work) => {
+                work(&conn);
+                continue;
+            }
+        };
+        let mut others = Vec::new();
         let deadline = last_commit.map(|at| at + GROUP);
         loop {
             let wait = deadline.map_or(Duration::ZERO, |at| {
                 at.saturating_duration_since(Instant::now())
             });
             match jobs.recv_timeout(wait) {
-                Ok(job) => add_to_batch(&mut batch, job),
+                Ok(Job::Append(job)) => add_to_batch(&mut batch, job),
+                Ok(Job::Other(work)) => others.push(work),
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
             }
             if batch.len() >= 1024 {
@@ -330,6 +374,9 @@ fn write_loop(
                     let _ = reply.send(Err("saving failed".to_owned()));
                 }
             }
+        }
+        for work in others {
+            work(&conn);
         }
     }
 }
@@ -696,7 +743,7 @@ fn status_name(status: Status) -> &'static str {
     }
 }
 
-fn now_ms() -> i64 {
+pub fn now_ms() -> i64 {
     SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .ok()

@@ -26,12 +26,18 @@ use tokio_util::task::TaskTracker;
 
 use crate::agents::{Command, Reply, lock};
 use crate::model::{EventBody, Session};
+use crate::phones::{self, Closing, Presence};
 use crate::signin::{self, SignIn};
 use crate::store::{self, Pull};
 use crate::term::{Mode, Output, Screen, Terminal};
 use crate::{App, log};
 
 const HELLO_TIME: Duration = Duration::from_secs(5);
+/// How often a phone must give a sign of life, and how long it may be silent.
+const KEEP_ALIVE: Duration = Duration::from_secs(10);
+const MAX_SILENCE: Duration = Duration::from_secs(25);
+/// How long a removed phone gets to read why its connection closes.
+const GOODBYE_TIME: Duration = Duration::from_millis(500);
 /// At most 4 `session` messages a second for each session.
 const SESSION_PAUSE: Duration = Duration::from_millis(250);
 /// Collects terminal output into fewer messages. The first output after a pause goes at once.
@@ -47,7 +53,8 @@ const NO_SIGN_IN: &str = "no sign-in for this agent is open";
 )]
 enum FromApp {
     Hello {
-        token: String,
+        /// Only the desktop sends it. A phone has shown its key before.
+        token: Option<String>,
     },
     Subscribe {
         session_id: String,
@@ -120,6 +127,22 @@ enum FromApp {
     Ping {
         id: serde_json::Value,
     },
+}
+
+impl FromApp {
+    /// What a phone may send. A new kind of message is not for phones until it is added here.
+    fn is_for_phones(&self) -> bool {
+        matches!(
+            self,
+            Self::Hello { .. }
+                | Self::Subscribe { .. }
+                | Self::Unsubscribe { .. }
+                | Self::Prompt { .. }
+                | Self::Answer { .. }
+                | Self::Stop { .. }
+                | Self::Ping { .. }
+        )
+    }
 }
 
 #[derive(Serialize)]
@@ -204,6 +227,8 @@ impl ToApp {
 /// What the reading loop asks of the sending loop.
 pub enum Task {
     Send(ToApp),
+    /// Asks for a sign of life, which every browser gives by itself.
+    KeepAlive,
     Subscribe {
         session_id: String,
         after: i64,
@@ -309,22 +334,64 @@ struct OpenSignIn {
 
 type Sink = SplitSink<WebSocket, Message>;
 
-/// Serves one WebSocket until it ends, or until it is cut.
-pub async fn run(socket: WebSocket, app: Arc<App>) {
+/// Serves one WebSocket until it ends, or until it is cut. `phone` is set when it came in through
+/// the port for phones.
+pub async fn run(socket: WebSocket, app: Arc<App>, phone: Option<phones::Connection>) {
     let cut = app.cut_signal();
     tokio::select! {
         biased;
         // Leaving here drops the socket, which closes the connection without a goodbye,
         // and the terminals, which ends their programs.
         () = cut.cancelled() => {}
-        () = serve(socket, app) => {}
+        () = async {
+            let (mut sink, mut stream) = socket.split();
+            match phone {
+                None => serve(&mut sink, &mut stream, &app, None).await,
+                Some(phone) => serve_phone(&mut sink, &mut stream, &app, phone).await,
+            }
+        } => {}
     }
 }
 
-async fn serve(socket: WebSocket, app: Arc<App>) {
-    let (mut sink, mut stream) = socket.split();
+/// Like `serve`, until the phone is removed.
+async fn serve_phone(
+    sink: &mut Sink,
+    stream: &mut SplitStream<WebSocket>,
+    app: &Arc<App>,
+    phone: phones::Connection,
+) {
+    let phones::Connection { presence, closing } = phone;
+    let (code, reason) = tokio::select! {
+        biased;
+        // The other end is only dropped together with the phone.
+        closing = closing => match closing.unwrap_or(Closing::Removed) {
+            Closing::Removed => (4401, "this phone was removed"),
+            Closing::Replaced => (close_code::AGAIN, "this phone opened too many connections"),
+        },
+        () = serve(sink, stream, app, Some(&presence)) => return,
+    };
+    let close = Message::Close(Some(CloseFrame {
+        code,
+        reason: reason.into(),
+    }));
+    // Waits for the answer of the phone, because closing with unread messages can lose the code.
+    // What it still sends has no effect.
+    let goodbye = async {
+        if sink.send(close).await.is_ok() {
+            while let Some(Ok(_)) = stream.next().await {}
+        }
+    };
+    let _ = tokio::time::timeout(GOODBYE_TIME, goodbye).await;
+}
+
+async fn serve(
+    sink: &mut Sink,
+    stream: &mut SplitStream<WebSocket>,
+    app: &Arc<App>,
+    phone: Option<&Presence>,
+) {
     if !matches!(
-        tokio::time::timeout(HELLO_TIME, said_hello(&mut stream, &app)).await,
+        tokio::time::timeout(HELLO_TIME, said_hello(stream, app, phone.is_some())).await,
         Ok(true)
     ) {
         let refusal = "the first message must be hello with the right token";
@@ -333,7 +400,7 @@ async fn serve(socket: WebSocket, app: Arc<App>) {
             reason: refusal.into(),
         }));
         // The app may be gone already.
-        let _ = send(&mut sink, &ToApp::error(refusal)).await;
+        let _ = send(sink, &ToApp::error(refusal)).await;
         let _ = sink.send(close).await;
         return;
     }
@@ -343,18 +410,33 @@ async fn serve(socket: WebSocket, app: Arc<App>) {
     let output_ready = Arc::new(Notify::new());
     tokio::select! {
         // An error means that the connection is gone, and there is nobody left to tell.
-        _ = read_loop(stream, &app, &tasks, &output_ready) => {}
-        _ = send_loop(sink, &app, queue, &output_ready) => {}
+        _ = read_loop(stream, app, &tasks, &output_ready, phone.is_some()) => {}
+        _ = send_loop(sink, app, queue, &output_ready) => {}
+        _ = keep_alive(&tasks, phone) => {}
     }
 }
 
-async fn said_hello(stream: &mut SplitStream<WebSocket>, app: &App) -> bool {
+/// Finds out when a phone is gone without a word, and notes that it was here. Never ends for the
+/// desktop, whose connection stays on one computer.
+async fn keep_alive(tasks: &mpsc::Sender<Task>, phone: Option<&Presence>) -> Result<()> {
+    let Some(phone) = phone else {
+        return std::future::pending().await;
+    };
+    loop {
+        tokio::time::sleep(KEEP_ALIVE).await;
+        phone.seen();
+        tasks.send(Task::KeepAlive).await?;
+    }
+}
+
+async fn said_hello(stream: &mut SplitStream<WebSocket>, app: &App, is_phone: bool) -> bool {
     let Some(Ok(Message::Text(text))) = stream.next().await else {
         return false;
     };
     matches!(
         serde_json::from_str(&text),
-        Ok(FromApp::Hello { token }) if app.token_matches(token.as_bytes())
+        Ok(FromApp::Hello { token })
+            if is_phone || token.as_ref().is_some_and(|token| app.token_matches(token.as_bytes()))
     )
 }
 
@@ -366,10 +448,11 @@ async fn send(sink: &mut Sink, message: &ToApp) -> Result<()> {
 // ---- Reading ----
 
 async fn read_loop(
-    mut stream: SplitStream<WebSocket>,
+    stream: &mut SplitStream<WebSocket>,
     app: &Arc<App>,
     tasks: &mpsc::Sender<Task>,
     output_ready: &Arc<Notify>,
+    is_phone: bool,
 ) -> Result<()> {
     let terminals = Arc::new(Terminals {
         open: Mutex::default(),
@@ -377,11 +460,24 @@ async fn read_loop(
         tasks: app.tasks.clone(),
     });
     let mut sign_ins: HashMap<String, OpenSignIn> = HashMap::new();
-    while let Some(message) = stream.next().await {
+    loop {
+        let message = if is_phone {
+            tokio::time::timeout(MAX_SILENCE, stream.next()).await?
+        } else {
+            stream.next().await
+        };
+        let Some(message) = message else {
+            return Ok(());
+        };
         let Message::Text(text) = message? else {
             continue;
         };
-        let command = match serde_json::from_str(&text) {
+        let command = match serde_json::from_str::<FromApp>(&text) {
+            Ok(command) if is_phone && !command.is_for_phones() => {
+                let error = ToApp::error("a phone cannot do this");
+                tasks.send(Task::Send(error)).await?;
+                continue;
+            }
             Ok(command) => command,
             Err(error) => {
                 let error = ToApp::error(format!("cannot read this message: {error}"));
@@ -534,7 +630,6 @@ async fn read_loop(
             tasks.send(task).await?;
         }
     }
-    Ok(())
 }
 
 fn term_error(term_id: u32, message: impl Into<String>) -> Task {
@@ -649,7 +744,7 @@ struct Shown {
 }
 
 struct Sender<'a> {
-    sink: Sink,
+    sink: &'a mut Sink,
     app: &'a App,
     subscriptions: HashMap<String, Subscription>,
     terminals: BTreeMap<u32, Shown>,
@@ -675,7 +770,7 @@ impl Next {
 }
 
 async fn send_loop(
-    sink: Sink,
+    sink: &mut Sink,
     app: &App,
     mut queue: mpsc::Receiver<Task>,
     output_ready: &Notify,
@@ -693,7 +788,7 @@ async fn send_loop(
         let id = session.id.clone();
         sender.announced.insert(id, (session.clone(), None));
     }
-    send(&mut sender.sink, &ToApp::Ready { sessions }).await?;
+    send(sender.sink, &ToApp::Ready { sessions }).await?;
 
     let mut next = Next::WhenWoken;
     loop {
@@ -729,7 +824,11 @@ impl Sender<'_> {
     async fn handle(&mut self, task: Task) -> Result<ControlFlow<()>> {
         match task {
             Task::Send(message) => {
-                send(&mut self.sink, &message).await?;
+                send(self.sink, &message).await?;
+                return Ok(ControlFlow::Break(()));
+            }
+            Task::KeepAlive => {
+                self.sink.send(Message::Ping(Default::default())).await?;
                 return Ok(ControlFlow::Break(()));
             }
             Task::Subscribe { session_id, after } => {
@@ -744,7 +843,7 @@ impl Sender<'_> {
                     }
                     None => {
                         let error = ToApp::session_error(session_id, "unknown session");
-                        send(&mut self.sink, &error).await?;
+                        send(self.sink, &error).await?;
                     }
                 }
             }
@@ -765,7 +864,7 @@ impl Sender<'_> {
                 let shown = self.terminals.get(&term_id);
                 if shown.is_some_and(|shown| Arc::ptr_eq(&shown.screen, &screen)) {
                     self.terminals.remove(&term_id);
-                    send(&mut self.sink, &ToApp::TermExit { term_id, code: 1 }).await?;
+                    send(self.sink, &ToApp::TermExit { term_id, code: 1 }).await?;
                 }
             }
         }
@@ -794,7 +893,7 @@ impl Sender<'_> {
         }
         for (term_id, code) in exited {
             self.terminals.remove(&term_id);
-            send(&mut self.sink, &ToApp::TermExit { term_id, code }).await?;
+            send(self.sink, &ToApp::TermExit { term_id, code }).await?;
         }
         Ok(())
     }
@@ -845,7 +944,7 @@ impl Sender<'_> {
                         session_id: id,
                         seq,
                     };
-                    send(&mut self.sink, &reset).await?;
+                    send(self.sink, &reset).await?;
                 }
             }
         }
@@ -880,7 +979,7 @@ impl Sender<'_> {
             }
         }
         for session in changed {
-            send(&mut self.sink, &ToApp::Session { session }).await?;
+            send(self.sink, &ToApp::Session { session }).await?;
         }
         Ok(())
     }

@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
-import { client, closeNewSession, getScreen, openSession, openSignIn, subscribeScreen } from "./app.ts";
+import { closeNewSession, getScreen, openSession, openSignIn, subscribeScreen } from "./app.ts";
+import { client } from "./core.ts";
 import { newSession, rememberChoices, restoreChoices } from "./drafts.ts";
 
 /** Agent, folder and task. The server checks all three, because the page can't read folders. */
@@ -26,7 +27,7 @@ export function NewSession({ canClose }: { canClose: boolean }) {
   }, [agents]);
 
   const choose = () => {
-    window.ade.pickFolder().then((folder) => {
+    window.ade!.pickFolder().then((folder) => {
       if (folder) change({ folder });
     }, () => setError("The folder dialog could not be opened"));
   };

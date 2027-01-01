@@ -4,7 +4,8 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal as Xterm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef } from "react";
-import { client, closeTerminal } from "./app.ts";
+import { closeTerminal } from "./app.ts";
+import { client } from "./core.ts";
 import { TerminalWriter } from "./terminal-writer.ts";
 
 const THEME = {

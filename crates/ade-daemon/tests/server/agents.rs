@@ -13,7 +13,7 @@ use serde_json::{Value, json};
 pub struct Home {
     pub folder: tempfile::TempDir,
     pub server: Server,
-    server_flags: &'static [&'static str],
+    server_flags: Vec<String>,
 }
 
 /// The pretend agent. Cargo builds examples together with the tests.
@@ -31,7 +31,7 @@ impl Home {
     }
 
     /// `FILE` in a flag of the agent becomes the path of `signed-in` in the folder.
-    pub fn with(flags: &[&str], server_flags: &'static [&'static str]) -> Self {
+    pub fn with(flags: &[&str], server_flags: &[&str]) -> Self {
         let folder = tempfile::tempdir().unwrap();
         let file = folder.path().join("signed-in");
         let flags = flags
@@ -48,7 +48,7 @@ impl Home {
         Self {
             folder,
             server,
-            server_flags,
+            server_flags: server_flags.iter().map(|flag| (*flag).to_owned()).collect(),
         }
     }
 
@@ -66,7 +66,8 @@ impl Home {
     pub fn restart(&mut self) {
         let _ = self.server.child.kill();
         let _ = self.server.child.wait();
-        self.server = Self::serve(self.folder.path(), self.server_flags);
+        let flags: Vec<_> = self.server_flags.iter().map(String::as_str).collect();
+        self.server = Self::serve(self.folder.path(), &flags);
     }
 
     fn project(&self) -> PathBuf {
@@ -134,7 +135,7 @@ impl Chat<'_> {
         self.until(|event| event["status"] == "done").await
     }
 
-    async fn asks(&mut self, count: usize) -> Vec<Value> {
+    pub async fn asks(&mut self, count: usize) -> Vec<Value> {
         let mut asks = Vec::new();
         while asks.len() < count {
             let new = self.until(|event| event["kind"] == "ask").await;
@@ -154,7 +155,7 @@ impl Chat<'_> {
         self.done().await
     }
 
-    async fn answer(&mut self, ask: &Value, option: &str) {
+    pub async fn answer(&mut self, ask: &Value, option: &str) {
         self.command(json!({ "type": "answer", "rowId": ask["rowId"], "optionId": option }))
             .await;
     }

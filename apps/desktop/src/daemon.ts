@@ -15,17 +15,40 @@ export function givenEndpoint(env: NodeJS.ProcessEnv): Endpoint | undefined {
   return { url: url.origin, token: env.ADE_TOKEN };
 }
 
+/** Where phones connect: a port on this machine, the one address that they use, and the files of their app. */
+export type PhoneDoor = { port: string; origin: string; files: string };
+
+/** The server checks the same, but a server that refuses to start would also take the desktop app down. */
+export function phoneDoor(env: NodeJS.ProcessEnv, files: string): PhoneDoor | undefined {
+  const { ADE_PHONE_PORT: port, ADE_PHONE_ORIGIN: origin } = env;
+  if (!port && !origin) return undefined;
+  const url = URL.parse(origin ?? "");
+  const local = url?.protocol === "http:" && url.hostname === "localhost";
+  const problem = !/^\d{1,5}$/.test(port ?? "") || Number(port) > 65_535 ? "ADE_PHONE_PORT must be a port number"
+    : !url || url.href !== `${url.origin}/` || !(url.protocol === "https:" || local) ? "ADE_PHONE_ORIGIN must be an address like https://computer.tailnet.ts.net, without anything after it"
+    : !existsSync(files) ? "the phone app is not built"
+    : undefined;
+  if (!problem) return { port: port!, origin: url!.origin, files };
+  console.error(`Phones can't connect: ${problem}`);
+  return undefined;
+}
+
 export type DaemonOptions = {
   program: string;
   data: string;
   /** The file that says how to start each agent. */
   agents: string | undefined;
+  phones: PhoneDoor | undefined;
   bench: boolean;
 };
 
 /** The server refuses --agents together with --bench, so real agents win. */
-export function daemonArgs({ data, agents, bench }: DaemonOptions): string[] {
-  return ["--port", "0", "--data", data, ...(agents ? ["--agents", agents] : bench ? ["--bench"] : [])];
+export function daemonArgs({ data, agents, phones, bench }: DaemonOptions): string[] {
+  return [
+    "--port", "0", "--data", data,
+    ...(agents ? ["--agents", agents] : bench ? ["--bench"] : []),
+    ...(phones ? ["--phone-port", phones.port, "--phone-origin", phones.origin, "--phone-files", phones.files] : []),
+  ];
 }
 
 /** Runs the server next to the app, and starts it again if it stops. */

@@ -1,6 +1,7 @@
 import type { Row, SessionView } from "@ade/client";
 import { askHeight, wrappedLines } from "./approval.ts";
 import { HeightIndex } from "./height-index.ts";
+import { metrics } from "./metrics.ts";
 import { ScrollPulse } from "./scroll-pulse.ts";
 
 /** What React draws: a run of rows from one session. */
@@ -9,13 +10,15 @@ export type ListRange = { view: SessionView | undefined; start: number; end: num
 /** What must stay still on screen when heights change. */
 type Anchor =
   | { kind: "end" }
-  /** Row `index` starts `-delta` pixels below the top edge. */
-  | { kind: "row"; index: number; delta: number; jump: boolean };
+  /** Row `index` starts `-delta` pixels below the top edge. With `follow`, it becomes the end when the list stands still. */
+  | { kind: "row"; index: number; delta: number; jump: boolean; follow?: boolean };
 
-type Place = { heights: HeightIndex; measured: Set<number>; anchor: Anchor };
+/** Heights are measured for one width. */
+type Place = { heights: HeightIndex; measured: Set<number>; anchor: Anchor; width: number };
 
 const PADDING = 24;
 const UNKNOWN_HEIGHT = 64;
+const TOUCHES = ["touchstart", "touchend", "touchcancel"] as const;
 /** Pixels drawn before the edge you scroll towards, and behind the other one. */
 const LEAD = 700;
 const TRAIL = 250;
@@ -27,15 +30,20 @@ const HARD_MAX_ROWS = 145;
 /** Moving down to within this distance of the end counts as "at the bottom". */
 const STICKY = 24;
 const PREFETCH_ROWS = 100;
+/** A list that still moves by itself after a finger left it sends a scroll event at least this often. */
+const STILL = 150;
 
 /** A guess from the content, so that most rows are nearly right before they are drawn. */
 export function estimateHeight(row: Row | undefined, width: number): number {
   if (!row) return UNKNOWN_HEIGHT;
-  if (row.type === "tool") return 34;
+  const { scale, tool } = metrics;
+  const line = 22 * scale;
+  const letter = 7.2 * scale;
+  if (row.type === "tool") return tool;
   if (row.type === "ask") return askHeight(row, width);
-  if (row.type === "notice") return wrappedLines(row.text, Math.max(20, (width - 14) / 7.2)) * 22 + (row.action ? 20 : 12);
-  const perLine = Math.max(20, (row.type === "user" ? width * 0.75 : width) / 7.2);
-  return wrappedLines(row.text, perLine) * 22 + (row.type === "user" ? 44 : 20);
+  if (row.type === "notice") return wrappedLines(row.text, Math.max(20, (width - 14) / letter)) * line + (row.action ? 20 : 12);
+  const perLine = Math.max(20, (row.type === "user" ? width * 0.75 : width) / letter);
+  return wrappedLines(row.text, perLine) * line + (row.type === "user" ? 44 : 20);
 }
 
 /**
@@ -46,6 +54,17 @@ export function estimateHeight(row: Row | undefined, width: number): number {
  */
 export class ChatList {
   range: ListRange = { view: undefined, start: 0, end: 0 };
+  /**
+   * For touch screens. Writing a scroll position there stops a list that still moves. So while it
+   * moves, corrections shift the rows instead, and the position follows when the list stands still.
+   * New rows at the end wait too: they must not push away what is under the finger.
+   */
+  waits = false;
+  #finger = false;
+  #movedAt = Number.NEGATIVE_INFINITY;
+  #settle: ReturnType<typeof setTimeout> | undefined;
+  /** How far the rows are drawn from where they belong. */
+  #shift = 0;
 
   #need: (view: SessionView, start: number, end: number) => void;
   #requestFrame: () => void;
@@ -89,7 +108,7 @@ export class ChatList {
 
   // Commands
 
-  show(view: SessionView): void {
+  show(view: SessionView | undefined): void {
     if (this.#view === view) return;
     this.#view = view;
     this.#direction = -1;
@@ -126,9 +145,14 @@ export class ChatList {
     this.#observer.observe(scroller);
     for (const element of this.#rows.keys()) this.#observer.observe(element);
     scroller.addEventListener("scroll", this.#scrolled, { passive: true });
+    if (this.waits) for (const type of TOUCHES) scroller.addEventListener(type, this.#touched, { passive: true });
     this.#requestFrame();
     return () => {
       scroller.removeEventListener("scroll", this.#scrolled);
+      for (const type of TOUCHES) scroller.removeEventListener(type, this.#touched);
+      clearTimeout(this.#settle);
+      this.#finger = false;
+      this.#shift = 0;
       this.#observer?.disconnect();
       this.#pulse?.dispose();
       this.#pulse = this.#observer = this.#scroller = this.#sizer = this.#block = undefined;
@@ -161,6 +185,8 @@ export class ChatList {
     }
     const place = this.#place()!;
     const { heights, measured } = place;
+    this.#checkWidth(place);
+    if (place.anchor.kind === "row" && place.anchor.follow && !this.#moving()) place.anchor = { kind: "end" };
     heights.resize(view.state.rowCount, UNKNOWN_HEIGHT);
     for (const index of changed) {
       if (index < heights.size && !measured.has(index) && view.state.row(index)) {
@@ -181,11 +207,15 @@ export class ChatList {
     const place = this.#place();
     if (!place || !this.#scroller || !this.#sizer || !this.#block || this.range.view !== this.#view) return;
     const total = place.heights.total + PADDING * 2;
-    const offset = place.heights.offset(this.range.start) + PADDING;
+    const wanted = this.#wanted(place);
+    const moving = this.#moving();
+    // When the chat gets shorter, the browser itself pulls the position back to the new end.
+    if (moving) this.#top = Math.min(this.#top, this.#end(place));
+    this.#shift = moving ? this.#top - wanted : 0;
+    const offset = place.heights.offset(this.range.start) + PADDING + this.#shift;
     if (total !== this.#drawnTotal) this.#sizer.style.height = `${(this.#drawnTotal = total)}px`;
     if (offset !== this.#drawnOffset) this.#block.style.transform = `translateY(${(this.#drawnOffset = offset)}px)`;
-    const wanted = this.#wanted(place);
-    if (Math.abs(wanted - this.#top) >= 0.5) {
+    if (this.#shift === 0 && Math.abs(wanted - this.#top) >= 0.5) {
       this.#scroller.scrollTop = wanted;
       this.#top = this.#scroller.scrollTop;
     }
@@ -205,7 +235,7 @@ export class ChatList {
   #place(): Place | undefined {
     if (!this.#view) return undefined;
     let place = this.#places.get(this.#view);
-    if (!place) this.#places.set(this.#view, (place = { heights: new HeightIndex(), measured: new Set(), anchor: { kind: "end" } }));
+    if (!place) this.#places.set(this.#view, (place = { heights: new HeightIndex(), measured: new Set(), anchor: { kind: "end" }, width: this.#width }));
     return place;
   }
 
@@ -249,10 +279,29 @@ export class ChatList {
 
   // What the browser tells us
 
+  #moving = (): boolean => this.waits && (this.#finger || performance.now() - this.#movedAt < STILL);
+
+  #touched = (event: TouchEvent): void => {
+    this.#finger = event.touches.length > 0;
+    // After a touch that moved nothing, the list waits as long as after one that did.
+    if (!this.#finger) this.#movedAt = performance.now();
+    const place = this.#place();
+    if (this.#finger && place?.anchor.kind === "end") place.anchor = this.#endAnchor(place, this.#top - this.#shift);
+    this.#settleLater();
+  };
+
+  #settleLater(): void {
+    if (!this.waits) return;
+    clearTimeout(this.#settle);
+    this.#settle = setTimeout(this.#requestFrame, STILL + 10);
+  }
+
   #scrolled = (): void => {
     const place = this.#place();
     if (!place || !this.#scroller) return;
-    const top = this.#scroller.scrollTop;
+    let top = this.#scroller.scrollTop;
+    // A phone can pull the list past its ends, and it then comes back by itself.
+    if (this.waits) top = Math.max(0, Math.min(top, this.#scroller.scrollHeight - this.#scroller.clientHeight));
     const moved = top - this.#top;
     if (Math.abs(moved) < 0.5) {
       this.#speed = 0;
@@ -262,14 +311,30 @@ export class ChatList {
     this.#top = top;
     this.#direction = moved < 0 ? -1 : 1;
     this.#speed = Math.abs(moved);
-    const left = this.#end(place) - top;
-    place.anchor = left < (moved < 0 ? 1 : STICKY) ? { kind: "end" } : this.#anchorAt(place, top);
+    this.#movedAt = performance.now();
+    this.#settleLater();
+    const seen = top - this.#shift;
+    const left = this.#end(place) - seen;
+    place.anchor = left < (moved < 0 ? 1 : STICKY) ? this.#endAnchor(place, seen) : this.#anchorAt(place, seen);
     for (const listener of this.#moveListeners) listener();
     this.#requestFrame();
   };
 
+  /** With another width, as when a phone is folded, only the rows in the page have heights that are sure. */
+  #checkWidth(place: Place): void {
+    if (place.width === this.#width) return;
+    place.width = this.#width;
+    const drawn = this.range.view === this.#view ? [...this.#rows.values()].filter((index) => place.measured.has(index)) : [];
+    place.measured.clear();
+    for (const index of drawn) place.measured.add(index);
+  }
+
+  #endAnchor(place: Place, top: number): Anchor {
+    return this.waits ? { ...this.#anchorAt(place, top), follow: true } : { kind: "end" };
+  }
+
   /** The first row in view that has its content, because its height will not jump. */
-  #anchorAt({ heights, measured }: Place, top: number): Anchor {
+  #anchorAt({ heights, measured }: Place, top: number): Extract<Anchor, { kind: "row" }> {
     const y = top - PADDING;
     const first = heights.at(y);
     let index = first;
@@ -286,11 +351,15 @@ export class ChatList {
     const place = this.#place();
     if (!place) return;
     let changed = false;
+    const { anchor } = place;
+    const before = anchor.kind === "row" ? place.heights.get(anchor.index) : 0;
+    const { width } = place;
     for (const { target, borderBoxSize } of entries) {
       const box = borderBoxSize[0]!;
       if (target === this.#scroller) {
         this.#height = box.blockSize;
-        this.#width = Math.min(760, box.inlineSize - 48);
+        this.#width = Math.min(metrics.widest, box.inlineSize - metrics.gutter);
+        this.#checkWidth(place);
         changed = true;
         continue;
       }
@@ -304,6 +373,8 @@ export class ChatList {
         changed = true;
       }
     }
+    // The top edge cuts through this row. Keep the same part of its text there.
+    if (width !== place.width && anchor.kind === "row" && anchor.delta > 0 && before > 0) anchor.delta *= place.heights.get(anchor.index) / before;
     // This runs after layout and before paint, so a correction is never visible.
     this.layout();
     if (changed) this.#requestFrame();

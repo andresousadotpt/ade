@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { client } from "./app.ts";
+import { client } from "./core.ts";
 import { markPainted } from "./bench.ts";
 import { parseDiff, type DiffDoc, type DiffLine } from "./diff-lines.ts";
 

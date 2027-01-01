@@ -1,14 +1,14 @@
-import type { FullText, Option } from "@ade/client";
+import type { Option } from "@ade/client";
 import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
-import { client, list } from "./app.ts";
 import { changeParts, effect, hasAll, isAllow, isLong, outcome, shownDetail, size, type AskRow, type Loading, type Shown } from "./approval.ts";
 import { chunks } from "./blocks.ts";
 import { ClickGuard, SETTLE } from "./click-guard.ts";
+import { client, entry, list } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
+import { fullTexts } from "./kept.ts";
+import { metrics, subscribeMetrics } from "./metrics.ts";
 
-/** Full texts that were fetched. Rows leave the page while you scroll, and come back with the same height. */
-const fetched = new Map<string, FullText>();
-const MAX_FETCHED = 8;
+const MAX_FULL_TEXTS = 8;
 
 /**
  * One approval. This is a security control: everything in it comes from the agent, and the user
@@ -19,15 +19,15 @@ export function Ask({ sessionId, row }: { sessionId: string; row: AskRow }) {
   const open = row.state === "open";
   const key = `${sessionId}:${row.id}`;
   const ready = useSyncExternalStore(client.subscribeRequests, () => client.canAnswer(sessionId));
-  const [full, setFull] = useState(() => fetched.get(key));
+  const [full, setFull] = useState(() => fullTexts.get(key));
   const [loading, setLoading] = useState<Loading>("no");
   const all = useMemo(() => hasAll(row), [row]);
 
   const load = useCallback(() => {
     setLoading("busy");
     client.fullText(sessionId, row.id).then((text) => {
-      fetched.set(key, text);
-      if (fetched.size > MAX_FETCHED) fetched.delete(fetched.keys().next().value!);
+      fullTexts.set(key, text);
+      if (fullTexts.size > MAX_FULL_TEXTS) fullTexts.delete(fullTexts.keys().next().value!);
       setFull(text);
       setLoading("no");
     }, () => setLoading("failed"));
@@ -74,6 +74,8 @@ const Detail = memo(function Detail({ text, open }: { text: string; open: boolea
 /** Says whether all of it is there, and offers the rest when it is not. */
 function Size({ row, shown, load }: { row: AskRow; shown: Shown; load: () => void }) {
   const open = row.state === "open";
+  // After a phone is folded, the same text can need scrolling, and the user has to know.
+  useSyncExternalStore(subscribeMetrics, () => metrics.perLine);
   if (shown.complete) {
     if (!isLong(shown.text, open)) return null;
     const lines = shown.text.split("\n").length;
@@ -133,12 +135,14 @@ function Options({ sessionId, row, ready, complete }: { sessionId: string; row: 
   const answer = (event: MouseEvent, option: Option) => {
     if (guard.current?.allows(event.nativeEvent.timeStamp)) client.answer(sessionId, row.id, option.id);
   };
-  const primary = row.options.findIndex((o) => o.kind === "allow_once");
+  const primary = row.options.find((o) => o.kind === "allow_once");
+  // A thumb covers a button, so on a phone the refusals come last, apart from the rest.
+  const options = entry.phone ? [...row.options].sort((a, b) => Number(!isAllow(a.kind)) - Number(!isAllow(b.kind))) : row.options;
   return (
     <div ref={element} className="ask-options">
-      {row.options.map((option, i) => (
+      {options.map((option, i) => (
         <button
-          key={i} type="button" className={i === primary ? "primary" : ""} data-testid="ask-option"
+          key={i} type="button" className={option === primary ? "primary" : ""} data-testid="ask-option"
           data-option-id={option.id} data-option-kind={option.kind}
           disabled={!ready || picked !== undefined || (isAllow(option.kind) && !complete)}
           onClick={(event) => answer(event, option)}

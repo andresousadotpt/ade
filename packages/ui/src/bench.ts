@@ -1,11 +1,12 @@
 // Imported before react-dom, because React looks for the hook below only once, when it loads.
-import type { Endpoint, Row } from "@ade/client";
+import type { AdeClient, Endpoint, Row } from "@ade/client";
+import type { ChatList } from "./chat-list.ts";
 
-export type Shell = { bench: boolean; connection: () => Promise<Endpoint>; pickFolder: () => Promise<string | null>; openLink: (address: string) => Promise<boolean> };
+export type Shell = { bench: boolean; connection: () => Promise<Required<Endpoint>>; pickFolder: () => Promise<string | null>; openLink: (address: string) => Promise<boolean> };
 declare global {
   interface Window {
-    /** Put here by Electron's preload script. */
-    ade: Shell;
+    /** Put here by Electron's preload script. A phone has none. */
+    ade?: Shell;
     __adeBench?: {
       stats: () => BenchStats;
       resetStats: () => void;
@@ -59,8 +60,9 @@ class Probe {
   }
 }
 
-export const probe = window.ade.bench ? new Probe() : undefined;
-export { countRows };
+/** On a phone there is no shell that says so, only whoever tests it. */
+const wanted = window.ade ? window.ade.bench : localStorage.getItem("ade:bench") === "1";
+export const probe = wanted ? new Probe() : undefined;
 
 if (probe) {
   window.__REACT_DEVTOOLS_GLOBAL_HOOK__ = {
@@ -76,4 +78,26 @@ if (probe) {
 /** Marks a moment that the user can see: two animation frames after the update. */
 export function markPainted(name: string, detail?: object): void {
   requestAnimationFrame(() => requestAnimationFrame(() => performance.mark(name, { detail })));
+}
+
+export function installBench(client: AdeClient, list: ChatList): void {
+  if (!probe) return;
+  window.__adeBench = {
+    stats: () => ({
+      rowsInDom: countRows(),
+      maxRowsInDom: Math.max(probe.maxRowsInDom, countRows()),
+      gaps: client.ledger.gaps,
+      duplicates: client.ledger.duplicates,
+      lastSeq: client.lastSeqs(),
+      maxCommitsPerFrame: probe.maxCommitsPerFrame,
+      otherRowRenders: probe.otherRowRenders,
+      connected: client.connected,
+      reconnects: client.reconnects,
+    }),
+    resetStats: () => {
+      probe.reset();
+      client.resetCounters();
+    },
+    scrollToIndex: (index) => list.scrollToIndex(index),
+  };
 }

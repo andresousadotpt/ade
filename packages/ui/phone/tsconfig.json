@@ -1,0 +1,7 @@
+{
+  "extends": "../tsconfig.json",
+  // Not ES2024: Safari 17.0 lacks parts of it. This also covers what the phone app uses from ../src.
+  "compilerOptions": { "lib": ["ES2023", "DOM", "DOM.Iterable"] },
+  "include": ["."],
+  "exclude": ["dist"]
+}

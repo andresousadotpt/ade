@@ -1,6 +1,7 @@
 import { memo, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { client, sendPrompt } from "./app.ts";
-import { drafts, withoutSent } from "./drafts.ts";
+import { client, entry, sendPrompt } from "./core.ts";
+import { withoutSent } from "./drafts.ts";
+import { drafts } from "./kept.ts";
 
 /** The agent may not answer a stop at once. After this time the button works again. */
 const STOP_AGAIN = 3_000;
@@ -11,6 +12,11 @@ function agentState(sessionId: string): "no" | "idle" | "working" {
   if (!session?.live) return "no";
   return session.status === "done" ? "idle" : "working";
 }
+/** Safari 17 can't grow a field with its text by itself. */
+const grow = CSS.supports("field-sizing", "content") ? () => {} : (field: HTMLTextAreaElement) => {
+  field.style.height = "auto";
+  field.style.height = `${field.scrollHeight}px`;
+};
 const PLACEHOLDER = { no: "Steer the agent", idle: "Send a message", working: "The agent is working. Write the next message" };
 
 /**
@@ -27,11 +33,19 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
     const element = field.current!;
     element.value = drafts.get(sessionId) ?? "";
     element.dataset.session = sessionId;
+    grow(element);
     return () => {
       if (element.value) drafts.set(sessionId, element.value);
       else drafts.delete(sessionId);
     };
   }, [sessionId]);
+
+  useEffect(() => {
+    // Another width gives the text other lines.
+    const again = () => grow(field.current!);
+    window.addEventListener("resize", again);
+    return () => window.removeEventListener("resize", again);
+  }, []);
 
   const send = () => {
     const text = field.current!.value.trim();
@@ -40,25 +54,28 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
     void sendPrompt(sessionId, text).then(({ ok }) => {
       if (!ok) return;
       const element = field.current;
-      if (element?.dataset.session === sessionId) element.value = withoutSent(element.value, text);
-      else drafts.set(sessionId, withoutSent(drafts.get(sessionId) ?? "", text));
+      if (element?.dataset.session === sessionId) {
+        element.value = withoutSent(element.value, text);
+        grow(element);
+      } else drafts.set(sessionId, withoutSent(drafts.get(sessionId) ?? "", text));
     });
   };
   const keyDown = (event: KeyboardEvent) => {
-    // While an input method is composing, Enter accepts its suggestion.
-    if (event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    // While an input method is composing, Enter accepts its suggestion. A phone's keyboard has no Shift+Enter.
+    if (entry.phone || event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
     send();
   };
   return (
     <div className="composer">
       <textarea
-        ref={field} data-testid="composer" aria-label="Message" placeholder={PLACEHOLDER[agent]} rows={1} spellCheck={false} onKeyDown={keyDown}
+        ref={field} data-testid="composer" aria-label="Message" placeholder={PLACEHOLDER[agent]} rows={1} spellCheck={entry.phone} onKeyDown={keyDown}
+        onInput={(event) => grow(event.currentTarget)}
       />
       <div className="composer-bar">
-        <span role="status">{problem || (connected ? "" : "Reconnecting")}</span>
+        <span role="status">{problem || (connected || entry.phone ? "" : "Reconnecting")}</span>
         {agent === "working" && <Stop key={sessionId} sessionId={sessionId} connected={connected} />}
-        <button type="button" onClick={send}>Send</button>
+        <button type="button" data-testid="send" onClick={send}>Send</button>
       </div>
     </div>
   );

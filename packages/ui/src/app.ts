@@ -1,8 +1,11 @@
-import { AdeClient, IndexedDbCache, type PromptResult } from "@ade/client";
 import type { ComponentType } from "react";
-import { flushSync } from "react-dom";
-import { countRows, markPainted, probe } from "./bench.ts";
-import { ChatList } from "./chat-list.ts";
+import { installBench } from "./bench.ts";
+import { client, entry, list, showSession, updateList } from "./core.ts";
+
+// The desktop app: its screens, and when they open.
+
+entry.endpoint = () => window.ade!.connection();
+entry.signIn = (agent, sessionId) => openSignIn(agent, sessionId);
 
 /** A sign-in dialog. The session is the one that waits for it, if there is one. */
 export type SignInScreen = { agent: string; sessionId: string | undefined };
@@ -13,31 +16,15 @@ export type Screen = {
   sessionId: string | undefined;
   creating: boolean;
   diff: boolean;
+  phones: boolean;
   terminals: { id: number; flood: boolean }[];
 };
 export const MAX_TERMINALS = 4;
 const LAST_SESSION = "ade:last-session";
 
-export const client = new AdeClient({
-  endpoint: () => window.ade.connection(),
-  cache: new IndexedDbCache(),
-  visible: () => document.visibilityState === "visible",
-  batch(update) {
-    // One synchronous React update for the whole frame, then the positions that follow from it.
-    flushSync(update);
-    list.layout();
-    markRows();
-  },
-});
-
-export const list = new ChatList(
-  (view, start, end) => client.need(view, start, end),
-  () => client.requestFrame(),
-);
-
 // Which screens are open. Changes wait for the next frame, like everything else.
 
-let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, diff: false, terminals: [] };
+let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, diff: false, phones: false, terminals: [] };
 let nextScreen = screen;
 const screenListeners = new Set<() => void>();
 export const getScreen = (): Screen => screen;
@@ -50,16 +37,8 @@ function change(part: Partial<Screen>): void {
   client.requestFrame();
 }
 
-/** A session was opened and its rows are not on screen yet. */
-let opening = false;
-/** Loads of the open session that were marked as painted. */
-let markedLoads = 0;
-
 export function openSession(sessionId: string): void {
-  const view = client.open(sessionId);
-  opening = true;
-  markedLoads = view.loads;
-  list.show(view);
+  showSession(sessionId);
   localStorage.setItem(LAST_SESSION, sessionId);
   change({ sessionId, creating: false });
 }
@@ -67,29 +46,18 @@ export function openSession(sessionId: string): void {
 export const newSessionForm = (): void => change({ creating: true });
 export const closeNewSession = (): void => change({ creating: false });
 
-function markRows(): void {
-  const { view } = list.range;
-  if (!view?.state.loaded || view.id !== screen.sessionId) return;
-  const loadedNow = view.loads !== markedLoads;
-  if (!opening && !loadedNow) return;
-  // A session that was still in memory counts as cached: the server was not asked.
-  const source = loadedNow ? view.source : "cache";
-  opening = false;
-  markedLoads = view.loads;
-  markPainted("ade:rows-painted", { sessionId: view.id, source });
-}
-
 /**
  * Panels are not needed for the first screen, so they load when the page has nothing to do.
  * React's lazy() is no help: it holds a panel back for 300 ms when it appears for the first time.
  */
-export const panels: { Diff?: ComponentType; Terminal?: ComponentType<{ id: number; flood: boolean }>; SignIn?: ComponentType<{ agent: string; sessionId: string | undefined }> } = {};
+export const panels: { Diff?: ComponentType; Terminal?: ComponentType<{ id: number; flood: boolean }>; SignIn?: ComponentType<{ agent: string; sessionId: string | undefined }>; Phones?: ComponentType } = {};
 let loading: Promise<void> | undefined;
 export function loadPanels(): Promise<void> {
-  loading ??= Promise.all([import("./diff.tsx"), import("./terminal.tsx"), import("./sign-in.tsx")]).then(([diff, terminal, signIn]) => {
+  loading ??= Promise.all([import("./diff.tsx"), import("./terminal.tsx"), import("./sign-in.tsx"), import("./phones.tsx")]).then(([diff, terminal, signIn, phones]) => {
     panels.Diff = diff.default;
     panels.Terminal = terminal.default;
     panels.SignIn = signIn.default;
+    panels.Phones = phones.default;
   });
   return loading;
 }
@@ -100,6 +68,9 @@ function withPanels(open: () => void): void {
 }
 
 export const toggleDiff = (): void => withPanels(() => change({ diff: !nextScreen.diff }));
+
+export const openPhones = (): void => withPanels(() => change({ phones: true }));
+export const closePhones = (): void => change({ phones: false });
 
 export const openTerminal = (flood = false): void => withPanels(() => addTerminal(flood));
 function addTerminal(flood: boolean): void {
@@ -132,12 +103,6 @@ export function finishSignIn(): void {
   closeSignIn();
 }
 
-export function sendPrompt(sessionId: string, text: string): Promise<PromptResult> {
-  const result = client.prompt(sessionId, text);
-  if (client.isSending(sessionId)) list.scrollToEnd();
-  return result;
-}
-
 client.onFrame((changed) => {
   const first = client.sessions()[0];
   if (!nextScreen.sessionId && !nextScreen.creating) {
@@ -148,7 +113,7 @@ client.onFrame((changed) => {
     screen = nextScreen;
     for (const listener of screenListeners) listener();
   }
-  list.update(changed.sessionId === screen.sessionId ? changed.rows : []);
+  updateList(changed);
 });
 
 export function start(): void {
@@ -165,24 +130,5 @@ export function start(): void {
   const last = localStorage.getItem(LAST_SESSION);
   if (last) openSession(last);
   client.start();
-
-  if (!probe) return;
-  window.__adeBench = {
-    stats: () => ({
-      rowsInDom: countRows(),
-      maxRowsInDom: Math.max(probe!.maxRowsInDom, countRows()),
-      gaps: client.ledger.gaps,
-      duplicates: client.ledger.duplicates,
-      lastSeq: client.lastSeqs(),
-      maxCommitsPerFrame: probe!.maxCommitsPerFrame,
-      otherRowRenders: probe!.otherRowRenders,
-      connected: client.connected,
-      reconnects: client.reconnects,
-    }),
-    resetStats: () => {
-      probe!.reset();
-      client.resetCounters();
-    },
-    scrollToIndex: (index) => list.scrollToIndex(index),
-  };
+  installBench(client, list);
 }

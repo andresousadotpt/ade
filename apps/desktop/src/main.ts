@@ -2,7 +2,7 @@ import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, shell, ty
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { extname, join, resolve, sep } from "node:path";
-import { Daemon, givenEndpoint, type Endpoint } from "./daemon.ts";
+import { Daemon, givenEndpoint, phoneDoor, type Endpoint } from "./daemon.ts";
 import { mayOpen } from "./links.ts";
 
 const ORIGIN = "app://ade";
@@ -45,6 +45,7 @@ if (given) {
     program: process.env.ADE_DAEMON ?? built ?? join(ROOT, "target/release/ade-daemon"),
     data: process.env.ADE_DATA ?? join(app.getPath("userData"), "server"),
     agents: process.env.ADE_AGENTS ? resolve(process.env.ADE_AGENTS) : undefined,
+    phones: phoneDoor(process.env, join(ROOT, "packages/ui/phone/dist")),
     bench,
   });
   endpoint = () => daemon!.endpoint();

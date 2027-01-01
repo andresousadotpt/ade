@@ -98,7 +98,7 @@ export type DiffFile = { path: string; patch: string };
 export type TermMode = "shell" | "flood";
 
 export type ClientMessage =
-  | { type: "hello"; token: string }
+  | { type: "hello"; token?: string }
   | { type: "subscribe"; sessionId: string; afterSeq: number }
   | { type: "unsubscribe"; sessionId: string }
   | { type: "prompt"; sessionId: string; text: string }
@@ -129,5 +129,13 @@ export type ServerMessage =
   | { type: "error"; message: string; sessionId?: string; agent?: string; termId?: number }
   | { type: "pong"; id: number };
 
-/** Where the server is. Asked again before each attempt, because a restarted server has a new port. */
-export type Endpoint = { url: string; token: string };
+/**
+ * Where the server is. Asked again before each attempt, because a restarted server has a new port.
+ * Without a token, the browser's cookie says who we are. That is how a phone connects.
+ */
+export type Endpoint = { url: string; token?: string };
+
+/** A phone that may connect. The name is the text of whoever typed it there. */
+export type Phone = { id: string; name: string; addedAt: number; lastSeenAt: number; connected: boolean };
+export type Phones = { address: string | null; port: number | null; phones: Phone[] };
+export type PhoneCode = { code: string; expiresAt: number };

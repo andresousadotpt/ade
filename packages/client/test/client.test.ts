@@ -1,7 +1,7 @@
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { backoff } from "../src/connection.ts";
-import { AdeClient, IndexedDbCache, type ClientOptions, type Option, type SignInMethod, type SignInState } from "../src/index.ts";
+import { AdeClient, IndexedDbCache, SignedOut, type ClientOptions, type Option, type SignInMethod, type SignInState } from "../src/index.ts";
 import { FakeServer } from "./fake-server.ts";
 
 let server: FakeServer;
@@ -624,5 +624,119 @@ describe("terminals", () => {
     await until(() => client.reconnects === 1);
     expect(restarted).toHaveBeenCalledOnce();
     await until(() => server.received.filter((m) => m.type === "term_open").length === 2);
+  });
+});
+
+describe("a phone", () => {
+  /** A connection with a cookie, and what the last connection said. */
+  async function phone(options: Partial<ClientOptions> = {}) {
+    const onSignedOut = vi.fn();
+    const endpoint = vi.fn(async (_again: boolean) => ({ url: server.url, token: server.token }));
+    const client = connect({ endpoint, onSignedOut, ...options });
+    client.open("s1");
+    await caughtUp(client, "s1");
+    return { client, onSignedOut, endpoint };
+  }
+
+  it("says hello without a token, and uses the cookie for requests", async () => {
+    const sent: unknown[] = [];
+    const asked = vi.fn(async () => new Response("{}"));
+    const client = connect({
+      endpoint: async () => ({ url: "http://localhost:1" }), fetch: asked as unknown as typeof fetch,
+      createSocket: () => {
+        const socket = { send: (m: string) => sent.push(JSON.parse(m)), close: () => {}, readyState: 1 as const, binaryType: "blob" as BinaryType, onopen: null as any, onmessage: null, onclose: null, onerror: null };
+        setTimeout(() => socket.onopen());
+        return socket;
+      },
+    });
+    await until(() => sent.length === 1);
+    expect(sent).toEqual([{ type: "hello" }]);
+    await client.loadAgents();
+    expect(asked).toHaveBeenCalledWith("http://localhost:1/agents", expect.objectContaining({ credentials: "same-origin", headers: {} }));
+  });
+
+  it("connects at once after a sleep, and catches up by number", async () => {
+    const { client, endpoint } = await phone();
+    const rows = () => server.requests.filter((r) => r.includes("/rows")).length;
+    const asked = rows();
+    client.stop();
+    await until(() => server.connections === 0);
+    reply("s1", 40);
+    client.restart();
+    await caughtUp(client, "s1");
+    // Also when the old connection still looks alive.
+    client.restart();
+    client.restart();
+    reply("s1", 5);
+    await until(() => client.connected);
+    await caughtUp(client, "s1");
+    expect(rows()).toBe(asked);
+    expect(endpoint).not.toHaveBeenCalledWith(true);
+    await until(() => server.connections === 1);
+    expectSameRows(client, "s1");
+  });
+
+  it("checks at once that somebody got the answer", async () => {
+    server.add("s1", { kind: "ask", rowId: "a", title: "Run", detail: "x", detailBytes: 1, options: [{ id: "y", name: "Yes", kind: "allow_once" }] });
+    const { client } = await phone();
+    await until(() => client.canAnswer("s1"));
+    client.answer("s1", "a", "y");
+    await until(() => server.received.at(-1)?.type === "ping");
+  });
+
+  it("says when the server can't be reached, and then asks why", async () => {
+    const { client, endpoint } = await phone();
+    expect(client.link()).toBe("connected");
+    endpoint.mockImplementation(async (again) => { if (again) throw new Error("no answer"); return { url: "http://127.0.0.1:1", token: "" }; });
+    server.drop();
+    await until(() => client.link() === "unreachable");
+    await until(() => endpoint.mock.calls.some(([again]) => again));
+    endpoint.mockImplementation(async () => ({ url: server.url, token: server.token }));
+    await until(() => client.link() === "connected");
+  });
+
+  it("stops when the server closes with 4401, or when it is signed out at the next attempt", async () => {
+    const { client, onSignedOut } = await phone();
+    server.close(4401);
+    await until(() => onSignedOut.mock.calls.length === 1);
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect([client.connected, server.connections]).toEqual([false, 0]);
+
+    const second = vi.fn();
+    connect({ endpoint: async () => { throw new SignedOut(); }, onSignedOut: second });
+    await new Promise((resolve) => setTimeout(resolve, 300));
+    expect(second).toHaveBeenCalledTimes(1);
+  });
+
+  it("forgets everything, and can start again", async () => {
+    const factory = new IDBFactory();
+    const cache = new IndexedDbCache("phone", factory);
+    const { client } = await phone({ cache });
+    await client.save();
+    expect(await cache.sessions()).toHaveLength(2);
+    const sending = client.prompt("s1", "hello");
+    await client.forget();
+    await client.save();
+    expect((await sending).ok).toBe(false);
+    expect([await cache.sessions(), await cache.rows("s1"), client.sessions(), client.lastSeqs()]).toEqual([undefined, undefined, [], {}]);
+    client.restart();
+    client.open("s1");
+    await caughtUp(client, "s1");
+    expectSameRows(client, "s1");
+  });
+
+  it("opens its storage again after the system closed it", async () => {
+    const factory = new IDBFactory();
+    let db: IDBDatabase | undefined;
+    const open = factory.open.bind(factory);
+    factory.open = (...args) => {
+      const request = open(...args);
+      request.addEventListener("success", () => (db = request.result));
+      return request;
+    };
+    const cache = new IndexedDbCache("closed", factory);
+    await cache.saveSessions([server.session("s1")]);
+    db!.close();
+    expect(await cache.sessions()).toHaveLength(1);
   });
 });

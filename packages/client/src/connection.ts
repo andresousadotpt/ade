@@ -7,12 +7,20 @@ export type SocketLike = Pick<WebSocket, "send" | "close" | "readyState" | "bina
   onerror: ((e: any) => any) | null;
 };
 
+/** The server closes with this code when it no longer knows this device. */
+const REMOVED = 4401;
+/** Thrown by `endpoint` when the server no longer knows this device. The connection then stops. */
+export class SignedOut extends Error {}
+
 export type ConnectionOptions = {
-  endpoint: () => Promise<Endpoint>;
+  /** `again` is true when the last attempt failed. A page can't see why, so it may have to ask. */
+  endpoint: (again: boolean) => Promise<Endpoint>;
   onMessage: (message: ServerMessage) => void;
   onBinary: (data: ArrayBuffer) => void;
   /** Runs before the next attempt starts, so state can be brought up to date first. */
   onClose: () => void;
+  onFailed?: () => void;
+  onSignedOut?: () => void;
   createSocket?: (url: string) => SocketLike;
   random?: () => number;
 };
@@ -37,10 +45,14 @@ export function backoff(n: number, random: () => number): number {
 export class Connection {
   connected = false;
   reconnects = 0;
+  /** Attempts that failed since the last time it was connected. */
+  failed = 0;
 
   #options: ConnectionOptions;
   #socket: SocketLike | undefined;
   #attempt = 0;
+  /** A newer turn makes an older attempt stop. */
+  #turn = 0;
   #everReady = false;
   #readyAt = 0;
   #lastMessage = 0;
@@ -63,8 +75,17 @@ export class Connection {
 
   stop(): void {
     this.#stopped = true;
+    this.#turn++;
+    this.#opening = false;
     clearTimeout(this.#retry);
     this.#lost(this.#socket);
+  }
+
+  /** For a page that slept: what was open may be dead without a sign of it. */
+  restart(): void {
+    this.stop();
+    this.#attempt = this.failed = 0;
+    this.start();
   }
 
   /** Try now instead of waiting, for example when the window comes back. */
@@ -80,12 +101,18 @@ export class Connection {
     return true;
   }
 
+  /** Finds out soon whether the other side is still there, instead of with the next ping. */
+  check(): void {
+    if (this.connected) this.#ping(this.#socket!);
+  }
+
   async #open(): Promise<void> {
+    const turn = ++this.#turn;
     this.#opening = true;
     let socket: SocketLike;
     try {
-      const { url, token } = await this.#options.endpoint();
-      if (this.#stopped) return;
+      const { url, token } = await this.#options.endpoint(this.failed > 0);
+      if (turn !== this.#turn) return;
       const create = this.#options.createSocket ?? ((u: string) => new WebSocket(u) as SocketLike);
       socket = create(`${url.replace(/^http/, "ws")}/ws`);
       socket.binaryType = "arraybuffer";
@@ -93,13 +120,26 @@ export class Connection {
       this.#deadline = setTimeout(() => this.#lost(socket), READY_TIMEOUT);
       socket.onopen = () => socket.send(JSON.stringify({ type: "hello", token } satisfies ClientMessage));
       socket.onmessage = (e) => this.#received(socket, e.data);
-      socket.onclose = () => this.#lost(socket);
+      socket.onclose = (e) => (e?.code === REMOVED ? this.#signedOut() : this.#lost(socket));
       socket.onerror = () => {};
-    } catch {
+    } catch (error) {
+      if (turn !== this.#turn) return;
+      if (error instanceof SignedOut) return this.#signedOut();
+      this.#failedOnce();
       this.#scheduleRetry();
     } finally {
-      this.#opening = false;
+      if (turn === this.#turn) this.#opening = false;
     }
+  }
+
+  #signedOut(): void {
+    this.stop();
+    this.#options.onSignedOut?.();
+  }
+
+  #failedOnce(): void {
+    this.failed++;
+    this.#options.onFailed?.();
   }
 
   #received(socket: SocketLike, data: string | ArrayBuffer): void {
@@ -114,6 +154,7 @@ export class Connection {
     if (message.type === "ready") {
       clearTimeout(this.#deadline);
       this.connected = true;
+      this.failed = 0;
       this.#readyAt = Date.now();
       if (this.#everReady) this.reconnects++;
       this.#everReady = true;
@@ -142,7 +183,7 @@ export class Connection {
     if (this.connected) {
       const healthy = Date.now() - this.#readyAt >= HEALTHY_AFTER;
       this.#attempt = healthy ? 0 : Math.min(this.#attempt, MAX_ATTEMPT_AFTER_READY);
-    }
+    } else this.#failedOnce();
     this.connected = false;
     this.#options.onClose();
     this.#scheduleRetry();

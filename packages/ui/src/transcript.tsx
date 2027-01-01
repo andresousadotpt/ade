@@ -1,9 +1,10 @@
 import type { Row, SessionView } from "@ade/client";
 import { memo, useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
-import { client, list, openSignIn } from "./app.ts";
 import { Ask } from "./ask.tsx";
 import { probe } from "./bench.ts";
+import { client, entry, list } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
+import { outputs } from "./kept.ts";
 import { Markdown } from "./markdown.tsx";
 
 export const Transcript = memo(function Transcript() {
@@ -72,32 +73,32 @@ function SignInButton({ view, row }: { view: SessionView; row: NoticeRow }) {
   const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
   const agent = client.sessions().find((session) => session.id === view.id)?.agent;
   if (!last || agent === undefined) return null;
-  return <button type="button" className="secondary" data-testid="notice-sign-in" disabled={!connected} onClick={() => openSignIn(agent, view.id)}>Sign in</button>;
+  const { signIn } = entry;
+  if (!signIn) return <span data-testid="notice-sign-in">Sign in on the computer</span>;
+  return <button type="button" className="secondary" data-testid="notice-sign-in" disabled={!connected} onClick={() => signIn(agent, view.id)}>Sign in</button>;
 }
 
 type ToolRow = Extract<Row, { type: "tool" }>;
 const LONGEST_OUTPUT = 200_000;
-/** Open tool rows and their output. Rows leave the page while you scroll, and this must not close them. */
-const opened = new Map<string, string | undefined>();
 
 function Tool({ sessionId, row }: { sessionId: string; row: ToolRow }) {
   const key = `${sessionId}:${row.id}`;
-  const [open, setOpen] = useState(() => opened.has(key));
-  const [output, setOutput] = useState(() => opened.get(key));
+  const [open, setOpen] = useState(() => outputs.has(key));
+  const [output, setOutput] = useState(() => outputs.get(key));
   const toggle = () => {
     if (open) {
-      opened.delete(key);
+      outputs.delete(key);
       setOutput(undefined);
       setOpen(false);
       return;
     }
-    opened.set(key, undefined);
+    outputs.set(key, undefined);
     setOpen(true);
     if (row.state === "running") return;
     client.output(sessionId, row.id).then((text) => {
-      if (!opened.has(key)) return;
+      if (!outputs.has(key)) return;
       const shown = text.length > LONGEST_OUTPUT ? `${text.slice(0, LONGEST_OUTPUT)}\n[${text.length - LONGEST_OUTPUT} more characters]` : text;
-      opened.set(key, shown);
+      outputs.set(key, shown);
       setOutput(shown);
     }, () => setOutput(`${row.preview}\n[The full output could not be loaded]`));
   };

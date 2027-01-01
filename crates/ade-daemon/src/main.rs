@@ -1,5 +1,5 @@
-//! The server of the speed test, with real agents. `docs/speed-test.md` and
-//! `docs/real-agent.md` are the contracts.
+//! The server of the speed test, with real agents and phones. `docs/speed-test.md`,
+//! `docs/real-agent.md` and `docs/phone.md` are the contracts.
 
 mod acp;
 mod agents;
@@ -11,6 +11,9 @@ mod load;
 mod memory;
 mod methods;
 mod model;
+mod phone_files;
+mod phone_http;
+mod phones;
 mod process;
 mod seed;
 mod signin;
@@ -37,6 +40,8 @@ use tokio_util::task::TaskTracker;
 
 use crate::agents::Agents;
 use crate::load::Load;
+use crate::phone_http::Door;
+use crate::phones::Phones;
 use crate::store::Store;
 
 /// How long open requests and terminals get to end when the server stops.
@@ -70,6 +75,18 @@ struct ServeArgs {
     /// How long a sign-in may go on without success. Only for tests
     #[arg(long, hide = true, default_value_t = 600)]
     sign_in_seconds: u64,
+    /// Port on 127.0.0.1 for phones. 0 picks a free one
+    #[arg(long, requires_all = ["phone_origin", "phone_files"])]
+    phone_port: Option<u16>,
+    /// The one address that phones use: https, or http://localhost:<port> for tests
+    #[arg(long, requires = "phone_port")]
+    phone_origin: Option<String>,
+    /// Folder of the built phone app
+    #[arg(long, requires = "phone_port")]
+    phone_files: Option<PathBuf>,
+    /// How long a code for a new phone lasts. Only for tests
+    #[arg(long, hide = true, default_value_t = 300)]
+    phone_code_seconds: u32,
 }
 
 #[derive(Subcommand)]
@@ -90,6 +107,9 @@ enum Command {
 pub struct App {
     store: Arc<Store>,
     agents: Arc<Agents>,
+    phones: Arc<Phones>,
+    /// None without a port for phones.
+    phone_door: Option<Door>,
     token: String,
     bench: bool,
     load: tokio::sync::Mutex<Option<Load>>,
@@ -163,6 +183,12 @@ async fn serve(args: ServeArgs) -> Result<()> {
         .or_else(|| made.clone())
         .context("no token was made")?;
 
+    let phone_door = match (args.phone_port, &args.phone_origin, &args.phone_files) {
+        (Some(port), Some(origin), Some(files)) => Some(Door::open(port, origin, files).await?),
+        _ => None,
+    };
+    let (phone_door, phone_listener) = phone_door.unzip();
+
     let stop = CancellationToken::new();
     let tasks = TaskTracker::new();
     let store = Store::open(&args.data)?;
@@ -173,7 +199,10 @@ async fn serve(args: ServeArgs) -> Result<()> {
         stop.clone(),
         Duration::from_secs(args.sign_in_seconds),
     )?;
+    let phones = Phones::open(Arc::clone(&store), args.phone_code_seconds).await?;
     let app = Arc::new(App {
+        phones,
+        phone_door,
         store,
         agents: Arc::new(agents),
         token,
@@ -188,6 +217,11 @@ async fn serve(args: ServeArgs) -> Result<()> {
     let mut ready = serde_json::json!({ "ready": true, "port": listener.local_addr()?.port() });
     if let Some(made) = made {
         ready["token"] = made.into();
+    }
+    if let (Some(door), Some(listener)) = (&app.phone_door, phone_listener) {
+        ready["phonePort"] = door.port.into();
+        app.tasks
+            .spawn(phone_http::serve(listener, Arc::clone(&app)));
     }
     // Small messages must not wait for the previous one to be confirmed.
     let listener = listener.tap_io(|stream| {

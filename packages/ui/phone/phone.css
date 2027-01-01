@@ -1,0 +1,101 @@
+@import "../src/shared.css";
+
+/* Every size follows the text size of the phone: 1rem is its normal text, and --u is one pixel of the desktop's design. */
+:root { --u: calc(1rem / 14); --widest: 42rem; font: 100%/1.55 system-ui, sans-serif; background: var(--surface); touch-action: pan-x pan-y; overscroll-behavior: none; -webkit-tap-highlight-color: transparent; }
+/* Only Safari: the text size from the iPhone's settings. */
+@supports (font: -apple-system-body) {
+  :root { font: -apple-system-body; line-height: 1.55; -webkit-text-size-adjust: 100%; }
+}
+body { overscroll-behavior: none; }
+button { user-select: none; text-align: center; touch-action: manipulation; }
+
+/* Exactly the part that the keyboard leaves free. */
+.phone { position: fixed; top: 0; left: 0; right: 0; height: var(--height, 100dvh); transform: translateY(var(--top, 0)); overflow: hidden; background: var(--surface);
+  padding: env(safe-area-inset-top) env(safe-area-inset-right) 0 env(safe-area-inset-left); --bottom: max(12px, env(safe-area-inset-bottom)); }
+.keyboard .phone { --bottom: 8px; }
+.phone > section { display: flex; flex-direction: column; height: 100%; }
+.phone section > header { display: flex; flex: none; align-items: center; gap: 4px; min-height: 56px; padding: 4px 8px 4px 16px; }
+.phone h1, .phone h2 { margin: 0; }
+.icon { flex: none; min-width: 48px; height: 48px; border-radius: 12px; font-size: 1.1rem; color: var(--dim); }
+.icon:active { background: var(--control); }
+.primary, .secondary, .phone .quiet-button { min-height: 48px; padding: 8px 16px; border-radius: 12px; }
+.unreachable { flex: none; margin: 0; padding: 8px 16px; font-size: 0.85rem; color: var(--warning); }
+.starting { padding: 24px 16px; color: var(--dim); }
+
+.list > header h1 { font-size: 1.6rem; line-height: 1.3; }
+.list > header p { flex: 1; margin: 0; padding-left: 8px; font-size: 0.85rem; color: var(--dim); }
+/* On an open foldable or a phone on its side, lines stay short enough to read. */
+.scroll > *, .list > header { width: 100%; max-width: var(--widest); margin-inline: auto; }
+.scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: var(--bottom); }
+.list h2 { display: flex; justify-content: space-between; padding: 14px 16px 4px; font-size: 0.9rem; font-weight: 400; color: var(--dim); }
+.session { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; width: 100%; min-height: 48px; padding: 12px 16px; border-bottom: 1px solid var(--border); text-align: left; }
+.session:active { background: var(--raised); }
+.session .project, .session .agent { font-size: 0.85rem; color: var(--dim); }
+.session > .status { font-size: 0.85rem; }
+.session .title { grid-column: 1 / 3; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.empty { padding: 24px 16px; color: var(--dim); }
+.scroll > .offer { width: calc(100% - 32px); margin-block: 4px 8px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--raised); }
+.offer p { margin: 0 0 8px; }
+.offer div { display: flex; gap: 8px; }
+
+.chat > header { padding-left: 4px; border-bottom: 1px solid var(--border); }
+.chat > header > div { flex: 1; min-width: 0; }
+.chat > header h1 { font-size: 1rem; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat > header p { margin: 0; font-size: 0.85rem; line-height: 1.35; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.chat > header .status { flex: none; padding: 0 8px; font-size: 0.85rem; }
+.transcript { flex: 1; min-height: 0; overscroll-behavior: contain; outline: 0; }
+
+/* The sizes here are also in app.ts, which guesses heights with them. */
+.row { max-width: var(--widest); padding-inline: 16px; }
+.bubble { max-width: 85%; }
+.row.text .h1 { font-size: calc(16 * var(--u)); }
+.row.text code, .tool-line .target { font: calc(12.5 * var(--u))/calc(20 * var(--u)) var(--mono); }
+.row.text table { display: block; overflow-x: auto; }
+.tool-line { height: 44px; text-align: left; }
+.output, .ask-detail { font: calc(12 * var(--u))/calc(18 * var(--u)) var(--mono); }
+.ask-note, .form-note, .ask-options .effect { font-size: calc(13 * var(--u)); line-height: 1.4; }
+.ask-note .quiet { min-height: 44px; padding: 0 8px; }
+.card[data-state="open"] { border-color: var(--warning); }
+.ask-options { gap: 10px; max-width: 28rem; }
+.ask-options button { min-height: 48px; flex-wrap: wrap; align-items: center; gap: 0 16px; padding: 8px 14px; border-radius: 12px; text-align: left; overflow-wrap: anywhere; }
+/* With large text, what it does goes below the name. */
+.ask-options button > :first-child { flex: 1 1 8em; }
+/* Apart from the rest, and it looks different, because a thumb covers what it touches. */
+.ask-options button:not([data-option-kind^="reject"]) + [data-option-kind^="reject"] { margin-top: 14px; }
+.ask-options [data-option-kind^="reject"] { border: 1px solid var(--border); background: none; }
+
+.composer { flex: none; width: calc(100% - 24px); max-width: calc(var(--widest) - 24px); margin: 8px auto var(--bottom); padding: 10px 12px; border-radius: 16px; }
+.composer textarea { min-height: 1.55em; max-height: 30vh; font-size: max(16px, 1rem); }
+.composer button { min-height: 44px; padding: 6px 16px; border-radius: 12px; }
+
+/* On its side, a phone has little height, and less with the keyboard. */
+@media (max-height: 480px) {
+  .phone section > header { min-height: 48px; padding-block: 0; }
+  .phone .first { padding-top: 16px; }
+  .composer { display: flex; align-items: end; gap: 8px; margin-top: 4px; padding-block: 6px; }
+  .composer textarea { flex: 1; align-self: center; width: auto; min-width: 0; }
+  .composer-bar { max-width: 60%; }
+}
+
+.first { display: flex; flex-direction: column; gap: 14px; height: 100%; max-width: 30rem; margin: 0 auto; padding: 12vh 24px var(--bottom); overflow-y: auto; }
+.keyboard .first { padding-top: 16px; }
+.first h1 { font-size: 1.75rem; line-height: 1.25; overflow-wrap: anywhere; }
+.first p { margin: 0; color: var(--dim); }
+.first ol { margin: 0; padding: 16px 16px 16px 40px; border-radius: 14px; background: var(--control); }
+.first li { padding: 8px 0; }
+.first .bottom { display: grid; gap: 8px; margin-top: auto; padding-top: 8px; }
+.first .problem { color: var(--error); }
+.first .problem:empty { display: none; }
+.first label { display: grid; gap: 6px; font-size: 0.9rem; color: var(--dim); }
+.first label input { min-width: 0; height: 48px; padding: 0 14px; border: 1px solid var(--border); border-radius: 12px; outline: 0; font: inherit; font-size: max(16px, 1rem); color: var(--text); background: var(--raised); }
+.first label input:focus { border-color: #707070; }
+.code { position: relative; display: grid; grid-template-columns: repeat(6, minmax(0, 1fr)); gap: 8px; }
+.code span { display: grid; place-items: center; height: 60px; border: 1px solid transparent; border-radius: 12px; background: var(--control); font: 600 1.5rem/1 var(--mono); }
+.code:focus-within .next { border-color: var(--text); }
+/* One real field over the boxes, so that pasting, deleting and every keyboard work as usual. */
+.code input { position: absolute; inset: 0; width: 100%; padding: 0; border: 0; outline: 0; font-size: 16px; color: transparent; background: none; caret-color: transparent; }
+
+.dialog { width: calc(100% - 32px); max-width: 480px; }
+.dialog h2 { font-size: 1.15rem; line-height: 1.4; }
+.dialog .address { font: calc(12 * var(--u))/1.5 var(--mono); color: var(--dim); }
+.dialog .quiet-button { min-width: 48px; }

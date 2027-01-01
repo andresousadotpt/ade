@@ -27,3 +27,9 @@ export function codeParts(message: string): { text: string; code: boolean }[] {
 export function showCommand(words: string[]): string {
   return words.map((word) => (/^[\w@%+=:,./-]+$/.test(word) ? word : `'${word.replaceAll("'", "'\\''")}'`)).join(" ");
 }
+
+/** What the user can run to give phones an https address. Undefined for an address that needs none. */
+export function serveCommand(address: string, port: number): string | undefined {
+  const https = /^https:\/\/[^/:]+(?::(\d+))?\/?$/.exec(address);
+  return https ? `tailscale serve --bg --https=${https[1] ?? 443} http://127.0.0.1:${port}` : undefined;
+}

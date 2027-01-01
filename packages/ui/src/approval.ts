@@ -1,4 +1,5 @@
 import type { FullText, Option, OptionKind, Row } from "@ade/client";
+import { metrics } from "./metrics.ts";
 
 export type AskRow = Extract<Row, { type: "ask" }>;
 
@@ -91,25 +92,24 @@ export function wrappedLines(text: string, perLine: number, limit = 2_000): numb
 // The same numbers as in styles.css.
 const LINE = 18;
 const BOX = { open: 320, closed: 140 };
-/** Characters in one line of the box, when the chat has its full width. */
-const PER_LINE = 95;
 
 /** Does the box have to scroll? */
 export const isLong = (text: string, open: boolean): boolean =>
-  wrappedLines(text, PER_LINE, 40) * LINE + 20 > (open ? BOX.open : BOX.closed);
+  wrappedLines(text, metrics.perLine, 40) * LINE * metrics.scale + 20 > (open ? BOX.open : BOX.closed);
 
 /** A guess from the content, so that the chat hardly moves when the row is drawn. */
 export function askHeight(row: AskRow, width: number): number {
   const open = row.state === "open";
-  const text = Math.max(20, (width - 58) / 7.3);
+  const { scale, option } = metrics;
+  const text = Math.max(20, (width - 58) / 7.3 / scale);
   const lines = wrappedLines(row.detail, text, 40);
-  const box = Math.min(open ? BOX.open : BOX.closed, lines * LINE + 20);
-  const note = isLong(row.detail, open) || !hasAll(row) ? 26 : 0;
+  const box = Math.min(open ? BOX.open : BOX.closed, lines * LINE * scale + 20);
+  const note = isLong(row.detail, open) || !hasAll(row) ? 22 * scale + 4 : 0;
   let below = 0;
   if (open) {
-    const label = Math.max(20, (width - 200) / 7.2);
-    for (const { name } of row.options) below += wrappedLines(name, label, 10) * 22 + 10 + 6;
+    const label = Math.max(20, (width - 200) / 7.2 / scale);
+    for (const { name } of row.options) below += wrappedLines(name, label, 10) * 22 * scale + option;
     below += 4;
-  } else if (row.state === "answered") below = 26;
-  return 16 + 26 + 22 + 8 + box + note + below;
+  } else if (row.state === "answered") below = 22 * scale + 4;
+  return 16 + 26 + 22 * scale + 8 + box + note + below;
 }

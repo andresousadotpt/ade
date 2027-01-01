@@ -1,8 +1,9 @@
 import type { SignInLink, SignInMethod, SignInState } from "@ade/client";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import { agentName, client, closeSignIn, finishSignIn } from "./app.ts";
+import { agentName, closeSignIn, finishSignIn } from "./app.ts";
 import { isLong } from "./approval.ts";
 import { ClickGuard } from "./click-guard.ts";
+import { client } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { codeParts, readLink, showCommand } from "./links.ts";
 import { TerminalScreen, type Connect } from "./terminal.tsx";
@@ -54,7 +55,7 @@ export default function SignIn({ agent, sessionId }: { agent: string; sessionId:
     else if (state?.step === "closed" && state.error === null) closeSignIn();
   }, [state, step]);
 
-  if (!signIn || !state) return <dialog ref={dialog} className="sign-in" />;
+  if (!signIn || !state) return <dialog ref={dialog} className="dialog" />;
 
   const back = () => setRun(undefined);
   const cancel = () => {
@@ -124,7 +125,7 @@ export default function SignIn({ agent, sessionId }: { agent: string; sessionId:
   }
   return (
     <dialog
-      ref={dialog} className={inTerminal ? "sign-in wide" : "sign-in"} data-testid="sign-in"
+      ref={dialog} className={inTerminal ? "dialog wide" : "dialog"} data-testid="sign-in"
       data-step={state.step} aria-labelledby="sign-in-title" tabIndex={-1} onKeyDown={keyDown}
     >
       <header>
@@ -139,10 +140,10 @@ export default function SignIn({ agent, sessionId }: { agent: string; sessionId:
   );
 }
 
-const Actions = ({ children }: { children: ReactNode }) => <div className="sign-in-actions">{children}</div>;
+const Actions = ({ children }: { children: ReactNode }) => <div className="dialog-actions">{children}</div>;
 
 function Failure({ text }: { text: string }) {
-  return text ? <p className="sign-in-error" role="alert" data-testid="sign-in-error">{shown(text)}</p> : null;
+  return text ? <p className="dialog-error" role="alert" data-testid="sign-in-error">{shown(text)}</p> : null;
 }
 
 const STATUS = { signed_in: "Signed in", signed_out: "Signed out", not_needed: "This agent needs no sign-in", unknown: "" };
@@ -232,7 +233,7 @@ function Waiting({ agent, name, link, cancel }: { agent: string; name: string; l
 
   const open = () => {
     setFailed(false);
-    window.ade.openLink(address!.href).then((opened) => {
+    window.ade!.openLink(address!.href).then((opened) => {
       setFailed(!opened);
       if (!opened || answer) return;
       setAnswered({ id: last!.id, accept: true });
@@ -247,7 +248,7 @@ function Waiting({ agent, name, link, cancel }: { agent: string; name: string; l
   return (
     <>
       {visible && <LinkView message={last.message} address={address} />}
-      {failed && <p className="sign-in-error" role="alert">The page could not be opened. You can copy the address instead</p>}
+      {failed && <p className="dialog-error" role="alert">The page could not be opened. You can copy the address instead</p>}
       {(!visible || answer) && (
         <p className="status running" data-testid="sign-in-waiting">Waiting for {name}{visible ? ". Finish in your browser" : ". It may open your browser"}</p>
       )}
@@ -275,7 +276,7 @@ function LinkView({ message, address }: { message: string; address: ReturnType<t
           <p className="address code-order" data-testid="link-address">https://<strong>{address.host}</strong>{address.rest}</p>
           {address.unusual && <p className="form-note warning">The name of this site has unusual letters. "xn--" marks where. It may look like another site.</p>}
         </div>
-      ) : <p className="sign-in-error">ADE can't open this address, because it is not a normal https address.</p>}
+      ) : <p className="dialog-error">ADE can't open this address, because it is not a normal https address.</p>}
     </>
   );
 }

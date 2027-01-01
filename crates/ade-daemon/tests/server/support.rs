@@ -43,7 +43,10 @@ impl Drop for Server {
 
 pub struct Answer {
     pub status: u16,
+    /// In lower case.
     pub head: String,
+    /// The cookie it sets, as sent.
+    pub cookie: Option<String>,
     pub body: String,
 }
 
@@ -101,21 +104,7 @@ impl Server {
 
     /// Sends `headers` and nothing else, so that a test can leave out or change any of them.
     pub fn raw(&self, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Answer {
-        let mut stream = TcpStream::connect(("127.0.0.1", self.port)).unwrap();
-        let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
-        for (name, value) in headers {
-            request.push_str(&format!("{name}: {value}\r\n"));
-        }
-        request.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
-        stream.write_all(request.as_bytes()).unwrap();
-        let mut answer = String::new();
-        stream.read_to_string(&mut answer).unwrap();
-        let (head, body) = answer.split_once("\r\n\r\n").unwrap();
-        Answer {
-            status: head.split(' ').nth(1).unwrap().parse().unwrap(),
-            head: head.to_ascii_lowercase(),
-            body: body.to_owned(),
-        }
+        raw(self.port, method, path, headers, body)
     }
 
     pub fn get(&self, path: &str) -> Answer {
@@ -172,6 +161,28 @@ impl Server {
     }
 }
 
+/// Sends one request with only these headers.
+pub fn raw(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Answer {
+    let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
+    let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
+    for (name, value) in headers {
+        request.push_str(&format!("{name}: {value}\r\n"));
+    }
+    request.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
+    stream.write_all(request.as_bytes()).unwrap();
+    let mut answer = String::new();
+    stream.read_to_string(&mut answer).unwrap();
+    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    Answer {
+        status: head.split(' ').nth(1).unwrap().parse().unwrap(),
+        head: head.to_ascii_lowercase(),
+        cookie: head
+            .lines()
+            .find_map(|line| Some(line.split_once("set-cookie: ")?.1.to_owned())),
+        body: body.to_owned(),
+    }
+}
+
 /// Whether any file in the folder, at any depth, has this text.
 pub fn folder_contains(folder: &Path, text: &str) -> bool {
     std::fs::read_dir(folder).unwrap().any(|entry| {
@@ -217,13 +228,22 @@ pub struct Socket(WebSocketStream<MaybeTlsStream<tokio::net::TcpStream>>);
 
 impl Socket {
     pub async fn open(port: u16, origin: Option<&str>) -> Result<Self, Box<Error>> {
+        let headers: Vec<_> = origin
+            .map(|origin| ("Origin", origin))
+            .into_iter()
+            .collect();
+        Self::open_with(port, &headers).await
+    }
+
+    pub async fn open_with(
+        port: u16,
+        headers: &[(&'static str, &str)],
+    ) -> Result<Self, Box<Error>> {
         let mut request = format!("ws://127.0.0.1:{port}/ws")
             .into_client_request()
             .unwrap();
-        if let Some(origin) = origin {
-            request
-                .headers_mut()
-                .insert("Origin", origin.parse().unwrap());
+        for (name, value) in headers {
+            request.headers_mut().insert(*name, value.parse().unwrap());
         }
         let (stream, _) = tokio_tungstenite::connect_async(request).await?;
         Ok(Self(stream))
@@ -249,13 +269,18 @@ impl Socket {
 
     /// The next JSON message, or nothing when the connection has ended.
     pub async fn next(&mut self) -> Option<Value> {
-        loop {
-            match self.message().await? {
-                Message::Text(text) => return Some(serde_json::from_str(&text).unwrap()),
-                Message::Close(_) => return None,
-                _ => {}
+        let next = async {
+            loop {
+                match self.message().await? {
+                    Message::Text(text) => return Some(serde_json::from_str(&text).unwrap()),
+                    Message::Close(_) => return None,
+                    _ => {}
+                }
             }
-        }
+        };
+        // Other kinds of messages can keep coming, so each of them alone has no say here.
+        let patience = tokio::time::timeout(PATIENCE, next);
+        patience.await.expect("no JSON message in time")
     }
 
     /// The next JSON message of type `kind`. Skips others.

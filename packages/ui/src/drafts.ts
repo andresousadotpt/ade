@@ -1,8 +1,5 @@
 import type { NewSession } from "@ade/client";
 
-/** Unsent text of each session. */
-export const drafts = new Map<string, string>();
-
 /** The text that is left in a field when `sent` was delivered. The user may have typed on in the meantime. */
 export function withoutSent(text: string, sent: string): string {
   const start = text.trimStart();

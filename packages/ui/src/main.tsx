@@ -3,8 +3,9 @@ import type { Session } from "@ade/client";
 import { memo, useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
-import { client, getScreen, loadPanels, MAX_TERMINALS, newSessionForm, openSession, openTerminal, panels, start, subscribeScreen, toggleDiff } from "./app.ts";
+import { getScreen, loadPanels, MAX_TERMINALS, newSessionForm, openPhones, openSession, openTerminal, panels, start, subscribeScreen, toggleDiff } from "./app.ts";
 import { Composer } from "./composer.tsx";
+import { client } from "./core.ts";
 import { NewSession } from "./new-session.tsx";
 import { Transcript } from "./transcript.tsx";
 
@@ -42,6 +43,7 @@ function Sessions({ openId, creating }: { openId: string | undefined; creating: 
       <div className="session-list">
         {sessions.map((s) => <SessionItem key={s.id} session={s} agent={names.get(s.agent) ?? s.agent} open={s.id === openId && !creating} />)}
       </div>
+      <footer><button type="button" className="quiet-button" data-testid="open-phones" onClick={openPhones}>Phones</button></footer>
     </nav>
   );
 }
@@ -52,9 +54,9 @@ function Title({ sessionId }: { sessionId: string | undefined }) {
 }
 
 function App() {
-  const { sessionId, creating, signIn, diff, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
+  const { sessionId, creating, signIn, diff, phones, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
   const side = diff || terminals.length > 0;
-  const { Diff, Terminal, SignIn } = panels;
+  const { Diff, Terminal, SignIn, Phones } = panels;
   const full = terminals.length >= MAX_TERMINALS;
   return (
     <>
@@ -82,6 +84,7 @@ function App() {
         )}
       </main>
       {signIn && SignIn && <SignIn key={signIn.agent} agent={signIn.agent} sessionId={signIn.sessionId} />}
+      {phones && Phones && <Phones />}
     </>
   );
 }

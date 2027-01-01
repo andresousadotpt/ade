@@ -25,7 +25,7 @@ const ORIGINS: [&str; 2] = ["app://ade", "http://localhost:5173"];
 /// Bounds a load to what the writer can surely save in time.
 const MAX_UPDATES_PER_SECOND: u32 = 20_000;
 /// Larger WebSocket messages end the connection.
-const MAX_MESSAGE: usize = 1024 * 1024;
+pub const MAX_MESSAGE: usize = 1024 * 1024;
 
 pub fn router(app: &Arc<App>) -> Router {
     let mut router = Router::new()
@@ -35,6 +35,9 @@ pub fn router(app: &Arc<App>) -> Router {
         .route("/sessions/{id}/rows", get(rows))
         .route("/sessions/{id}/rows/{row_id}/output", get(output))
         .route("/diff/bench", get(diff))
+        .route("/phones", get(phones))
+        .route("/phones/code", post(phone_code))
+        .route("/phones/{id}/remove", post(remove_phone))
         .route("/ws", get(web_socket));
     if app.bench {
         router = router
@@ -108,12 +111,12 @@ fn has_token(app: &App, headers: &HeaderMap) -> bool {
         .is_some_and(|token| app.token_matches(token))
 }
 
-fn refuse(status: StatusCode, message: &str) -> Response {
+pub fn refuse(status: StatusCode, message: &str) -> Response {
     (status, Json(json!({ "error": message }))).into_response()
 }
 
 /// An error that becomes an HTTP answer.
-struct Failure(StatusCode, String);
+pub struct Failure(pub StatusCode, pub String);
 
 impl IntoResponse for Failure {
     fn into_response(self) -> Response {
@@ -139,15 +142,15 @@ async fn web_socket(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> R
         .on_upgrade(move |socket| {
             // Tracked, so that the server can wait for it at the end.
             let tasks = app.tasks.clone();
-            tasks.track_future(ws::run(socket, app))
+            tasks.track_future(ws::run(socket, app, None))
         })
 }
 
-async fn sessions(State(app): State<Arc<App>>) -> Json<Value> {
+pub async fn sessions(State(app): State<Arc<App>>) -> Json<Value> {
     Json(json!({ "sessions": app.store.list() }))
 }
 
-async fn agents(State(app): State<Arc<App>>) -> Json<Value> {
+pub async fn agents(State(app): State<Arc<App>>) -> Json<Value> {
     let agents: Vec<_> = app
         .agents
         .list()
@@ -178,12 +181,12 @@ async fn create_session(
 }
 
 #[derive(Deserialize)]
-struct Page {
+pub struct Page {
     start: Option<i64>,
     limit: Option<i64>,
 }
 
-async fn rows(
+pub async fn rows(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
     Query(page): Query<Page>,
@@ -203,7 +206,7 @@ async fn rows(
     ))
 }
 
-async fn output(
+pub async fn output(
     State(app): State<Arc<App>>,
     Path((id, row_id)): Path<(String, String)>,
 ) -> Result<Response, Failure> {
@@ -225,6 +228,38 @@ async fn diff() -> Json<Value> {
         .map(|(path, patch)| json!({ "path": path, "patch": patch }))
         .collect();
     Json(json!({ "files": files }))
+}
+
+async fn phones(State(app): State<Arc<App>>) -> Json<Value> {
+    let door = app.phone_door.as_ref();
+    Json(json!({
+        "address": door.map(|door| &door.origin),
+        "port": door.map(|door| door.port),
+        "phones": app.phones.list(),
+    }))
+}
+
+async fn phone_code(State(app): State<Arc<App>>) -> Result<Response, Failure> {
+    let conflict = |message: &str| Failure(StatusCode::CONFLICT, message.to_owned());
+    if app.phone_door.is_none() {
+        return Err(conflict("this server has no port for phones"));
+    }
+    let code = app
+        .phones
+        .new_code()?
+        .ok_or_else(|| conflict("there are 20 phones already. Remove one first"))?;
+    Ok(Json(code).into_response())
+}
+
+async fn remove_phone(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Failure> {
+    if app.phones.remove(&id).await? {
+        Ok(Json(json!({ "ok": true })))
+    } else {
+        Err(not_found("phone"))
+    }
 }
 
 #[derive(Deserialize)]

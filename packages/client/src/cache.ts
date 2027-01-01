@@ -10,6 +10,8 @@ export interface Cache {
   rows(sessionId: string): Promise<CachedRows | undefined>;
   saveRows(rows: CachedRows): Promise<void>;
   removeRows(sessionId: string): Promise<void>;
+  /** Deletes everything. */
+  clear(): Promise<void>;
 }
 
 const MAX_CACHED_SESSIONS = 30;
@@ -24,25 +26,38 @@ function done<T>(request: IDBRequest<T>): Promise<T> {
 }
 
 export class IndexedDbCache implements Cache {
-  #db: Promise<IDBDatabase>;
+  #name: string;
+  #factory: IDBFactory;
+  #db: Promise<IDBDatabase> | undefined;
 
   constructor(name = "ade-cache", factory: IDBFactory = indexedDB) {
-    const request = factory.open(name, VERSION);
+    this.#name = name;
+    this.#factory = factory;
+    void this.#open().catch(() => {});
+  }
+
+  #open(): Promise<IDBDatabase> {
+    if (this.#db) return this.#db;
+    const request = this.#factory.open(this.#name, VERSION);
     request.onupgradeneeded = () => {
       const db = request.result;
       for (const store of [...db.objectStoreNames]) db.deleteObjectStore(store);
       db.createObjectStore("meta");
       db.createObjectStore("rows", { keyPath: "sessionId" }).createIndex("savedAt", "savedAt");
     };
-    this.#db = done(request);
-    this.#db.catch(() => {});
+    const opened = done(request);
+    const gone = () => { if (this.#db === opened) this.#db = undefined; };
+    // A phone can close it while the page sleeps. The next use then opens it again.
+    opened.then((db) => (db.onclose = gone), () => {});
+    return (this.#db = opened);
   }
 
   async #run<T>(store: "meta" | "rows", mode: IDBTransactionMode, work: (s: IDBObjectStore) => IDBRequest<T>) {
     try {
-      const db = await this.#db;
       // "relaxed" skips a disk flush. Losing the newest save in a power cut only costs a fetch.
-      const tx = db.transaction(store, mode, { durability: "relaxed" });
+      const start = async () => (await this.#open()).transaction(store, mode, { durability: "relaxed" });
+      // Safari does not always say that it closed the database. Then this is the first sign.
+      const tx = await start().catch(() => { this.#db = undefined; return start(); });
       return await done(work(tx.objectStore(store)));
     } catch (error) {
       console.warn("cache", error);
@@ -72,5 +87,9 @@ export class IndexedDbCache implements Cache {
 
   async removeRows(sessionId: string) {
     await this.#run("rows", "readwrite", (s) => s.delete(sessionId));
+  }
+
+  async clear() {
+    await Promise.all([this.#run("rows", "readwrite", (s) => s.clear()), this.#run("meta", "readwrite", (s) => s.clear())]);
   }
 }

@@ -78,7 +78,8 @@ try {
   check("the first icon of the rail stays where it was", (await page.locator(id("rail-sessions")).boundingBox())?.y === 44, await page.locator(id("rail-sessions")).boundingBox());
 
   // Files. The panel opens with Changed when a change is known by then.
-  await until("the change is counted", async () => (await sessionOf(page, first.id)).changes?.files === 1);
+  // The page hears about it a moment after the server knows it.
+  await until("the page counts the change", async () => (await textOf(page, id(`session-${first.id}`))).includes("+1"));
   await page.click(id(`session-${first.id}`));
   await page.evaluate(() => (document.activeElement as HTMLElement).blur());
   await page.keyboard.press("Alt+KeyF");

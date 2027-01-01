@@ -1,15 +1,16 @@
-import type { Image, PlacedImage, SessionView } from "@ade/client";
+import { serverOf, type Image, type PlacedImage, type SessionView } from "@ade/client";
 import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, type CSSProperties, type KeyboardEvent, type PointerEvent } from "react";
 import { addComments, changeComments } from "./attachments.ts";
 import { useAttachments } from "./attach.tsx";
 import { labelsOf, otherOf, wayFor, type Way } from "./compare.ts";
 import { focusComposer } from "./composer-text.ts";
-import { client, computerName, entry, list } from "./core.ts";
+import { client, entry, list, serverByKey } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { away, beside, keepComments, MOST_COMMENTS, onStage, placeBetween, pointAt, replaced, waitingComments, withComment, withKeys, type Comment, type Commented, type Place } from "./image-comments.ts";
 import { tileFit } from "./image-layout.ts";
 import { Picture } from "./picture.tsx";
+import { serverName } from "./server-words.ts";
 import { useZoom, type Drag, type Point } from "./use-zoom.ts";
 import { CommentBox, CommentList, Marks, type Group, type Writing } from "./viewer-comments.tsx";
 import { closeViewer, type Shown } from "./viewer-store.ts";
@@ -32,11 +33,16 @@ type Ready = Full & { image: Image; size: Size };
 class Files {
   #kept = new Map<string, Promise<Full>>();
   #closed = new AbortController();
+  #sessionId: string;
+
+  constructor(sessionId: string) {
+    this.#sessionId = sessionId;
+  }
 
   get(image: Image): Promise<Full> {
     const kept = this.#kept.get(image.id);
     this.#kept.delete(image.id);
-    const full = kept ?? client.image(image, this.#closed.signal).then((blob) => {
+    const full = kept ?? client.image(this.#sessionId, image, this.#closed.signal).then((blob) => {
       if (this.#closed.signal.aborted) throw new Error("closed");
       return { url: URL.createObjectURL(blob), blob };
     });
@@ -105,7 +111,7 @@ export default function Viewer({ first }: { first: Shown }) {
     const element = dialog.current!;
     element.showModal();
     element.focus();
-    files.current = new Files();
+    files.current = new Files(sessionId);
     return () => {
       files.current!.close();
       element.close();
@@ -392,7 +398,7 @@ export default function Viewer({ first }: { first: Shown }) {
   const labels = comparing ? labelsOf(all, older, newer).map((label) => showHidden(label).text) : [];
   const sizes = comparing && isReady ? ready.map(({ size }) => `${size.width} × ${size.height}`) : [];
   const about = comparing ? (sizes.length > 0 && sizes[0] !== sizes[1] ? `Sizes differ: ${sizes.join(" and ")}` : `with ${showHidden(all[other]!.image.name || "Image").text}`)
-    : `${at + 1} of ${all.length}${entry.phone ? "" : ` in this session, from ${computerName()}`}`;
+    : `${at + 1} of ${all.length}${entry.phone ? "" : ` in this session, from ${serverName(serverByKey(serverOf(sessionId)))}`}`;
   return (
     <dialog ref={dialog} className="viewer" data-testid="viewer" aria-label="Images of this session" tabIndex={-1} onKeyDown={keyDown} onCancel={(event) => { event.preventDefault(); leave(); }} onClose={close}>
       <header>
@@ -431,7 +437,7 @@ export default function Viewer({ first }: { first: Shown }) {
         {image && !comparing && (commenting || groups.length > 0) && !entry.phone && <CommentList groups={groups} image={image} open={open} add={add} />}
       </div>
       <footer>
-        <Strip all={all} at={at} other={comparing ? other : undefined} view={view} pick={pickTile} />
+        <Strip sessionId={sessionId} all={all} at={at} other={comparing ? other : undefined} view={view} pick={pickTile} />
         {!entry.phone && (
           <div className="viewer-zoom">
             <button type="button" data-testid="viewer-fit" aria-pressed={zoom.fits} onClick={zoom.toFit}>Fit</button>
@@ -475,7 +481,7 @@ function Slider({ split, change, stage }: { split: number; change: (split: numbe
 }
 
 /** Every image of the session, with a line between turns. A picture loads when it comes near. */
-const Strip = memo(function Strip({ all, at, other, view, pick }: { all: PlacedImage[]; at: number; /** The one to compare with. */ other: number | undefined; view: SessionView | undefined; pick: (at: number) => void }) {
+const Strip = memo(function Strip({ sessionId, all, at, other, view, pick }: { sessionId: string; all: PlacedImage[]; at: number; /** The one to compare with. */ other: number | undefined; view: SessionView | undefined; pick: (at: number) => void }) {
   const strip = useRef<HTMLDivElement>(null);
   const [near, setNear] = useState<ReadonlySet<number>>(new Set([at]));
   useEffect(() => {
@@ -499,7 +505,7 @@ const Strip = memo(function Strip({ all, at, other, view, pick }: { all: PlacedI
           key={i} type="button" data-at={i} className={i > 0 && turnOf(all[i - 1]!.row) !== turnOf(row) ? "new-turn" : undefined}
           aria-current={i === at || i === other || undefined} aria-label={showHidden(image.name || "Image").text} tabIndex={i === at ? 0 : -1} onClick={() => pick(i)}
         >
-          {near.has(i) && <Picture image={image} width={56} height={40} cut={tileFit(image) !== "whole"} />}
+          {near.has(i) && <Picture from={sessionId} image={image} width={56} height={40} cut={tileFit(image) !== "whole"} />}
         </button>
       ))}
     </div>

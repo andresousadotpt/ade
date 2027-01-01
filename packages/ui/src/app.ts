@@ -1,27 +1,37 @@
 import type { ComponentType } from "react";
 import { installBench } from "./bench.ts";
-import { client, entry, list, showSession, updateList } from "./core.ts";
+import { NotLetIn, serverOf } from "@ade/client";
+import { client, entry, forgetSession, list, showSession, updateList } from "./core.ts";
+import { changeServer, forgetChoices, newSession } from "./drafts.ts";
+import { uploadAgain } from "./attachments.ts";
 import { commandFor } from "./keys.ts";
 import { measureText, setMetrics } from "./metrics.ts";
 import { watchForNotices } from "./news.ts";
 import { nextWaiting } from "./session-list.ts";
 import type { PageId } from "./settings-pages.ts";
 import { showTextSize } from "./text-size.ts";
-import { rememberTool, toolOf, type Tool } from "./tools.ts";
+import { forgetTools, rememberTool, toolOf, type Tool } from "./tools.ts";
 
 // The desktop app: its screens, and when they open.
 
 entry.endpoint = () => window.ade!.connection();
-entry.signIn = (agent, sessionId) => openSignIn(agent, sessionId);
+entry.other = async (machine) => {
+  const found = await window.ade!.server(machine);
+  if ("refused" in found) throw new NotLetIn();
+  return found;
+};
+entry.signIn = (agent, sessionId) => openSignIn(agent, { sessionId });
 entry.openFile = (sessionId, path, line) => openFile(sessionId, path, line);
 entry.seeChanges = () => withPanels(() => showTool("changes"));
 
 /** A sign-in dialog. The session is the one that waits for it, if there is one. */
-export type SignInScreen = { agent: string; sessionId: string | undefined };
+export type SignInScreen = { agent: string; sessionId: string | undefined; /** By its key. */ server: string };
+/** A page of Servers: all of them, their variables, or one server by its key. */
+export type ServersPage = "all" | "environment" | { server: string };
 export type Screen = {
   signIn: SignInScreen | undefined;
   /** The agent of the last sign-in from the form that succeeded. */
-  signedIn: string | undefined;
+  signedIn: { agent: string; server: string } | undefined;
   sessionId: string | undefined;
   creating: boolean;
   /** The list of sessions is on screen. */
@@ -32,6 +42,8 @@ export type Screen = {
   find: number;
   /** The open page of Settings, which stands in front of everything else. */
   settings: PageId | undefined;
+  /** The open page of Servers, in the same place. Never together with Settings. */
+  servers: ServersPage | undefined;
   /** The file that is open in the files of each session. */
   files: Record<string, OpenFile>;
   /** Of all sessions. Those of other sessions are hidden and keep running. */
@@ -47,7 +59,7 @@ const LAST_SESSION = "ade:last-session";
 
 // Which screens are open. Changes wait for the next frame, like everything else.
 
-let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, settings: undefined, files: {}, terminals: [], front: {} };
+let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, settings: undefined, servers: undefined, files: {}, terminals: [], front: {} };
 let nextScreen = screen;
 const screenListeners = new Set<() => void>();
 export const getScreen = (): Screen => screen;
@@ -64,7 +76,7 @@ export function openSession(sessionId: string): void {
   showSession(sessionId);
   localStorage.setItem(LAST_SESSION, sessionId);
   const tool = isNarrow() && nextScreen.list ? undefined : toolOf(sessionId);
-  change({ sessionId, creating: false, settings: undefined, tool, ...(nextScreen.sessionId === sessionId ? {} : { find: 0 }) });
+  change({ sessionId, creating: false, settings: undefined, servers: undefined, tool, ...(nextScreen.sessionId === sessionId ? {} : { find: 0 }) });
   // Nothing waits for the panel. It appears when it is here.
   if (tool === "files") withPart("Files", () => change({}));
   else if (tool) withPanels(() => change({}));
@@ -91,6 +103,10 @@ function keyDown(event: KeyboardEvent): void {
 export const isMac = navigator.userAgent.includes("Mac");
 export const computer = isMac ? "This Mac" : "This computer";
 
+export const openServers = (page: ServersPage): void => withPart("Servers", () => change({ servers: page, settings: undefined }));
+export const closeServers = (): void => change({ servers: undefined });
+export const toggleServers = (): void => (nextScreen.servers ? closeServers() : openServers("all"));
+
 /** A small window has no room for the list, the chat and a tool together. */
 const isNarrow = () => innerWidth < 1_000;
 /** The list went away for a tool, so it comes back after it. */
@@ -98,21 +114,28 @@ let madeRoom = false;
 
 /** From Settings and the form, this goes back to what was there before. */
 export function toggleList(): void {
-  if (nextScreen.settings) change({ settings: undefined, list: true, tool: isNarrow() ? undefined : nextScreen.tool });
+  if (nextScreen.settings || nextScreen.servers) change({ settings: undefined, servers: undefined, list: true, tool: isNarrow() ? undefined : nextScreen.tool });
   else if (nextScreen.creating && nextScreen.sessionId !== undefined) change({ creating: false, list: true });
   else if (nextScreen.list) change({ list: false });
   else change({ list: true, tool: isNarrow() ? undefined : nextScreen.tool });
   madeRoom = false;
 }
 
-export const newSessionForm = (): void => change({ creating: true, settings: undefined });
+export const newSessionForm = (): void => change({ creating: true, settings: undefined, servers: undefined });
+export function newSessionOn(server: string): void {
+  if (newSession.server !== server) {
+    changeServer(server);
+    uploadAgain();
+  }
+  newSessionForm();
+}
 export const closeNewSession = (): void => change({ creating: false });
 
 /**
  * Panels are not needed for the first screen, so they load when the page has nothing to do.
  * React's lazy() is no help: it holds a panel back for 300 ms when it appears for the first time.
  */
-export const panels: { Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<{ agent: string; sessionId: string | undefined }>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId }>; FindBar?: ComponentType<{ sessionId: string; asked: number }> } = {};
+export const panels: { Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<SignInScreen>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId }>; Servers?: ComponentType<{ page: ServersPage }>; FindBar?: ComponentType<{ sessionId: string; asked: number }> } = {};
 let loading: Promise<void> | undefined;
 export function loadPanels(): Promise<void> {
   loading ??= Promise.all([import("./diff.tsx"), import("./terminals.tsx"), import("./sign-in.tsx")]).then(([diff, terminals, signIn]) => {
@@ -132,6 +155,7 @@ function withPanels(open: () => void): void {
 const parts = {
   Files: async () => { panels.Files = (await import("./files.tsx")).default; },
   FindBar: async () => { panels.FindBar = (await import("./find-bar.tsx")).FindBar; },
+  Servers: async () => { panels.Servers = (await import("./servers.tsx")).default; },
   Settings: async () => { panels.Settings = (await import("./settings.tsx")).default; },
 };
 function withPart(name: keyof typeof parts, open: () => void): void {
@@ -140,7 +164,7 @@ function withPart(name: keyof typeof parts, open: () => void): void {
 }
 
 /** The session is not on screen, so its tools are not either. */
-const isCovered = () => nextScreen.creating || nextScreen.settings !== undefined;
+const isCovered = () => nextScreen.creating || nextScreen.settings !== undefined || nextScreen.servers !== undefined;
 
 function showTool(tool: Tool | undefined): void {
   const { sessionId } = nextScreen;
@@ -181,7 +205,7 @@ export function closeFile(sessionId: string): boolean {
   return file !== undefined;
 }
 
-export const openSettings = (page: PageId): void => withPart("Settings", () => change({ settings: page }));
+export const openSettings = (page: PageId): void => withPart("Settings", () => change({ settings: page, servers: undefined }));
 export const closeSettings = (): void => change({ settings: undefined });
 export const toggleSettings = (): void => (nextScreen.settings ? closeSettings() : openSettings("computer"));
 
@@ -196,7 +220,7 @@ export const isFull = ({ terminals, sessionId }: Screen): boolean =>
 export function addTerminal(flood: boolean): void {
   const { sessionId, terminals, front } = nextScreen;
   if (sessionId === undefined || isFull(nextScreen)) return;
-  const id = client.terminals.nextId();
+  const id = client.of(sessionId).terminals.nextId();
   change({ terminals: [...terminals, { id, sessionId, flood }], front: { ...front, [sessionId]: id } });
 }
 export const pickTerminal = (sessionId: string, id: number): void => change({ front: { ...nextScreen.front, [sessionId]: id } });
@@ -210,31 +234,57 @@ export function closeTerminal({ id, sessionId }: Shell): void {
   } else change({ terminals, front: front === id ? { ...others, [sessionId]: left.at(-1)!.id } : nextScreen.front });
 }
 
-export const agentName = (id: string): string => client.agents()?.find((agent) => agent.id === id)?.name ?? id;
+/** The name of an agent on one server, or on any when that one doesn't know it. */
+export function agentName(id: string, server = ""): string {
+  const all = [server, ...client.servers().map(({ key }) => key)];
+  for (const key of all) {
+    const agent = client.server(key)?.agents()?.find((agent) => agent.id === id);
+    if (agent) return agent.name;
+  }
+  return id;
+}
 
 /** Only for a click of the user: this starts the agent on the server. */
-export const openSignIn = (agent: string, sessionId?: string): void => withPanels(() => {
+export const openSignIn = (agent: string, { sessionId, server = serverOf(sessionId ?? "") }: { sessionId?: string; server?: string } = {}): void => withPanels(() => {
   if (nextScreen.signIn) return;
-  client.signIns.open(agent);
-  change({ signIn: { agent, sessionId }, signedIn: undefined });
+  client.server(server)?.signIns.open(agent);
+  change({ signIn: { agent, sessionId, server }, signedIn: undefined });
 });
 export function closeSignIn(): void {
   const { signIn } = nextScreen;
-  if (signIn) client.signIns.close(signIn.agent);
+  if (signIn) client.server(signIn.server)?.signIns.close(signIn.agent);
   change({ signIn: undefined });
 }
 /** The agent can be used. The session where the user asked for it can go on. */
 export function finishSignIn(): void {
   const { signIn } = nextScreen;
   if (!signIn) return;
-  if (signIn.sessionId === undefined) change({ signedIn: signIn.agent });
+  if (signIn.sessionId === undefined) change({ signedIn: { agent: signIn.agent, server: signIn.server } });
   else if (client.retry(signIn.sessionId)) list.scrollToEnd();
   closeSignIn();
 }
 
+/** What belongs to a server that is not in the app any more. */
+function leaveGone(): void {
+  const { sessionId, terminals, servers, signIn } = nextScreen;
+  const gone = (key: string) => client.server(key) === undefined;
+  if (terminals.some((t) => !client.knows(t.sessionId))) change({ terminals: terminals.filter((t) => client.knows(t.sessionId)) });
+  if (signIn && gone(signIn.server)) change({ signIn: undefined });
+  if (typeof servers === "object" && gone(servers.server)) change({ servers: "all" });
+  if (gone(newSession.server)) {
+    changeServer("");
+    uploadAgain();
+  }
+  if (sessionId === undefined || client.knows(sessionId)) return;
+  forgetSession();
+  localStorage.removeItem(LAST_SESSION);
+  change({ sessionId: undefined, tool: undefined, find: 0 });
+}
+
 client.onFrame((changed) => {
+  leaveGone();
   const first = client.sessions()[0];
-  if (!nextScreen.sessionId && !nextScreen.creating && !nextScreen.settings) {
+  if (!nextScreen.sessionId && !isCovered()) {
     if (first) openSession(first.id);
     else if (client.connected) newSessionForm();
   }
@@ -277,12 +327,12 @@ export function start(): void {
   window.addEventListener("keydown", keyDown);
   window.addEventListener("pagehide", () => void client.save());
   window.addEventListener("online", () => client.wake());
-  // A server that comes back may have another list.
-  client.subscribeConnected(() => {
-    if (client.isConnected()) void client.loadAgents();
+  client.subscribeServers(() => {
+    forgetChoices((server) => client.server(server) !== undefined);
+    forgetTools(client.knows);
   });
   const last = localStorage.getItem(LAST_SESSION);
-  if (last) openSession(last);
+  if (last && client.knows(last)) openSession(last);
   client.start();
   installBench(client, list);
 }

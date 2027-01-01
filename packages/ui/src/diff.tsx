@@ -1,8 +1,8 @@
 import type { Changes } from "@ade/client";
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
 import { markPainted, probe } from "./bench.ts";
 import { useSession } from "./chat-header.tsx";
-import { client } from "./core.ts";
+import { client, useConnected } from "./core.ts";
 import { LONGEST_LINE, lineOf, parseDiff, placeAt, type DiffDoc, type DiffLine, type FileSummary, type Place } from "./diff-lines.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
@@ -18,14 +18,14 @@ type State = { rev: number | undefined; doc: DiffDoc } | "no-git" | "failed" | u
 async function load(sessionId: string): Promise<State> {
   const live = client.sessions().find((s) => s.id === sessionId)?.live === true;
   // A made-up session has no folder. The speed test gives it a made-up change.
-  if (probe && !live) return { rev: undefined, doc: parseDiff(await client.diff()) };
+  if (probe && !live) return { rev: undefined, doc: parseDiff(await client.home.diff()) };
   const changes: Changes = await client.changes(sessionId);
   return changes.git ? { rev: changes.rev, doc: parseDiff(changes.files, changes.more) } : "no-git";
 }
 
 export default function Diff({ sessionId }: { sessionId: string }) {
   const session = useSession(sessionId);
-  const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
+  const connected = useConnected(sessionId);
   const [state, setState] = useState<State>();
   const [attempt, setAttempt] = useState(0);
   const rev = session?.changes?.rev;

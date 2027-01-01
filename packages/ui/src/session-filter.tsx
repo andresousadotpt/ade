@@ -1,17 +1,21 @@
 import type { Session } from "@ade/client";
 import { agentName } from "./app.ts";
+import { useServers } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { Menu } from "./menu.tsx";
+import { serverName } from "./server-words.ts";
 import { STATES, type Filter, type Groups } from "./session-list.ts";
 
 const words = (text: string) => showHidden(text).text;
 const sorted = (names: Iterable<string>) => [...new Set(names)].sort((a, b) => a.localeCompare(b));
-export const isFiltered = (filter: Filter): boolean => Object.values(filter).some(Boolean);
+export const isFiltered = (filter: Filter): boolean => Object.values(filter).some((value) => value !== undefined);
 
 /** The button that limits the list of sessions. A choice that is chosen already goes away with another click. */
 export function FilterMenu({ sessions, filter, change }: { sessions: Session[]; filter: Filter; change: (filter: Filter) => void }) {
+  const servers = useServers();
   const kinds: { kind: keyof Filter; title: string; choices: [value: string, name: string][] }[] = [
+    ...(servers.length > 1 ? [{ kind: "server" as const, title: "Server", choices: servers.map((server): [string, string] => [server.key, serverName(server)]) }] : []),
     { kind: "state", title: "State", choices: Object.entries(STATES) },
     { kind: "agent", title: "Agent", choices: sorted(sessions.map(({ agent }) => agent)).map((agent) => [agent, words(agentName(agent))]) },
     { kind: "project", title: "Project", choices: sorted(sessions.map(({ project }) => project)).map((project) => [project, words(project)]) },
@@ -40,8 +44,9 @@ export function FilterMenu({ sessions, filter, change }: { sessions: Session[]; 
 }
 
 /** What the list is limited to. */
-export function FilterLine({ filter: { state, agent, project }, clear }: { filter: Filter; clear: () => void }) {
-  const chosen = [state && STATES[state as keyof Groups], agent && words(agentName(agent)), project && words(project)].filter(Boolean);
+export function FilterLine({ filter: { server, state, agent, project }, clear }: { filter: Filter; clear: () => void }) {
+  const on = useServers().find(({ key }) => key === server);
+  const chosen = [on && serverName(on), state && STATES[state as keyof Groups], agent && words(agentName(agent)), project && words(project)].filter(Boolean);
   return (
     <p className="filter-line">
       <span className="cut">Only {chosen.join(", ")}</span>

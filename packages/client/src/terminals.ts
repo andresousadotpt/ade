@@ -14,15 +14,15 @@ export class Terminals {
   #send: (message: ClientMessage) => boolean;
   #entries = new Map<number, Entry>();
   // Never reused, so late output cannot end up in a newer terminal.
-  #nextId = 1;
+  #next = 1;
 
-  constructor(send: (message: ClientMessage) => boolean) {
+  /** With several servers, `nextId` gives numbers that no two of them have. */
+  constructor(send: (message: ClientMessage) => boolean, nextId?: () => number) {
     this.#send = send;
+    if (nextId) this.nextId = nextId;
   }
 
-  nextId(): number {
-    return this.#nextId++;
-  }
+  nextId = (): number => this.#next++;
 
   /** With a session, the shell starts in its folder. */
   open(termId: number, mode: TermMode, sessionId: string | undefined, cols: number, rows: number, handlers: TerminalHandlers): void {

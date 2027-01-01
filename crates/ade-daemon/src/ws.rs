@@ -28,6 +28,7 @@ use tokio_util::task::TaskTracker;
 use crate::agents::{Command, Reply, lock};
 use crate::comments::{self, Comment};
 use crate::copies::Place;
+use crate::lines::Line;
 use crate::model::{Content, EventBody, Queue, Queued, Said, Session, Turn, When};
 use crate::phones::{self, Closing, Presence};
 use crate::signin::{self, SignIn};
@@ -37,7 +38,9 @@ use crate::turns::{self, LastTurn};
 use crate::{App, log};
 
 const HELLO_TIME: Duration = Duration::from_secs(5);
-/// How often a phone must give a sign of life, and how long it may be silent.
+/// Closes a connection of someone that may not come back with the same key.
+const REMOVED: u16 = 4401;
+/// How often someone far away must give a sign of life, and how long it may be silent.
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
 const MAX_SILENCE: Duration = Duration::from_secs(25);
 /// How long a removed phone gets to read why its connection closes.
@@ -406,9 +409,25 @@ struct OpenSignIn {
 
 type Sink = SplitSink<WebSocket, Message>;
 
-/// Serves one WebSocket until it ends, or until it is cut. `phone` is set when it came in through
-/// the port for phones.
-pub async fn run(socket: WebSocket, app: Arc<App>, phone: Option<phones::Connection>) {
+/// Who is at the other end, by the port on which it came in.
+pub enum Visitor {
+    /// The app on this computer.
+    App,
+    /// The app on another computer. It has to show a pass.
+    FarApp(Arc<Line>),
+    Phone(phones::Connection),
+}
+
+/// What the loops have to know about it.
+#[derive(Clone, Copy)]
+struct Kind<'a> {
+    phone: Option<&'a Presence>,
+    /// The connection can break without a word.
+    is_far: bool,
+}
+
+/// Serves one WebSocket until it ends, or until it is cut.
+pub async fn run(socket: WebSocket, app: Arc<App>, visitor: Visitor) {
     let cut = app.cut_signal();
     tokio::select! {
         biased;
@@ -417,11 +436,47 @@ pub async fn run(socket: WebSocket, app: Arc<App>, phone: Option<phones::Connect
         () = cut.cancelled() => {}
         () = async {
             let (mut sink, mut stream) = socket.split();
-            match phone {
-                None => serve(&mut sink, &mut stream, &app, None).await,
-                Some(phone) => serve_phone(&mut sink, &mut stream, &app, phone).await,
+            match visitor {
+                Visitor::App => {
+                    let hello = said_hello(&mut stream, |token| app.token_matches(token).then_some(()));
+                    if hello.await.is_none() {
+                        return refuse(&mut sink).await;
+                    }
+                    let kind = Kind { phone: None, is_far: false };
+                    serve(&mut sink, &mut stream, &app, kind).await;
+                }
+                Visitor::FarApp(line) => serve_far(&mut sink, &mut stream, &app, line).await,
+                Visitor::Phone(phone) => serve_phone(&mut sink, &mut stream, &app, phone).await,
             }
         } => {}
+    }
+}
+
+/// Like `serve`, until the pass of this app ends.
+async fn serve_far(
+    sink: &mut Sink,
+    stream: &mut SplitStream<WebSocket>,
+    app: &Arc<App>,
+    line: Arc<Line>,
+) {
+    let ended = tokio::select! {
+        ended = said_hello(stream, |pass| app.shared.passes.find(pass)) => ended,
+        () = line.ended() => return,
+    };
+    drop(line);
+    let Some((_, ended)) = ended else {
+        return refuse(sink).await;
+    };
+    let kind = Kind {
+        phone: None,
+        is_far: true,
+    };
+    tokio::select! {
+        biased;
+        () = ended.cancelled() => {
+            say_goodbye(sink, stream, REMOVED, "this computer may not use this server any more").await;
+        }
+        () = serve(sink, stream, app, kind) => {}
     }
 }
 
@@ -433,21 +488,40 @@ async fn serve_phone(
     phone: phones::Connection,
 ) {
     let phones::Connection { presence, closing } = phone;
+    let kind = Kind {
+        phone: Some(&presence),
+        is_far: true,
+    };
     let (code, reason) = tokio::select! {
         biased;
         // The other end is only dropped together with the phone.
         closing = closing => match closing.unwrap_or(Closing::Removed) {
-            Closing::Removed => (4401, "this phone was removed"),
+            Closing::Removed => (REMOVED, "this phone was removed"),
             Closing::Replaced => (close_code::AGAIN, "this phone opened too many connections"),
         },
-        () = serve(sink, stream, app, Some(&presence)) => return,
+        () = async {
+            if said_hello(stream, |_| Some(())).await.is_some() {
+                serve(sink, stream, app, kind).await;
+            } else {
+                refuse(sink).await;
+            }
+        } => return,
     };
+    say_goodbye(sink, stream, code, reason).await;
+}
+
+/// Closes with a reason. Waits for the answer of the other end, because closing with unread messages
+/// can lose the code. What it still sends has no effect.
+async fn say_goodbye(
+    sink: &mut Sink,
+    stream: &mut SplitStream<WebSocket>,
+    code: u16,
+    reason: &'static str,
+) {
     let close = Message::Close(Some(CloseFrame {
         code,
         reason: reason.into(),
     }));
-    // Waits for the answer of the phone, because closing with unread messages can lose the code.
-    // What it still sends has no effect.
     let goodbye = async {
         if sink.send(close).await.is_ok() {
             while let Some(Ok(_)) = stream.next().await {}
@@ -460,56 +534,59 @@ async fn serve(
     sink: &mut Sink,
     stream: &mut SplitStream<WebSocket>,
     app: &Arc<App>,
-    phone: Option<&Presence>,
+    kind: Kind<'_>,
 ) {
-    if !matches!(
-        tokio::time::timeout(HELLO_TIME, said_hello(stream, app, phone.is_some())).await,
-        Ok(true)
-    ) {
-        let refusal = "the first message must be hello with the right token";
-        let close = Message::Close(Some(CloseFrame {
-            code: close_code::POLICY,
-            reason: refusal.into(),
-        }));
-        // The app may be gone already.
-        let _ = send(sink, &ToApp::error(refusal)).await;
-        let _ = sink.send(close).await;
-        return;
-    }
-
     // Bounded: if the app sends commands but does not read answers, the server stops reading.
     let (tasks, queue) = mpsc::channel(256);
     let output_ready = Arc::new(Notify::new());
     tokio::select! {
         // An error means that the connection is gone, and there is nobody left to tell.
-        _ = read_loop(stream, app, &tasks, &output_ready, phone.is_some()) => {}
-        _ = send_loop(sink, app, queue, &output_ready, phone.is_some()) => {}
-        _ = keep_alive(&tasks, phone) => {}
+        _ = read_loop(stream, app, &tasks, &output_ready, kind) => {}
+        _ = send_loop(sink, app, queue, &output_ready, kind.phone.is_some()) => {}
+        _ = keep_alive(&tasks, kind) => {}
     }
 }
 
-/// Finds out when a phone is gone without a word, and notes that it was here. Never ends for the
-/// desktop, whose connection stays on one computer.
-async fn keep_alive(tasks: &mpsc::Sender<Task>, phone: Option<&Presence>) -> Result<()> {
-    let Some(phone) = phone else {
+/// For a visitor that did not show who it is.
+async fn refuse(sink: &mut Sink) {
+    let refusal = "the first message must be hello with the right token";
+    let close = Message::Close(Some(CloseFrame {
+        code: close_code::POLICY,
+        reason: refusal.into(),
+    }));
+    // It may be gone already.
+    let _ = send(sink, &ToApp::error(refusal)).await;
+    let _ = sink.send(close).await;
+}
+
+/// Finds out when someone is gone without a word, and notes that a phone was here. Never ends for
+/// the app on this computer.
+async fn keep_alive(tasks: &mpsc::Sender<Task>, kind: Kind<'_>) -> Result<()> {
+    if !kind.is_far {
         return std::future::pending().await;
-    };
+    }
     loop {
         tokio::time::sleep(KEEP_ALIVE).await;
-        phone.seen();
+        if let Some(phone) = kind.phone {
+            phone.seen();
+        }
         tasks.send(Task::KeepAlive).await?;
     }
 }
 
-async fn said_hello(stream: &mut SplitStream<WebSocket>, app: &App, is_phone: bool) -> bool {
-    let Some(Ok(Message::Text(text))) = stream.next().await else {
-        return false;
+/// What `known` says about the token of the first message. None when that comes too late.
+async fn said_hello<T>(
+    stream: &mut SplitStream<WebSocket>,
+    known: impl FnOnce(&[u8]) -> Option<T>,
+) -> Option<T> {
+    let first = tokio::time::timeout(HELLO_TIME, stream.next()).await;
+    let Ok(Some(Ok(Message::Text(text)))) = first else {
+        return None;
     };
-    matches!(
-        serde_json::from_str(&text),
-        Ok(FromApp::Hello { token })
-            if is_phone || token.as_ref().is_some_and(|token| app.token_matches(token.as_bytes()))
-    )
+    match serde_json::from_str(&text) {
+        Ok(FromApp::Hello { token }) => known(token.unwrap_or_default().as_bytes()),
+        _ => None,
+    }
 }
 
 async fn send(sink: &mut Sink, message: &ToApp) -> Result<()> {
@@ -524,8 +601,9 @@ async fn read_loop(
     app: &Arc<App>,
     tasks: &mpsc::Sender<Task>,
     output_ready: &Arc<Notify>,
-    is_phone: bool,
+    kind: Kind<'_>,
 ) -> Result<()> {
+    let is_phone = kind.phone.is_some();
     let terminals = Arc::new(Terminals {
         open: Mutex::default(),
         ready: Arc::clone(output_ready),
@@ -533,7 +611,7 @@ async fn read_loop(
     });
     let mut sign_ins: HashMap<String, OpenSignIn> = HashMap::new();
     loop {
-        let message = if is_phone {
+        let message = if kind.is_far {
             tokio::time::timeout(MAX_SILENCE, stream.next()).await?
         } else {
             stream.next().await

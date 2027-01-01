@@ -217,9 +217,6 @@ export function start(): void {
     installEvent = event as InstallEvent;
     change({ canInstall: true });
   });
-  client.subscribeConnected(() => {
-    if (client.isConnected()) void client.loadAgents();
-  });
   installBench(client, list);
 
   if (phoneName()) {

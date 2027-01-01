@@ -1,11 +1,14 @@
 // Imported before react-dom, because React looks for the hook below only once, when it loads.
-import type { AdeClient, Endpoint, Row } from "@ade/client";
+import type { Endpoint, Fleet, Row } from "@ade/client";
 import type { ChatList } from "./chat-list.ts";
 
 export type Shell = {
   bench: boolean;
   version: string;
-  connection: () => Promise<Required<Endpoint>>;
+  connection: () => Promise<Endpoint>;
+  /** A way to another server of the group, and a pass for it. `refused` when its user has not let this app in. */
+  server: (machine: string) => Promise<Endpoint | { refused: true }>;
+  leaveServer: (machine: string) => Promise<void>;
   pickFolder: () => Promise<string | null>;
   openLink: (address: string) => Promise<boolean>;
   setTextSize: (size: "small" | "normal" | "large") => void;
@@ -90,7 +93,7 @@ export function markPainted(name: string, detail?: object): void {
   requestAnimationFrame(() => requestAnimationFrame(() => performance.mark(name, { detail })));
 }
 
-export function installBench(client: AdeClient, list: ChatList): void {
+export function installBench(client: Fleet, list: ChatList): void {
   if (!probe) return;
   window.__adeBench = {
     stats: () => ({

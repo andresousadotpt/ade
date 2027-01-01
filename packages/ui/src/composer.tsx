@@ -5,7 +5,8 @@ import { AttachButtons, Attached, useAttachments } from "./attach.tsx";
 import { attach, detach, readyToSend, sayAbout, type Ready } from "./attachments.ts";
 import { drawChips } from "./chips.ts";
 import { composerIs } from "./composer-text.ts";
-import { client, entry, sendPrompt } from "./core.ts";
+import { awayWords } from "./server-words.ts";
+import { client, entry, sendPrompt, useConnected, useServer } from "./core.ts";
 import { withoutSent } from "./drafts.ts";
 import { grow } from "./grow.ts";
 import { imagesIn } from "./image-files.ts";
@@ -46,7 +47,7 @@ const filesOf = (sessionId: string): ReadonlySet<string> => chosenFiles.get(sess
 const NO_FILES: ReadonlySet<string> = new Set();
 const textIn = ({ value, selectionStart, selectionEnd }: HTMLTextAreaElement): FieldText => ({ text: value, start: selectionStart, end: selectionEnd });
 const suggestionsOf = (sessionId: string) => new Suggestions({
-  commands: () => client.commands.get(sessionId),
+  commands: () => client.commands(sessionId),
   find: (query, signal) => (sessionOf(sessionId)?.folder ? client.find(sessionId, query, signal) : Promise.resolve({ paths: [] })),
 });
 /** As if it was typed, so that the browser can undo it. */
@@ -64,7 +65,8 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
   const field = useRef<HTMLTextAreaElement>(null);
   const chips = useRef<HTMLDivElement>(null);
   const suggestions = useMemo(() => suggestionsOf(sessionId), [sessionId]);
-  const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
+  const connected = useConnected(sessionId);
+  const server = useServer(sessionId);
   const problem = useSyncExternalStore(client.subscribeRequests, () => client.problem(sessionId));
   const agent = useSyncExternalStore(client.onFrame, () => agentState(sessionId));
   const project = useSyncExternalStore(client.subscribeSessions, () => sessionOf(sessionId)?.project ?? "");
@@ -111,12 +113,12 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
   }, [sessionId]);
 
   useEffect(() => {
-    if (connected && !client.commands.get(sessionId)) void client.commands.load(sessionId);
+    if (connected && !client.commands(sessionId)) void client.loadCommands(sessionId);
   }, [sessionId, connected]);
   useEffect(() => {
-    let known = client.commands.get(sessionId);
+    let known = client.commands(sessionId);
     return client.subscribeRequests(() => {
-      const now = client.commands.get(sessionId);
+      const now = client.commands(sessionId);
       if (now !== known) suggestions.refresh();
       known = now;
     });
@@ -223,7 +225,7 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
       </div>
       <div className="composer-bar">
         {!entry.phone && live && <Model sessionId={sessionId} />}
-        <span role="status">{problem || (connected || entry.phone ? "" : "Reconnecting")}</span>
+        <span role="status">{problem || (connected || entry.phone ? "" : awayWords(server))}</span>
         {live && <AttachButtons draft={sessionId} />}
         {(works || agent === "waits") && <Stop key={sessionId} sessionId={sessionId} connected={connected} />}
         {(!works || full) && (
@@ -241,7 +243,7 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
 
 function Blind({ sessionId }: { sessionId: string }) {
   const session = useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === sessionId));
-  const agent = useAgent(session?.agent);
+  const agent = useAgent(session?.agent, sessionId);
   return <Attached draft={sessionId} blind={session?.seesImages === false ? (agent?.name ?? session.agent) : undefined} />;
 }
 

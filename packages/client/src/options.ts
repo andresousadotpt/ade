@@ -3,7 +3,7 @@ import type { AgentOption, ClientMessage } from "./protocol.ts";
 /** The choices that agents offer: the model, and how hard it thinks. By session. */
 export class Options {
   #send: (message: ClientMessage) => boolean;
-  #fetch: (path: string) => Promise<{ options: AgentOption[] }>;
+  #fetch: (path: string) => Promise<AgentOption[]>;
   #changed: () => void;
   #known = new Map<string, AgentOption[]>();
   /** A newer request makes older answers worthless. */
@@ -11,7 +11,7 @@ export class Options {
   /** Sessions with a choice that the server has not confirmed. */
   #waiting = new Set<string>();
 
-  constructor(send: (message: ClientMessage) => boolean, fetch: (path: string) => Promise<{ options: AgentOption[] }>, changed: () => void) {
+  constructor(send: (message: ClientMessage) => boolean, fetch: (path: string) => Promise<AgentOption[]>, changed: () => void) {
     this.#send = send;
     this.#fetch = fetch;
     this.#changed = changed;
@@ -24,7 +24,7 @@ export class Options {
     const turn = (this.#turns.get(sessionId) ?? 0) + 1;
     this.#turns.set(sessionId, turn);
     try {
-      const { options } = await this.#fetch(`/sessions/${encodeURIComponent(sessionId)}/options`);
+      const options = await this.#fetch(`/sessions/${encodeURIComponent(sessionId)}/options`);
       if (this.#turns.get(sessionId) !== turn) return;
       this.#known.set(sessionId, options);
       this.#changed();
@@ -35,7 +35,7 @@ export class Options {
 
   /** What this agent offered the last time. The server never starts an agent to find out. */
   async ofAgent(agent: string): Promise<AgentOption[]> {
-    return (await this.#fetch(`/agents/${encodeURIComponent(agent)}/options`)).options;
+    return this.#fetch(`/agents/${encodeURIComponent(agent)}/options`);
   }
 
   /** Shows the choice at once. When the server refuses it, the real one comes back. */

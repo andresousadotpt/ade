@@ -12,7 +12,6 @@ use crate::{hex, unhex};
 
 /// Before the text that is signed, so that a signature is good for one purpose only.
 const CHANGE: &str = "ade-change-1\n";
-pub const REQUEST: &str = "ade-request-1\n";
 pub const ANSWER: &str = "ade-answer-1\n";
 
 pub const MAX_CONTENT: usize = 64 * 1024;
@@ -158,6 +157,11 @@ pub fn verify(machine: &str, purpose: &str, signed: &Signed) -> Result<()> {
     let text = format!("{purpose}{}", signed.body);
     key.verify_strict(text.as_bytes(), &Signature::from_bytes(&signature))
         .map_err(|_| anyhow!("the signature is wrong"))
+}
+
+/// What a request is signed for. Otherwise one could be sent to another path.
+pub fn request_to(path: &str) -> String {
+    format!("ade-request-1\n{path}\n")
 }
 
 pub fn id_of(key: &SigningKey) -> String {

@@ -4,6 +4,13 @@ import { lineOf, parseDiff, placeAt } from "../src/diff-lines.ts";
 import { HeightIndex } from "../src/height-index.ts";
 
 describe("HeightIndex", () => {
+  it("leaves out a row that is not there", () => {
+    const index = new HeightIndex();
+    index.resize(3, 10);
+    for (const row of [-5, 0.5, 3, Number.NaN]) index.set(row, 100);
+    expect(index.total).toBe(30);
+  });
+
   it("agrees with adding everything up", () => {
     const index = new HeightIndex();
     const plain: number[] = [];

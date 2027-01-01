@@ -9,6 +9,17 @@ export type FrameHost = {
   cancelFrame: (id: number) => void;
 };
 
+/** One that fails must not keep the news from the others. */
+export function tell<T extends unknown[]>(listeners: Iterable<(...news: T) => void>, ...news: T): void {
+  for (const listener of listeners) {
+    try {
+      listener(...news);
+    } catch (error) {
+      console.error("listener", error);
+    }
+  }
+}
+
 const HIDDEN_INTERVAL = 500;
 
 const browserHost: FrameHost = {

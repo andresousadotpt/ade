@@ -7,55 +7,29 @@ import xtermLicence from "../node_modules/@xterm/xterm/LICENSE?raw";
 import markedLicence from "../node_modules/marked/LICENSE?raw";
 import reactLicence from "../node_modules/react/LICENSE?raw";
 import { AgentIcon } from "./agent-icon.tsx";
-import { closeSettings, computer as thisComputer, isMac, openSettings, openSignIn } from "./app.ts";
+import { closeSettings, computer as thisComputer, isMac, openServers, openSettings, openSignIn } from "./app.ts";
 import { copyText } from "./copy.ts";
-import { client } from "./core.ts";
+import { client, useConnected } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
-import { environmentPage, useVariables, VariableDialogs } from "./environment.tsx";
-import { showHidden } from "./hidden-characters.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { shortPath } from "./links.ts";
 import { notificationsOn, setNotifications } from "./news.ts";
+import { moveFocus, PageView, SectionView, shown, words, type Row, type Section } from "./page.tsx";
 import Phones from "./phones.tsx";
 import "./settings.css";
 import { copyInUse, copyState, foundWords, removal, searchSettings, space, type PageId } from "./settings-pages.ts";
 import { savedTextSize, setTextSize, TEXT_SIZES, type TextSize } from "./text-size.ts";
 
-const shown = (text: string) => showHidden(text).text;
-const words = (error: unknown) => (error instanceof TypeError ? "The server did not answer" : (error as Error).message);
-
-/** One setting. The search finds its name and its description, and shows the same row. */
-export type Row = {
-  id: string;
-  name: string;
-  about: string;
-  icon: ReactNode;
-  state?: { words: string; tone: "allowed" | "info" | "needs_you" };
-  control?: ReactNode;
-  /** What else the search finds it by. */
-  words?: string;
-  /** Only the search shows it, because the page has more than rows. */
-  found?: true;
-  /** A filter of the page leaves it out. The search still finds it. */
-  hidden?: boolean;
-  testId?: string;
-  dataName?: string;
-};
-type Section = { title: string; rows: Row[]; note?: ReactNode };
 export type Page = {
   id: PageId; name: string; about: string; icon: IconName; sections: Section[];
   /** What the search looks at. */
   rows: Row[];
   body?: ReactNode;
-  /** A button beside the title, and what stands above the first section. */
-  action?: ReactNode;
-  before?: ReactNode;
-  testId?: string;
 };
 
 const GROUPS: { title: string; pages: PageId[] }[] = [
   { title: isMac ? "On this Mac" : "On this computer", pages: ["computer", "appearance", "shortcuts", "notifications"] },
-  { title: "Agents and devices", pages: ["agents", "environment", "phones"] },
+  { title: "Agents and devices", pages: ["agents", "phones"] },
   { title: "", pages: ["about"] },
 ];
 
@@ -65,7 +39,6 @@ export default function Settings({ page }: { page: PageId }) {
   const nav = useRef<HTMLElement>(null);
   const [licence, setLicence] = useState<{ name: string; text: string }>();
   const copies = useComputer();
-  const variables = useVariables();
   const clear = () => {
     setQuery("");
     field.current!.value = "";
@@ -74,7 +47,7 @@ export default function Settings({ page }: { page: PageId }) {
     clear();
     openSettings(id);
   };
-  const pages: Page[] = [computerPage(copies), appearancePage(useTextSize()), shortcutsPage(), notificationsPage(useNotifications()), agentsPage(useAgents()), environmentPage(variables, () => go("environment")), phonesPage(go), aboutPage(setLicence)];
+  const pages: Page[] = [computerPage(copies), appearancePage(useTextSize()), shortcutsPage(), notificationsPage(useNotifications()), agentsPage(useAgents()), phonesPage(go), aboutPage(setLicence)];
   const searching = query.trim() !== "";
   const found = searchSettings<Row, Page>(pages, query);
   const open = pages.find(({ id }) => id === page)!;
@@ -91,13 +64,7 @@ export default function Settings({ page }: { page: PageId }) {
     window.addEventListener("keydown", keyDown);
     return () => window.removeEventListener("keydown", keyDown);
   }, [searching]);
-  const move = (event: KeyboardEvent) => {
-    const step = { ArrowDown: 1, ArrowUp: -1 }[event.key];
-    if (step === undefined || event.nativeEvent.isComposing) return;
-    event.preventDefault();
-    const stops = [field.current!, ...nav.current!.querySelectorAll<HTMLElement>("button")];
-    stops[stops.indexOf(document.activeElement as HTMLElement) + step]?.focus();
-  };
+  const move = (event: KeyboardEvent) => moveFocus(event, [field.current!, ...nav.current!.querySelectorAll<HTMLElement>("button")]);
 
   return (
     <div className="settings" data-testid="settings">
@@ -130,58 +97,14 @@ export default function Settings({ page }: { page: PageId }) {
           {found.map(({ page: { id, name }, rows }) => <SectionView key={id} section={{ title: name, rows }} />)}
         </PageView>
       ) : (
-        <PageView key={open.id} name={open.name} about={open.about} action={open.action} testId={open.testId}>
-          {open.before}
-          {open.sections.map((section) => <SectionView key={section.title} section={{ ...section, rows: section.rows.filter((row) => !row.found && !row.hidden) }} />)}
+        <PageView key={open.id} name={open.name} about={open.about}>
+          {open.sections.map((section) => <SectionView key={section.title} section={{ ...section, rows: section.rows.filter((row) => !row.found) }} />)}
           {open.body}
         </PageView>
       )}
       {copies.removing && <RemoveCopy copies={copies} path={copies.removing} />}
-      <VariableDialogs state={variables} />
       {licence && <Dialog name="licence" title={licence.name} about="Licence" close={() => setLicence(undefined)}><pre className="licence">{licence.text}</pre></Dialog>}
     </div>
-  );
-}
-
-function PageView({ name, about, live = false, action, testId, children }: { name: string; about: string; live?: boolean; action?: ReactNode; testId?: string; children: ReactNode }) {
-  return (
-    <section className="settings-page" data-testid="settings-page" aria-label={name}>
-      <div data-testid={testId}>
-        <header>
-          <div>
-            <h1>{name}</h1>
-            <p role={live ? "status" : undefined}>{about}</p>
-          </div>
-          {action}
-        </header>
-        {children}
-      </div>
-    </section>
-  );
-}
-
-function SectionView({ section: { title, rows, note } }: { section: Section }) {
-  if (rows.length === 0 && !note) return null;
-  return (
-    <section>
-      {title && <h2>{title}</h2>}
-      {rows.length > 0 && <ul className="settings-rows">{rows.map((row) => <RowView key={row.id} row={row} />)}</ul>}
-      {note}
-    </section>
-  );
-}
-
-function RowView({ row: { id, name, about, icon, state, control, testId = "setting", dataName } }: { row: Row }) {
-  return (
-    <li className="setting" data-testid={testId} data-setting={id} data-name={dataName}>
-      <span className={`setting-icon ${state?.tone === "info" ? "" : (state?.tone ?? "")}`}>{icon}</span>
-      <div>
-        <p className="code-order">{shown(name)}</p>
-        {about && <p className="setting-about code-order">{shown(about)}</p>}
-      </div>
-      {state && <span className={`status ${state.tone}`}><span>{state.words}</span></span>}
-      {control}
-    </li>
   );
 }
 
@@ -192,13 +115,13 @@ const page = (id: PageId, name: string, about: string, icon: IconName, sections:
 
 type Copies = ReturnType<typeof useComputer>;
 function useComputer() {
-  const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
+  const connected = useConnected();
   const sessions = useSyncExternalStore(client.subscribeSessions, client.sessions);
   const [answer, setAnswer] = useState<Computer>();
   const [problem, setProblem] = useState("");
   const [removing, setRemoving] = useState<string>();
   const [removed, setRemoved] = useState("");
-  const load = useCallback(() => client.computer().then((next) => {
+  const load = useCallback(() => client.home.computer().then((next) => {
     setAnswer(next);
     setProblem("");
     return next;
@@ -210,17 +133,24 @@ function useComputer() {
   return { answer, problem, load, tryLoad, sessions, removing, setRemoving, removed, setRemoved };
 }
 
+/** It is not on this page, but this is where people look for it first. */
+const ENVIRONMENT: Row = {
+  id: "environment", name: "Environment variables", about: "In Servers, because each server has its own", words: "secret secrets key token password api .env env", icon: <Icon name="key" />, found: true,
+  control: <button type="button" className="secondary" aria-label="Open Environment" onClick={() => openServers("environment")}>Open</button>,
+};
+
 function computerPage({ answer, problem, tryLoad, sessions, setRemoving, removed }: Copies): Page {
   const about = `These settings change only ${isMac ? thisComputer : "this computer"}.`;
   const note = problem ? <p className="settings-note">{problem} <button type="button" className="quiet-button" onClick={tryLoad}>Try again</button></p>
     : !answer ? <p className="settings-note">Counting, this can take a moment</p> : undefined;
-  if (!answer) return page("computer", "This computer", about, "laptop", [{ title: "What is kept here", rows: [], note }]);
+  if (!answer) return page("computer", "This computer", about, "laptop", [{ title: "What is kept here", rows: [ENVIRONMENT], note }]);
   const { copies, data, dataBytes, worktrees } = answer;
   const copiesBytes = copies.some(({ bytes }) => bytes === null) ? null : copies.reduce((sum, { bytes }) => sum + bytes!, 0);
   return page("computer", "This computer", about, "laptop", [
     {
       title: "What is kept here", note,
       rows: [
+        ENVIRONMENT,
         { id: "data", name: "Sessions and history", about: shortPath(data), icon: <Icon name="sessions" />, state: { words: space(dataBytes), tone: "info" }, control: <CopyPath path={data} what="sessions" /> },
         { id: "worktrees", name: "Folder for separate copies", about: shortPath(worktrees), icon: <Icon name="folder" />, state: { words: space(copiesBytes), tone: "info" }, control: <CopyPath path={worktrees} what="separate copies" /> },
       ],
@@ -287,7 +217,7 @@ function RemoveCopy({ copies, path }: { copies: Copies; path: string }) {
     setBusy(true);
     setProblem("");
     try {
-      await client.removeCopy(path, facts!.lose);
+      await client.home.removeCopy(path, facts!.lose);
     } catch (error) {
       setProblem(words(error));
       // Something may have changed since the question, and then it must be asked again.

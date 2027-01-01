@@ -1,0 +1,141 @@
+import type { CachedRows } from "./cache.ts";
+import type { About, Agent, AgentCommand, AgentOption, FolderInfo, RowsPage, ServerMessage, Session, Shared, SignInState, TerminalRun, Turn, Variables } from "./protocol.ts";
+
+// Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
+// app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
+
+type Check = (value: unknown) => boolean;
+const text: Check = (value) => typeof value === "string";
+const number: Check = Number.isFinite;
+const flag: Check = (value) => typeof value === "boolean";
+const nullOr = (check: Check): Check => (value) => value === null || check(value);
+const optional = (check: Check): Check => (value) => value === undefined || check(value);
+const maybe = (check: Check): Check => optional(nullOr(check));
+const listOf = (check: Check): Check => (value) => Array.isArray(value) && value.every(check);
+const oneOf = (...words: string[]): Check => (value) => words.includes(value as string);
+const shape = (fields: Record<string, Check>): Check => {
+  const checks = Object.entries(fields);
+  return (value) => typeof value === "object" && value !== null && checks.every(([name, check]) => check((value as Record<string, unknown>)[name]));
+};
+
+/** Thrown for an answer that doesn't have the shape from protocol.ts. */
+export class Unreadable extends Error {
+  constructor(what: string) {
+    super(`The server sent ${what} that ADE can't read`);
+  }
+}
+function checked<T>(what: string, check: Check): (value: unknown) => T {
+  return (value) => {
+    if (!check(value)) throw new Unreadable(what);
+    return value as T;
+  };
+}
+
+const session = shape({
+  id: text,
+  title: text,
+  project: text,
+  agent: text,
+  status: oneOf("running", "needs_you", "done"),
+  lastSeq: number,
+  rowCount: number,
+  updatedAt: number,
+  live: flag,
+  statusAt: number,
+  waiting: nullOr(oneOf("approval", "question", "value", "command")),
+  settled: flag,
+  branch: nullOr(text),
+  worktree: flag,
+  changes: nullOr(shape({ rev: number, files: number, added: number, removed: number })),
+  exposed: nullOr(shape({ files: listOf(shape({ path: text, names: listOf(text) })), more: number })),
+  model: nullOr(text),
+  folder: nullOr(text),
+  steers: flag,
+  seesImages: maybe(flag),
+});
+const part = shape({ used: number, total: number });
+
+/** For lists whose parts have an id. The page would leave one of two with the same id behind. */
+const distinct = (one: Check): Check => (value) => listOf(one)(value) && new Set((value as { id: string }[]).map(({ id }) => id)).size === (value as unknown[]).length;
+const sessions = distinct(session);
+
+export const readSession = checked<Session>("a session", session);
+export const readSessions = checked<Session[]>("a list of sessions", sessions);
+const event = shape({ seq: number, ts: number, kind: text });
+export const readAgents = checked<Agent[]>("a list of agents", distinct(shape({ id: text, name: text, icon: maybe(text), seesImages: maybe(flag) })));
+const run = shape({ id: text, at: number, command: text, folder: text, project: text, environment: text, names: listOf(text), cautions: optional(shape({ unseen: listOf(text), short: listOf(text) })) });
+export const readRuns = checked<TerminalRun[]>("a list of commands", distinct(run));
+export const readAbout = checked<About>("facts", shape({ system: text, version: text, upSince: number, cpu: shape({ used: number, cores: number }), memory: part, disk: shape({ free: number, total: number }), tookMs: number }));
+
+/** The page keeps a height for each row up to the last one, so a false number would use up all memory. */
+const MAX_INDEX = 1_000_000;
+const index: Check = (value) => Number.isInteger(value) && (value as number) >= 0 && (value as number) < MAX_INDEX;
+const page = shape({ rows: distinct(shape({ id: text, type: text, index, firstSeq: number, lastSeq: number, ts: number })), seq: number });
+export const readPage = checked<RowsPage>("a part of a chat", page);
+export const readSaved = checked<CachedRows>("a saved chat", (value) => page(value) && shape({ rowCount: index })(value) && (value as CachedRows).rows.every((row) => row.index < (value as CachedRows).rowCount));
+
+
+const check = shape({ row: index, kinds: listOf(text), command: text, state: oneOf("passed", "failed", "unknown"), exitCode: nullOr(number), changedSince: flag });
+const parts = shape({ start: index, end: nullOr(number), startedAt: number, endedAt: nullOr(number), steps: number, images: number, keep: listOf(index), changed: optional(flag), checks: optional(listOf(check)) });
+/** A turn without any row ends one before its start, which can be before the first row. */
+const turn: Check = (value) => {
+  if (!parts(value)) return false;
+  const { start, end } = value as Turn;
+  return end === null || (end >= start - 1 && index(end + 1));
+};
+export const readTurn = checked<Turn>("a turn", turn);
+export const readTurns = checked<Turn[]>("a list of turns", listOf(turn));
+
+const method = shape({ id: text, name: text, description: text, type: oneOf("agent", "terminal"), command: listOf(text), env: (value) => shape({})(value) && Object.values(value as object).every(text), refused: nullOr(text) });
+const SIGN_IN: Record<SignInState["step"], Check> = {
+  starting: shape({}),
+  choose: shape({ status: oneOf("signed_in", "signed_out", "not_needed", "unknown"), accounts: listOf(text), methods: listOf(method), canSignOut: flag, error: nullOr(text) }),
+  working: shape({ methodId: text, link: nullOr(shape({ id: text, url: text, message: text })) }),
+  done: shape({}),
+  closed: shape({ error: nullOr(text) }),
+};
+const signIn: Check = (value) => shape({ step: oneOf(...Object.keys(SIGN_IN)) })(value) && SIGN_IN[(value as SignInState).step](value);
+
+const image = shape({ id: text, type: text, width: number, height: number, bytes: number, name: text });
+const comment = shape({ image: text, x: number, y: number, width: number, height: number, text });
+const waiting = shape({ id: text, text, images: listOf(image), files: optional(listOf(text)), comments: optional(listOf(comment)), when: oneOf("next_step", "after_turn"), from: optional(text) });
+
+const option = shape({ id: text, name: text, category: oneOf("model", "thought_level"), value: text, choices: listOf(shape({ value: text, name: text, description: text, group: nullOr(text) })) });
+export const readOptions = checked<AgentOption[]>("a list of choices", listOf(option));
+export const readCommands = checked<AgentCommand[]>("a list of commands", listOf(shape({ name: text, description: text, hint: nullOr(text) })));
+export const readFolder = checked<FolderInfo>("a folder", shape({ git: flag, branch: nullOr(text), dirty: flag, project: text }));
+
+const project = shape({ key: text, name: text });
+const environment = oneOf("development", "staging");
+const variable = shape({
+  id: text, name: text, kind: oneOf("plain", "secret"), project: nullOr(project), environment: nullOr(environment), value: nullOr(text),
+  createdAt: number, updatedAt: number, usedAt: nullOr(number), unseen: flag,
+});
+const use = shape({ at: number, sessionId: text, agent: text, command: text, names: listOf(text), exitCode: nullOr(number) });
+export const readVariables = checked<Variables>("its variables", shape({ variables: distinct(variable), projects: listOf(project), broken: listOf(text), uses: listOf(use), programs: text }));
+
+const machine = shape({ id: text, name: text, addresses: listOf(text), lastSeen: nullOr(number), lastChange: nullOr(number), missing: nullOr(number), problem: nullOr(text), control: flag });
+export const readShared = checked<Shared>("its group", shape({ me: text, machines: distinct(machine), door: nullOr(number), removedBy: nullOr(text) }));
+
+const isMessage = shape({ type: text });
+/** What is in each message that ADE reads. The rest of an event is for one session only, and so an error there is, too. */
+const MESSAGES = new Map<string, Check>(Object.entries({
+  ready: shape({ sessions }),
+  session: shape({ session }),
+  events: shape({ sessionId: text, events: listOf(event) }),
+  reset: shape({ sessionId: text }),
+  waiting: shape({ sessionId: text, paused: flag, messages: distinct(waiting) }),
+  turn: shape({ sessionId: text, turn }),
+  options: shape({ sessionId: text }),
+  commands: shape({ sessionId: text }),
+  sign_in: shape({ agent: text, state: signIn }),
+  term_exit: shape({ termId: number, code: nullOr(number) }),
+  error: shape({ message: text, sessionId: optional(text), agent: optional(text), termId: optional(number) }),
+} satisfies Partial<Record<ServerMessage["type"], Check>>));
+/** Throws for a message that is not like in protocol.ts. One with a name that is new here is for a newer app. */
+export function readMessage(value: unknown): ServerMessage {
+  if (!isMessage(value)) throw new Unreadable("a message");
+  const message = value as ServerMessage;
+  if (MESSAGES.get(message.type)?.(message) === false) throw new Unreadable(`a message (${message.type})`);
+  return message;
+}

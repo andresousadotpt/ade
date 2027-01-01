@@ -15,12 +15,13 @@ use hyper::body::{Bytes, Incoming};
 use hyper::client::conn::http1::SendRequest;
 use hyper::{HeaderMap, Request, StatusCode};
 use hyper_util::rt::TokioIo;
+use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
 use sha2::Sha256;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
 
-use super::change::{ANSWER, Entry, REQUEST, Signed, sign, verify};
+use super::change::{ANSWER, Entry, Signed, request_to, sign, verify};
 use super::log::{Batch, Log, Numbers, Offer};
 use crate::hex;
 
@@ -32,6 +33,9 @@ pub const MAX_BODY: usize = 4 * 1024 * 1024;
 /// At the most that a group can hold, a machine needs fewer.
 const MAX_ROUNDS: usize = 2_000;
 
+pub const SYNC: &str = "/machine/sync";
+pub const JOIN: &str = "/machine/join";
+pub const PASS: &str = "/machine/pass";
 /// Who signed the body, and the signature. The body itself is the JSON that was signed.
 pub const MACHINE: &str = "ade-machine";
 pub const SIGNATURE: &str = "ade-signature";
@@ -75,6 +79,23 @@ pub struct Join {
     pub addresses: Vec<String>,
 }
 
+/// Asks for a pass for the app.
+#[derive(Serialize, Deserialize)]
+pub struct AskPass {
+    pub to: String,
+    pub challenge: String,
+    pub nonce: String,
+}
+
+#[derive(Serialize, Deserialize)]
+pub struct GivePass {
+    pub to: String,
+    pub nonce: String,
+    /// None when the user has not allowed it.
+    pub pass: Option<String>,
+    pub expires_at: Option<i64>,
+}
+
 /// What each answer has: who asked, and the random text of that request. It makes an old answer
 /// worthless, also for someone who can repeat an old challenge.
 #[derive(Deserialize)]
@@ -83,7 +104,7 @@ struct Meant {
     nonce: String,
 }
 
-/// The answer to both.
+/// The answer to the first two.
 #[derive(Default, Serialize, Deserialize)]
 pub struct Reply {
     pub to: String,
@@ -188,8 +209,7 @@ async fn talk(
                     full: full.clone(),
                     changes: give.clone(),
                 };
-                line.ask(me, "/machine/sync", &request.nonce, &request, None)
-                    .await?
+                line.ask(me, SYNC, &request.nonce, &request, None).await?
             }
         };
         if let Some(name) = reply.removed_by {
@@ -242,6 +262,44 @@ pub async fn read_all(changes: Vec<Signed>) -> Result<Vec<Arc<Entry>>> {
     Ok(tokio::task::spawn_blocking(read).await?)
 }
 
+/// A way in to another server: the pass, when it ends, and the address of the one that gave it.
+pub struct Way {
+    pub pass: String,
+    pub expires_at: i64,
+    pub address: String,
+}
+
+/// Asks for a pass.
+pub async fn pass(me: &Me, peer: &str, addresses: &[String]) -> Result<Option<Way>, Problem> {
+    let mut last = Problem::Silent;
+    for address in addresses {
+        let mut line = match Line::open(address, peer).await {
+            Ok(line) => line,
+            Err(problem) => {
+                last = problem;
+                continue;
+            }
+        };
+        let challenge = line.challenge().await?;
+        let request = AskPass {
+            to: peer.to_owned(),
+            challenge,
+            nonce: nonce()?,
+        };
+        let given: GivePass = line.ask(me, PASS, &request.nonce, &request, None).await?;
+        // Only this address showed that it is the right server, so the pass may go nowhere else.
+        return Ok(given
+            .pass
+            .zip(given.expires_at)
+            .map(|(pass, expires_at)| Way {
+                pass,
+                expires_at,
+                address: address.clone(),
+            }));
+    }
+    Err(last)
+}
+
 /// Uses an invitation. Gives the whole log of the group, and its changes in order.
 pub async fn join(
     me: &Me,
@@ -269,7 +327,7 @@ pub async fn join(
             addresses: own_addresses,
         };
         let reply: Reply = line
-            .ask(me, "/machine/join", &request.nonce, &request, Some(secret))
+            .ask(me, JOIN, &request.nonce, &request, Some(secret))
             .await?;
         let mut log = Log::of(reply.group.clone());
         let mut copied = Copied {
@@ -352,17 +410,17 @@ impl Line {
     }
 
     /// Signs a request, and checks that the answer is from the right machine and for this request.
-    async fn ask(
+    async fn ask<T: DeserializeOwned>(
         &mut self,
         me: &Me,
         path: &str,
         nonce: &str,
         request: &impl Serialize,
         secret: Option<&str>,
-    ) -> Result<Reply, Problem> {
+    ) -> Result<T, Problem> {
         let body = serde_json::to_string(request).map_err(|_| Problem::Wrong)?;
         let proof = secret.map(|secret| hex(&proof_of(secret, &body).finalize().into_bytes()));
-        let signed = sign(&me.key, REQUEST, body);
+        let signed = sign(&me.key, &request_to(path), body);
         let mut headers = HeaderMap::new();
         let given = [
             (MACHINE, Some(&me.id)),
@@ -377,7 +435,7 @@ impl Line {
         let (headers, body) = self
             .post(path, headers, signed.body.into(), MAX_BODY)
             .await?;
-        let read = || -> Result<Reply> {
+        let read = || -> Result<T> {
             let body = String::from_utf8(body.to_vec())?;
             let signature = headers.get(SIGNATURE).context("no signature")?;
             let signature = signature.to_str()?.to_owned();

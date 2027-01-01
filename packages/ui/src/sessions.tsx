@@ -1,6 +1,6 @@
 import type { Session } from "@ade/client";
-import { memo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { computer, isMac, newSessionForm, openSession } from "./app.ts";
+import { memo, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { isMac, newSessionForm, openSession } from "./app.ts";
 import { client } from "./core.ts";
 import { Icon } from "./icons.tsx";
 import { FilterLine, FilterMenu, isFiltered } from "./session-filter.tsx";
@@ -16,11 +16,13 @@ export const Sessions = memo(function Sessions({ openId, creating }: { openId: s
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState(kept);
   const limit = (next: Filter) => setFilter((kept = next));
+  // The server that it was limited to can be gone.
+  useEffect(() => client.subscribeServers(() => { if (kept.server !== undefined && !client.server(kept.server)) limit({ ...kept, server: undefined }); }), []);
   const filtered = isFiltered(filter);
   const field = useRef<HTMLInputElement>(null);
   const groups = groupSessions(sessions, query, filter);
   const waiting = sessions.filter((s) => s.status === "needs_you" && !s.settled).length;
-  const row = (session: Session) => <SessionRow key={session.id} session={session} computer={computer} open={session.id === openId && !creating} pick={openSession} />;
+  const row = (session: Session) => <SessionRow key={session.id} session={session} open={session.id === openId && !creating} pick={openSession} />;
   const found = Object.values(groups).some((group) => group.length > 0);
   const keyDown = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.nativeEvent.isComposing) return;

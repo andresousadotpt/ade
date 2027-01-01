@@ -1,18 +1,20 @@
 import { memo, useSyncExternalStore } from "react";
 import { AgentIcon, useAgent } from "./agent-icon.tsx";
-import { computer, isMac, openFind } from "./app.ts";
+import { isMac, openFind } from "./app.ts";
 import { copyText } from "./copy.ts";
-import { client } from "./core.ts";
+import { client, useServer } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { Menu } from "./menu.tsx";
+import { serverName } from "./server-words.ts";
 
 /** Undefined for a session that this server does not have. */
 export const useSession = (id: string | undefined) => useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === id));
 
 export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: string | undefined }) {
   const session = useSession(sessionId);
-  const agent = useAgent(session?.agent);
+  const server = useServer(sessionId);
+  const agent = useAgent(session?.agent, sessionId);
   const waits = useSyncExternalStore(client.subscribeRequests, () => sessionId !== undefined && client.waiting(sessionId).messages.length > 0);
   const ended = useSyncExternalStore(client.onFrame, () => sessionId !== undefined && client.turnEnded(sessionId));
   if (!session) return <header className="panel-header" />;
@@ -22,7 +24,7 @@ export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: s
     <header className="panel-header">
       <AgentIcon name={agent?.name ?? session.agent} icon={agent?.icon} />
       <h1>{title}</h1>
-      <p>{computer}, <span className="code-order">{showHidden(branch ?? project).text}</span></p>
+      <p>{serverName(server)}, <span className="code-order">{showHidden(branch ?? project).text}</span></p>
       <Menu button={<Icon name="more" />} label="More" testId="more" className="icon-button">
         {(close) => (
           <div role="menu" aria-label="Session" className="menu-items">

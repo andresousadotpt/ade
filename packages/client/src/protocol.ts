@@ -348,6 +348,8 @@ export type ServerMessage =
   | { type: "variables" }
   /** A terminal asks for a command, or one was answered, so ask for the list again. */
   | { type: "runs" }
+  /** Something about the group of this computer changed, so ask for it again. */
+  | { type: "shared" }
   /** The choices of its agent changed, so ask for them again. */
   | { type: "options"; sessionId: string }
   /** The same for the commands of its agent. */
@@ -362,7 +364,44 @@ export type ServerMessage =
  * Where the server is. Asked again before each attempt, because a restarted server has a new port.
  * Without a token, the browser's cookie says who we are. That is how a phone connects.
  */
-export type Endpoint = { url: string; token?: string };
+export type Endpoint = { url: string; token?: string; /** When the token ends. Without it, never. */ until?: number };
+
+/** A computer of the group. `docs/shared-settings.md` says what the parts mean. */
+export type Machine = {
+  /** Its public key. */
+  id: string;
+  name: string;
+  /** Where this computer reaches it. */
+  addresses: string[];
+  lastSeen: number | null;
+  lastChange: number | null;
+  /** How many changes it doesn't have yet. */
+  missing: number | null;
+  problem: string | null;
+  /** The app of that computer may use this server. */
+  control: boolean;
+};
+export type Shared = {
+  me: string;
+  machines: Machine[];
+  /** The port for other computers. Without it, this one can't invite. */
+  door: number | null;
+  /** The computer that removed this one from its last group. */
+  removedBy: string | null;
+};
+export type Invitation = { invitation: string; expiresAt: number };
+/** What a computer is, and how busy. */
+export type About = {
+  system: string;
+  version: string;
+  upSince: number;
+  /** `used` is from 0 to 1, over all cores. */
+  cpu: { used: number; cores: number };
+  memory: { used: number; total: number };
+  disk: { free: number; total: number };
+  /** The work on the server. The rest of the time is the way there and back. */
+  tookMs: number;
+};
 
 /** A phone that may connect. The name is the text of whoever typed it there. */
 export type Phone = { id: string; name: string; addedAt: number; lastSeenAt: number; connected: boolean };

@@ -475,7 +475,7 @@ async fn an_old_copy_of_a_data_folder_should_not_speak_for_its_machine() {
 // ---- The pretend machine ----
 
 /// What the pretend machine puts in each request, and wants to see in the answer.
-const NONCE: &str = "a text of this request";
+pub const NONCE: &str = "a text of this request";
 
 /// Speaks to the door of a server with its own key, and can do everything wrong.
 pub struct Pretend {
@@ -524,7 +524,7 @@ impl Pretend {
 
     /// Sends a body with these headers and the right ones, apart from those that are given.
     pub fn send(&self, path: &str, body: &str, more: &[(&str, &str)]) -> Answer {
-        let signature = signed(&self.key, "ade-request-1\n", body);
+        let signature = signed(&self.key, &format!("ade-request-1\n{path}\n"), body);
         let mut headers = vec![("Host", "elsewhere")];
         for (name, value) in [("ade-machine", &self.id), ("ade-signature", &signature)] {
             if !more.iter().any(|(other, _)| *other == name) {
@@ -536,7 +536,7 @@ impl Pretend {
     }
 
     /// The answer, when its signature is right and it is for this request.
-    fn read(&self, answer: &Answer) -> Value {
+    pub fn read(&self, answer: &Answer) -> Value {
         assert_eq!(answer.status, 200, "{}", answer.body);
         let mut lines = answer.head.lines();
         let signature = lines.find_map(|line| line.strip_prefix("ade-signature: "));
@@ -756,9 +756,11 @@ async fn the_door_should_only_answer_machines_of_the_group() {
     assert_eq!(pretend.send("/machine/sync", &other_group, &[]).status, 403);
     let body = pretend.sync_body(&pretend.challenge(), &[]);
     let thief = Pretend::new(8, &server);
-    let by_thief = signed(&thief.key, "ade-request-1\n", &body);
+    let by_thief = signed(&thief.key, "ade-request-1\n/machine/sync\n", &body);
+    // Otherwise a request to copy would also get a pass.
+    let for_pass = signed(&pretend.key, "ade-request-1\n/machine/pass\n", &body);
     let for_change = signed(&pretend.key, "ade-change-1\n", &body);
-    for signature in ["", "00", &by_thief, &for_change] {
+    for signature in ["", "00", &by_thief, &for_change, &for_pass] {
         let answer = pretend.send("/machine/sync", &body, &[("ade-signature", signature)]);
         assert_eq!(answer.status, 403);
     }
@@ -778,11 +780,11 @@ async fn the_door_should_only_answer_machines_of_the_group() {
     }
     assert_eq!(pretend.send("/machine/sync", &body, &[]).status, 200);
 
-    // Nothing of the app's port is here, and nothing of this on the app's port.
+    // The token of the app counts for nothing here, and nothing of this is on the app's port.
     let auth = format!("Bearer {TOKEN}");
     let headers = [("Host", "127.0.0.1"), ("Authorization", auth.as_str())];
-    for path in ["/", "/sessions", "/shared", "/variables", "/ws"] {
-        assert_eq!(raw(server.port, "GET", path, &headers, "").status, 404);
+    for path in ["/", "/sessions", "/shared", "/variables", "/phones/code"] {
+        assert_eq!(raw(server.port, "GET", path, &headers, "").status, 401);
     }
     let answer = server.server().try_post("/machine/challenge", &json!({}));
     assert_eq!(answer.status, 404);

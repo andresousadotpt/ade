@@ -6,6 +6,7 @@ import { AboveComposer } from "./above-composer.tsx";
 import { getScreen, loadPanels, panels, start, subscribeScreen } from "./app.ts";
 import { ChatHeader } from "./chat-header.tsx";
 import { Composer } from "./composer.tsx";
+import { Guard } from "./guard.tsx";
 import { KeyWarning } from "./key-warning.tsx";
 import { NewSession } from "./new-session.tsx";
 import { OpenCard } from "./open-card.tsx";
@@ -16,16 +17,17 @@ import { TerminalRuns } from "./terminal-run.tsx";
 import { Transcript } from "./transcript.tsx";
 
 function App() {
-  const { sessionId, creating, signIn, list, tool, find, settings, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
-  const { SignIn, Settings, FindBar } = panels;
-  const covered = creating || settings !== undefined;
+  const { sessionId, creating, signIn, list, tool, find, settings, servers, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
+  const { SignIn, Settings, Servers, FindBar } = panels;
+  const covered = creating || settings !== undefined || servers !== undefined;
   return (
     <>
       <main className="app">
         <LeftRail />
         <div className="window">
-          {list && !settings && <Sessions key="list" openId={sessionId} creating={creating} />}
-          {settings && Settings ? <Settings key="settings" page={settings} />
+          {list && !settings && !servers && <Guard key="list"><Sessions openId={sessionId} creating={creating} /></Guard>}
+          <Guard key="page" shows={JSON.stringify([settings, servers, creating, sessionId])}>{settings && Settings ? <Settings key="settings" page={settings} />
+            : servers && Servers ? <Servers key="servers" page={servers} />
             : creating ? <NewSession key="new" canClose={sessionId !== undefined} />
             : (
               <section key="chat" className="chat">
@@ -36,13 +38,13 @@ function App() {
                 {sessionId && <OpenCard sessionId={sessionId} />}
                 {sessionId && <Composer sessionId={sessionId} />}
               </section>
-            )}
-          <Side key="side" tool={covered ? undefined : tool} sessionId={sessionId} terminals={terminals.length > 0} loaded={tool === "files" ? panels.Files !== undefined : panels.Diff !== undefined} />
+            )}</Guard>
+          <Guard key="side" shows={`${sessionId} ${tool}`}><Side tool={covered ? undefined : tool} sessionId={sessionId} terminals={terminals.length > 0} loaded={tool === "files" ? panels.Files !== undefined : panels.Diff !== undefined} /></Guard>
         </div>
         <RightRail />
       </main>
-      {signIn && SignIn && <SignIn key={signIn.agent} agent={signIn.agent} sessionId={signIn.sessionId} />}
-      <TerminalRuns />
+      {signIn && SignIn && <Guard key={`${signIn.server} ${signIn.agent}`}><SignIn {...signIn} /></Guard>}
+      <Guard instead={null}><TerminalRuns /></Guard>
       <KeyWarning />
     </>
   );

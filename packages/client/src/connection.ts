@@ -1,3 +1,4 @@
+import { readMessage } from "./check.ts";
 import type { ClientMessage, Endpoint, ServerMessage } from "./protocol.ts";
 
 export type SocketLike = Pick<WebSocket, "send" | "close" | "readyState" | "binaryType"> & {
@@ -11,16 +12,22 @@ export type SocketLike = Pick<WebSocket, "send" | "close" | "readyState" | "bina
 const REMOVED = 4401;
 /** Thrown by `endpoint` when the server no longer knows this device. The connection then stops. */
 export class SignedOut extends Error {}
+/** Thrown by `endpoint` when the user of that server has not let this app in. It can be tried again. */
+export class NotLetIn extends Error {}
 
 export type ConnectionOptions = {
   /** `again` is true when the last attempt failed. A page can't see why, so it may have to ask. */
   endpoint: (again: boolean) => Promise<Endpoint>;
+  /** An error in it ends the connection, and the next attempt waits longer. */
   onMessage: (message: ServerMessage) => void;
   onBinary: (data: ArrayBuffer) => void;
   /** Runs before the next attempt starts, so state can be brought up to date first. */
   onClose: () => void;
   onFailed?: () => void;
+  /** Without it, the server can let this app in again, so the attempts go on. */
   onSignedOut?: () => void;
+  /** The longest wait between two attempts. */
+  maxDelay?: number;
   createSocket?: (url: string) => SocketLike;
   random?: () => number;
 };
@@ -36,8 +43,8 @@ const HEALTHY_AFTER = 250;
 const MAX_ATTEMPT_AFTER_READY = 2;
 
 /** Wait before attempt `n` (from 0): doubles up to a limit, and half of it is random. */
-export function backoff(n: number, random: () => number): number {
-  const full = Math.min(MAX_DELAY, FIRST_DELAY * 2 ** n);
+export function backoff(n: number, random: () => number, most = MAX_DELAY): number {
+  const full = Math.min(most, FIRST_DELAY * 2 ** n);
   return full / 2 + (full / 2) * random();
 }
 
@@ -47,6 +54,8 @@ export class Connection {
   reconnects = 0;
   /** Attempts that failed since the last time it was connected. */
   failed = 0;
+  /** The last answer was that this app may not come in. */
+  refused = false;
 
   #options: ConnectionOptions;
   #socket: SocketLike | undefined;
@@ -55,6 +64,8 @@ export class Connection {
   #turn = 0;
   #everReady = false;
   #readyAt = 0;
+  /** Something came that could not be read. */
+  #broken = false;
   #lastMessage = 0;
   #pingId = 0;
   #retry: ReturnType<typeof setTimeout> | undefined;
@@ -120,11 +131,12 @@ export class Connection {
       this.#deadline = setTimeout(() => this.#lost(socket), READY_TIMEOUT);
       socket.onopen = () => socket.send(JSON.stringify({ type: "hello", token } satisfies ClientMessage));
       socket.onmessage = (e) => this.#received(socket, e.data);
-      socket.onclose = (e) => (e?.code === REMOVED ? this.#signedOut() : this.#lost(socket));
+      socket.onclose = (e) => (e?.code === REMOVED ? this.#signedOut(socket) : this.#lost(socket));
       socket.onerror = () => {};
     } catch (error) {
       if (turn !== this.#turn) return;
-      if (error instanceof SignedOut) return this.#signedOut();
+      if (error instanceof SignedOut && this.#options.onSignedOut) return this.#signedOut(undefined);
+      this.refused = error instanceof NotLetIn;
       this.#failedOnce();
       this.#scheduleRetry();
     } finally {
@@ -132,9 +144,14 @@ export class Connection {
     }
   }
 
-  #signedOut(): void {
-    this.stop();
-    this.#options.onSignedOut?.();
+  #signedOut(socket: SocketLike | undefined): void {
+    if (this.#options.onSignedOut) {
+      this.stop();
+      this.#options.onSignedOut();
+      return;
+    }
+    // The next attempt asks for another pass, and then it is clear whether this app may still come in.
+    this.#lost(socket);
   }
 
   #failedOnce(): void {
@@ -145,19 +162,28 @@ export class Connection {
   #received(socket: SocketLike, data: string | ArrayBuffer): void {
     if (socket !== this.#socket) return;
     this.#lastMessage = Date.now();
-    if (typeof data !== "string") {
-      this.#options.onBinary(data);
-      return;
+    try {
+      if (typeof data === "string") this.#read(socket, readMessage(JSON.parse(data)));
+      else this.#options.onBinary(data);
+    } catch (error) {
+      console.error("connection", error);
+      if (socket !== this.#socket) return;
+      this.#broken = true;
+      this.#lost(socket);
     }
-    const message = JSON.parse(data) as ServerMessage;
+  }
+
+  #read(socket: SocketLike, message: ServerMessage): void {
     if (message.type === "pong") return;
     if (message.type === "ready") {
       clearTimeout(this.#deadline);
       this.connected = true;
       this.failed = 0;
+      this.refused = false;
       this.#readyAt = Date.now();
       if (this.#everReady) this.reconnects++;
       this.#everReady = true;
+      clearInterval(this.#pinger);
       this.#pinger = setInterval(() => this.#ping(socket), PING_EVERY);
     }
     this.#options.onMessage(message);
@@ -182,16 +208,23 @@ export class Connection {
     socket.close();
     if (this.connected) {
       const healthy = Date.now() - this.#readyAt >= HEALTHY_AFTER;
-      this.#attempt = healthy ? 0 : Math.min(this.#attempt, MAX_ATTEMPT_AFTER_READY);
+      // Otherwise a server that sends nonsense would be asked again and again.
+      if (!this.#broken) this.#attempt = healthy ? 0 : Math.min(this.#attempt, MAX_ATTEMPT_AFTER_READY);
     } else this.#failedOnce();
+    this.#broken = false;
     this.connected = false;
-    this.#options.onClose();
+    try {
+      this.#options.onClose();
+    } catch (error) {
+      // Whatever it was, the next attempt comes, and the one who stops this goes on.
+      console.error("connection", error);
+    }
     this.#scheduleRetry();
   }
 
   #scheduleRetry(): void {
     if (this.#stopped) return;
     clearTimeout(this.#retry);
-    this.#retry = setTimeout(() => void this.#open(), backoff(this.#attempt++, this.#options.random ?? Math.random));
+    this.#retry = setTimeout(() => void this.#open(), backoff(this.#attempt++, this.#options.random ?? Math.random, this.#options.maxDelay));
   }
 }

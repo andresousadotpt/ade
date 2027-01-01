@@ -1,4 +1,4 @@
-import type { NewSession } from "@ade/client";
+import { serverOf, type NewSession } from "@ade/client";
 
 /** The text that is left in a field when `sent` was delivered. The user may have typed on in the meantime. */
 export function withoutSent(text: string, sent: string): string {
@@ -11,16 +11,33 @@ export function withoutSent(text: string, sent: string): string {
 const AGENT = "ade:last-agent";
 const FOLDER = "ade:last-folder";
 /** `worktree` is what the user chose. Until then, a folder with Git gets a separate copy. */
-export const newSession: NewSession & { options: Record<string, string> } = { agent: "", folder: "", text: "", options: {} };
+export const newSession: NewSession & { options: Record<string, string>; /** By its key. */ server: string } = { agent: "", folder: "", text: "", options: {}, server: "" };
+/** Each server has other folders, and can have other agents. */
+const at = (key: string, server: string) => (server === "" ? key : `${key}:${server}`);
 
 export function restoreChoices(): void {
-  newSession.agent ||= localStorage.getItem(AGENT) ?? "";
-  newSession.folder ||= localStorage.getItem(FOLDER) ?? "";
+  newSession.agent ||= localStorage.getItem(at(AGENT, newSession.server)) ?? "";
+  newSession.folder ||= localStorage.getItem(at(FOLDER, newSession.server)) ?? "";
 }
+/** Another server gets what was used there the last time. The text stays. */
+export function changeServer(server: string): void {
+  Object.assign(newSession, { server, agent: "", folder: "", options: {} });
+  delete newSession.worktree;
+  restoreChoices();
+}
+/** The server of a message that is not sent yet: that of its session, or the one that is chosen in the form. */
+export const serverOfDraft = (draft: string): string => (draft === "" ? newSession.server : serverOf(draft));
 export function rememberChoices({ agent, folder }: NewSession): void {
   newSession.text = "";
   newSession.options = {};
   delete newSession.worktree;
-  localStorage.setItem(AGENT, agent);
-  localStorage.setItem(FOLDER, folder);
+  localStorage.setItem(at(AGENT, newSession.server), agent);
+  localStorage.setItem(at(FOLDER, newSession.server), folder);
+}
+/** Nothing stays of a server that is not in the app any more. */
+export function forgetChoices(isThere: (server: string) => boolean): void {
+  for (const name of Object.keys(localStorage)) {
+    const [, server] = /^ade:last-(?:agent|folder):(.+)$/.exec(name) ?? [];
+    if (server !== undefined && !isThere(server)) localStorage.removeItem(name);
+  }
 }

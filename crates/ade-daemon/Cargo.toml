@@ -2,7 +2,7 @@
 name = "ade-daemon"
 version = "0.1.0"
 edition = "2024"
-rust-version = "1.89"
+rust-version = "1.95"
 license = "MIT"
 publish = false
 
@@ -34,6 +34,8 @@ serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.158", features = ["raw_value"] }
 sha2 = "0.11.0"
 similar = { version = "3.3.0", default-features = false, features = ["std", "text"] }
+# The numbers of a computer, on Linux and on a Mac.
+sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
 subtle = "2.6.1"
 tokio = { version = "1.55.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }

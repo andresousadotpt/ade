@@ -15,7 +15,7 @@ export function KeyWarning() {
   return question ? <Ask question={question} /> : null;
 }
 
-function Ask({ question: { found, place: to, project, send, back } }: { question: KeyQuestion }) {
+function Ask({ question: { found, place: to, server, project, send, back } }: { question: KeyQuestion }) {
   const [place, setPlace] = useState<Place>({ allProjects: false, environment: "development" });
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
@@ -40,7 +40,7 @@ function Ask({ question: { found, place: to, project, send, back } }: { question
     setProblem("");
     setBusy(true);
     try {
-      await client.saveFound({ in: to, secrets: [...names].map(([value, name]) => ({ name, value })), ...place });
+      await client.at(server).saveFound({ in: to, secrets: [...names].map(([value, name]) => ({ name, value })), ...place });
     } catch (error) {
       setBusy(false);
       return setProblem(error instanceof TypeError ? "The server did not answer" : (error as Error).message);

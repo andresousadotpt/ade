@@ -1,4 +1,5 @@
-import { AdeClient, IndexedDbCache, type Endpoint, type PromptOptions, type PromptResult } from "@ade/client";
+import { Fleet, IndexedDbCache, serverOf, type Endpoint, type KnownServer, type PromptOptions, type PromptResult, type Server } from "@ade/client";
+import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { markPainted } from "./bench.ts";
 import { ChatList } from "./chat-list.ts";
@@ -7,6 +8,8 @@ import { ChatList } from "./chat-list.ts";
 
 export type Entry = {
   endpoint: (again: boolean) => Promise<Endpoint>;
+  /** Another server of the group. A phone has only the one that it was opened from. */
+  other: (machine: string) => Promise<Endpoint>;
   signedOut?: () => void;
   /** Opens the sign-in dialog. A phone has none. */
   signIn?: (agent: string, sessionId: string) => void;
@@ -19,10 +22,30 @@ export type Entry = {
 };
 
 /** The app fills this in before it starts the client. */
-export const entry: Entry = { endpoint: () => Promise.reject(new Error("not set up")), phone: false };
+export const entry: Entry = { endpoint: () => Promise.reject(new Error("not set up")), other: () => Promise.reject(new Error("not set up")), phone: false };
 
-export const client = new AdeClient({
+/** The computer that the agents work on. */
+const computerName = (): string => (window.ade ? (navigator.userAgent.includes("Mac") ? "This Mac" : "This computer") : location.hostname.split(".")[0]!);
+
+const SERVERS = "ade:servers";
+function knownServers(): KnownServer[] {
+  try {
+    const all: unknown = JSON.parse(localStorage.getItem(SERVERS) ?? "[]");
+    return Array.isArray(all) ? all.filter((one: KnownServer) => typeof one?.id === "string" && typeof one.name === "string") : [];
+  } catch {
+    return [];
+  }
+}
+
+export const client = new Fleet({
   endpoint: (again) => entry.endpoint(again),
+  homeName: computerName(),
+  ...(window.ade ? {
+    other: (machine: string) => entry.other(machine),
+    dropped: (machine: string) => void window.ade!.leaveServer(machine),
+    otherCache: (key: string) => new IndexedDbCache(`ade-cache-${key}`),
+    known: { get: knownServers, set: (servers: KnownServer[]) => localStorage.setItem(SERVERS, JSON.stringify(servers)) },
+  } : {}),
   onSignedOut: () => entry.signedOut?.(),
   cache: new IndexedDbCache(),
   visible: () => document.visibilityState === "visible",
@@ -116,5 +139,11 @@ export function frameStore(): { subscribe: (listener: () => void) => () => void;
   };
 }
 
-/** The computer that the agents work on. */
-export const computerName = (): string => (window.ade ? (navigator.userAgent.includes("Mac") ? "This Mac" : "This computer") : location.hostname.split(".")[0]!);
+// Servers. The id of a session says which one it belongs to. Without one, it is the server of this computer.
+
+const keyIn = (sessionId: string | undefined) => (sessionId === undefined ? "" : serverOf(sessionId));
+export const serverByKey = (key: string): Server | undefined => client.servers().find((server) => server.key === key);
+export const useServers = (): Server[] => useSyncExternalStore(client.subscribeServers, client.servers);
+/** The server of a session, with its name and its state. */
+export const useServer = (sessionId?: string): Server | undefined => useSyncExternalStore(client.subscribeServers, () => serverByKey(keyIn(sessionId)));
+export const useConnected = (sessionId?: string): boolean => useSyncExternalStore(client.subscribeConnected, () => client.isConnected(sessionId));

@@ -1,0 +1,211 @@
+import { IDBFactory } from "fake-indexeddb";
+import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
+import { Fleet, IndexedDbCache, NotLetIn, serverOf, type Endpoint, type FleetOptions, type KnownServer, type Machine, type Shared } from "../src/index.ts";
+import { FakeServer } from "./fake-server.ts";
+
+const HOME = "a".repeat(64);
+const FAR = "b".repeat(64);
+const far = (id: string) => `${FAR}~${id}`;
+
+let home: FakeServer;
+let other: FakeServer;
+const fleets: Fleet[] = [];
+let known: KnownServer[];
+
+const machine = (id: string, name: string): Machine => ({ id, name, addresses: [], lastSeen: null, lastChange: null, missing: null, problem: null, control: false });
+const group = (...machines: Machine[]): Shared => ({ me: HOME, machines: [machine(HOME, "This Mac"), ...machines], door: null, removedBy: null });
+const until = (check: () => boolean) => vi.waitFor(() => { if (!check()) throw new Error("not yet"); }, { timeout: 5_000, interval: 5 });
+const stateOf = (fleet: Fleet, key = FAR) => fleet.servers().find((server) => server.key === key)?.state;
+
+function connect(options: Partial<FleetOptions> = {}): Fleet {
+  const fleet = new Fleet({
+    endpoint: async () => ({ url: home.url, token: home.token }),
+    other: async () => ({ url: other.url, token: other.token }),
+    known: { get: () => known, set: (servers) => void (known = servers) },
+    frameHost: { requestFrame: (run) => setTimeout(run, 4) as unknown as number, cancelFrame: (id) => clearTimeout(id) },
+    random: () => 0,
+    ...options,
+  });
+  fleets.push(fleet);
+  fleet.start();
+  return fleet;
+}
+
+let made = 0;
+function reply(server: FakeServer, text: string, id = "s1") {
+  const rowId = `t${++made}`;
+  server.add(id, { kind: "text_start", rowId }, { kind: "text_delta", rowId, text }, { kind: "text_end", rowId });
+}
+const texts = (fleet: Fleet, id: string) => {
+  const { state } = fleet.open(id);
+  return Array.from({ length: state.rowCount }, (_, i) => state.row(i)).map((row) => (row && "text" in row ? row.text : ""));
+};
+
+beforeEach(async () => {
+  [home, other] = await Promise.all([new FakeServer().start(), new FakeServer().start()]);
+  reply(home, "at home");
+  reply(other, "far away");
+  home.shared = group(machine(FAR, "hetzner-1"));
+  known = [];
+});
+afterEach(async () => {
+  vi.useRealTimers();
+  for (const fleet of fleets.splice(0)) fleet.stop();
+  await Promise.all([home.stop(), other.stop()]);
+});
+
+describe("several servers", () => {
+  it("keeps sessions with the same id apart", async () => {
+    const fleet = connect();
+    await until(() => fleet.sessions().length === 2);
+    expect(fleet.sessions().map(({ id }) => id)).toEqual(["s1", far("s1")]);
+    expect(fleet.sessions().map(({ id }) => serverOf(id))).toEqual(["", FAR]);
+
+    fleet.open("s1");
+    await until(() => texts(fleet, "s1").join() === "at home");
+    fleet.open(far("s1"));
+    await until(() => texts(fleet, far("s1")).join() === "far away");
+
+    other.requests.length = 0;
+    await expect(fleet.prompt(far("s1"), "only there")).resolves.toEqual({ ok: true });
+    expect(other.rows("s1").at(-1)).toMatchObject({ type: "user", text: "only there" });
+    expect(home.rows("s1")).toHaveLength(1);
+    expect(home.received.filter(({ type }) => type === "prompt")).toEqual([]);
+
+    // The other server never hears of the prefix.
+    await fleet.changes(far("s1"));
+    fleet.stopTurn(far("s1"));
+    const shell = fleet.of(far("s1")).terminals;
+    shell.open(shell.nextId(), "shell", far("s1"), 80, 24, { data: () => {}, exit: () => {}, restarted: () => {} });
+    await until(() => other.received.at(-1)?.type === "term_open");
+    expect(JSON.stringify(other.received) + other.requests.join()).not.toContain(FAR);
+    // And no two terminals have the same number.
+    expect(fleet.home.terminals.nextId()).not.toBe(shell.nextId());
+
+    const session = await fleet.server(FAR)!.createSession({ agent: "claude", folder: "/work", text: "new" });
+    expect(serverOf(session.id)).toBe(FAR);
+    await until(() => fleet.sessions().some(({ id }) => id === session.id));
+    expect(fleet.ledger).toEqual({ gaps: 0, duplicates: 0 });
+  });
+
+  it("shows what is there while another server never answers", async () => {
+    const fleet = connect({ other: () => new Promise(() => {}) });
+    await until(() => fleet.isConnected() && fleet.sessions().length === 1);
+    fleet.open("s1");
+    await until(() => texts(fleet, "s1").join() === "at home");
+    expect(stateOf(fleet)).toBe("connecting");
+    expect(fleet.isConnected(far("s1"))).toBe(false);
+    expect(fleet.canAnswer(far("s1"))).toBe(false);
+  });
+
+  it("shows saved sessions of a server before anything has answered", async () => {
+    const factory = new IDBFactory();
+    const caches = { cache: new IndexedDbCache("home", factory), otherCache: (key: string) => new IndexedDbCache(key, factory) };
+    const first = connect(caches);
+    first.open(far("s1"));
+    await until(() => known.length === 1);
+    first.open(far("s1"));
+    await until(() => texts(first, far("s1")).join() === "far away");
+    await first.save();
+    first.stop();
+    expect(known).toMatchObject([{ id: FAR, name: "hetzner-1" }]);
+
+    const never = (): Promise<Endpoint> => new Promise(() => {});
+    const second = connect({ ...caches, endpoint: never, other: never });
+    second.open(far("s1"));
+    await until(() => second.sessions().length === 2 && texts(second, far("s1")).join() === "far away");
+    expect(second.servers().map(({ name }) => name)).toEqual(["", "hetzner-1"]);
+
+    // Out of the group, out of the app, and off the disk.
+    const third = connect(caches);
+    await until(() => third.isConnected(far("s1")));
+    home.shared = group();
+    home.send({ type: "shared" });
+    await until(() => third.servers().length === 1 && third.sessions().length === 1);
+    expect(third.knows(far("s1"))).toBe(false);
+    expect(known).toEqual([]);
+    await vi.waitFor(async () => expect((await factory.databases()).map(({ name }) => name)).toEqual(["home"]));
+  });
+
+  it("applies every event once after 20 dropped connections of one server", async () => {
+    const fleet = connect();
+    await until(() => fleet.isConnected(far("s1")));
+    fleet.open(far("s1"));
+    const there = fleet.server(FAR)!;
+    for (let i = 0; i < 20; i++) {
+      // Right after a drop, it can still look connected.
+      await until(() => there.connected && there.reconnects === i);
+      reply(other, `${i} `);
+      other.drop();
+      reply(other, `${i}b `);
+    }
+    await until(() => fleet.lastSeqs()[far("s1")] === other.lastSeq("s1"));
+    expect(texts(fleet, far("s1"))).toEqual(other.rows("s1").map((row) => ("text" in row ? row.text : "")));
+    expect(fleet.ledger).toEqual({ gaps: 0, duplicates: 0 });
+    expect(there.reconnects).toBeGreaterThanOrEqual(19);
+    expect(fleet.home.reconnects).toBe(0);
+  }, 30_000);
+
+  it("says how each server is", async () => {
+    let letIn = false;
+    const fleet = connect({
+      other: async () => {
+        if (!letIn) throw new NotLetIn("no");
+        return { url: other.url, token: other.token };
+      },
+    });
+    await until(() => stateOf(fleet) === "refused");
+    letIn = true;
+    await until(() => stateOf(fleet) === "ready");
+    expect(stateOf(fleet, "")).toBe("ready");
+
+    letIn = false;
+    // Its user took it back, and the server says so at once.
+    other.close(4401);
+    await until(() => stateOf(fleet) === "refused");
+    letIn = true;
+    await until(() => stateOf(fleet) === "ready");
+
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await other.stop();
+    await until(() => stateOf(fleet) === "reconnecting");
+    const lost = Date.now();
+    vi.setSystemTime(lost + 61_000);
+    fleet.requestFrame();
+    await until(() => stateOf(fleet) === "offline");
+    expect(fleet.servers()[1]!.lastSeen).toBeLessThanOrEqual(lost);
+    expect(stateOf(fleet, "")).toBe("ready");
+    other = await new FakeServer().start();
+  });
+
+  it("asks for a new pass before the old one ends, and keeps the connection", async () => {
+    let passes = 0;
+    const fleet = connect({ other: async () => ({ url: other.url, token: other.token, until: Date.now() + (++passes === 1 ? 1_000 : 3_600_000) }) });
+    await until(() => fleet.isConnected(far("s1")));
+    await until(() => fleet.agents(far("s1")) !== undefined);
+    await Promise.all([fleet.changes(far("s1")), fleet.changes(far("s1"))]);
+    await fleet.changes(far("s1"));
+    expect(passes).toBe(2);
+    expect(fleet.server(FAR)!.reconnects).toBe(0);
+  });
+
+  it("draws one time for changes of all servers", async () => {
+    let drawn = 0;
+    const waiting: (() => void)[] = [];
+    const fleet = connect({ batch: (update) => { drawn++; update(); }, frameHost: { requestFrame: (run) => waiting.push(run), cancelFrame: () => {} } });
+    const frame = () => waiting.splice(0).forEach((run) => run());
+    await until(() => { frame(); return fleet.sessions().length === 2 && fleet.isConnected(far("s1")) && fleet.agents(far("s1")) !== undefined; });
+    let told = 0;
+    fleet.subscribeSessions(() => told++);
+    const before = fleet.sessions();
+    frame();
+    expect(fleet.sessions()).toBe(before);
+    home.tell("s1", { title: "one" });
+    other.tell("s1", { title: "two" });
+    const titles = () => fleet.sessions().map(({ title }) => title).join();
+    drawn = 0;
+    await until(() => titles() === "one,two");
+    frame();
+    expect([drawn, told]).toEqual([1, 1]);
+  });
+});

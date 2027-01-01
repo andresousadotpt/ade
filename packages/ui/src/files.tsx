@@ -3,7 +3,7 @@ import { useEffect, useId, useLayoutEffect, useMemo, useRef, useState, useSyncEx
 import { closeFile, getScreen, openFile, subscribeScreen, type OpenFile } from "./app.ts";
 import { size } from "./approval.ts";
 import { useSession } from "./chat-header.tsx";
-import { client, entry } from "./core.ts";
+import { client, entry, useConnected } from "./core.ts";
 import { LONGEST_LINE } from "./diff-lines.ts";
 import { changeWords, fileLines, moveIn, shownFolders, splitPath, treeRows, type Listing, type TreeRow } from "./file-tree.ts";
 import "./files.css";
@@ -44,7 +44,7 @@ export default function Files({ sessionId }: { sessionId: string }) {
 function Panel({ session }: { session: Session }) {
   const { id, changes } = session;
   const before = kept.get(id);
-  const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
+  const connected = useConnected(id);
   const file = useSyncExternalStore(subscribeScreen, () => getScreen().files[id]);
   const path = file?.path;
   const [tab, setTab] = useState<Tab>(() => before?.tab ?? (changes && changes.files > 0 ? "changed" : "all"));
@@ -317,7 +317,7 @@ function FileView({ sessionId, target, version, deleted, retry }: { sessionId: s
             {note}
             {problem && (deleted ? <button type="button" className="quiet-button" onClick={() => entry.seeChanges?.()}>See changes</button> : <button type="button" className="quiet-button" onClick={retry}>Try again</button>)}
           </p>
-        ) : file!.image ? <FileImage image={file!.image} /> : (
+        ) : file!.image ? <FileImage sessionId={sessionId} image={file!.image} /> : (
           <div style={{ height: text.lines.length * LINE, minWidth: `calc(${Math.min(text.longest, LONGEST_LINE + 40)}ch + 80px)` }}>
             <div style={{ transform: `translateY(${start * LINE}px)` }}>{lines}</div>
           </div>
@@ -331,14 +331,14 @@ function FileView({ sessionId, target, version, deleted, retry }: { sessionId: s
 /** As much room as the panel usually has. A narrower one only makes the image smaller. */
 const ROOM = 440;
 
-function FileImage({ image }: { image: Image }) {
+function FileImage({ sessionId, image }: { sessionId: string; image: Image }) {
   const shape = { ...aloneSize(image, ROOM), cut: false };
-  const failed = useSyncExternalStore(subscribePictures, () => pictureOf(image, shape).failed);
+  const failed = useSyncExternalStore(subscribePictures, () => pictureOf(sessionId, image, shape).failed);
   return (
     <>
       {/* It stays in the page when it failed, because it holds on to the attempt. */}
-      <div className="file-image" hidden={failed}><div style={{ width: shape.width, aspectRatio: `${shape.width} / ${shape.height}` }}><Picture image={image} {...shape} /></div></div>
-      {failed && <p className="note">The image could not be loaded. <button type="button" className="quiet-button" onClick={() => retryPicture(image, shape)}>Try again</button></p>}
+      <div className="file-image" hidden={failed}><div style={{ width: shape.width, aspectRatio: `${shape.width} / ${shape.height}` }}><Picture from={sessionId} image={image} {...shape} /></div></div>
+      {failed && <p className="note">The image could not be loaded. <button type="button" className="quiet-button" onClick={() => retryPicture(sessionId, image, shape)}>Try again</button></p>}
     </>
   );
 }

@@ -1,12 +1,13 @@
 import type { Image } from "@ade/client";
 import { client, frameStore } from "./core.ts";
+import { serverOfDraft } from "./drafts.ts";
 
 // Small pictures of images. The file is fetched with our own credentials, drawn small once, and then let go.
 // The page only ever shows a `blob:` address that was made here, and gives it back when nobody uses it.
 
 export type Shape = { width: number; height: number; /** Cut from the bottom to fill the shape, or shown whole inside it. */ cut: boolean };
 export type Picture = { url: string | undefined; failed: boolean };
-type Entry = { image: Image; shape: Shape; picture: Picture; users: number; work: AbortController | undefined };
+type Entry = { /** The session or the draft that it belongs to, for its server. */ from: string; image: Image; shape: Shape; picture: Picture; users: number; work: AbortController | undefined };
 
 /** Pictures that nobody shows now, for when the user scrolls back. */
 const MOST_IDLE = 40;
@@ -18,7 +19,7 @@ const entries = new Map<string, Entry>();
 const store = frameStore();
 export const subscribePictures = store.subscribe;
 
-const keyOf = (image: Image, { width, height, cut }: Shape) => `${image.id}:${Math.round(width)}x${Math.round(height)}:${cut}`;
+const keyOf = (from: string, image: Image, { width, height, cut }: Shape) => `${serverOfDraft(from)}:${image.id}:${Math.round(width)}x${Math.round(height)}:${cut}`;
 
 /** Draws an image so that it fits the shape, in the pixels of this screen. It is never made larger. */
 export async function drawSmall(file: Blob, { width, height, cut }: Shape): Promise<Blob> {
@@ -58,7 +59,7 @@ async function load(entry: Entry): Promise<void> {
   let picture: Picture;
   try {
     work.signal.throwIfAborted();
-    const small = await drawSmall(await client.image(entry.image, work.signal), entry.shape);
+    const small = await drawSmall(await client.at(serverOfDraft(entry.from)).image(entry.image, work.signal), entry.shape);
     work.signal.throwIfAborted();
     picture = { url: URL.createObjectURL(small), failed: false };
   } catch {
@@ -73,10 +74,10 @@ async function load(entry: Entry): Promise<void> {
 }
 
 /** Someone shows this picture. Call the returned function when that ends. */
-export function usePictureOf(image: Image, shape: Shape): () => void {
-  const key = keyOf(image, shape);
+export function usePictureOf(from: string, image: Image, shape: Shape): () => void {
+  const key = keyOf(from, image, shape);
   let entry = entries.get(key);
-  if (!entry) entry = { image, shape, picture: NOTHING, users: 0, work: undefined };
+  if (!entry) entry = { from, image, shape, picture: NOTHING, users: 0, work: undefined };
   // The newest at the end.
   entries.delete(key);
   entries.set(key, entry);
@@ -87,10 +88,10 @@ export function usePictureOf(image: Image, shape: Shape): () => void {
   };
 }
 
-export const pictureOf = (image: Image, shape: Shape): Picture => entries.get(keyOf(image, shape))?.picture ?? NOTHING;
+export const pictureOf = (from: string, image: Image, shape: Shape): Picture => entries.get(keyOf(from, image, shape))?.picture ?? NOTHING;
 
-export function retryPicture(image: Image, shape: Shape): void {
-  const entry = entries.get(keyOf(image, shape));
+export function retryPicture(from: string, image: Image, shape: Shape): void {
+  const entry = entries.get(keyOf(from, image, shape));
   if (!entry || entry.work) return;
   entry.picture = NOTHING;
   store.changed();
@@ -117,6 +118,5 @@ export function forgetPictures(): void {
 }
 
 client.subscribeConnected(() => {
-  if (!client.isConnected()) return;
-  for (const { image, shape, picture, users } of [...entries.values()]) if (picture.failed && users > 0) retryPicture(image, shape);
+  for (const { from, image, shape, picture, users } of [...entries.values()]) if (picture.failed && users > 0 && client.isConnected(from)) retryPicture(from, image, shape);
 });

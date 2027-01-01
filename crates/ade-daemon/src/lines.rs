@@ -9,6 +9,7 @@ use axum::extract::Extension;
 use hyper_util::rt::TokioIo;
 use hyper_util::service::TowerToHyperService;
 use tokio::net::{TcpListener, TcpStream};
+use tokio::sync::watch;
 use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -29,11 +30,23 @@ pub struct Line {
     /// When it ends, unless a new request or a WebSocket starts.
     deadline: Mutex<Instant>,
     end: CancellationToken,
+    /// Ends what its last known sender may do here.
+    right: watch::Sender<CancellationToken>,
 }
 
 impl Line {
     pub fn trust(&self, known: Option<&str>) {
         *lock(&self.known) = known.map(str::to_owned);
+    }
+
+    /// It closes when this right ends, also in the middle of a request.
+    pub fn end_with(&self, right: CancellationToken) {
+        self.right.send_replace(right);
+    }
+
+    /// Someone else needs its place. A WebSocket has to look at this until it knows who is there.
+    pub async fn ended(&self) {
+        self.end.cancelled().await;
     }
 
     /// From now on, it may stay open for so long.
@@ -72,6 +85,7 @@ impl Lines {
             known: Mutex::default(),
             deadline: Mutex::new(Instant::now() + FIRST_REQUEST),
             end: CancellationToken::new(),
+            right: watch::Sender::default(),
         });
         self.0.push(Arc::downgrade(&line));
         Some(line)
@@ -115,14 +129,21 @@ async fn serve_line(stream: TcpStream, router: Router, line: Arc<Line>, stop: Ca
         .serve_connection(TokioIo::new(stream), TowerToHyperService::new(router))
         .with_upgrades();
     tokio::pin!(connection);
+    let mut rights = line.right.subscribe();
     loop {
+        let right = rights.borrow_and_update().clone();
         let deadline = *lock(&line.deadline);
         tokio::select! {
+            // The reasons to end come first: a request that lost its right must not go one step
+            // further.
+            biased;
+            () = right.cancelled() => return,
+            () = line.end.cancelled() => return,
+            () = stop.cancelled() => return,
             // Ends here when it becomes a WebSocket, which has its own limits. An error means
             // that the other side is gone or does not speak HTTP.
             _ = &mut connection => return,
-            () = line.end.cancelled() => return,
-            () = stop.cancelled() => return,
+            _ = rights.changed() => {}
             () = tokio::time::sleep_until(deadline) => {
                 if *lock(&line.deadline) <= Instant::now() {
                     return;

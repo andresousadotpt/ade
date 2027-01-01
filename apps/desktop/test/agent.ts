@@ -3,13 +3,12 @@
 // node test/agent.ts [--target <cargo target folder>] [--shots <folder>]
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
-import { connect, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { ElectronApplication, Locator, Page } from "playwright-core";
 import { askHeight } from "../../../packages/ui/src/approval.ts";
 import { setMetrics } from "../../../packages/ui/src/metrics.ts";
-import { built, check, chosenAgent, finish, folder, launch, shot, shots, sleep, typeFolder, until } from "./harness.ts";
+import { built, check, chosenAgent, finish, folder, launch, proxy, shot, shots, sleep, typeFolder, until } from "./harness.ts";
 
 const daemon = built("ade-daemon");
 const pretend = built("examples/fake_agent");
@@ -84,25 +83,6 @@ async function heights(page: Page): Promise<void> {
   const drawn = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".row.ask")].map((e) => ({ index: Number(e.dataset.index), height: e.offsetHeight, width: e.clientWidth - Number.parseFloat(getComputedStyle(e).paddingLeft) - Number.parseFloat(getComputedStyle(e).paddingRight) })));
   const wrong = drawn.map((d) => ({ ...d, guess: askHeight(rows.find((r) => r.index === d.index), d.width) })).filter((d) => Math.abs(d.guess - d.height) > 30);
   check(`the guessed heights of ${drawn.length} approvals are close`, drawn.length > 0 && wrong.length === 0, wrong);
-}
-
-/** Passes everything on to the server, and can cut every connection like a bad network. */
-function proxy(port: number): Promise<{ url: string; cut: () => void; close: () => void }> {
-  const open = new Set<Socket>();
-  const server = createServer((client) => {
-    const upstream = connect(port, "127.0.0.1");
-    for (const [from, to] of [[client, upstream], [upstream, client]] as const) {
-      open.add(from);
-      from.on("error", () => {});
-      from.on("close", () => { open.delete(from); to.destroy(); });
-      from.pipe(to);
-    }
-  });
-  const cut = () => { for (const socket of open) socket.resetAndDestroy(); };
-  return new Promise((done) => server.listen(0, "127.0.0.1", () => {
-    const { port } = server.address() as { port: number };
-    done({ url: `http://127.0.0.1:${port}`, cut, close: () => { cut(); server.close(); } });
-  }));
 }
 
 let app: ElectronApplication | undefined;

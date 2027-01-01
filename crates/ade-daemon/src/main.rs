@@ -1,6 +1,7 @@
 //! The server of ADE. `docs/speed-test.md`, `docs/real-agent.md`, `docs/phone.md`,
 //! `docs/sessions.md`, `docs/chat.md` and `docs/variables.md` are the contracts.
 
+mod about;
 mod acp;
 mod agents;
 mod changes;
@@ -66,6 +67,7 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::about::Meter;
 use crate::agents::{Agents, Parts};
 use crate::images::Images;
 use crate::load::Load;
@@ -157,6 +159,7 @@ pub struct App {
     data: PathBuf,
     phones: Arc<Phones>,
     shared: Arc<Shared>,
+    meter: Meter,
     /// None without a port for phones.
     phone_door: Option<Door>,
     token: String,
@@ -276,7 +279,14 @@ async fn serve(args: ServeArgs) -> Result<()> {
     let phones = Phones::open(Arc::clone(&store), args.phone_code_seconds).await?;
     let terminals = Terminals::open(&args.data, port)?;
     let machine_listener = match args.machine_port {
-        Some(port) => Some(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?),
+        Some(port) => match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
+            Ok(listener) => Some(listener),
+            // The user can work without it, and the page of this server says that it is missing.
+            Err(error) => {
+                log(format_args!("other machines cannot connect: {error}"));
+                None
+            }
+        },
         None => None,
     };
     let machine_port = machine_listener.as_ref().map(TcpListener::local_addr);
@@ -292,6 +302,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
         phones,
         terminals,
         shared,
+        meter: Meter::default(),
         phone_door,
         data: args.data,
         store,
@@ -315,7 +326,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
     }
     if let Some(listener) = machine_listener {
         ready["machinePort"] = machine_port.into();
-        let router = shared::door::router(&app.shared);
+        let router = shared::door::router(&app.shared).merge(http::for_machines(&app));
         app.tasks.spawn(lines::serve(
             listener,
             router,

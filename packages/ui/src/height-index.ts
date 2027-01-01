@@ -32,6 +32,8 @@ export class HeightIndex {
   }
 
   set(index: number, height: number): void {
+    // The loop below would never end for some of them.
+    if (!Number.isInteger(index) || index < 0 || index >= this.size) return;
     const change = height - this.#heights[index]!;
     if (change === 0) return;
     this.#heights[index] = height;

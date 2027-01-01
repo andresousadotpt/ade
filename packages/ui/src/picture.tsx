@@ -8,15 +8,15 @@ import { openViewer } from "./viewer-store.ts";
 const words = (text: string) => showHidden(text).text;
 
 /** Draws one image small. What is around it gives it its size, so nothing moves when it arrives. */
-export const Picture = memo(function Picture({ image, width, height, cut = false }: { image: Image } & Omit<Shape, "cut"> & { cut?: boolean }) {
-  const { url, failed } = usePicture(image, { width, height, cut });
+export const Picture = memo(function Picture({ from, image, width, height, cut = false }: { /** The session or the draft that it belongs to. */ from: string; image: Image } & Omit<Shape, "cut"> & { cut?: boolean }) {
+  const { url, failed } = usePicture(from, image, { width, height, cut });
   if (url) return <img className={cut ? "picture cut-off" : "picture"} src={url} alt="" draggable={false} />;
   return failed ? <span className="picture-failed">Couldn't load. Try again</span> : null;
 });
 
-function usePicture(image: Image, { width, height, cut }: Shape) {
-  useEffect(() => usePictureOf(image, { width, height, cut }), [image.id, width, height, cut]);
-  return useSyncExternalStore(subscribePictures, useCallback(() => pictureOf(image, { width, height, cut }), [image.id, width, height, cut]));
+function usePicture(from: string, image: Image, { width, height, cut }: Shape) {
+  useEffect(() => usePictureOf(from, image, { width, height, cut }), [from, image.id, width, height, cut]);
+  return useSyncExternalStore(subscribePictures, useCallback(() => pictureOf(from, image, { width, height, cut }), [from, image.id, width, height, cut]));
 }
 
 type Place = { sessionId: string; row: number };
@@ -25,13 +25,13 @@ type TileProps = Place & { image: Image; nth: number; shape: Shape; label?: stri
 /** A button that opens the viewer. The name is the agent's own text. */
 function Tile({ sessionId, row, image, nth, shape, label, more = 0, className = "tile", style }: TileProps) {
   const click = () => {
-    if (pictureOf(image, shape).failed) retryPicture(image, shape);
+    if (pictureOf(sessionId, image, shape).failed) retryPicture(sessionId, image, shape);
     else openViewer({ sessionId, row, nth, id: image.id });
   };
   const name = words(image.name) || "Image";
   return (
     <button type="button" className={className} style={style} data-testid="image" data-image={`${row}:${nth}`} title={name} aria-label={more > 0 ? `Open ${name}, and ${more} more` : `Open ${name}`} onClick={click}>
-      <Picture image={image} {...shape} />
+      <Picture from={sessionId} image={image} {...shape} />
       {label && <span className="tile-label">{label}</span>}
       {more > 0 && <span className="tile-more">+{more}</span>}
     </button>

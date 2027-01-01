@@ -250,8 +250,8 @@ async function pageChecks(): Promise<void> {
   await warningChecks(page, server);
 
   // The page
-  await page.click(id("rail-settings"));
-  await page.click(id("settings-environment"));
+  await page.click(id("rail-servers"));
+  await page.click(id("servers-environment"));
   const rows = page.locator(id("variable"));
   await until("the variables are there", async () => (await rows.count()) === 5);
   check("a plain one shows its value, and a broken one says so", (await textOf(page, `${id("variable")}[data-name="LOG_LEVEL"]`)).includes("LOG_LEVEL = debug") && (await textOf(page, `${id("variable")}[data-name="OLD_TOKEN"]`)).includes("Can't be opened"));
@@ -260,12 +260,11 @@ async function pageChecks(): Promise<void> {
   await shot(page, "4-environment");
   await page.locator(id("variable-filter"), { hasText: "acme-api" }).click();
   check("a project shows what it can use", (await rows.evaluateAll((all) => all.map((e) => e.getAttribute("data-name")).sort().join())) === "DATABASE_URL,LOG_LEVEL,NPM_TOKEN");
-  await page.fill(`${id("settings")} nav input`, "stripe");
-  await until("the search finds a variable", async () => (await rows.count()) === 1);
-  await page.fill(`${id("settings")} nav input`, "secret");
-  await until("and the page", async () => (await count(page, '[data-setting="environment"]')) === 1);
-  await page.fill(`${id("settings")} nav input`, "");
-  await page.click(id("settings-environment"));
+  await page.click(id("rail-settings"));
+  await page.fill(id("settings-search"), "secret");
+  await until("the search of Settings knows where they are", async () => (await count(page, '[data-setting="environment"]')) === 1);
+  await page.click('[data-setting="environment"] button');
+  await until("and opens the page", async () => (await rows.count()) === 5);
 
   // Adding
   const dialog = "dialog[open]";
@@ -333,9 +332,15 @@ async function pageChecks(): Promise<void> {
 
   // A window of 900 px, with large text
   await app.evaluate(({ BrowserWindow }) => BrowserWindow.getAllWindows()[0]!.setContentSize(900, 700));
+  await press(page, id("rail-settings"));
+  await page.locator(id("settings")).waitFor();
   await press(page, id("settings-appearance"));
+  await page.locator(id("text-size-large")).waitFor({ state: "attached" });
   await press(page, id("text-size-large"));
-  await press(page, id("settings-environment"));
+  await press(page, id("rail-servers"));
+  await page.locator(id("servers")).waitFor();
+  await press(page, id("servers-environment"));
+  await page.locator(id("variables-page")).waitFor();
   await sleep(300);
   /** Playwright cuts a page with another zoom, so the window draws this one itself. */
   const small = async (name: string) => {
@@ -514,7 +519,8 @@ async function warningChecks(page: Page, server: FakeServer): Promise<void> {
   server.allowed = [{ id: "a1", ...run }];
   server.tellRuns([]);
   server.send({ type: "variables" });
-  await page.click(id("settings-environment"));
+  await page.click(id("rail-servers"));
+  await page.click(id("servers-environment"));
   const [fromTerminal] = server.variables;
   const row = `${id("variable")}[data-name="${fromTerminal!.name}"]`;
   await until("a secret from a terminal is marked", async () => (await textOf(page, row)).includes("Someone added it in a terminal") && (await textOf(page, row)).includes("Is this yours?"));
@@ -664,8 +670,8 @@ async function serverChecks(): Promise<void> {
   await until("the card is gone", async () => (await count(page, id("terminal-run"))) === 0);
 
   // The page, with the real store
-  await page.click(id("rail-settings"));
-  await page.click(id("settings-environment"));
+  await page.click(id("rail-servers"));
+  await page.click(id("servers-environment"));
   await until("the variable is on the page, with its use", async () => (await textOf(page, `${id("variable")}[data-name="DATABASE_URL"]`)).includes("Secret for acme-api, developmentUsed") && (await count(page, id("variable-use"))) === 3);
   await page.click(id("variable-add"));
   await page.fill(id("variable-name"), "LOG_LEVEL");

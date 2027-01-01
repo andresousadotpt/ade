@@ -199,7 +199,7 @@ try {
   await cdp.send("Input.insertText", { text: "日本" });
   check("accents and input methods work", (await page.inputValue('[data-testid="composer"]')) === "Olá, ação 日本", await page.inputValue('[data-testid="composer"]'));
   await page.keyboard.press("Enter");
-  await sleep(400);
+  await page.locator(".row.user", { hasText: "Olá, ação 日本" }).first().waitFor({ timeout: 10_000 }).catch(() => {});
   check("sending empties the composer and adds a row", (await page.inputValue('[data-testid="composer"]')) === "" && (await page.locator(".row.user", { hasText: "Olá, ação 日本" }).count()) >= 1);
   await shot(page, "2-streaming");
 
@@ -340,7 +340,7 @@ try {
     return { stayed: location.href === before, popup: popup === null, remote, node: typeof (window as any).require, keys: Object.keys(window.ade) };
   });
   check("no navigation, windows, remote requests or Node", safe.stayed && safe.popup && safe.remote === "blocked" && safe.node === "undefined", safe);
-  check("the page gets exactly these from the shell", safe.keys.sort().join() === "bench,connection,notify,onOpenSession,openLink,pickFolder,setTextSize,version", safe.keys);
+  check("the page gets exactly these from the shell", safe.keys.sort().join() === "bench,connection,leaveServer,notify,onOpenSession,openLink,pickFolder,server,setTextSize,version", safe.keys);
 
   // Start again from the cache
   await sleep(2_200);

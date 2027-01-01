@@ -1,6 +1,6 @@
-import type { SignInLink, SignInMethod, SignInState } from "@ade/client";
+import type { AdeClient, SignInLink, SignInMethod, SignInState } from "@ade/client";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
-import { agentName, closeSignIn, finishSignIn } from "./app.ts";
+import { agentName, closeSignIn, finishSignIn, type SignInScreen } from "./app.ts";
 import { isLong } from "./approval.ts";
 import { ClickGuard } from "./click-guard.ts";
 import { client } from "./core.ts";
@@ -18,9 +18,10 @@ const shown = (text: string) => showHidden(text).text;
  * Signs in to any agent. All choices, names and messages come from the agent, so they are shown as
  * plain text, and nothing starts or opens without a click. Nothing in here is saved.
  */
-export default function SignIn({ agent, sessionId }: { agent: string; sessionId: string | undefined }) {
-  const signIn = useSyncExternalStore(client.subscribeRequests, () => client.signIns.get(agent));
-  const name = shown(useSyncExternalStore(client.subscribeAgents, () => agentName(agent)));
+export default function SignIn({ agent, sessionId, server }: SignInScreen) {
+  const from = client.at(server);
+  const signIn = useSyncExternalStore(client.subscribeRequests, () => from.signIns.get(agent));
+  const name = shown(useSyncExternalStore(client.subscribeAgents, () => agentName(agent, server)));
   const [picked, setPicked] = useState<string>();
   const [run, setRun] = useState<Run>();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -60,13 +61,13 @@ export default function SignIn({ agent, sessionId }: { agent: string; sessionId:
   const back = () => setRun(undefined);
   const cancel = () => {
     back();
-    client.signIns.cancel(agent);
+    from.signIns.cancel(agent);
   };
   const begin = (method: SignInMethod) => {
     setPicked(method.id);
     setRun((old) => ({ method, before: state, attempt: (old?.attempt ?? 0) + 1 }));
     // A terminal method starts when its screen is there, because the server needs the size.
-    if (method.type === "agent") client.signIns.start(agent, method);
+    if (method.type === "agent") from.signIns.start(agent, method);
   };
   /** A terminal method ended without success, or never started. Its screen stays, because it may say why. */
   const failed = run !== undefined && state.step === "choose" && (state !== run.before || signIn.problem !== "");
@@ -88,7 +89,7 @@ export default function SignIn({ agent, sessionId }: { agent: string; sessionId:
         <Failure text={state.error ?? ""} />
         <Actions>
           <button type="button" className="secondary" onClick={closeSignIn}>Close</button>
-          <button type="button" className="primary" data-testid="sign-in-again" onClick={() => { back(); client.signIns.open(agent); }}>Try again</button>
+          <button type="button" className="primary" data-testid="sign-in-again" onClick={() => { back(); from.signIns.open(agent); }}>Try again</button>
         </Actions>
       </>
     );
@@ -97,7 +98,7 @@ export default function SignIn({ agent, sessionId }: { agent: string; sessionId:
     about = failed ? "The login ended without success" : "Answer in the terminal";
     body = (
       <>
-        <LoginTerminal key={run.attempt} agent={agent} method={run.method} />
+        <LoginTerminal key={run.attempt} from={from} agent={agent} method={run.method} />
         <p className="form-note">ADE doesn't save what you type here, or what it shows.</p>
         {failed && <Failure text={signIn.problem || ((state as Choose).error ?? "")} />}
         <Actions>
@@ -113,12 +114,12 @@ export default function SignIn({ agent, sessionId }: { agent: string; sessionId:
   } else if (state.step === "working") {
     about = `${name} runs its own login`;
     body = signIn.waiting || run?.method.type !== "agent" ? <p className="status running">Stopping</p>
-      : <Waiting agent={agent} name={name} link={state.link} cancel={cancel} />;
+      : <Waiting from={from} agent={agent} name={name} link={state.link} cancel={cancel} />;
   } else if (state.step === "choose") {
     // Someone signed in elsewhere, or it was never needed. Then a message that waits can go now.
     const ready = sessionId !== undefined && (state.status === "signed_in" || state.status === "not_needed");
     about = state.methods.length === 0 ? "" : ready ? "Send your message again, or choose a sign-in method" : "Choose one of its sign-in methods";
-    body = <Methods agent={agent} state={state} sendAgain={ready ? finish : undefined} waiting={signIn.waiting} problem={signIn.problem} picked={picked} pick={setPicked} begin={begin} />;
+    body = <Methods from={from} agent={agent} state={state} sendAgain={ready ? finish : undefined} waiting={signIn.waiting} problem={signIn.problem} picked={picked} pick={setPicked} begin={begin} />;
   } else {
     about = state.step === "done" ? "Signed in" : "Asking how you can sign in";
     body = <p className="status running">{state.step === "done" ? "Signed in" : `Starting ${name}`}</p>;
@@ -148,7 +149,8 @@ function Failure({ text }: { text: string }) {
 
 const STATUS = { signed_in: "Signed in", signed_out: "Signed out", not_needed: "This agent needs no sign-in", unknown: "" };
 
-function Methods({ agent, state, sendAgain, waiting, problem, picked, pick, begin }: {
+function Methods({ from, agent, state, sendAgain, waiting, problem, picked, pick, begin }: {
+  from: AdeClient;
   agent: string; state: Choose; sendAgain: (() => void) | undefined; waiting: boolean; problem: string;
   picked: string | undefined; pick: (id: string) => void; begin: (method: SignInMethod) => void;
 }) {
@@ -179,7 +181,7 @@ function Methods({ agent, state, sendAgain, waiting, problem, picked, pick, begi
       {method?.type === "terminal" && <Command method={method} />}
       <Actions>
         {state.canSignOut && (
-          <button type="button" className="quiet-button apart" data-testid="sign-out" disabled={waiting} onClick={() => client.signIns.signOut(agent)}>Sign out</button>
+          <button type="button" className="quiet-button apart" data-testid="sign-out" disabled={waiting} onClick={() => from.signIns.signOut(agent)}>Sign out</button>
         )}
         <button type="button" className="secondary" onClick={closeSignIn}>Cancel</button>
         <button
@@ -212,17 +214,17 @@ function Command({ method }: { method: SignInMethod }) {
   );
 }
 
-function LoginTerminal({ agent, method }: { agent: string; method: SignInMethod }) {
+function LoginTerminal({ from, agent, method }: { from: AdeClient; agent: string; method: SignInMethod }) {
   const connect: Connect = (cols, rows, handlers) => {
-    const termId = client.terminals.adopt(cols, rows, handlers);
-    client.signIns.start(agent, method, { termId, cols, rows });
+    const termId = from.terminals.adopt(cols, rows, handlers);
+    from.signIns.start(agent, method, { termId, cols, rows });
     return termId;
   };
-  return <div className="sign-in-terminal" data-testid="sign-in-terminal"><TerminalScreen connect={connect} /></div>;
+  return <div className="sign-in-terminal" data-testid="sign-in-terminal"><TerminalScreen from={from} connect={connect} /></div>;
 }
 
 /** An agent method runs: the agent may open the browser itself, or ask us to open a link. */
-function Waiting({ agent, name, link, cancel }: { agent: string; name: string; link: SignInLink | null; cancel: () => void }) {
+function Waiting({ from, agent, name, link, cancel }: { from: AdeClient; agent: string; name: string; link: SignInLink | null; cancel: () => void }) {
   // Stays after the answer, because the message can hold a code that the page asks for.
   const [last, setLast] = useState(link);
   if (link && link.id !== last?.id) setLast(link);
@@ -237,12 +239,12 @@ function Waiting({ agent, name, link, cancel }: { agent: string; name: string; l
       setFailed(!opened);
       if (!opened || answer) return;
       setAnswered({ id: last!.id, accept: true });
-      client.signIns.answerLink(agent, last!.id, true);
+      from.signIns.answerLink(agent, last!.id, true);
     }, () => setFailed(true));
   };
   const refuse = () => {
     setAnswered({ id: last!.id, accept: false });
-    client.signIns.answerLink(agent, last!.id, false);
+    from.signIns.answerLink(agent, last!.id, false);
   };
   const visible = last && answer?.accept !== false;
   return (

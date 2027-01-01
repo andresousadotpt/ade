@@ -304,7 +304,7 @@ async fn web_socket(
         .on_upgrade(move |socket| {
             let tasks = app.tasks.clone();
             tasks.track_future(async move {
-                ws::run(socket, app, Some(connection)).await;
+                ws::run(socket, app, ws::Visitor::Phone(connection)).await;
                 // Counts as an open connection until here.
                 drop(line);
             })

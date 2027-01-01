@@ -3,9 +3,10 @@ import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
-import { Daemon, givenEndpoint, phoneDoor, type Endpoint } from "./daemon.ts";
+import { Daemon, givenEndpoint, machinePort, phoneDoor, type Endpoint } from "./daemon.ts";
 import { mayOpen } from "./links.ts";
 import { Notices, readNotice } from "./notices.ts";
+import { Ways } from "./ways.ts";
 
 const ORIGIN = "app://ade";
 const ROOT = resolve(import.meta.dirname, "../../..");
@@ -52,6 +53,7 @@ if (given) {
     agents: process.env.ADE_AGENTS ? resolve(process.env.ADE_AGENTS) : undefined,
     worktrees: resolve(process.env.ADE_WORKTREES || join(homedir(), "ade/worktrees")),
     phones: phoneDoor(process.env, join(ROOT, "packages/ui/phone/dist")),
+    machinePort: machinePort(process.env),
     bench,
   });
   endpoint = () => daemon!.endpoint();
@@ -65,6 +67,17 @@ function checkSender({ senderFrame }: IpcMainInvokeEvent): void {
 ipcMain.handle("ade:connection", (event) => {
   checkSender(event);
   return endpoint();
+});
+
+const ways = new Ways(() => endpoint());
+/** The page may only connect to this computer, so it gets a port here that leads to the other server. */
+ipcMain.handle("ade:server", (event, machine: unknown) => {
+  checkSender(event);
+  return ways.to(machine);
+});
+ipcMain.handle("ade:leave-server", (event, machine: unknown) => {
+  checkSender(event);
+  ways.close(String(machine));
 });
 
 let picking = false;

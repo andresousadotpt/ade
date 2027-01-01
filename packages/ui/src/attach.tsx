@@ -23,7 +23,7 @@ export const Attached = memo(function Attached({ draft, blind }: { draft: string
             if (image && comments.length > 0) return (
               <li key={key} className="commented" data-testid="commented" data-state="ready">
                 <button type="button" title={`Open ${words}`} onClick={() => openViewer({ sessionId: draft, row: -1, nth: 0, id: image.id })} disabled={entry.phone}>
-                  <span className="tile">{preview ? <img src={preview} alt="" draggable={false} /> : <Picture image={image} width={40} height={40} cut />}</span>
+                  <span className="tile">{preview ? <img src={preview} alt="" draggable={false} /> : <Picture from={draft} image={image} width={40} height={40} cut />}</span>
                   <span className="cut">{words}<small>{countOf(comments.length)}</small></span>
                 </button>
                 <button type="button" className="remove" aria-label={`Remove ${words} and its comments`} onClick={() => detach(draft, [key])}><Icon name="close" size={12} /></button>
@@ -31,7 +31,7 @@ export const Attached = memo(function Attached({ draft, blind }: { draft: string
             );
             return (
               <li key={key} title={problem ?? words} data-state={problem !== undefined ? "failed" : image ? "ready" : "uploading"}>
-                {preview ? <img src={preview} alt={words} draggable={false} /> : image ? <Picture image={image} width={56} height={56} cut /> : <span className="only-read">{words}</span>}
+                {preview ? <img src={preview} alt={words} draggable={false} /> : image ? <Picture from={draft} image={image} width={56} height={56} cut /> : <span className="only-read">{words}</span>}
                 {!image && problem === undefined && <progress value={part} aria-label={`Uploading ${words}`} />}
                 {problem !== undefined && <button type="button" className="again" aria-label={`${problem}. Upload ${words} again`} onClick={() => upload(draft, key)}>Retry</button>}
                 <button type="button" className="remove" aria-label={`Remove ${words}`} onClick={() => detach(draft, [key])}><Icon name="close" size={12} /></button>

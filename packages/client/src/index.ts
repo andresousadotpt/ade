@@ -1,6 +1,7 @@
 export * from "./protocol.ts";
-export { AdeClient, SessionView, VariablesExist, type ClientOptions, type FullText, type Link, type PromptOptions, type PromptResult, type WaitingList } from "./client.ts";
-export { SignedOut } from "./connection.ts";
+export { AdeClient, serverOf, SessionView, VariablesExist, type ClientOptions, type FullText, type Link, type PromptOptions, type PromptResult, type WaitingList } from "./client.ts";
+export { NotLetIn, SignedOut } from "./connection.ts";
+export { Fleet, type FleetOptions, type KnownServer, type Server, type ServerState } from "./fleet.ts";
 export { IndexedDbCache, type Cache, type CachedRows } from "./cache.ts";
 export { PAGE_SIZE, type CardRow, type CommandRow, type QuestionRow, type Runs, type SecretRow } from "./session-state.ts";
 export { Options } from "./options.ts";

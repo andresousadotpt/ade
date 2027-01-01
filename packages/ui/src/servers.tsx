@@ -1,0 +1,432 @@
+import type { About, Machine, Server, Session, Shared } from "@ade/client";
+import { serverOf } from "@ade/client";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { AgentIcon, useAgent } from "./agent-icon.tsx";
+import { closeServers, newSessionOn, openServers, openSession, openSignIn, type ServersPage } from "./app.ts";
+import { getNow, subscribeNow } from "./clock.ts";
+import { client, useServers } from "./core.ts";
+import { Dialog } from "./dialog.tsx";
+import { EnvironmentPage } from "./environment.tsx";
+import { Icon } from "./icons.tsx";
+import { Menu } from "./menu.tsx";
+import { moveFocus, PageView, SectionView, shown, words, type Row } from "./page.tsx";
+import { AddServer, CarryHelp } from "./add-server.tsx";
+import { addressProblem, addressWords, awayWords, countSessions, countWords, cpuWords, facts, keyWords, memoryWords, seenWords, serverName, span, STATES } from "./server-words.ts";
+import { groupSessions } from "./session-list.ts";
+import "./servers.css";
+
+// The section Servers, from the mockups 07 and 08: all of them, the variables of each, and a page for one.
+
+const LOOK_EVERY = 5_000;
+/** The list on the left has all of them. */
+const MOST_SESSIONS = 12;
+
+const useNow = () => useSyncExternalStore(subscribeNow, getNow);
+const useSessions = () => useSyncExternalStore(client.subscribeSessions, client.sessions);
+
+type Look = { about: About; /** There and back, without the work on the server. */ ms: number };
+/** What these servers say about themselves, again and again while the page is open. None waits for another. */
+function useLooks(servers: Server[]): ReadonlyMap<string, Look> {
+  const [looks, setLooks] = useState<ReadonlyMap<string, Look>>(new Map());
+  const ready = servers.filter(({ state }) => state === "ready").map(({ key }) => key);
+  useEffect(() => {
+    let on = true;
+    const timers = new Map<string, ReturnType<typeof setTimeout>>();
+    const look = async (key: string) => {
+      const from = client.server(key);
+      if (!from?.isConnected()) return;
+      const began = performance.now();
+      try {
+        // Nobody reads it while the window is hidden.
+        const about = document.visibilityState === "visible" ? await from.about() : undefined;
+        const ms = performance.now() - began - (about?.tookMs ?? 0);
+        if (on && about) setLooks((old) => new Map(old).set(key, { about, ms: Math.max(0, ms) }));
+      } catch (error) {
+        console.warn("about", error instanceof Error ? error.message : "");
+      }
+      if (on) timers.set(key, setTimeout(() => void look(key), LOOK_EVERY));
+    };
+    for (const key of ready) void look(key);
+    return () => {
+      on = false;
+      for (const timer of timers.values()) clearTimeout(timer);
+    };
+  }, [ready.join()]);
+  return looks;
+}
+
+/** The server whose variables were on screen last. */
+let chosen = "";
+
+export default function Servers({ page }: { page: ServersPage }) {
+  const servers = useServers();
+  const sessions = useSessions();
+  const [adding, setAdding] = useState(false);
+  const [removing, setRemoving] = useState<Server>();
+  const [environment, setEnvironment] = useState(chosen);
+  const nav = useRef<HTMLElement>(null);
+  const on = typeof page === "object" ? servers.find(({ key }) => key === page.server) : undefined;
+  const pick = (key: string) => setEnvironment((chosen = key));
+
+  useLayoutEffect(() => nav.current!.querySelector<HTMLElement>("[aria-current]")?.focus(), []);
+  useEffect(() => {
+    const keyDown = (event: globalThis.KeyboardEvent) => {
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || document.querySelector("dialog[open]")) return;
+      event.preventDefault();
+      closeServers();
+      document.querySelector<HTMLElement>('[data-testid="rail-servers"]')?.focus();
+    };
+    window.addEventListener("keydown", keyDown);
+    return () => window.removeEventListener("keydown", keyDown);
+  }, []);
+  const move = (event: KeyboardEvent) => moveFocus(event, [...nav.current!.querySelectorAll<HTMLElement>("button")]);
+  const item = (name: string, icon: "servers" | "key" | "laptop" | "server", to: ServersPage, current: boolean, testId: string, side: string) => (
+    <button key={testId + name} type="button" data-testid={testId} data-name={name} aria-current={current || undefined} onClick={() => openServers(to)}>
+      <Icon name={icon} /><span className="cut">{name}</span>{side && <small>{side}</small>}
+    </button>
+  );
+  const side = (server: Server) => {
+    if (server.state !== "ready") return STATES[server.state].words;
+    const { waiting } = countSessions(sessions.filter(({ id }) => serverOf(id) === server.key));
+    return waiting > 0 ? `${waiting} ${waiting === 1 ? "needs" : "need"} you` : "";
+  };
+  return (
+    <div className="settings" data-testid="servers">
+      <nav ref={nav} aria-label="Servers" onKeyDown={move}>
+        <h1>Servers</h1>
+        <div className="settings-group">
+          {item("All servers", "servers", "all", page === "all", "servers-all", String(servers.length))}
+          {item("Environment", "key", "environment", page === "environment", "servers-environment", "")}
+          {servers.map((server) => item(serverName(server), server.key === "" ? "laptop" : "server", { server: server.key }, on === server, "servers-one", side(server)))}
+        </div>
+      </nav>
+      {page === "environment" ? (() => {
+        const server = servers.find(({ key }) => key === environment) ?? servers[0]!;
+        return <EnvironmentPage key={server.key} server={server} servers={servers} pick={pick} />;
+      })()
+        : on ? <OneServer key={on.key} server={on} sessions={sessions} remove={() => setRemoving(on)} />
+        : <AllServers servers={servers} sessions={sessions} add={() => setAdding(true)} remove={setRemoving} />}
+      {adding && <AddServer close={() => setAdding(false)} />}
+      {removing && <RemoveServer server={removing} close={() => setRemoving(undefined)} />}
+    </div>
+  );
+}
+
+const isAway = ({ state }: Server) => state !== "ready" && state !== "connecting";
+
+// All servers
+
+function AllServers({ servers, sessions, add, remove }: { servers: Server[]; sessions: Session[]; add: () => void; remove: (server: Server) => void }) {
+  const now = useNow();
+  const looks = useLooks(servers);
+  const waiting = groupSessions(sessions).needs_you.filter(({ id }) => servers.some((server) => server.key === serverOf(id) && server.state === "ready")).sort((a, b) => a.statusAt - b.statusAt);
+  const removed = client.shared()?.removedBy;
+  return (
+    <PageView
+      name="Servers" about="Computers that run your agents. Their sessions go on when this app is closed there or here." testId="servers-page"
+      action={<button type="button" className="primary with-icon" data-testid="server-add" onClick={add}><Icon name="plus" />Add server</button>}
+    >
+      {removed && servers.length === 1 && <p className="form-note warning" data-testid="servers-removed">Another computer removed this one from the group. Its own sessions and settings are still here.</p>}
+      <ul className="server-rows">
+        {servers.map((server) => <ServerRow key={server.key} server={server} sessions={sessions} look={looks.get(server.key)} now={now} remove={() => remove(server)} />)}
+      </ul>
+      {waiting.length > 0 && (
+        <section>
+          <h2>Waiting for you</h2>
+          <ul className="settings-rows">{waiting.map((session) => <WaitingRow key={session.id} session={session} server={servers.find(({ key }) => key === serverOf(session.id))!} now={now} />)}</ul>
+        </section>
+      )}
+    </PageView>
+  );
+}
+
+function ServerRow({ server, sessions, look, now, remove }: { server: Server; sessions: Session[]; look: Look | undefined; now: number; remove: () => void }) {
+  const agents = useSyncExternalStore(client.subscribeAgents, () => client.server(server.key)?.agents());
+  const { words: state, tone } = STATES[server.state];
+  const away = isAway(server);
+  const name = serverName(server);
+  const about = server.key === "" ? look?.about.system ?? "" : addressWords(server.machine?.addresses[0]);
+  const load = server.state === "ready" ? (look ? `CPU ${cpuWords(look.about)}, ${memoryWords(look.about)} memory` : "")
+    : server.state === "reconnecting" ? "Connection lost, trying again"
+    : server.state === "refused" ? "It doesn't let this app in"
+    : server.state === "offline" ? seenWords(server.lastSeen, now) : "";
+  return (
+    <li data-testid="server" data-name={server.name} data-state={server.state}>
+      <button type="button" className="server-name" data-testid="server-open" onClick={() => openServers({ server: server.key })}><span>{name}</span><small className="code-order">{about}</small></button>
+      <span className={`status ${tone}`}><span>{state}</span></span>
+      <span className="server-fact">{countWords(countSessions(sessions.filter(({ id }) => serverOf(id) === server.key)), away)}</span>
+      <span className="server-fact">{load}</span>
+      <span className="server-agents">{agents?.slice(0, 4).map(({ id, name, icon }) => <AgentIcon key={id} name={name} icon={icon} />)}</span>
+      <Menu button={<Icon name="more" />} label={`More about ${name}`} testId="server-menu" className="icon-button">
+        {(close) => (
+          <div role="menu" aria-label={name} className="menu-items">
+            <button type="button" role="menuitem" data-testid="server-new-session" disabled={server.state !== "ready"} onClick={() => { close(); newSessionOn(server.key); }}>New session here</button>
+            {server.key !== "" && <button type="button" role="menuitem" data-testid="server-remove" onClick={() => { close(); remove(); }}>Remove</button>}
+          </div>
+        )}
+      </Menu>
+    </li>
+  );
+}
+
+const WANTS = { approval: "wants your approval", question: "has a question", value: "needs a value", command: "wants to run a command with secrets" } as const;
+
+function WaitingRow({ session, server, now }: { session: Session; server: Server; now: number }) {
+  const agent = useAgent(session.agent, session.id);
+  const name = agent?.name ?? session.agent;
+  return (
+    <SessionLine
+      testId="waiting" session={session} title={`${shown(name)} ${session.waiting ? WANTS[session.waiting] : "needs you"}`} about={`${shown(session.title)}, ${shown(session.project)} on ${serverName(server)}`}
+      icon={<AgentIcon name={name} icon={agent?.icon} />} state={span(session.statusAt, now)} tone="needs_you" button="Review"
+    />
+  );
+}
+
+function SessionLine({ testId, session, title, about, icon, state, tone, button }: { testId: string; session: Session; title: string; about: string; icon: ReactNode; state: string; tone: string; button: string }) {
+  return (
+    <li className="setting" data-testid={testId} data-session={session.id}>
+      <span className="setting-icon">{icon}</span>
+      <div><p>{title}</p><p className="setting-about">{about}</p></div>
+      <span className={`status ${tone}`}><span>{state}</span></span>
+      <button type="button" className="secondary" aria-label={`${button} ${shown(session.title)}`} onClick={() => openSession(session.id)}>{button}</button>
+    </li>
+  );
+}
+
+// One server
+
+function OneServer({ server, sessions, remove }: { server: Server; sessions: Session[]; remove: () => void }) {
+  const now = useNow();
+  const look = useLooks([server]).get(server.key);
+  const agents = useSyncExternalStore(client.subscribeAgents, () => client.server(server.key)?.agents());
+  const { needs_you, working, done } = groupSessions(sessions.filter(({ id }) => serverOf(id) === server.key));
+  const own = [...needs_you, ...working, ...done];
+  const home = server.key === "";
+  const ready = server.state === "ready";
+  const away = isAway(server);
+  const about = home ? "The server of this app" : addressWords(server.machine?.addresses[0]);
+  const problem = ready ? undefined
+    : server.state === "refused" ? `The app on ${serverName(server)} has not let this app in. Open Servers there, choose that computer, and turn on this one under "Apps that can use it".`
+    : `${awayWords(server)}. ${seenWords(server.lastSeen, now)}. What is saved here can still be read.`;
+  return (
+    <PageView
+      name={serverName(server)} about={about} testId="server-page"
+      action={<button type="button" className="primary with-icon" data-testid="server-new-session" disabled={!ready} onClick={() => newSessionOn(server.key)}><Icon name="plus" />New session here</button>}
+    >
+      {problem && <p className={server.state === "connecting" ? "settings-note" : "form-note warning"} role="status" data-testid="server-away">{problem}</p>}
+      {!away && <dl className="server-facts">{facts(look?.about, look?.ms, now).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{shown(value)}</dd></div>)}</dl>}
+      <section>
+        <h2>Sessions</h2>
+        {own.length > 0 && <ul className="settings-rows">{own.slice(0, MOST_SESSIONS).map((session) => <OwnSession key={session.id} session={session} away={away} now={now} />)}</ul>}
+        {own.length === 0 ? <p className="settings-note">There are none.</p> : own.length > MOST_SESSIONS && <p className="settings-note">And {own.length - MOST_SESSIONS} more, in the list of sessions.</p>}
+      </section>
+      <SectionView section={{
+        title: "Agents on this server",
+        rows: (agents ?? []).map(({ id, name, icon }): Row => ({
+          id: `agent-${id}`, testId: "server-agent", dataName: id, name, about: "Sign in starts the agent there and asks it how", icon: <AgentIcon name={name} icon={icon} />,
+          control: <button type="button" className="secondary" data-testid="agent-sign-in" data-value={id} disabled={!ready} aria-label={`Sign in to ${shown(name)}`} onClick={() => openSignIn(id, { server: server.key })}>Sign in</button>,
+        })),
+        note: agents?.length ? undefined : <p className="settings-note">{agents ? "It has no agents yet. They come from the file agents.json there." : "ADE asks for them when it is connected."}</p>,
+      }} />
+      {server.machine && <Card key={JSON.stringify([server.machine.name, server.machine.addresses])} server={server} />}
+      {(ready || server.state === "connecting") && <Apps server={server} />}
+      {!home && (
+        <section>
+          <h2>Remove</h2>
+          <div className="server-box">
+            <p>{serverName(server)} leaves the group of your computers, and its sessions go away here.</p>
+            <button type="button" className="secondary error" data-testid="server-remove" onClick={remove}>Remove</button>
+          </div>
+        </section>
+      )}
+      {home && <Leave />}
+    </PageView>
+  );
+}
+
+function OwnSession({ session, away, now }: { session: Session; away: boolean; now: number }) {
+  const agent = useAgent(session.agent, session.id);
+  const name = agent?.name ?? session.agent;
+  const waits = session.status === "needs_you";
+  const since = `${away ? "was " : ""}${waits ? "waiting for you" : "running"}, ${span(session.statusAt, now)}`;
+  const state = session.status === "done" ? "Done" : since[0]!.toUpperCase() + since.slice(1);
+  return (
+    <SessionLine
+      testId="server-session" session={session} title={shown(session.title)} about={`${shown(name)} in ${shown(session.project)}`} icon={<AgentIcon name={name} icon={agent?.icon} />}
+      state={state} tone={away || session.status === "done" ? "info" : waits ? "needs_you" : "running"} button={waits && !away ? "Review" : "Open"}
+    />
+  );
+}
+
+/** The name counts for every computer. An address of another one counts only here, because only it can say where it is. */
+function Card({ server: { key, machine } }: { server: Server }) {
+  const { id, name, addresses } = machine!;
+  const home = key === "";
+  const form = useRef<HTMLFormElement>(null);
+  const [problem, setProblem] = useState("");
+  const [said, setSaid] = useState("");
+  const [busy, setBusy] = useState(false);
+  const save = (event: FormEvent) => {
+    event.preventDefault();
+    if (busy) return;
+    const [nameField, addressField] = [...form.current!.querySelectorAll("input")];
+    const address = addressField!.value.trim();
+    const wrong = nameField!.value.trim() === "" ? "It needs a name" : address === "" ? undefined : addressProblem(address);
+    setSaid("");
+    if (wrong) return setProblem(wrong);
+    setProblem("");
+    setBusy(true);
+    client.home.setMachine(id, nameField!.value.trim(), address === "" ? [] : [address, ...addresses.slice(1)]).then(() => setSaid("Saved"), (error: unknown) => setProblem(words(error))).finally(() => setBusy(false));
+  };
+  const door = client.shared()?.door;
+  return (
+    <section>
+      <h2>Name and address</h2>
+      <form ref={form} className="server-box server-card" onSubmit={save} onInput={() => { setProblem(""); setSaid(""); }}>
+        <label>Name<input type="text" className="value-field" data-testid="machine-name" maxLength={60} autoComplete="off" spellCheck={false} defaultValue={name} /></label>
+        <label>Address<input type="text" className="value-field" data-testid="machine-address" maxLength={300} autoComplete="off" spellCheck={false} placeholder="http://mac-mini:41830" defaultValue={addresses[0] ?? ""} /></label>
+        <button type="submit" className="secondary" data-testid="machine-save" disabled={busy}>Save</button>
+        {(problem || said) && <p className={problem ? "form-note error" : "form-note"} role={problem ? "alert" : "status"} data-testid="machine-said">{problem || said}</p>}
+        <p className="form-note code-order">Key: {keyWords(id)}</p>
+        <p className="form-note">{home ? "Your other computers see this name, and reach this one at the address." : "The name changes on all your computers. The address is only where this computer looks for it."}</p>
+        {machine!.problem && !home && <p className="form-note warning">Copying settings: {shown(machine!.problem)}</p>}
+      </form>
+      {home && (door ? <CarryHelp port={door} /> : <p className="settings-note">Other computers can't connect, because the port for them is in use. Another ADE may run on this computer.</p>)}
+    </section>
+  );
+}
+
+/** Which apps may use this server. Only the server itself knows, so this asks it. */
+function Apps({ server }: { server: Server }) {
+  const from = client.at(server.key);
+  const ready = server.state === "ready";
+  const [shared, setShared] = useState<Shared>();
+  const [problem, setProblem] = useState("");
+  const [unread, setUnread] = useState("");
+  /** The computer that the user is asked about. */
+  const [sure, setSure] = useState<Machine>();
+  const load = useCallback(() => void from.shared().then((next) => { setShared(next); setUnread(""); }, (error: unknown) => setUnread(words(error))), [from]);
+  useEffect(() => {
+    if (ready) load();
+    return from.onShared(load);
+  }, [ready, from, load]);
+  const mine = client.shared()?.me;
+  const nameOf = ({ id, name }: Machine) => (id === mine ? serverName(client.servers()[0]) : shown(name));
+  const aboutOf = (machine: Machine) => `${machine.id === mine ? "This app" : addressWords(machine.addresses[0])}, key ${keyWords(machine.id)}`;
+  const others = shared?.machines.filter(({ id }) => id !== shared.me) ?? [];
+  const change = (id: string, allowed: boolean) => {
+    setSure(undefined);
+    setProblem("");
+    from.setControl(id, allowed).then(load, (error: unknown) => {
+      // That server ends the connection of this app with its own no, so there is no answer.
+      if (!(id === mine && server.key !== "" && error instanceof TypeError)) setProblem(words(error));
+      load();
+    });
+  };
+  return (
+    <section data-testid="server-apps">
+      <h2>Apps that can use it</h2>
+      {others.length > 0 && (
+        <ul className="settings-rows">
+          {others.map((machine) => (
+            <li key={machine.id} className="setting" data-testid="app-switch" data-name={machine.name}>
+              <span className="setting-icon"><Icon name="monitor" /></span>
+              <div><p>The app on {nameOf(machine)}</p><p className="setting-about code-order">{aboutOf(machine)}</p></div>
+              <input
+                type="checkbox" role="switch" className="switch" aria-label={`The app on ${nameOf(machine)} can use ${serverName(server)}`} checked={machine.control} disabled={!ready}
+                onChange={() => (!machine.control || (machine.id === mine && server.key !== "") ? setSure(machine) : change(machine.id, false))}
+              />
+            </li>
+          ))}
+        </ul>
+      )}
+      {sure && !sure.control && (
+        <Dialog name="let-in" title={`Let the app on ${nameOf(sure)} use ${serverName(server)}?`} about={`It can then do everything on ${serverName(server)}`} close={() => setSure(undefined)}>
+          <ul className="facts">
+            <li><Icon name="key" /><span>Its key begins with <b className="code-order">{keyWords(sure.id)}</b>. Any of your computers can change a name, so compare this with the page of that server in its own app.</span></li>
+            <li className="warn"><Icon name="alert" /><span>It can start agents, open terminals, answer requests and change variables. Agents on that computer could use this, too.</span></li>
+          </ul>
+          <div className="dialog-actions">
+            <button type="button" className="secondary" data-testid="let-in-sure" onClick={() => change(sure.id, true)}>Let it in</button>
+            <button type="button" className="primary" onClick={() => setSure(undefined)}>Don't</button>
+          </div>
+        </Dialog>
+      )}
+      {sure?.control && (
+        <Dialog name="lock-out" title={`Stop using ${serverName(server)} from here?`} about="Only the app there can turn this on again" close={() => setSure(undefined)}>
+          <p>It counts at once and ends this connection, so this app can't hear whether {serverName(server)} could save it. To be sure, look at the same switch there.</p>
+          <div className="dialog-actions">
+            <button type="button" className="secondary error" data-testid="lock-out-sure" onClick={() => change(sure.id, false)}>Turn off</button>
+            <button type="button" className="primary" onClick={() => setSure(undefined)}>Keep it</button>
+          </div>
+        </Dialog>
+      )}
+      {(problem || unread) && <p className="form-note error" role="alert">{problem || unread}</p>}
+      <p className="settings-note">{others.length === 0 && shared ? "There is no other computer yet. " : ""}An app that is on can do everything here: start agents, open terminals, answer requests and change variables. Agents on that computer could use this, too.</p>
+    </section>
+  );
+}
+
+function Leave() {
+  const [asked, setAsked] = useState(false);
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+  const alone = (client.shared()?.machines.length ?? 1) < 2;
+  if (alone) return null;
+  const leave = () => {
+    setBusy(true);
+    client.home.leaveGroup().then(() => setAsked(false), (error: unknown) => setProblem(words(error))).finally(() => setBusy(false));
+  };
+  return (
+    <section>
+      <h2>Leave the group</h2>
+      <div className="server-box">
+        <p>This computer is then alone. Your other computers keep the shared settings, and so does this one.</p>
+        <button type="button" className="secondary error" data-testid="group-leave" onClick={() => { setProblem(""); setAsked(true); }}>Leave</button>
+      </div>
+      {asked && (
+        <Dialog name="leave-question" title="Leave the group?" about="All other servers go away from this app" close={() => setAsked(false)}>
+          <p>Nothing is deleted on the other computers. To come back, this one needs a new invitation.</p>
+          <p className="dialog-error" role="alert">{problem}</p>
+          <div className="dialog-actions">
+            <button type="button" className="secondary error" data-testid="group-leave-sure" disabled={busy} onClick={leave}>Leave</button>
+            <button type="button" className="primary" onClick={() => setAsked(false)}>Stay</button>
+          </div>
+        </Dialog>
+      )}
+    </section>
+  );
+}
+
+/** Says what is only on that computer before it goes away here. */
+function RemoveServer({ server, close }: { server: Server; close: () => void }) {
+  const [problem, setProblem] = useState("");
+  const [busy, setBusy] = useState(false);
+  const name = serverName(server);
+  const keep = useRef<HTMLButtonElement>(null);
+  useEffect(() => keep.current!.focus(), []);
+  const remove = () => {
+    setBusy(true);
+    client.home.removeMachine(server.id!).then(() => {
+      close();
+      openServers("all");
+    }, (error: unknown) => {
+      setBusy(false);
+      setProblem(words(error));
+    });
+  };
+  return (
+    <Dialog name="remove-server" title={`Remove ${name}?`} about="From all your computers, not only from this one" close={close}>
+      <ul className="facts">
+        <li><Icon name="server" /><span>Nothing is deleted on {name}. ADE's server goes on there, alone, and so do its agents.</span></li>
+        <li className="warn"><Icon name="alert" /><span>Its sessions and chats, and code that was not pushed, are only there. This app forgets what it saved of them.</span></li>
+        <li className="warn"><Icon name="alert" /><span>It can't come back with the same key. To add it again, it needs a new invitation.</span></li>
+      </ul>
+      <p className="dialog-error" role="alert">{problem}</p>
+      <div className="dialog-actions">
+        <button type="button" className="secondary error" data-testid="remove-server-sure" disabled={busy} onClick={remove}>{busy ? "Removing" : "Remove"}</button>
+        <button ref={keep} type="button" className="primary" onClick={close}>Keep it</button>
+      </div>
+    </Dialog>
+  );
+}

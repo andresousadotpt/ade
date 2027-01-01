@@ -27,6 +27,15 @@ export const toolOf = (sessionId: string | undefined): Tool | undefined => (sess
 export function rememberTool(sessionId: string, tool: Tool | undefined): void {
   tools.delete(sessionId);
   if (tool) tools.set(sessionId, tool);
+  saveTools();
+}
+/** Keeps nothing of sessions whose server is not in the app any more. */
+export function forgetTools(isThere: (sessionId: string) => boolean): void {
+  const gone = [...tools.keys()].filter((id) => !isThere(id));
+  for (const id of gone) tools.delete(id);
+  if (gone.length > 0) saveTools();
+}
+function saveTools(): void {
   const open = [...tools].filter(([, tool]) => tool !== "terminal");
   localStorage.setItem(OPEN, JSON.stringify(open.slice(-MAX_REMEMBERED)));
 }

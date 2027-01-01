@@ -1,4 +1,4 @@
-import type { AdeClient, Session } from "@ade/client";
+import type { Fleet, Session } from "@ade/client";
 import type { Shell } from "./bench.ts";
 import { showHidden } from "./hidden-characters.ts";
 
@@ -19,7 +19,7 @@ export function newsOf(before: Session | undefined, after: Session): State | und
   return same || state === null ? undefined : state;
 }
 
-export function watchForNotices(client: Pick<AdeClient, "sessions" | "onSessionNews">, { notify }: Pick<Shell, "notify">): void {
+export function watchForNotices(client: Pick<Fleet, "sessions" | "onSessionNews">, { notify }: Pick<Shell, "notify">): void {
   let known = new Map<string, Session>();
   client.onSessionNews(() => {
     const sessions = client.sessions();

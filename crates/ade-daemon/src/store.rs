@@ -201,6 +201,7 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "sees_images", "INTEGER"),
     ("live", "base", "TEXT"),
     ("variables", "unseen", "INTEGER NOT NULL DEFAULT 0"),
+    ("shared_machines", "control", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "rev", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "digest", "TEXT"),
     ("live", "offers", "TEXT"),

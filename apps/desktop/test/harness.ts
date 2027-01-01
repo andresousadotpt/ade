@@ -1,5 +1,6 @@
 // What the end-to-end checks with an agent share.
 import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { _electron, type ElectronApplication, type Page } from "playwright-core";
@@ -46,7 +47,7 @@ export async function launch(env: Record<string, string>): Promise<{ app: Electr
   const { ADE_URL, ADE_TOKEN, ADE_AGENTS, ADE_WINDOW, ...rest } = process.env;
   const app = await _electron.launch({
     executablePath: electron, args: [join(builtApp, "apps/desktop")],
-    env: { ...(rest as Record<string, string>), ADE_BENCH: "1", ...windows, ADE_USER_DATA: join(folder, "user"), ADE_WORKTREES: join(folder, "worktrees"), ...env },
+    env: { ...(rest as Record<string, string>), ADE_MACHINE_PORT: "0", ADE_BENCH: "1", ...windows, ADE_USER_DATA: join(folder, "user"), ADE_WORKTREES: join(folder, "worktrees"), ...env },
   });
   const page = await app.firstWindow();
   page.setDefaultTimeout(10_000);
@@ -70,6 +71,32 @@ export async function signInFromForm(page: Page): Promise<void> {
 }
 /** The name of the agent in the form. */
 export const chosenAgent = async (page: Page) => (await page.locator('[data-testid="new-session-agent"] .cut').textContent()) ?? "";
+
+/** Passes everything on to a server. It can cut every connection like a bad network, and make everything late. */
+export function proxy(port: number): Promise<{ url: string; cut: () => void; late: (ms: number) => void; close: () => void }> {
+  const open = new Set<Socket>();
+  let wait = 0;
+  const server = createServer((client) => {
+    const upstream = connect(port, "127.0.0.1");
+    for (const [from, to] of [[client, upstream], [upstream, client]] as const) {
+      open.add(from);
+      from.on("error", () => {});
+      from.on("close", () => { open.delete(from); to.destroy(); });
+      // The order stays, because each piece waits for the one before it.
+      let last = Promise.resolve();
+      from.on("data", (piece) => {
+        if (wait === 0) return void to.write(piece);
+        last = last.then(() => sleep(wait)).then(() => void (to.destroyed || to.write(piece)));
+      });
+      from.on("end", () => void last.then(() => to.end()));
+    }
+  });
+  const cut = () => { for (const socket of open) socket.resetAndDestroy(); };
+  return new Promise((done) => server.listen(0, "127.0.0.1", () => {
+    const { port } = server.address() as { port: number };
+    done({ url: `http://127.0.0.1:${port}`, cut, late: (ms) => void (wait = ms), close: () => { cut(); server.close(); } });
+  }));
+}
 
 export const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
 

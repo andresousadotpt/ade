@@ -158,3 +158,5 @@
 
 /* A command from a terminal belongs to no session, so it is over every page. Not over the composer and its cards. */
 .terminal-run { position: fixed; z-index: 30; top: 48px; right: 60px; width: min(440px, calc(100% - 120px)); margin: 0; box-shadow: 0 8px 24px rgb(0 0 0 / 40%); -webkit-app-region: no-drag; }
+
+.broken-part { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: center; justify-content: center; gap: 12px; padding: 24px; color: var(--dim); }

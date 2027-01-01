@@ -33,6 +33,13 @@ export function phoneDoor(env: NodeJS.ProcessEnv, files: string): PhoneDoor | un
   return undefined;
 }
 
+/** A port that is in use only means that other computers can't connect. */
+export function machinePort({ ADE_MACHINE_PORT: port }: NodeJS.ProcessEnv): string {
+  if (!port || (/^\d{1,5}$/.test(port) && Number(port) <= 65_535)) return port || "41830";
+  console.error("ADE_MACHINE_PORT must be a port number");
+  return "41830";
+}
+
 export type DaemonOptions = {
   program: string;
   data: string;
@@ -41,13 +48,15 @@ export type DaemonOptions = {
   /** Where it makes separate copies of projects. */
   worktrees: string;
   phones: PhoneDoor | undefined;
+  /** The port for the user's other computers, on this machine only. */
+  machinePort: string;
   bench: boolean;
 };
 
 /** The server refuses --agents together with --bench, so real agents win. */
-export function daemonArgs({ data, agents, worktrees, phones, bench }: DaemonOptions): string[] {
+export function daemonArgs({ data, agents, worktrees, phones, machinePort, bench }: DaemonOptions): string[] {
   return [
-    "--port", "0", "--data", data, "--worktrees", worktrees,
+    "--port", "0", "--data", data, "--worktrees", worktrees, "--machine-port", machinePort,
     ...(agents ? ["--agents", agents] : bench ? ["--bench"] : []),
     ...(phones ? ["--phone-port", phones.port, "--phone-origin", phones.origin, "--phone-files", phones.files] : []),
   ];

@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { PhoneDoor } from "./fake-phone-door.ts";
-import type { AdeEvent, Agent, AgentCommand, AgentOption, Changes, ClientMessage, FolderInfo, FoundSecrets, Image, NewSession, NewVariable, PlanEntry, Project, Row, SecretAnswer, ServerMessage, Session, TerminalRun, Turn, Use, Variable, Waiting } from "../src/protocol.ts";
+import type { AdeEvent, Agent, AgentCommand, AgentOption, Changes, ClientMessage, FolderInfo, FoundSecrets, Image, NewSession, NewVariable, PlanEntry, Project, Row, SecretAnswer, ServerMessage, Session, Shared, TerminalRun, Turn, Use, Variable, Waiting } from "../src/protocol.ts";
 
 type NewEvent = AdeEvent extends infer E ? (E extends unknown ? Omit<E, "seq" | "ts"> : never) : never;
 
@@ -58,6 +58,8 @@ export class FakeServer {
   readonly values = new Map<string, string>();
   /** What a command prints, and how often a value was taken out of it. */
   command = { output: "", hidden: 0, exitCode: 0, ms: 4_100 };
+  /** The group of this computer. Without one, this is an older server that knows nothing of groups. */
+  shared: Shared | undefined;
   /** Where phones connect, if there is such a place. */
   phones: PhoneDoor | undefined;
 
@@ -80,6 +82,7 @@ export class FakeServer {
         return void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
       }
       // Not for a phone.
+      if (url.pathname === "/shared") return void res.writeHead(this.shared ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(this.shared ?? {}));
       if (url.pathname === "/runs") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ runs: this.runs, allowed: this.allowed }));
       if (/^\/(variables|runs)/.test(url.pathname) || /^\/sessions\/[^/]+\/(secrets|commands)\//.test(url.pathname)) {
         const body = Buffer.concat(await req.toArray()).toString();

@@ -9,6 +9,7 @@ mod change;
 pub mod door;
 mod link;
 mod log;
+mod pass;
 
 use std::collections::{BTreeMap, BTreeSet};
 use std::io::{ErrorKind, Write};
@@ -38,6 +39,7 @@ use self::link::{Copied, Join, Me, Problem, ROOM, Reply, Sync, parse_address, pr
 use self::log::{
     ACCESS, Batch, Level, Log, MACHINE, Numbers, Offer, Refused, level_of, machine_item, removal,
 };
+pub use self::pass::Passes;
 use crate::http::Failure;
 use crate::phones::clean_name;
 use crate::secret::Secret;
@@ -68,7 +70,11 @@ pub struct Shared {
     changes: watch::Sender<u64>,
     /// There is something new for the others.
     wake: Notify,
+    /// There is a no that is not on the disk yet.
+    unsaved: Notify,
     challenges: Challenges,
+    /// The apps of other machines that are let in.
+    pub passes: Passes,
     tasks: TaskTracker,
     stop: CancellationToken,
 }
@@ -89,6 +95,10 @@ struct State {
 struct Peer {
     /// The most that the user of this machine allowed.
     allowed: Level,
+    /// Its app may use this server.
+    control: bool,
+    /// A no that is not on the disk yet. Until then, a restart would bring the yes back.
+    unsaved: bool,
     /// Where this computer reaches it, when that is not what it says itself.
     addresses: Option<Vec<String>>,
     last_seen: Option<i64>,
@@ -184,6 +194,18 @@ impl State {
         format!("{ACCESS}{}/{from}", self.me.id)
     }
 
+    /// Those whose last no is not on the disk.
+    fn unsaved(&self) -> impl Iterator<Item = (&String, &Peer)> {
+        self.peers.iter().filter(|(_, peer)| peer.unsaved)
+    }
+
+    /// Until this is saved, it counts more than what the disk says.
+    fn keep_noes(&mut self, machines: &[String]) {
+        for id in machines {
+            self.peers.entry(id.clone()).or_default().unsaved = true;
+        }
+    }
+
     fn is_split(&self) -> bool {
         self.log.is_split(&self.me.id)
     }
@@ -192,18 +214,20 @@ impl State {
     /// That also counts for what was given and taken away in one go. Gives the machines that lost
     /// something here.
     fn take_back(&mut self, new: &[Arc<Entry>]) -> Vec<String> {
-        let mut lowest: BTreeMap<String, Level> = BTreeMap::new();
+        let mut lowest: BTreeMap<String, (Level, bool)> = BTreeMap::new();
         for from in self.peers.keys() {
             let item = self.access_of(from);
             let said = new.iter().filter(|one| one.change.item == item);
             let said = said.map(|one| level_of(&one.change.content));
             let level = said.min().unwrap_or(Level::Allow).min(self.level(from));
-            lowest.insert(from.clone(), level);
+            lowest.insert(from.clone(), (level, self.can_come_in(from)));
         }
         let mut less = Vec::new();
         for (from, peer) in &mut self.peers {
-            if peer.allowed > lowest[from] {
-                peer.allowed = lowest[from];
+            let (level, can_come_in) = lowest[from];
+            if peer.allowed > level || (peer.control && !can_come_in) {
+                peer.allowed = peer.allowed.min(level);
+                peer.control &= can_come_in;
                 less.push(from.clone());
             }
         }
@@ -336,7 +360,9 @@ impl Shared {
             state: Mutex::default(),
             changes: watch::Sender::new(0),
             wake: Notify::new(),
+            unsaved: Notify::new(),
             challenges: Challenges::new()?,
+            passes: Passes::default(),
             tasks,
             stop,
         }))
@@ -354,8 +380,16 @@ impl Shared {
     async fn state(&self) -> Result<MappedMutexGuard<'_, State>> {
         let mut state = self.state.lock().await;
         if state.as_ref().is_none_or(|state| state.lost) {
-            *state = None;
-            *state = Some(self.load().await?);
+            let mut read = self.load().await?;
+            // The database does not know of a no that is still to be saved.
+            for (id, old) in state.iter().flat_map(State::unsaved) {
+                if let Some(peer) = read.peers.get_mut(id) {
+                    peer.unsaved = true;
+                    peer.control &= old.control;
+                    peer.allowed = peer.allowed.min(old.allowed);
+                }
+            }
+            *state = Some(read);
         }
         Ok(MutexGuard::map(state, |state| {
             state.as_mut().expect("it was just read")
@@ -382,6 +416,11 @@ impl Shared {
         }
         // Together with the changes, or a crash in between would leave access that was taken away.
         let less = state.take_back(&batch.new);
+        // Before the disk, so that a full one cannot keep someone in. That is also true for what is
+        // read from it after an error.
+        state.keep_noes(&less);
+        self.unsaved.notify_one();
+        self.passes.end(|machine| !state.can_come_in(machine));
         let peers: Vec<_> = less
             .iter()
             .map(|id| Row::of(id, &state.peers[id]))
@@ -402,6 +441,9 @@ impl Shared {
         })
         .await?;
         state.lost = false;
+        for id in &less {
+            state.peers.entry(id.clone()).or_default().unsaved = false;
+        }
         self.changed();
         self.wake.notify_one();
         Ok(batch)
@@ -411,6 +453,14 @@ impl Shared {
     async fn start_again(&self, state: &mut State, removed_by: Option<String>) -> Result<()> {
         let (name, addresses) = link::card(&state.log, &state.me.id);
         let settings = state.settings();
+        if removed_by.is_some() {
+            // When that can't be saved, this computer is still in the group, but the others know better.
+            for peer in state.peers.values_mut() {
+                (peer.control, peer.unsaved) = (false, true);
+            }
+            self.unsaved.notify_one();
+        }
+        self.passes.end(|_| true);
         state.lost = true;
         *state = self
             .begin(about(&name, &addresses), settings, removed_by)
@@ -625,6 +675,7 @@ impl Shared {
                 "addresses": addresses,
                 "lastSeen": peer.and_then(|peer| peer.last_seen),
                 "lastChange": state.log.entries(id).last().map(|entry| entry.change.at),
+                "control": peer.is_some_and(|peer| peer.control),
                 "missing": peer
                     .and_then(|peer| peer.last.as_ref())
                     .map(|last| state.log.count_missing(last)),
@@ -778,7 +829,13 @@ impl Shared {
     }
 
     /// Joins the group of an invitation, with the settings of this machine that it doesn't have.
-    pub async fn join(&self, invitation: &Secret, name: &str) -> Result<(), Failure> {
+    /// `control`: the app of the other machine may use this server.
+    pub async fn join(
+        &self,
+        invitation: &Secret,
+        name: &str,
+        control: bool,
+    ) -> Result<(), Failure> {
         let unreadable = || bad("This is not an invitation of ADE");
         let ticket = invitation.reveal().trim().strip_prefix(INVITATION);
         let ticket = ticket.filter(|ticket| ticket.len() <= 8 * 1024);
@@ -825,7 +882,9 @@ impl Shared {
         state.lost = true;
         let peers = BTreeMap::new();
         *state = self.replace(me, log, entries, None, peers).await?;
-        state.seen(&ticket.machine);
+        let peer = state.seen(&ticket.machine);
+        peer.control = control;
+        self.save_peer(&ticket.machine, peer).await?;
         self.changed();
         self.wake.notify_one();
         Ok(())
@@ -866,6 +925,7 @@ impl State {
 impl Shared {
     /// Copies with every other machine now, after each change, and every 30 seconds.
     pub async fn run(self: Arc<Self>) {
+        self.tasks.spawn(Arc::clone(&self).save_noes());
         loop {
             match self.to_copy().await {
                 Ok(ids) => {
@@ -1093,7 +1153,7 @@ fn read_saved(conn: &Connection) -> Result<Option<Saved>> {
     let changes = changes.map(|signed| Ok(Arc::new(Entry::saved(signed?)?)));
     let changes = changes.collect::<Result<_>>()?;
     let mut statement =
-        conn.prepare("SELECT id, allowed, last_seen, addresses FROM shared_machines")?;
+        conn.prepare("SELECT id, allowed, last_seen, addresses, control FROM shared_machines")?;
     let peers = statement.query_map([], |row| {
         let allowed: String = row.get(1)?;
         let last_seen = row.get(2)?;
@@ -1103,6 +1163,7 @@ fn read_saved(conn: &Connection) -> Result<Option<Saved>> {
             addresses: addresses.and_then(|text| serde_json::from_str(&text).ok()),
             last_seen,
             saved_seen: last_seen,
+            control: row.get(4)?,
             ..Peer::default()
         };
         Ok((row.get(0)?, peer))
@@ -1131,6 +1192,7 @@ fn insert(conn: &Connection, entries: &[Arc<Entry>]) -> Result<()> {
 struct Row {
     id: String,
     allowed: Value,
+    control: bool,
     addresses: Option<String>,
     last_seen: Option<i64>,
 }
@@ -1141,6 +1203,7 @@ impl Row {
         Self {
             id: id.to_owned(),
             allowed: json!(peer.allowed),
+            control: peer.control,
             addresses: addresses.map(|addresses| json!(addresses).to_string()),
             last_seen: peer.last_seen,
         }
@@ -1148,13 +1211,14 @@ impl Row {
 
     fn save(&self, conn: &Connection) -> Result<()> {
         conn.execute(
-            "INSERT OR REPLACE INTO shared_machines (id, allowed, addresses, last_seen)
-             VALUES (?1, ?2, ?3, ?4)",
+            "INSERT OR REPLACE INTO shared_machines (id, allowed, addresses, last_seen, control)
+             VALUES (?1, ?2, ?3, ?4, ?5)",
             params![
                 self.id,
                 self.allowed.as_str(),
                 self.addresses,
-                self.last_seen
+                self.last_seen,
+                self.control
             ],
         )?;
         Ok(())
@@ -1277,6 +1341,7 @@ impl Shared {
         let row = Row::of(id, peer);
         self.write(move |conn| row.save(conn)).await?;
         peer.saved_seen = peer.last_seen;
+        peer.unsaved = false;
         Ok(())
     }
 

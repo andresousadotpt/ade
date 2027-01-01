@@ -1,6 +1,6 @@
 import type { Phone, PhoneCode, Phones as Answer } from "@ade/client";
-import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { client } from "./core.ts";
+import { useCallback, useEffect, useRef, useState } from "react";
+import { client, useConnected } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { serveCommand } from "./links.ts";
 import { qrCode } from "./qr.ts";
@@ -14,13 +14,13 @@ const words = (error: unknown) => (error instanceof TypeError ? "The server did 
 
 /** Adds and removes phones, as a page of Settings. The code is in this component only, and nothing in here is saved or logged. */
 export default function Phones() {
-  const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
+  const connected = useConnected();
   const [answer, setAnswer] = useState<Answer>();
   const [code, setCode] = useState<PhoneCode & { known: Set<string> }>();
   const [problem, setProblem] = useState("");
   const [asking, setAsking] = useState(false);
 
-  const look = useCallback(() => client.phones().then((next) => {
+  const look = useCallback(() => client.home.phones().then((next) => {
     setAnswer(next);
     // The code works once, so it is gone when a new phone is here.
     setCode((old) => (old && next.phones.some(({ id }) => !old.known.has(id)) ? undefined : old));
@@ -36,14 +36,14 @@ export default function Phones() {
   const make = () => {
     setAsking(true);
     setProblem("");
-    client.newPhoneCode().then(
+    client.home.newPhoneCode().then(
       (made) => setCode({ ...made, known: new Set(answer!.phones.map(({ id }) => id)) }),
       (error: unknown) => setProblem(words(error)),
     ).finally(() => setAsking(false));
   };
   const remove = (phone: Phone) => {
     setProblem("");
-    client.removePhone(phone.id).then(look, (error: unknown) => setProblem(words(error)));
+    client.home.removePhone(phone.id).then(look, (error: unknown) => setProblem(words(error)));
   };
 
   return (

@@ -12,6 +12,8 @@ export interface Cache {
   removeRows(sessionId: string): Promise<void>;
   /** Deletes everything. */
   clear(): Promise<void>;
+  /** Deletes everything, and the place for it. Nothing uses it after that. */
+  remove?(): Promise<void>;
 }
 
 const MAX_CACHED_SESSIONS = 30;
@@ -48,7 +50,14 @@ export class IndexedDbCache implements Cache {
     const opened = done(request);
     const gone = () => { if (this.#db === opened) this.#db = undefined; };
     // A phone can close it while the page sleeps. The next use then opens it again.
-    opened.then((db) => (db.onclose = gone), () => {});
+    opened.then((db) => {
+      db.onclose = gone;
+      // Another window deletes it.
+      db.onversionchange = () => {
+        db.close();
+        gone();
+      };
+    }, () => {});
     return (this.#db = opened);
   }
 
@@ -91,5 +100,16 @@ export class IndexedDbCache implements Cache {
 
   async clear() {
     await Promise.all([this.#run("rows", "readwrite", (s) => s.clear()), this.#run("meta", "readwrite", (s) => s.clear())]);
+  }
+
+  async remove() {
+    // First what is in it. Another window could keep the database open.
+    await this.clear();
+    try {
+      (await this.#open()).close();
+      await done(this.#factory.deleteDatabase(this.#name));
+    } catch (error) {
+      console.warn("cache", error);
+    }
   }
 }

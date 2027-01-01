@@ -36,7 +36,7 @@ function Group({ name, title, sessions }: { name: string; title: string; session
       {name === "settled" ? (
         <button type="button" className="group-title" aria-expanded={open} onClick={() => setOpen(!open)}>{title}<span>{sessions.length}</span><Icon name={open ? "down" : "right"} /></button>
       ) : <h2 className="group-title">{title}<span>{sessions.length}</span></h2>}
-      {open && sessions.map((session) => <SessionRow key={session.id} session={session} computer={computer} open={false} pick={openSession} />)}
+      {open && sessions.map((session) => <SessionRow key={session.id} session={session} open={false} pick={openSession} />)}
     </section>
   );
 }

@@ -12,6 +12,11 @@ describe("folding", () => {
     expect(hiddenRuns(turn(3, 2, []))).toEqual([]);
   });
 
+  it("leaves out a turn that lies in another one", () => {
+    const folds = new Folds([turn(0, 10, []), turn(5, 20, []), turn(11, 20, [])], 30);
+    expect([...folds.lines.keys()]).toEqual([0, 11]);
+  });
+
   it("changes nothing without turns", () => {
     const none = new Folds();
     for (const i of [-3, 0, 7, 20_000]) expect([none.place(i), none.row(i), none.isHidden(i)]).toEqual([i, i, false]);

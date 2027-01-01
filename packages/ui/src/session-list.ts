@@ -1,4 +1,4 @@
-import type { Session } from "@ade/client";
+import { serverOf, type Session } from "@ade/client";
 import type { IconName } from "./icons.tsx";
 
 // What the lists of sessions show, for the desktop and the phone.
@@ -28,18 +28,18 @@ export const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, 
 export type Groups = Record<"needs_you" | "done" | "working" | "settled", Session[]>;
 
 /** What the list is limited to. Sessions of any kind fit when nothing is chosen for it. */
-export type Filter = { project?: string; agent?: string; state?: keyof Groups };
+export type Filter = { /** By its key. */ server?: string; project?: string; agent?: string; state?: keyof Groups };
 export const STATES: Record<keyof Groups, string> = { needs_you: "Needs you", done: "Done", working: "Working", settled: "Settled" };
 
 const groupOf = ({ settled, status }: Session): keyof Groups => (settled ? "settled" : status === "running" ? "working" : status);
 
 /** The order of the list: first what needs the user. In each group, what changed last is first. */
-export function groupSessions(sessions: Session[], query = "", { project, agent, state }: Filter = {}): Groups {
+export function groupSessions(sessions: Session[], query = "", { server, project, agent, state }: Filter = {}): Groups {
   const groups: Groups = { needs_you: [], done: [], working: [], settled: [] };
   const words = plain(query).split(/\s+/).filter(Boolean);
   for (const session of sessions) {
     const group = groupOf(session);
-    if ((project ?? session.project) !== session.project || (agent ?? session.agent) !== session.agent || (state ?? group) !== group) continue;
+    if ((server !== undefined && server !== serverOf(session.id)) || (project ?? session.project) !== session.project || (agent ?? session.agent) !== session.agent || (state ?? group) !== group) continue;
     const text = words.length > 0 ? plain(`${session.title} ${session.project}`) : "";
     if (!words.every((word) => text.includes(word))) continue;
     groups[group].push(session);

@@ -754,3 +754,31 @@ async fn nothing_private_should_be_kept() {
     }
     assert_eq!(home.logs(), "");
 }
+
+/// docs/chat.md: "A turn without any row has `end` one before `start`." The app has to read it.
+#[tokio::test]
+async fn a_retry_without_an_answer_should_give_a_turn_without_rows() {
+    let home = Home::with(&[FILE, "--methods=browser"], &[]);
+    // This one says nothing, like a command of an agent that only does something.
+    let mut chat = home.start("own-commands").await;
+    assert_eq!(notices(&chat.done().await), [REFUSED]);
+    std::fs::write(home.folder.path().join("signed-in"), "yes").unwrap();
+    let mut dialog = Dialog::open(&home).await;
+    dialog.step("choose").await;
+    dialog.start("browser").await;
+    dialog.step("working").await;
+    dialog.step("done").await;
+    chat.command(json!({ "type": "retry" })).await;
+    chat.done().await;
+    let turns = home.server.get(&format!("/sessions/{}/turns", chat.id));
+    let last = turns.json()["turns"]
+        .as_array()
+        .unwrap()
+        .last()
+        .unwrap()
+        .clone();
+    assert_eq!(
+        last["end"].as_i64().unwrap(),
+        last["start"].as_i64().unwrap() - 1
+    );
+}

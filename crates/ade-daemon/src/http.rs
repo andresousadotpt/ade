@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
+use std::time::Duration;
 
 use anyhow::anyhow;
 use axum::body::Body;
@@ -18,7 +19,7 @@ use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
 use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
-use axum::{Json, Router};
+use axum::{Extension, Json, Router};
 use futures_util::StreamExt;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Deserializer};
@@ -29,6 +30,7 @@ use zeroize::Zeroizing;
 use crate::agents::{Command, Task, folder_state, project_of};
 use crate::conversation::{Approval, NotTaken, SecretAnswer, Taken};
 use crate::copies;
+use crate::lines::Line;
 use crate::load::Load;
 use crate::model::{Environment, Image};
 use crate::options::Chosen;
@@ -37,11 +39,16 @@ use crate::secret::Secret;
 use crate::shared;
 use crate::store::Work;
 use crate::variables::{self, Kind, New, Refusal};
+use crate::ws::Visitor;
 use crate::{
     App, changes, content, files, find, images, log, mcp, memory, store, terminal, turns, ws,
 };
 
 const ORIGINS: [&str; 2] = ["app://ade", "http://localhost:5173"];
+/// How long an app on another machine gets for a request with an answer: first without a pass, and
+/// then with it. Images can take long over a slow connection.
+const FIRST_ANSWER: Duration = Duration::from_secs(10);
+const FAR_REQUEST: Duration = Duration::from_secs(10 * 60);
 /// Bounds a load to what the writer can surely save in time.
 const MAX_UPDATES_PER_SECOND: u32 = 20_000;
 /// Larger WebSocket messages end the connection.
@@ -51,8 +58,9 @@ const MAX_IGNORED: usize = 100 * 1024 * 1024;
 /// Room for 200 values of 32 KiB, also when JSON makes them longer.
 const MAX_VARIABLES_BODY: usize = 16 * 1024 * 1024;
 
-pub fn router(app: &Arc<App>) -> Router {
-    let mut router = Router::new()
+/// What an app can ask, on this computer or on another one.
+fn routes() -> Router<Arc<App>> {
+    Router::new()
         .route("/health", get(async || Json(json!({ "ok": true }))))
         .route("/agents", get(agents))
         .route("/sessions", get(sessions).post(create_session))
@@ -84,12 +92,18 @@ pub fn router(app: &Arc<App>) -> Router {
         .route("/runs/{id}/forget", post(forget_run))
         .route("/computer", get(computer))
         .route("/copies/remove", post(remove_copy))
-        .route("/diff/bench", get(diff))
         .route("/phones", get(phones))
         .route("/phones/code", post(phone_code))
         .route("/phones/{id}/remove", post(remove_phone))
+        .route("/about", get(about))
+        .merge(shared::app::routes())
+}
+
+pub fn router(app: &Arc<App>) -> Router {
+    let mut router = routes()
+        .merge(shared::app::at_home())
         .route("/ws", get(web_socket))
-        .merge(shared::app::routes());
+        .route("/diff/bench", get(diff));
     if app.bench {
         router = router
             .route("/bench/load", post(load))
@@ -107,11 +121,48 @@ pub fn router(app: &Arc<App>) -> Router {
         .merge(terminal::router(app))
 }
 
+/// The same for the apps of other machines, on the port for machines. They show a pass.
+pub fn for_machines(app: &Arc<App>) -> Router {
+    routes()
+        .route("/ws", get(far_web_socket))
+        .fallback(async || StatusCode::NOT_FOUND)
+        .layer(from_fn_with_state(Arc::clone(app), guard_far))
+        .with_state(Arc::clone(app))
+}
+
 /// Refuses requests with a wrong `Host`, `Origin` or token.
 async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
     if !host_is_local(request.headers()) {
         return refuse(StatusCode::FORBIDDEN, "wrong host");
     }
+    let may = |token: &[u8]| app.token_matches(token);
+    checked(request, next, may).await
+}
+
+/// The address of this computer can have any name for another one, so there is no check of `Host`.
+/// Without cookies, a web page that gets here by a trick has nothing to show.
+async fn guard_far(
+    State(app): State<Arc<App>>,
+    Extension(line): Extension<Arc<Line>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    line.trust(None);
+    line.give(FIRST_ANSWER);
+    let may = |pass: &[u8]| {
+        let from = app.shared.passes.find(pass);
+        if let Some((machine, end)) = &from {
+            line.trust(Some(machine));
+            line.end_with(end.clone());
+            line.give(FAR_REQUEST);
+        }
+        from.is_some()
+    };
+    checked(request, next, may).await
+}
+
+/// Refuses requests with a wrong `Origin`, or without what `may` wants to see.
+async fn checked(request: Request, next: Next, may: impl FnOnce(&[u8]) -> bool) -> Response {
     let origin = match request.headers().get(ORIGIN) {
         None => None,
         Some(origin) if ORIGINS.iter().any(|allowed| origin == allowed) => Some(origin.clone()),
@@ -129,7 +180,7 @@ async fn guard(State(app): State<Arc<App>>, request: Request, next: Next) -> Res
             ],
         )
             .into_response()
-    } else if is_open(request.uri().path()) || has_token(&app, request.headers()) {
+    } else if is_open(request.uri().path()) || token_of(request.headers()).is_some_and(may) {
         next.run(request).await
     } else {
         refuse(StatusCode::UNAUTHORIZED, "wrong or missing token")
@@ -160,11 +211,9 @@ pub fn host_is_local(headers: &HeaderMap) -> bool {
     name == "127.0.0.1" || name.eq_ignore_ascii_case("localhost")
 }
 
-fn has_token(app: &App, headers: &HeaderMap) -> bool {
-    headers
-        .get(AUTHORIZATION)
-        .and_then(|value| value.as_bytes().strip_prefix(b"Bearer "))
-        .is_some_and(|token| app.token_matches(token))
+fn token_of(headers: &HeaderMap) -> Option<&[u8]> {
+    let value = headers.get(AUTHORIZATION)?;
+    value.as_bytes().strip_prefix(b"Bearer ")
 }
 
 pub fn refuse(status: StatusCode, message: &str) -> Response {
@@ -198,8 +247,29 @@ async fn web_socket(State(app): State<Arc<App>>, upgrade: WebSocketUpgrade) -> R
         .on_upgrade(move |socket| {
             // Tracked, so that the server can wait for it at the end.
             let tasks = app.tasks.clone();
-            tasks.track_future(ws::run(socket, app, None))
+            tasks.track_future(ws::run(socket, app, Visitor::App))
         })
+}
+
+/// For an app on another machine. Its line stays in the list of connections until it has shown a
+/// pass, so strangers can't hold many of these.
+async fn far_web_socket(
+    State(app): State<Arc<App>>,
+    Extension(line): Extension<Arc<Line>>,
+    upgrade: WebSocketUpgrade,
+) -> Response {
+    upgrade
+        .max_message_size(MAX_MESSAGE)
+        .max_frame_size(MAX_MESSAGE)
+        .on_upgrade(move |socket| {
+            let tasks = app.tasks.clone();
+            tasks.track_future(ws::run(socket, app, Visitor::FarApp(line)))
+        })
+}
+
+async fn about(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
+    let about = tokio::task::spawn_blocking(move || app.meter.read(&app.data));
+    Ok(Json(json!(about.await.map_err(|error| anyhow!(error))??)))
 }
 
 pub async fn sessions(State(app): State<Arc<App>>) -> Json<Value> {

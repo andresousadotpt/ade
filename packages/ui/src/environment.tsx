@@ -1,4 +1,4 @@
-import type { Environment, Project, TerminalRun, Variable, Variables } from "@ade/client";
+import type { AdeClient, Environment, Project, Server, TerminalRun, Variable, Variables } from "@ade/client";
 import { VariablesExist } from "@ade/client";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type FormEvent, type ReactNode } from "react";
 import { AgentIcon } from "./agent-icon.tsx";
@@ -9,26 +9,23 @@ import { client } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
 import { Back, Doubts } from "./doubts.tsx";
 import { readEnv, startsPlain, type EnvEntry } from "./env-file.ts";
-import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { Menu } from "./menu.tsx";
-import type { Page, Row } from "./settings.tsx";
+import { PageView, SectionView, shown, words, type Row, type Section } from "./page.tsx";
+import { awayWords, serverName } from "./server-words.ts";
 import { PRIVATE, ValueField, type Field } from "./value-field.tsx";
 import { allProjects, doubts, ENVIRONMENTS, list, MOST, nameProblem, placeWords, projectNames, PROMISE, sameAs, usableBy, valueProblem, whenWords, type Doubt } from "./variables.ts";
 
-// The page Environment: all variables, what used them, and the dialogs to add, replace, delete and import them.
+// The page Environment of one server: all variables, what used them, and the dialogs to add, replace, delete and import them.
 
 type Kind = Variable["kind"];
-const shown = (text: string) => showHidden(text).text;
-/** An error of the server never repeats what was sent. */
-const words = (error: unknown) => (error instanceof TypeError ? "The server did not answer" : (error as Error).message);
 const where = ({ project, environment }: Pick<Variable, "project" | "environment">) => placeWords(project && project.name, environment);
 
 type Open = { do: "add" } | { do: "change" | "remove"; variable: Variable } | { do: "import" };
-export type VariablesState = ReturnType<typeof useVariables>;
-export function useVariables() {
-  const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
-  const agents = useSyncExternalStore(client.subscribeAgents, client.agents);
+type VariablesState = ReturnType<typeof useVariables>;
+function useVariables(from: AdeClient) {
+  const connected = useSyncExternalStore(client.subscribeConnected, from.isConnected);
+  const agents = useSyncExternalStore(client.subscribeAgents, from.agents);
   const sessions = useSyncExternalStore(client.subscribeSessions, client.sessions);
   const now = useSyncExternalStore(subscribeNow, getNow);
   const [answer, setAnswer] = useState<Variables>();
@@ -40,26 +37,26 @@ export function useVariables() {
   const turn = useRef(0);
   const load = useCallback(() => {
     const mine = ++turn.current;
-    client.variables().then((next) => {
+    from.variables().then((next) => {
       if (mine !== turn.current) return;
       setAnswer(next);
       setProblem("");
     }, (error: unknown) => { if (mine === turn.current) setProblem(words(error)); });
-  }, []);
+  }, [from]);
   useEffect(() => {
     if (connected) load();
-    return client.onVariables(load);
+    return from.onVariables(load);
   }, [connected, load]);
   useEffect(() => {
     let stopped = false;
-    const look = () => client.runs().then(({ allowed }) => { if (!stopped) setAllowed(allowed); }, (error: unknown) => console.warn("runs", words(error)));
+    const look = () => from.runs().then(({ allowed }) => { if (!stopped) setAllowed(allowed); }, (error: unknown) => console.warn("runs", words(error)));
     if (connected) void look();
-    const stop = client.onRuns(() => void look());
+    const stop = from.onRuns(() => void look());
     return () => {
       stopped = true;
       stop();
     };
-  }, [connected]);
+  }, [connected, from]);
   /** Something that needs no dialog. */
   const ask = (done: Promise<unknown>) => void done.then(load, (error: unknown) => setProblem(words(error)));
   const start = (next: Open) => {
@@ -71,13 +68,13 @@ export function useVariables() {
     setOpen(undefined);
     load();
   };
-  return { answer, allowed, ask, problem, load, agents, sessions, now, project, setProject, open, start, close: () => setOpen(undefined), done, finish };
+  return { from, connected, answer, allowed, ask, problem, load, agents, sessions, now, project, setProject, open, start, close: () => setOpen(undefined), done, finish };
 }
 
-const ABOUT = "Type a value once, then choose which projects can use it.";
-
-export function environmentPage(state: VariablesState, go: () => void): Page {
-  const { answer, allowed, ask, problem, load, agents, sessions, now, start, done } = state;
+/** The variables of one server. With several, each one has its own. */
+export function EnvironmentPage({ server, servers, pick }: { server: Server; servers: Server[]; pick: (key: string) => void }) {
+  const state = useVariables(client.at(server.key));
+  const { from, connected, answer, allowed, ask, problem, load, agents, sessions, now, start, done } = state;
   const all = answer?.variables ?? [];
   const projects = allProjects(answer?.projects ?? [], all);
   const names = projectNames(projects);
@@ -96,7 +93,7 @@ export function environmentPage(state: VariablesState, go: () => void): Page {
       state: broken ? { words: "Can't be opened", tone: "needs_you" } : unseen ? { words: "Is this yours?", tone: "needs_you" } : secret ? { words: usedAt === null ? "Never used" : `Used ${whenWords(usedAt, now)}`, tone: "info" } : undefined,
       control: (
         <>
-          {unseen && <button type="button" className="secondary" data-testid="variable-accept" aria-label={`Accept ${name}`} onClick={() => ask(client.acceptVariable(id))}>Yes</button>}
+          {unseen && <button type="button" className="secondary" data-testid="variable-accept" aria-label={`Accept ${name}`} onClick={() => ask(from.acceptVariable(id))}>Yes</button>}
           <button type="button" className="secondary" data-testid="variable-replace" aria-label={`${secret || broken ? "Replace" : "Edit"} ${name}`} onClick={() => start({ do: "change", variable })}>{secret || broken ? "Replace" : "Edit"}</button>
           <button type="button" className="icon-button" data-testid="variable-remove" aria-label={`Delete ${name}`} title="Delete" onClick={() => start({ do: "remove", variable })}><Icon name="remove" /></button>
         </>
@@ -104,17 +101,13 @@ export function environmentPage(state: VariablesState, go: () => void): Page {
     };
   };
   const visible = usableBy(all, project);
-  const sections: Page["sections"] = [
+  const sections: Section[] = [
     {
-      title: "", rows: [
-        { id: "environment", name: "Environment variables", about: "Add, replace, delete or import them", words: "secret secrets key token password api .env env", icon: <Icon name="key" />, found: true, control: <button type="button" className="secondary" aria-label="Open Environment" onClick={go}>Open</button> },
-        // The search looks at all of them.
-        ...all.map((variable) => ({ ...row(variable), hidden: !visible.includes(variable) })),
-      ],
+      title: "", rows: visible.map(row),
       note: (
         <>
           {problem ? <p className="settings-note">{problem} <button type="button" className="quiet-button" onClick={load}>Try again</button></p>
-            : !answer ? <p className="settings-note">Loading</p>
+            : !answer ? <p className="settings-note">{connected ? "Loading" : awayWords(server)}</p>
             : all.length === 0 ? <p className="settings-note">There are none yet. Add one here, or type it when an agent asks for it.</p>
             : visible.length === 0 && <p className="settings-note">This project has none.</p>}
           <p className="settings-note" role="status" data-testid="variable-done">{done}</p>
@@ -124,8 +117,8 @@ export function environmentPage(state: VariablesState, go: () => void): Page {
     {
       title: "Recent use",
       rows: (answer?.uses ?? []).map((use, i) => ({
-        id: `use-${i}`, testId: "variable-use", name: use.command, icon: use.agent === "" ? <Icon name="terminal" /> : <AgentIcon name={agentName(use.agent)} icon={agents?.find(({ id }) => id === use.agent)?.icon} />,
-        about: [use.agent === "" ? `In a terminal, with ${list(use.names)}` : `${agentName(use.agent)} used ${list(use.names)}`, use.exitCode === null ? "ended early" : use.exitCode !== 0 && `exit ${use.exitCode}`].filter(Boolean).join(", "),
+        id: `use-${i}`, testId: "variable-use", name: use.command, icon: use.agent === "" ? <Icon name="terminal" /> : <AgentIcon name={agentName(use.agent, server.key)} icon={agents?.find(({ id }) => id === use.agent)?.icon} />,
+        about: [use.agent === "" ? `In a terminal, with ${list(use.names)}` : `${agentName(use.agent, server.key)} used ${list(use.names)}`, use.exitCode === null ? "ended early" : use.exitCode !== 0 && `exit ${use.exitCode}`].filter(Boolean).join(", "),
         state: { words: whenWords(use.at, now), tone: "info" },
         control: sessions.some(({ id }) => id === use.sessionId) && <button type="button" className="secondary" onClick={() => openSession(use.sessionId)}>Open session</button>,
       })),
@@ -134,23 +127,31 @@ export function environmentPage(state: VariablesState, go: () => void): Page {
     {
       title: "In your own terminal", rows: allowed.map((run) => ({
         id: `allowed-${run.id}`, testId: "allowed-run", name: run.command, icon: <Icon name="terminal" />, about: `May run again in ${shown(run.folder)} with ${list(run.names)}, ${run.environment}`,
-        control: <button type="button" className="secondary" data-testid="allowed-stop" aria-label={`Ask again before ${run.command}`} onClick={() => ask(client.forgetRun(run.id))}>Stop allowing</button>,
+        control: <button type="button" className="secondary" data-testid="allowed-stop" aria-label={`Ask again before ${run.command}`} onClick={() => ask(from.forgetRun(run.id))}>Stop allowing</button>,
       })),
       note: answer && <TerminalHelp programs={answer.programs} />,
     },
   ];
-  return {
-    id: "environment", name: "Environment", about: ABOUT, icon: "key", sections, testId: "variables-page",
-    // What a command was is no setting.
-    rows: sections[0]!.rows,
-    action: <button type="button" className="primary with-icon" data-testid="variable-add" disabled={!answer} onClick={() => start({ do: "add" })}><Icon name="plus" />Add variable</button>,
-    before: (
-      <div className="filters">
-        <div role="group" aria-label="Projects">{filter(undefined, "All")}{projects.map(({ key }) => filter(key, names.get(key)!))}</div>
-        <button type="button" className="quiet-button with-icon" data-testid="variable-import" disabled={!answer} onClick={() => start({ do: "import" })}><Icon name="download" />Import .env</button>
-      </div>
-    ),
-  };
+  return (
+    <>
+      <PageView
+        name="Environment" about="Type a value once, then choose which projects can use it." testId="variables-page"
+        action={<button type="button" className="primary with-icon" data-testid="variable-add" disabled={!answer} onClick={() => start({ do: "add" })}><Icon name="plus" />Add variable</button>}
+      >
+        {servers.length > 1 && (
+          <div className="filters">
+            <div role="group" aria-label="Servers">{servers.map(({ key, name }) => <button key={key} type="button" data-testid="variable-server" aria-pressed={key === server.key} onClick={() => pick(key)}>{shown(name)}</button>)}</div>
+          </div>
+        )}
+        <div className="filters">
+          <div role="group" aria-label="Projects">{filter(undefined, "All")}{projects.map(({ key }) => filter(key, names.get(key)!))}</div>
+          <button type="button" className="quiet-button with-icon" data-testid="variable-import" disabled={!answer} onClick={() => start({ do: "import" })}><Icon name="download" />Import .env</button>
+        </div>
+        {sections.map((section) => <SectionView key={section.title} section={section} />)}
+      </PageView>
+      <VariableDialogs state={state} server={server} />
+    </>
+  );
 }
 
 const COMMANDS = [["ade run -- pnpm db:migrate", "Runs a command with the secrets of this project. ADE asks you first"], ["ade secret set DATABASE_URL", "Asks for a new secret, and hides what you type"]] as const;
@@ -174,22 +175,22 @@ function TerminalHelp({ programs }: { programs: string }) {
   );
 }
 
-/** The open dialog of the page. It is there also while the search shows a variable. */
-export function VariableDialogs({ state }: { state: VariablesState }) {
-  const { open, answer, project, close, finish } = state;
+/** The open dialog of the page. */
+function VariableDialogs({ state, server }: { state: VariablesState; server: Server }) {
+  const { from, open, answer, project, close, finish } = state;
   if (!open || !answer) return null;
   const projects = allProjects(answer.projects, answer.variables);
   const first = project ?? answer.projects[0]?.key ?? null;
-  const common = { variables: answer.variables, projects, close, finish };
+  const common = { from, on: server.key === "" ? "this computer" : serverName(server), variables: answer.variables, projects, close, finish };
   switch (open.do) {
     case "add": return <VariableDialog {...common} first={first} />;
     case "change": return <VariableDialog key={open.variable.id} {...common} first={first} variable={open.variable} />;
-    case "remove": return <RemoveDialog variable={open.variable} close={close} finish={finish} />;
+    case "remove": return <RemoveDialog from={from} variable={open.variable} close={close} finish={finish} />;
     case "import": return <ImportDialog {...common} first={first} />;
   }
 }
 
-type DialogProps = { variables: Variable[]; projects: Project[]; /** The project that is chosen at first. */ first: string | null; close: () => void; finish: (said: string) => void };
+type DialogProps = { from: AdeClient; /** Where ADE keeps them. */ on: string; variables: Variable[]; projects: Project[]; /** The project that is chosen at first. */ first: string | null; close: () => void; finish: (said: string) => void };
 
 /** Who can use it: one project or all, and where. */
 function PlaceMenus({ projects, project, environment, change, disabled }: { projects: Project[]; project: string | null; environment: Environment | null; change: (place: { project: string | null; environment: Environment | null }) => void; disabled: boolean }) {
@@ -227,7 +228,7 @@ function KindSwitch({ name, kind, change, disabled }: { name: string; kind: Kind
 }
 
 /** Adds a variable, or gives one a new value. What is typed is only in the field. */
-function VariableDialog({ variables, projects, first, variable, close, finish }: DialogProps & { variable?: Variable }) {
+function VariableDialog({ from, on, variables, projects, first, variable, close, finish }: DialogProps & { variable?: Variable }) {
   const [kind, setKind] = useState<Kind>(variable?.kind ?? "secret");
   const [place, setPlace] = useState({ project: first, environment: "development" as Environment | null });
   const [problem, setProblem] = useState("");
@@ -260,8 +261,8 @@ function VariableDialog({ variables, projects, first, variable, close, finish }:
     if (!sure && found.length > 0) return setDoubt(found);
     setBusy(true);
     try {
-      if (variable) await client.changeVariable(variable.id, { value, ...(kind === variable.kind ? {} : { kind }) });
-      else await client.addVariables([{ name, kind, value, ...place }], doubt?.some(({ id }) => id === "exists") === true);
+      if (variable) await from.changeVariable(variable.id, { value, ...(kind === variable.kind ? {} : { kind }) });
+      else await from.addVariables([{ name, kind, value, ...place }], doubt?.some(({ id }) => id === "exists") === true);
     } catch (error) {
       setBusy(false);
       if (error instanceof VariablesExist) return setDoubt([exists(name)]);
@@ -281,7 +282,7 @@ function VariableDialog({ variables, projects, first, variable, close, finish }:
   };
   const onlyExists = doubt?.every(({ id }) => id === "exists") === true;
   const title = doubt ? doubt[0]!.title : !variable ? "Add a variable" : variable.kind === "secret" || broken ? `Replace ${variable.name}` : `Edit ${variable.name}`;
-  const about = doubt ? (variable?.name ?? typedName()) : variable ? `${variable.kind === "secret" ? "Secret" : "Plain variable"} for ${where(variable)}` : "ADE keeps it on this computer";
+  const about = doubt ? (variable?.name ?? typedName()) : variable ? `${variable.kind === "secret" ? "Secret" : "Plain variable"} for ${where(variable)}` : `ADE keeps it on ${on}`;
   return (
     <Dialog name="variable-dialog" title={title} about={about} close={close}>
       <form ref={form} className="variable-form" hidden={doubt !== undefined} onSubmit={submit}>
@@ -316,12 +317,12 @@ function VariableDialog({ variables, projects, first, variable, close, finish }:
   );
 }
 
-function RemoveDialog({ variable, close, finish }: { variable: Variable; close: () => void; finish: (said: string) => void }) {
+function RemoveDialog({ from, variable, close, finish }: { from: AdeClient; variable: Variable; close: () => void; finish: (said: string) => void }) {
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
   const remove = () => {
     setBusy(true);
-    client.removeVariable(variable.id).then(() => finish(`${variable.name} is deleted.`), (error: unknown) => {
+    from.removeVariable(variable.id).then(() => finish(`${variable.name} is deleted.`), (error: unknown) => {
       setBusy(false);
       setProblem(words(error));
     });
@@ -344,7 +345,7 @@ const LARGEST = 1_048_576;
 type Read = { from: string; names: string[]; unread: number[] };
 
 /** A .env file is read here in the page. Its values are never shown, and they are gone when the dialog closes. */
-function ImportDialog({ variables, projects, first, close }: DialogProps) {
+function ImportDialog({ from, variables, projects, first, close }: DialogProps) {
   const [read, setRead] = useState<Read>();
   const [place, setPlace] = useState({ project: first, environment: "development" as Environment | null });
   const [kinds, setKinds] = useState<Record<string, Kind>>({});
@@ -428,7 +429,7 @@ function ImportDialog({ variables, projects, first, close }: DialogProps) {
     if (chosen.length > MOST) return setProblem(`ADE takes at most ${MOST} at once`);
     setBusy(true);
     setProblem("");
-    client.addVariables(chosen.map(({ name, kind, value }) => ({ name, kind, value, ...place })), chosen.some(({ there }) => there)).then(() => {
+    from.addVariables(chosen.map(({ name, kind, value }) => ({ name, kind, value, ...place })), chosen.some(({ there }) => there)).then(() => {
       entries.current = [];
       setSaved(chosen.length);
     }, (error: unknown) => {

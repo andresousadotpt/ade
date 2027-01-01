@@ -1,7 +1,7 @@
 import type { Waiting } from "@ade/client";
 import { memo, useState, useSyncExternalStore } from "react";
 import { putBack } from "./composer-text.ts";
-import { client, list } from "./core.ts";
+import { client, list, useConnected } from "./core.ts";
 import { Exposed } from "./exposed.tsx";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
@@ -31,7 +31,7 @@ function whyPaused(sessionId: string): string {
 
 function WaitingMessages({ sessionId }: { sessionId: string }) {
   const { paused, messages } = useSyncExternalStore(client.subscribeRequests, () => client.waiting(sessionId));
-  const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
+  const connected = useConnected(sessionId);
   const steers = useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === sessionId)?.steers === true);
   const [all, setAll] = useState(false);
   if (messages.length === 0) return null;

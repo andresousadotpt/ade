@@ -14,7 +14,7 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 
 pub const TOKEN: &str = "made-up-token-for-tests";
 const PROGRAM: &str = env!("CARGO_BIN_EXE_ade-daemon");
-const PATIENCE: Duration = Duration::from_secs(20);
+pub const PATIENCE: Duration = Duration::from_secs(20);
 
 pub fn seed(folder: &Path, sessions: usize, events: usize) {
     let status = Command::new(PROGRAM)

@@ -1,4 +1,4 @@
-import type { TerminalHandlers } from "@ade/client";
+import type { AdeClient, TerminalHandlers } from "@ade/client";
 import { FitAddon } from "@xterm/addon-fit";
 import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal as Xterm } from "@xterm/xterm";
@@ -20,7 +20,7 @@ export const focusTerminal = (id: number): void => focus.get(id)?.();
 export type Connect = (cols: number, rows: number, handlers: TerminalHandlers) => number;
 
 /** Draws one terminal of the server. What is in it lives in memory only. */
-export function TerminalScreen({ connect }: { connect: Connect }) {
+export function TerminalScreen({ from, connect }: { from: AdeClient; connect: Connect }) {
   const holder = useRef<HTMLDivElement>(null);
   const first = useRef(connect);
   useEffect(() => {
@@ -40,7 +40,7 @@ export function TerminalScreen({ connect }: { connect: Connect }) {
     }
     fit.fit();
 
-    const { terminals } = client;
+    const { terminals } = from;
     const writer = new TerminalWriter((data, done) => xterm.write(data, done), (bytes) => terminals.ack(id, bytes));
     const id = first.current(xterm.cols, xterm.rows, {
       data: (bytes) => writer.push(bytes),
@@ -74,12 +74,12 @@ export default function Terminal({ shell: { id, sessionId, flood }, shown }: { s
   const connect: Connect = (cols, rows, handlers) => {
     // A made-up session has no folder, and the shell then starts where it always did.
     const folder = client.sessions().find((s) => s.id === sessionId)?.folder;
-    client.terminals.open(id, flood ? "flood" : "shell", folder ? sessionId : undefined, cols, rows, handlers);
+    client.of(sessionId).terminals.open(id, flood ? "flood" : "shell", folder ? sessionId : undefined, cols, rows, handlers);
     return id;
   };
   return (
     <section className="pty" hidden={!shown} data-testid={`terminal-${id}`} aria-label={`Terminal ${id}`}>
-      <TerminalScreen connect={connect} />
+      <TerminalScreen from={client.of(sessionId)} connect={connect} />
     </section>
   );
 }

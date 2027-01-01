@@ -340,7 +340,7 @@ async fn a_strange_proof_should_not_stop_two_honest_machines() {
 /// A connection of this machine that stays open.
 fn hold(one: &Pretend, port: u16) -> TcpStream {
     let body = one.sync_body(&one.challenge(), &[]);
-    let signature = signed(&one.key, "ade-request-1\n", &body);
+    let signature = signed(&one.key, "ade-request-1\n/machine/sync\n", &body);
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let (id, size) = (&one.id, body.len());
     write!(stream, "POST /machine/sync HTTP/1.1\r\nHost: x\r\nade-machine: {id}\r\nade-signature: {signature}\r\nContent-Length: {size}\r\n\r\n{body}").unwrap();

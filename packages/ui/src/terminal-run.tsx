@@ -1,51 +1,49 @@
-import type { RunAnswer, TerminalRun as Run } from "@ade/client";
+import type { RunAnswer } from "@ade/client";
 import { useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from "react";
 import { AboutValues } from "./cautions.tsx";
-import { client, frameStore } from "./core.ts";
+import { client, frameStore, useServers } from "./core.ts";
+import { Guard } from "./guard.tsx";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { notificationsOn } from "./news.ts";
+import { serverName } from "./server-words.ts";
+import { keyOf, WaitingRuns, type Asked } from "./terminal-runs.ts";
 import { useClickGuard } from "./use-click-guard.ts";
 import { useRead } from "./use-read.ts";
 import { list } from "./variables.ts";
 
 const words = (text: string) => showHidden(text).text;
 
-let runs: readonly Run[] = [];
 const store = frameStore();
-const getRuns = () => runs;
+const waiting = new WaitingRuns(client, (news) => {
+  // With a frame, like the rest of the screen.
+  store.changed();
+  if (news && notificationsOn()) window.ade!.notify({ sessionId: "terminal", title: "A terminal", state: "command" });
+});
 
-/** Keeps the list of what waits. It changes with a frame, like the rest of the screen, and only when there is something new. */
 function watch(): () => void {
-  let turn = 0;
-  const load = () => {
-    const mine = ++turn;
-    client.runs().then(({ runs: next }) => {
-      if (mine !== turn || next.map(({ id }) => id).join() === runs.map(({ id }) => id).join()) return;
-      const news = next.some(({ id }) => !runs.some((run) => run.id === id));
-      runs = next;
-      store.changed();
-      if (news && notificationsOn()) window.ade!.notify({ sessionId: "terminal", title: "A terminal", state: "command" });
-    }, (error: unknown) => console.warn("runs", error instanceof Error ? error.message : ""));
-  };
-  const stop = client.onRuns(load);
+  const stops = [client.onRuns((server) => void waiting.ask(server)), client.subscribeConnected(waiting.load), client.subscribeServers(waiting.load)];
   return () => {
-    turn++;
-    stop();
+    for (const stop of stops) stop();
   };
 }
 
 /** Commands from `ade run` in a terminal, the oldest first. They belong to no session, so the card is over every page. */
 export function TerminalRuns() {
-  const runs = useSyncExternalStore(store.subscribe, getRuns);
+  const runs = useSyncExternalStore(store.subscribe, waiting.all);
   useEffect(watch, []);
-  const [first] = runs;
-  return first ? <TerminalRun key={first.id} run={first} more={runs.length - 1} /> : null;
+  return <First runs={runs} />;
+}
+
+/** One that can't be drawn must not hide those of the other servers. */
+function First({ runs: [first, ...rest] }: { runs: readonly Asked[] }) {
+  return first ? <Guard key={keyOf(first)} instead={<First runs={rest} />}><TerminalRun run={first} more={rest.length} /></Guard> : null;
 }
 
 /** Nothing can tell if the user or an agent typed it, so the card says that, and Enter never allows it. */
-function TerminalRun({ run: { id, command: given, folder, project, environment, names, cautions }, more }: { run: Run; more: number }) {
-  const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
+function TerminalRun({ run: { server, id, command: given, folder, project, environment, names, cautions }, more }: { run: Asked; more: number }) {
+  const connected = useSyncExternalStore(client.subscribeConnected, () => client.server(server)?.isConnected() === true);
+  const on = useServers().find(({ key }) => key === server);
   const [sending, setSending] = useState<RunAnswer>();
   const [problem, setProblem] = useState("");
   const card = useRef<HTMLElement>(null);
@@ -58,7 +56,7 @@ function TerminalRun({ run: { id, command: given, folder, project, environment, 
     if (off || !counts(event.nativeEvent)) return;
     setProblem("");
     setSending(picked);
-    client.answerRun(id, picked).catch((error: unknown) => {
+    client.server(server)!.answerRun(id, picked).catch((error: unknown) => {
       setSending(undefined);
       setProblem(error instanceof TypeError ? "The server did not answer" : (error as Error).message);
     });
@@ -72,7 +70,7 @@ function TerminalRun({ run: { id, command: given, folder, project, environment, 
       <div className="question-body">
         <div>
           <h2>Run this with <span className="code-order">{words(list(names))}</span>?</h2>
-          <p className="question-message">A program in a terminal is asking. That can be you, or an agent</p>
+          <p className="question-message">A program in a terminal{server === "" ? "" : ` on ${serverName(on)}`} is asking. That can be you, or an agent</p>
         </div>
         <pre className="ask-detail code-order open" data-testid="run-command" tabIndex={0} aria-label="The whole command">{command.text}<i ref={end} className="text-end" aria-hidden /></pre>
         {long && <p className="form-note">{read ? "This is the whole command" : "Scroll to the end of the command before you allow it"}</p>}
@@ -82,7 +80,7 @@ function TerminalRun({ run: { id, command: given, folder, project, environment, 
           <AboutValues names={names} cautions={cautions} />
           <li className="warn"><Icon name="alert" /><span>Code that it runs could reveal the {many ? "values" : "value"}</span></li>
         </ul>
-        <p className="form-note">“Allow again” counts until ADE's server ends, also when files change that it runs. You can take it back in Settings, Environment</p>
+        <p className="form-note">“Allow again” counts until ADE's server ends, also when files change that it runs. You can take it back in Servers, Environment</p>
         {more > 0 && <p className="form-note">{more === 1 ? "1 more command waits" : `${more} more commands wait`}</p>}
         <p className="form-note error" role="alert">{problem}</p>
       </div>

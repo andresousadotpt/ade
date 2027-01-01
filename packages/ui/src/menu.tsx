@@ -59,7 +59,9 @@ function Popover({ anchor, close, leave, children }: { anchor: React.RefObject<H
   }, []);
   useEffect(() => {
     const outside = ({ target }: Event) => {
-      if (!box.current!.contains(target as Node) && !anchor.current!.contains(target as Node)) leave();
+      // It can be gone already, when what it did moved the focus.
+      if (!box.current || !anchor.current) return;
+      if (!box.current.contains(target as Node) && !anchor.current.contains(target as Node)) leave();
     };
     document.addEventListener("pointerdown", outside, true);
     document.addEventListener("focusin", outside);

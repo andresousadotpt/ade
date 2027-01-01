@@ -2,7 +2,7 @@
 const electron: typeof import("electron") = require("electron");
 
 const argument = (name: string) => process.argv.find((word) => word.startsWith(name))?.slice(name.length) ?? "";
-const STATES = ["approval", "question", "done"];
+const STATES = ["approval", "question", "value", "command", "done"];
 /** As many pixels for 14 as the name says: 13, 14 or 16. */
 const TEXT_SIZES = new Map<unknown, number>([["small", 13 / 14], ["normal", 1], ["large", 16 / 14]]);
 
@@ -10,6 +10,10 @@ electron.contextBridge.exposeInMainWorld("ade", {
   bench: process.argv.includes("--ade-bench"),
   version: argument("--ade-version="),
   connection: (): Promise<{ url: string; token: string }> => electron.ipcRenderer.invoke("ade:connection"),
+  /** A way to another server of the group, and a pass for it. */
+  server: (machine: string): Promise<{ url: string; token: string; until: number } | { refused: true }> => electron.ipcRenderer.invoke("ade:server", String(machine)),
+  /** That server is not in the app any more, so the way to it closes. */
+  leaveServer: (machine: string): Promise<void> => electron.ipcRenderer.invoke("ade:leave-server", String(machine)),
   /** Opens the system's folder dialog. Gives the path that the user chose, or null. */
   pickFolder: (): Promise<string | null> => electron.ipcRenderer.invoke("ade:pick-folder"),
   /** Opens an https page in the user's browser. False when the address is not allowed, or did not open. */

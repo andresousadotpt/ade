@@ -1,5 +1,6 @@
 import type { Image, ImageComment } from "@ade/client";
 import { client, frameStore } from "./core.ts";
+import { serverOfDraft } from "./drafts.ts";
 import { MOST_COMMENTS, withKeys, type Comment } from "./image-comments.ts";
 import { refusal } from "./image-files.ts";
 import { drawSmall } from "./pictures.ts";
@@ -21,6 +22,8 @@ export type Attachment = {
 type Kept = Attachment & { file: Blob | undefined; upload: AbortController | undefined };
 type List = { all: readonly Kept[]; note: string };
 
+/** The form of a new session. Its images keep their file, because the user can choose another server. */
+const FORM = "";
 export const MOST = 10;
 const PREVIEW = { width: 56, height: 56, cut: true };
 const NOTHING: List = { all: [], note: "" };
@@ -96,13 +99,22 @@ export function changeComments(draft: string, key: number, comments: readonly Co
 
 export function upload(draft: string, key: number): void {
   const one = lists.get(draft)?.all.find((a) => a.key === key);
-  if (!one?.file || one.upload) return;
+  if (!one?.file || one.upload || one.image) return;
   const upload = new AbortController();
   change(draft, key, { upload, part: 0, problem: undefined });
-  client.uploadImage(one.file, { name: one.name, signal: upload.signal, progress: (part) => change(draft, key, { part }) }).then(
-    (image) => change(draft, key, { image, part: 1, upload: undefined, file: undefined }),
+  client.at(serverOfDraft(draft)).uploadImage(one.file, { name: one.name, signal: upload.signal, progress: (part) => change(draft, key, { part }) }).then(
+    (image) => change(draft, key, { image, part: 1, upload: undefined, ...(draft === FORM ? {} : { file: undefined }) }),
     (problem: Error) => { if (!upload.signal.aborted) change(draft, key, { problem: problem.message, upload: undefined }); },
   );
+}
+
+/** The form goes to another server now, which doesn't have the images yet. */
+export function uploadAgain(): void {
+  for (const { key, upload: old } of lists.get(FORM)?.all ?? []) {
+    old?.abort();
+    change(FORM, key, { image: undefined, upload: undefined });
+    upload(FORM, key);
+  }
 }
 
 export function detach(draft: string, wanted: readonly number[]): void {

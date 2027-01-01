@@ -3,7 +3,7 @@
 use std::sync::Arc;
 
 use axum::body::Body;
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
@@ -23,6 +23,13 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/shared/join", post(join))
         .route("/shared/remove", post(remove))
         .route("/shared/leave", post(leave))
+        .route("/shared/control", post(control))
+}
+
+/// Only for the app on this computer. An app that came in from another machine would keep what it
+/// gets here after this server turned it away.
+pub fn at_home() -> Router<Arc<App>> {
+    Router::new().route("/servers/{machine}/pass", post(pass))
 }
 
 fn done() -> Json<Value> {
@@ -58,11 +65,17 @@ async fn invite(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
 struct Join {
     invitation: Secret,
     name: String,
+    #[serde(default)]
+    control: bool,
 }
 
 async fn join(State(app): State<Arc<App>>, body: Body) -> Result<Json<Value>, Failure> {
-    let Join { invitation, name } = read_private(body).await?;
-    app.shared.join(&invitation, &name).await?;
+    let Join {
+        invitation,
+        name,
+        control,
+    } = read_private(body).await?;
+    app.shared.join(&invitation, &name, control).await?;
     Ok(done())
 }
 
@@ -80,4 +93,29 @@ async fn remove(State(app): State<Arc<App>>, body: Body) -> Result<Json<Value>, 
 async fn leave(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
     app.shared.leave().await?;
     Ok(done())
+}
+
+#[derive(Deserialize)]
+struct Control {
+    machine: String,
+    allowed: bool,
+}
+
+async fn control(State(app): State<Arc<App>>, body: Body) -> Result<Json<Value>, Failure> {
+    let Control { machine, allowed } = read_private(body).await?;
+    app.shared.control(&machine, allowed).await?;
+    Ok(done())
+}
+
+/// Lets the app in on another server.
+async fn pass(
+    State(app): State<Arc<App>>,
+    Path(machine): Path<String>,
+) -> Result<Json<Value>, Failure> {
+    let way = app.shared.ask_for_pass(&machine).await?;
+    Ok(Json(json!({
+        "pass": way.pass,
+        "expiresAt": way.expires_at,
+        "address": way.address,
+    })))
 }

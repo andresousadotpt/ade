@@ -34,8 +34,11 @@ export class Folds {
 
   /** `folds` says if a finished turn is folded, open, or shown without a line. Turns whose rows did not all arrive wait. */
   constructor(turns: readonly Turn[] = [], size = 0, folds: (turn: Turn) => "folded" | "open" | "whole" = () => "folded") {
+    let next = 0;
     for (const turn of turns) {
-      if (turn.end === null || turn.end >= size) continue;
+      // Turns never lie in each other.
+      if (turn.end === null || turn.end >= size || turn.start < next) continue;
+      next = turn.end + 1;
       const state = folds(turn);
       if (state === "whole") continue;
       const hidden = hiddenRuns(turn);

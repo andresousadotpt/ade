@@ -34,6 +34,11 @@ describe("the list of sessions", () => {
     expect(groupSessions(all, "shop away").settled).toHaveLength(1);
     expect(Object.values(groupSessions(all, "nothing")).flat()).toEqual([]);
   });
+  it("can show the sessions of one server", () => {
+    const some = [session("s1"), session("3fa9~s1"), session("77b0~s1")];
+    const ids = (server: string) => groupSessions(some, "", { server }).done.map(({ id }) => id);
+    expect([ids(""), ids("3fa9")]).toEqual([["s1"], ["3fa9~s1"]]);
+  });
   it("shows only what the filter lets through", () => {
     const some = [session("a", { agent: "x" }), session("b", { project: "api" }), session("c", { project: "api", status: "running" }), session("d", { project: "api", settled: true })];
     const ids = (filter: Filter, query = "") => Object.values(groupSessions(some, query, filter)).flat().map((s) => s.id);

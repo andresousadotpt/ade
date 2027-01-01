@@ -24,7 +24,7 @@ Built on 1 January 2027, and tested on Linux with several servers on one compute
 4. Joining with an invitation, leaving, and removing a machine
 5. Access waits for a yes on the machine that would be opened up
 
-The page for it comes with the list of servers, in the next part. Until then the app shows nothing of this.
+The app uses it for its [list of servers](servers.md). It shows no shared settings yet.
 
 ## Not included
 
@@ -118,7 +118,7 @@ Off without `--machine-port`. It listens on `127.0.0.1` only, like every door. I
 | `POST /machine/sync` | `Sync`, and `Reply`. Changes go both ways |
 | `POST /machine/join` | `Join`, and `Reply`. An invitation is used. See below |
 
-The last two are signed. The body is JSON, and it is signed as it is. The headers say who signed it: `ade-machine` is the id, and `ade-signature` is over `ade-request-1`, a new line and the body. In an answer, it is over `ade-answer-1`, a new line and the body.
+The last two are signed. The body is JSON, and it is signed as it is. The headers say who signed it: `ade-machine` is the id, and `ade-signature` is over `ade-request-1`, the path and the body, with a new line between them. So a request works on one path only. In an answer, it is over `ade-answer-1`, a new line and the body.
 
 ```ts
 type Sync = { to: string; challenge: string; nonce: string; group: string; offer: Offer; full: string[]; changes: Signed[] }

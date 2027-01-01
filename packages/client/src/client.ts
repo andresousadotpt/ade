@@ -1,9 +1,10 @@
 import type { Cache } from "./cache.ts";
+import { readAbout, readAgents, readCommands, readFolder, readOptions, readPage, readRuns, readSaved, readSession, readSessions, readShared, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
-import { FrameLoop, type FrameHost } from "./frame.ts";
+import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { AdeEvent, Agent, AgentCommand, Changes, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Row, RowsPage, RunAnswer, SecretAnswer, ServerMessage, Session, TerminalRuns, Turn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { About, AdeEvent, Agent, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Row, RunAnswer, SecretAnswer, ServerMessage, Session, Shared, TerminalRuns, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -13,6 +14,11 @@ import { uploadImage, type Upload } from "./upload.ts";
 
 export type ClientOptions = {
   endpoint: (again: boolean) => Promise<Endpoint>;
+  /**
+   * For a server beside the first one: what its session ids begin with in this app, so that two servers never mix. The
+   * server never sees it. See serverOf().
+   */
+  scope?: string;
   /** The server no longer knows this device. The connection has stopped, and forget() deletes the rest. */
   onSignedOut?: () => void;
   cache?: Cache;
@@ -21,6 +27,11 @@ export type ClientOptions = {
   /** Nothing is drawn while this is false. State still moves on. */
   visible?: () => boolean;
   frameHost?: FrameHost;
+  /** For several clients in one page, which draw in one frame. Their owner then calls advance() and draw(). */
+  requestFrame?: () => void;
+  nextTerminal?: () => number;
+  /** The longest wait between two attempts to connect. */
+  maxDelay?: number;
   createSocket?: (url: string) => SocketLike;
   fetch?: typeof fetch;
   random?: () => number;
@@ -36,7 +47,10 @@ const SAVE_DELAY = 2_000;
 const MAX_PAGE_REQUESTS = 2;
 const RETRY_DELAY = 1_000;
 const RESYNC_TIMEOUT = 1_000;
+const BROKEN = "ADE can't read what the server sent for this session";
 const PROMPT_TIMEOUT = 10_000;
+/** A pass that ends this soon is not used for a new request. */
+const PASS_MARGIN = 60_000;
 const OFFLINE = "Not sent. Reconnecting";
 const MAYBE_STARTED = "The connection was lost. The session may have started, so look in the list before you try again";
 
@@ -68,6 +82,9 @@ const TAKE_TIMEOUT = 10_000;
 
 const sameMessage = (a: { text: string; images: string[] }, text: string, images: Image[] | undefined): boolean =>
   text.trim() === a.text && (images ?? []).map(({ id }) => id).join() === a.images.join();
+
+/** The server of a session: "" for the first one, and otherwise what its ids begin with. */
+export const serverOf = (sessionId: string): string => sessionId.slice(0, Math.max(0, sessionId.indexOf("~")));
 
 /** Some of these variables are there already, and nothing was saved. */
 export class VariablesExist extends Error {
@@ -122,6 +139,8 @@ export class SessionView {
   answersLost = false;
   /** What the server said the last time it refused something. */
   problem = "";
+  /** An event of it could not be read. Nothing more is applied until the next connection. */
+  broken = false;
 
   readonly pages = new Map<number, AbortController>();
   readonly pageRetryAt = new Map<number, number>();
@@ -150,7 +169,7 @@ export class SessionView {
   notify(): number[] {
     const { rows } = this.state.takeChanges();
     for (const index of rows) {
-      for (const listener of this.#rowListeners.get(index) ?? []) listener();
+      tell(this.#rowListeners.get(index) ?? []);
     }
     return rows;
   }
@@ -166,8 +185,10 @@ export class AdeClient {
 
   #options: ClientOptions;
   #connection: Connection;
-  #loop: FrameLoop;
+  /** Before each session id of this server. */
+  #prefix: string;
   #endpoint: Promise<Endpoint> | undefined;
+  #renewing: Promise<Endpoint> | undefined;
 
   #sessions: Session[] = [];
   #sessionsChanged = false;
@@ -182,6 +203,7 @@ export class AdeClient {
 
   #variableListeners = new Set<Listener>();
   #runListeners = new Set<Listener>();
+  #sharedListeners = new Set<Listener>();
 
   #requestsChanged = false;
   #requestListeners = new Set<Listener>();
@@ -199,30 +221,58 @@ export class AdeClient {
 
   constructor(options: ClientOptions) {
     this.#options = options;
+    this.#prefix = options.scope ? `${options.scope}~` : "";
     this.#connection = new Connection({
       endpoint: (again) => (this.#endpoint = options.endpoint(again)),
       createSocket: options.createSocket,
       random: options.random,
-      onMessage: (message) => this.#received(message),
+      ...(options.maxDelay === undefined ? {} : { maxDelay: options.maxDelay }),
+      onMessage: (message) => this.#received(this.#scoped(message)),
       onBinary: (data) => this.terminals.received(data),
       onClose: () => this.#disconnected(),
       onFailed: () => this.requestFrame(),
-      onSignedOut: () => options.onSignedOut?.(),
+      ...(options.onSignedOut ? { onSignedOut: options.onSignedOut } : {}),
     });
-    this.terminals = new Terminals((message) => this.#connection.send(message));
-    this.signIns = new SignIns((message) => this.#connection.send(message), () => this.#requestChange());
-    this.options = new Options((message) => this.#connection.send(message), (path) => this.#json(path), () => this.#requestChange());
-    this.commands = new Commands(async (id) => (await this.#json<{ commands: AgentCommand[] }>(`/sessions/${encodeURIComponent(id)}/commands`)).commands, () => this.#requestChange());
-    this.#loop = new FrameLoop(() => this.#frame(), options.frameHost);
-    this.requestFrame = this.#loop.request;
+    this.terminals = new Terminals((message) => this.#send(message), options.nextTerminal);
+    this.signIns = new SignIns((message) => this.#send(message), () => this.#requestChange());
+    this.options = new Options((message) => this.#send(message), async (path) => readOptions((await this.#json<{ options: unknown }>(path)).options), () => this.#requestChange());
+    this.commands = new Commands(async (id) => readCommands((await this.#json<{ commands: unknown }>(`/sessions/${encodeURIComponent(id)}/commands`)).commands), () => this.#requestChange());
+    this.requestFrame = options.requestFrame ?? new FrameLoop(() => this.#frame(), options.frameHost).request;
+  }
+
+  // The ids of sessions. Everything that comes in gets the prefix, and everything that goes out loses it.
+
+  #in(id: string): string {
+    return this.#prefix + id;
+  }
+  #own(session: Session): Session {
+    return this.#prefix ? { ...session, id: this.#in(session.id) } : session;
+  }
+  #out(id: string): string {
+    return id.startsWith(this.#prefix) ? id.slice(this.#prefix.length) : id;
+  }
+  #scoped(message: ServerMessage): ServerMessage {
+    if (!this.#prefix) return message;
+    if (message.type === "ready") return { ...message, sessions: message.sessions.map((session) => this.#own(session)) };
+    if (message.type === "session") return { ...message, session: this.#own(message.session) };
+    return "sessionId" in message && message.sessionId !== undefined ? { ...message, sessionId: this.#in(message.sessionId) } : message;
+  }
+  #send(message: ClientMessage): boolean {
+    const own = this.#prefix && "sessionId" in message && message.sessionId !== undefined;
+    return this.#connection.send(own ? { ...message, sessionId: this.#out(message.sessionId!) } : message);
+  }
+  /** The path of a request, as the server knows it. */
+  #path(path: string): string {
+    const start = `/sessions/${this.#prefix}`;
+    return this.#prefix && path.startsWith(start) ? `/sessions/${path.slice(start.length)}` : path;
   }
 
   // Life
 
   start(): void {
     void this.#options.cache?.sessions().then((sessions) => {
-      if (sessions && this.#sessions.length === 0) this.#setSessions(sessions);
-    });
+      if (sessions && this.#sessions.length === 0) this.#setSessions(readSessions(sessions));
+    }).catch((error: unknown) => console.warn("cache", error));
     this.#connection.start();
   }
 
@@ -275,6 +325,15 @@ export class AdeClient {
 
   get connected(): boolean {
     return this.#connection.connected;
+  }
+
+  /** The user of that server has not let this app in, or not any more. */
+  get refused(): boolean {
+    return this.#connection.refused;
+  }
+  /** Attempts to connect that failed since the last time it worked. */
+  get failed(): number {
+    return this.#connection.failed;
   }
 
   get reconnects(): number {
@@ -345,11 +404,7 @@ export class AdeClient {
       void this.#sync(view, false);
     }
     this.#active = view;
-    if (previous && previous !== view) {
-      previous.center = Number.POSITIVE_INFINITY;
-      previous.state.trim(previous.state.rowCount, TAIL_ROWS * 2);
-      this.#saveLater(previous);
-    }
+    if (previous && previous !== view) this.#rest(previous);
     const limit = this.#options.maxWarmSessions ?? 8;
     for (const old of this.#views.values()) {
       if (this.#views.size <= limit) break;
@@ -359,11 +414,26 @@ export class AdeClient {
     return view;
   }
 
+  /** Another server has the session on screen now. This one keeps its own warm. */
+  leave(): void {
+    const view = this.#active;
+    if (!view) return;
+    this.#active = undefined;
+    this.#rest(view);
+  }
+
+  /** It is not on screen any more. */
+  #rest(view: SessionView): void {
+    view.center = Number.POSITIVE_INFINITY;
+    view.state.trim(view.state.rowCount, TAIL_ROWS * 2);
+    this.#saveLater(view);
+  }
+
   #close(view: SessionView): void {
     this.#views.delete(view.id);
     view.syncTurn++;
     this.#abortPages(view);
-    if (view.subscribed) this.#connection.send({ type: "unsubscribe", sessionId: view.id });
+    if (view.subscribed) this.#send({ type: "unsubscribe", sessionId: view.id });
     this.#toSave.delete(view);
     this.#store(view);
     this.ledger.forget(view.id);
@@ -381,7 +451,7 @@ export class AdeClient {
     this.#setProblem(view, "");
     const known = this.#sessions.find((s) => s.id === sessionId);
     const afterSeq = view.state.loaded ? view.state.lastSeq : (known?.lastSeq ?? 0);
-    if (!this.#connection.send({ type: "prompt", sessionId, text, ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}), ...(comments.length > 0 ? { comments } : {}), ...(when ? { when } : {}) })) {
+    if (!this.#send({ type: "prompt", sessionId, text, ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}), ...(comments.length > 0 ? { comments } : {}), ...(when ? { when } : {}) })) {
       this.#setProblem(view, OFFLINE);
       return Promise.resolve({ ok: false, message: OFFLINE });
     }
@@ -433,9 +503,9 @@ export class AdeClient {
     taking?.done(message);
   }
 
-  #ask(sessionId: string, message: Parameters<Connection["send"]>[0]): boolean {
+  #ask(sessionId: string, message: ClientMessage): boolean {
     const view = this.#views.get(sessionId);
-    const sent = this.#connection.send(message);
+    const sent = this.#send(message);
     if (sent) this.#connection.check();
     if (view) this.#setProblem(view, sent ? "" : OFFLINE);
     return sent;
@@ -470,7 +540,7 @@ export class AdeClient {
   answer(sessionId: string, rowId: string, optionId: string): boolean {
     const view = this.#views.get(sessionId);
     if (!view || !this.canAnswer(sessionId) || view.answering.has(rowId)) return false;
-    if (!this.#connection.send({ type: "answer", sessionId, rowId, optionId })) return false;
+    if (!this.#send({ type: "answer", sessionId, rowId, optionId })) return false;
     this.#connection.check();
     view.answering.set(rowId, optionId);
     this.#setProblem(view, "");
@@ -482,7 +552,7 @@ export class AdeClient {
   reply(sessionId: string, rowId: string, result: "answered" | "declined", content?: Content): boolean {
     const view = this.#views.get(sessionId);
     if (!view || !this.canAnswer(sessionId) || view.answering.has(rowId)) return false;
-    if (!this.#connection.send({ type: "reply", sessionId, rowId, result, ...(content ? { content } : {}) })) return false;
+    if (!this.#send({ type: "reply", sessionId, rowId, result, ...(content ? { content } : {}) })) return false;
     this.#connection.check();
     view.answering.set(rowId, result);
     this.#setProblem(view, "");
@@ -532,7 +602,7 @@ export class AdeClient {
     const view = this.#views.get(sessionId);
     try {
       const { session } = await this.#post<{ session: Session }>(`/sessions/${encodeURIComponent(sessionId)}/settle`, { settled });
-      this.#putSession(session);
+      this.#putSession(this.#own(readSession(session)));
       this.requestFrame();
     } catch (error) {
       if (view) this.#setProblem(view, wordsOf(error));
@@ -542,13 +612,13 @@ export class AdeClient {
   stopTurn(sessionId: string): boolean {
     const view = this.#views.get(sessionId);
     if (view) this.#setProblem(view, "");
-    return this.#connection.send({ type: "stop", sessionId });
+    return this.#send({ type: "stop", sessionId });
   }
 
   /** After a sign-in: sends the last message to the agent again. The server knows if there is one to send. */
   retry(sessionId: string): boolean {
     const view = this.#views.get(sessionId);
-    const sent = this.#connection.send({ type: "retry", sessionId });
+    const sent = this.#send({ type: "retry", sessionId });
     if (view) this.#setProblem(view, sent ? "" : OFFLINE);
     return sent;
   }
@@ -598,8 +668,12 @@ export class AdeClient {
   async #readCache(view: SessionView): Promise<void> {
     const cached = await this.#options.cache?.rows(view.id);
     if (!cached || view.state.loaded || this.#views.get(view.id) !== view) return;
-    if (cached.turns) view.turns.set(cached.turns);
-    this.#load(view, cached, "cache");
+    try {
+      if (cached.turns) view.turns.set(readTurns(cached.turns));
+      this.#load(view, readSaved(cached), "cache");
+    } catch (error) {
+      console.warn("cache", error);
+    }
   }
 
   /** The turns are only for folding, so without them the chat is just longer. */
@@ -607,7 +681,7 @@ export class AdeClient {
     if (!this.#sessions.find((s) => s.id === view.id)?.live) return;
     const answer = view.turns.asking();
     try {
-      answer((await this.#json<{ turns: Turn[] }>(`/sessions/${encodeURIComponent(view.id)}/turns`)).turns);
+      answer(readTurns((await this.#json<{ turns: unknown }>(`/sessions/${encodeURIComponent(view.id)}/turns`)).turns));
       this.requestFrame();
     } catch (error) {
       console.warn("turns", error);
@@ -627,6 +701,8 @@ export class AdeClient {
     const current = () => turn === view.syncTurn && this.#connection.connected;
     await view.cacheRead;
     if (!current()) return;
+    view.broken = false;
+    if (view.problem === BROKEN) this.#setProblem(view, "");
     const known = this.#sessions.find((s) => s.id === view.id);
     if (!view.current) view.target = known?.lastSeq ?? 0;
     // A number above the server's own means that the server lost or replaced its data.
@@ -634,8 +710,9 @@ export class AdeClient {
     while (snapshot) {
       try {
         // Together with the turns, so that a long one isn't shown open first.
-        const [page] = await Promise.all([this.#json<RowsPage>(`/sessions/${encodeURIComponent(view.id)}/rows?limit=${TAIL_ROWS}`), this.#loadTurns(view)]);
+        const [answer] = await Promise.all([this.#json<unknown>(`/sessions/${encodeURIComponent(view.id)}/rows?limit=${TAIL_ROWS}`), this.#loadTurns(view)]);
         if (!current()) return;
+        const page = readPage(answer);
         const last = page.rows.at(-1);
         this.#load(view, { rows: page.rows, seq: page.seq, rowCount: last ? last.index + 1 : 0, plan: page.plan ?? null, ...(page.open ? { open: page.open } : {}) }, "server");
         this.#confirm(view, page.rows);
@@ -647,8 +724,8 @@ export class AdeClient {
         if (!current()) return;
       }
     }
-    if (view.subscribed) this.#connection.send({ type: "unsubscribe", sessionId: view.id });
-    view.subscribed = this.#connection.send({ type: "subscribe", sessionId: view.id, afterSeq: view.state.lastSeq });
+    if (view.subscribed) this.#send({ type: "unsubscribe", sessionId: view.id });
+    view.subscribed = this.#send({ type: "subscribe", sessionId: view.id, afterSeq: view.state.lastSeq });
     // A turn can start or end between the answer and the subscription.
     if (view.subscribed) void this.#loadTurns(view);
     this.#caughtUp(view);
@@ -691,7 +768,7 @@ export class AdeClient {
     const end = view.state.beginRequest();
     try {
       const path = `/sessions/${encodeURIComponent(view.id)}/rows?start=${page * PAGE_SIZE}&limit=${PAGE_SIZE}`;
-      const body = await this.#json<RowsPage>(path, request.signal);
+      const body = readPage(await this.#json(path, request.signal));
       this.#drain();
       view.state.addPage(body);
       view.state.trim(view.center, undefined, view.needed);
@@ -711,10 +788,21 @@ export class AdeClient {
 
   // HTTP
 
+  /** Where the server is, with a token that still counts. */
+  async #here(): Promise<Endpoint> {
+    const now = await (this.#endpoint ?? this.#options.endpoint(false));
+    if (now.until === undefined || now.until - Date.now() > PASS_MARGIN) return now;
+    // The connection stays. Only new requests need the new one.
+    this.#renewing ??= this.#options.endpoint(false).finally(() => (this.#renewing = undefined));
+    const next = await this.#renewing;
+    this.#endpoint = Promise.resolve(next);
+    return next;
+  }
+
   async #request(path: string, init: RequestInit = {}): Promise<Response> {
-    const { url, token } = await (this.#endpoint ?? this.#options.endpoint(false));
+    const { url, token } = await this.#here();
     const headers = { ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }), ...(init.body ? { "Content-Type": "application/json" } : {}) };
-    return (this.#options.fetch ?? fetch)(url + path, { cache: "no-store", ...init, headers, credentials: token === undefined ? "same-origin" : "omit" });
+    return (this.#options.fetch ?? fetch)(url + this.#path(path), { cache: "no-store", redirect: "error", ...init, headers, credentials: token === undefined ? "same-origin" : "omit" });
   }
 
   async #get(path: string, signal?: AbortSignal): Promise<Response> {
@@ -741,7 +829,7 @@ export class AdeClient {
   /** Asks which agents the server can start. After a failure, the last answer stays. */
   async loadAgents(): Promise<void> {
     try {
-      this.#agents = (await this.#json<{ agents: Agent[] }>("/agents")).agents;
+      this.#agents = readAgents((await this.#json<{ agents: unknown }>("/agents")).agents);
     } catch (error) {
       console.warn("agents", error);
       this.#agents ??= [];
@@ -760,7 +848,7 @@ export class AdeClient {
     }
     const body = (await response.json().catch(() => ({}))) as { session?: Session; error?: string };
     if (!response.ok || !body.session) throw new Error(body.error || `The server answered with an error (${response.status})`);
-    const { session } = body;
+    const session = this.#own(readSession(body.session));
     // The socket may have told us about it already, and later than this answer.
     if (!this.#sessions.some((s) => s.id === session.id)) this.#putSession(session);
     this.requestFrame();
@@ -769,7 +857,7 @@ export class AdeClient {
 
   /** What Git knows about a folder. Throws an error whose message can be shown. */
   async folder(path: string, signal?: AbortSignal): Promise<FolderInfo> {
-    return this.#look(`/folder?path=${encodeURIComponent(path)}`, signal);
+    return readFolder(await this.#look(`/folder?path=${encodeURIComponent(path)}`, signal));
   }
 
   // The files of a session. Paths are relative to its folder. These throw an error whose message can be shown.
@@ -787,13 +875,16 @@ export class AdeClient {
 
   // Images
 
-  /** The file of an image. What is in it never decides how it is read. */
+  /**
+   * The file of an image. What is in it never decides how it is read. The browser keeps those of the first server. Those
+   * of another one have to go away together with it.
+   */
   async image({ id, type }: Image, signal?: AbortSignal): Promise<Blob> {
-    const response = await this.#request(`/images/${encodeURIComponent(id)}`, { signal: signal ?? null, cache: "default" });
+    const response = await this.#request(`/images/${encodeURIComponent(id)}`, { signal: signal ?? null, cache: this.#prefix ? "no-store" : "default" });
     if (!response.ok) throw new Error(`The server answered with an error (${response.status})`);
     return new Blob([await response.arrayBuffer()], { type });
   }
-  uploadImage = async (file: Blob, upload: Upload): Promise<Image> => uploadImage(await (this.#endpoint ?? this.#options.endpoint(false)), file, upload);
+  uploadImage = async (file: Blob, upload: Upload): Promise<Image> => uploadImage(await this.#here(), file, upload);
 
   /** Every image of a session, in the order of the chat. */
   async images(sessionId: string): Promise<PlacedImage[]> {
@@ -803,19 +894,27 @@ export class AdeClient {
   // Settings
 
   /** Where sessions and copies are kept. */
-  computer = (): Promise<Computer> => this.#look("/computer");
+  computer = async (): Promise<Computer> => {
+    const computer = await this.#look<Computer>("/computer");
+    return { ...computer, copies: computer.copies.map((copy) => ({ ...copy, sessionId: copy.sessionId === null ? null : this.#in(copy.sessionId) })) };
+  };
   /** Deletes a separate copy. With `lose`, also when that loses changes. */
   removeCopy = (path: string, lose: boolean): Promise<unknown> => this.#post("/copies/remove", { path, lose });
 
   // Variables. These throw an error whose message can be shown. Values are sent, and never kept or logged.
 
-  variables = (): Promise<Variables> => this.#look("/variables");
+  variables = async (): Promise<Variables> => {
+    const variables = readVariables(await this.#look("/variables"));
+    // Without a session, the command came from a terminal.
+    return { ...variables, uses: variables.uses.map((use) => (use.sessionId ? { ...use, sessionId: this.#in(use.sessionId) } : use)) };
+  };
   /** Runs when something about them changed. */
   onVariables = (listener: Listener) => subscribeTo(this.#variableListeners, listener);
   /** All or none. Without `replace`, it throws VariablesExist when one of them is there already. */
   addVariables = (variables: NewVariable[], replace: boolean): Promise<void> => this.#save("/variables", { variables, replace });
   /** All or none. It throws VariablesExist when one of the names has another value. */
-  saveFound = (found: FoundSecrets): Promise<void> => this.#save("/variables/found", found);
+  saveFound = (found: FoundSecrets): Promise<void> =>
+    this.#save("/variables/found", "session" in found.in ? { ...found, in: { session: this.#out(found.in.session) } } : found);
   async #save(path: string, content: object): Promise<void> {
     const response = await this.#request(path, { method: "POST", body: JSON.stringify(content) });
     if (response.status !== 409) return void (await this.#answer(response));
@@ -828,7 +927,10 @@ export class AdeClient {
   removeVariable = (id: string): Promise<unknown> => this.#post(`/variables/${encodeURIComponent(id)}/remove`);
 
   /** The commands from a terminal that wait for the user. */
-  runs = (): Promise<TerminalRuns> => this.#look("/runs");
+  runs = async (): Promise<TerminalRuns> => {
+    const { runs, allowed } = await this.#look<Record<keyof TerminalRuns, unknown>>("/runs");
+    return { runs: readRuns(runs), allowed: readRuns(allowed) };
+  };
   forgetRun = (id: string): Promise<unknown> => this.#post(`/runs/${encodeURIComponent(id)}/forget`, {});
   answerRun = (id: string, answer: RunAnswer): Promise<unknown> => this.#post(`/runs/${encodeURIComponent(id)}`, { answer });
   /** Runs when that list may have changed, also after a new connection. */
@@ -847,6 +949,22 @@ export class AdeClient {
   phones = (): Promise<Phones> => this.#json("/phones");
   newPhoneCode = (): Promise<PhoneCode> => this.#post("/phones/code");
   removePhone = (id: string): Promise<unknown> => this.#post(`/phones/${encodeURIComponent(id)}/remove`);
+
+  // The group of this computer, and what it is. Only the app on a desktop may ask. An invitation is never logged or saved.
+
+  shared = async (): Promise<Shared> => readShared(await this.#look("/shared"));
+  /** Runs when something about the group changed. */
+  onShared = (listener: Listener) => subscribeTo(this.#sharedListeners, listener);
+  invite = (): Promise<Invitation> => this.#post("/shared/invite", {});
+  /** `control`: the app of the computer that made the invitation may use this one. */
+  join = (invitation: string, name: string, control: boolean): Promise<unknown> => this.#post("/shared/join", { invitation, name, control });
+  /** The name counts for all. The addresses of another computer count only here. */
+  setMachine = (machine: string, name: string, addresses: string[]): Promise<unknown> => this.#post("/shared/items", { item: `machine/${machine}`, content: { name, addresses } });
+  setControl = (machine: string, allowed: boolean): Promise<unknown> => this.#post("/shared/control", { machine, allowed });
+  removeMachine = (machine: string): Promise<unknown> => this.#post("/shared/remove", { machine });
+  /** This computer is then alone, with a new key. */
+  leaveGroup = (): Promise<unknown> => this.#post("/shared/leave", {});
+  about = async (): Promise<About> => readAbout(await this.#look("/about"));
 
   /** Throws an error whose message can be shown. */
   async #post<T>(path: string, content?: object): Promise<T> {
@@ -881,7 +999,7 @@ export class AdeClient {
         this.terminals.connected();
         this.options.connected();
         this.commands.connected();
-        for (const listener of this.#runListeners) listener();
+        tell([...this.#runListeners, ...this.#sharedListeners]);
         this.#news();
         break;
       case "reset": {
@@ -911,10 +1029,13 @@ export class AdeClient {
         break;
       }
       case "variables":
-        for (const listener of this.#variableListeners) listener();
+        tell(this.#variableListeners);
         break;
       case "runs":
-        for (const listener of this.#runListeners) listener();
+        tell(this.#runListeners);
+        break;
+      case "shared":
+        tell(this.#sharedListeners);
         break;
       case "options":
         this.options.stale(message.sessionId);
@@ -944,7 +1065,7 @@ export class AdeClient {
   }
 
   #news(): void {
-    for (const listener of this.#newsListeners) listener();
+    tell(this.#newsListeners);
   }
 
   #disconnected(): void {
@@ -970,38 +1091,53 @@ export class AdeClient {
     this.#queued = 0;
     for (const { sessionId, events } of queue) {
       const view = this.#views.get(sessionId);
-      if (!view?.state.loaded) continue;
-      let applied = false;
-      let gap = false;
-      for (const event of events) {
-        const result = view.state.apply(event);
-        if (result === "gap") {
-          gap = true;
-          break;
-        }
-        if (result === "ignored") continue;
-        applied = true;
-        if (event.kind === "status") {
-          this.#setStatus(sessionId, event.status, event.ts, view.asked);
-          this.#setProblem(view, "");
-        } else if (event.kind === "user") {
-          const { sending, taking } = view;
-          if (sending && !event.from && event.seq > sending.afterSeq && sameMessage(sending, event.text, event.images)) this.#sent(view, { ok: true });
-          // The agent was faster than the user who wanted to change it.
-          if (taking && event.seq > taking.afterSeq && sameMessage({ text: taking.message.text.trim(), images: taking.message.images.map(({ id }) => id) }, event.text, event.images)) this.#took(view, undefined);
-        } else if (event.kind === "ask") view.asked = "approval";
-        else if (event.kind === "question") view.asked = "question";
-        else if (event.kind === "secret") view.asked = "value";
-        else if (event.kind === "command" && event.state === "waiting") view.asked = "command";
-        else if ((event.kind === "ask_end" || event.kind === "question_end" || event.kind === "secret_end" || event.kind === "command_start" || event.kind === "command_end") && view.answering.delete(event.rowId)) this.#requestChange();
+      if (!view?.state.loaded || view.broken) continue;
+      try {
+        this.#apply(view, events);
+      } catch (error) {
+        this.#broke(view, error);
       }
-      if (gap) this.#gap(view);
-      else this.#caughtUp(view);
-      if (!applied) continue;
-      if (!gap) view.resyncStarted = 0;
-      view.state.trim(view === this.#active ? view.center : view.state.rowCount, view === this.#active ? undefined : TAIL_ROWS * 2, view === this.#active ? view.needed : []);
-      this.#saveLater(view);
     }
+  }
+
+  /** The other sessions go on. */
+  #broke(view: SessionView, error: unknown): void {
+    console.error("session", error);
+    view.broken = true;
+    this.#setProblem(view, BROKEN);
+  }
+
+  #apply(view: SessionView, events: AdeEvent[]): void {
+    let applied = false;
+    let gap = false;
+    for (const event of events) {
+      const result = view.state.apply(event);
+      if (result === "gap") {
+        gap = true;
+        break;
+      }
+      if (result === "ignored") continue;
+      applied = true;
+      if (event.kind === "status") {
+        this.#setStatus(view.id, event.status, event.ts, view.asked);
+        this.#setProblem(view, "");
+      } else if (event.kind === "user") {
+        const { sending, taking } = view;
+        if (sending && !event.from && event.seq > sending.afterSeq && sameMessage(sending, event.text, event.images)) this.#sent(view, { ok: true });
+        // The agent was faster than the user who wanted to change it.
+        if (taking && event.seq > taking.afterSeq && sameMessage({ text: taking.message.text.trim(), images: taking.message.images.map(({ id }) => id) }, event.text, event.images)) this.#took(view, undefined);
+      } else if (event.kind === "ask") view.asked = "approval";
+      else if (event.kind === "question") view.asked = "question";
+      else if (event.kind === "secret") view.asked = "value";
+      else if (event.kind === "command" && event.state === "waiting") view.asked = "command";
+      else if ((event.kind === "ask_end" || event.kind === "question_end" || event.kind === "secret_end" || event.kind === "command_start" || event.kind === "command_end") && view.answering.delete(event.rowId)) this.#requestChange();
+    }
+    if (gap) this.#gap(view);
+    else this.#caughtUp(view);
+    if (!applied) return;
+    if (!gap) view.resyncStarted = 0;
+    view.state.trim(view === this.#active ? view.center : view.state.rowCount, view === this.#active ? undefined : TAIL_ROWS * 2, view === this.#active ? view.needed : []);
+    this.#saveLater(view);
   }
 
   /** Something is missing. Never fold past a hole: ask again from the last good event. */
@@ -1033,7 +1169,7 @@ export class AdeClient {
   #setStatus(sessionId: string, status: Session["status"], statusAt: number, asked: Session["waiting"]): void {
     const session = this.#sessions.find((s) => s.id === sessionId);
     if (!session || session.status === status) return;
-    this.#putSession({ ...session, status, statusAt, waiting: status === "needs_you" ? asked : null, settled: session.settled && status === "done" });
+    this.#putSession(readSession({ ...session, status, statusAt, waiting: status === "needs_you" ? asked : null, settled: session.settled && status === "done" }));
   }
 
   // Drawing
@@ -1042,32 +1178,46 @@ export class AdeClient {
     this.#drain();
     if (this.#options.visible && !this.#options.visible()) return;
     const batch = this.#options.batch ?? ((update) => update());
-    batch(() => {
-      let changed = { sessionId: "", rows: [] as number[] };
-      // Changes in other sessions are read when they are opened.
-      for (const view of this.#views.values()) {
+    batch(() => void this.draw());
+  }
+
+  /** Applies what came in since the last frame. */
+  advance(): void {
+    this.#drain();
+  }
+
+  /** Tells everybody who shows something of this server. Gives the rows that changed in the open session. */
+  draw(): { sessionId: string; rows: number[] } {
+    let changed = { sessionId: "", rows: [] as number[] };
+    // Changes in other sessions are read when they are opened.
+    for (const view of this.#views.values()) {
+      if (view.broken) continue;
+      try {
         const rows = view.notify();
         if (view === this.#active) changed = { sessionId: view.id, rows };
+      } catch (error) {
+        this.#broke(view, error);
       }
-      if (this.#sessionsChanged) {
-        this.#sessionsChanged = false;
-        for (const listener of this.#sessionListeners) listener();
-      }
-      const link = this.connected ? "connected" : this.#connection.failed > 0 ? "unreachable" : "connecting";
-      if (this.#linkShown !== link) {
-        this.#linkShown = link;
-        for (const listener of this.#connectedListeners) listener();
-      }
-      if (this.#agentsChanged) {
-        this.#agentsChanged = false;
-        for (const listener of this.#agentListeners) listener();
-      }
-      if (this.#requestsChanged) {
-        this.#requestsChanged = false;
-        for (const listener of this.#requestListeners) listener();
-      }
-      for (const listener of this.#frameListeners) listener(changed);
-    });
+    }
+    if (this.#sessionsChanged) {
+      this.#sessionsChanged = false;
+      tell(this.#sessionListeners);
+    }
+    const link = this.connected ? "connected" : this.#connection.failed > 0 ? "unreachable" : "connecting";
+    if (this.#linkShown !== link) {
+      this.#linkShown = link;
+      tell(this.#connectedListeners);
+    }
+    if (this.#agentsChanged) {
+      this.#agentsChanged = false;
+      tell(this.#agentListeners);
+    }
+    if (this.#requestsChanged) {
+      this.#requestsChanged = false;
+      tell(this.#requestListeners);
+    }
+    tell(this.#frameListeners, changed);
+    return changed;
   }
 
   // Cache

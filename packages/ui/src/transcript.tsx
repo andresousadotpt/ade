@@ -4,7 +4,7 @@ import { answerWords } from "./answers.ts";
 import { Ask } from "./ask.tsx";
 import { probe } from "./bench.ts";
 import { getNow, subscribeNow } from "./clock.ts";
-import { client, entry, list } from "./core.ts";
+import { client, entry, list, useConnected } from "./core.ts";
 import { filePath } from "./file-path.ts";
 import { splitPath } from "./file-tree.ts";
 import type { Fold } from "./folds.ts";
@@ -185,7 +185,7 @@ function Notice({ view, row }: { view: SessionView; row: NoticeRow }) {
 /** Only for the last thing that happened. After that, the session has moved on. */
 function SignInButton({ view, row }: { view: SessionView; row: NoticeRow }) {
   const last = useSyncExternalStore(client.onFrame, () => view.state.rowCount === row.index + 1);
-  const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
+  const connected = useConnected(view.id);
   const agent = client.sessions().find((session) => session.id === view.id)?.agent;
   if (!last || agent === undefined) return null;
   const { signIn } = entry;

@@ -1,6 +1,7 @@
 //! The port for other machines: three requests, and its own checks. Nothing from the desktop's port
 //! is here. Everybody who can reach it may ask for a challenge. Everything else needs the signature
-//! of a machine of the group, or an invitation.
+//! of a machine of the group, or an invitation. The requests of apps with a pass are beside these, in
+//! `http`.
 
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
@@ -15,11 +16,12 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::post;
 use axum::{Json, Router};
 use hmac::{Hmac, KeyInit, Mac};
+use serde::Serialize;
 use serde::de::DeserializeOwned;
 use sha2::Sha256;
 
-use super::change::{ANSWER, MAX_MACHINES, REQUEST, Signed, sign, verify};
-use super::link::{self, Challenge, Join, Me, Reply, Sync};
+use super::change::{ANSWER, MAX_MACHINES, Signed, request_to, sign, verify};
+use super::link::{self, AskPass, Challenge, GivePass, Join, Me, Reply, Sync};
 use super::{Shared, Stranger};
 use crate::agents::lock;
 use crate::http::{Failure, refuse};
@@ -35,10 +37,10 @@ const MAX_JOIN: usize = 16 * 1024;
 pub fn router(shared: &Arc<Shared>) -> Router {
     Router::new()
         .route("/machine/challenge", post(challenge))
-        .route("/machine/sync", post(sync))
-        .route("/machine/join", post(join))
-        .fallback(async || StatusCode::NOT_FOUND)
-        .layer(from_fn(guard))
+        .route(link::SYNC, post(sync))
+        .route(link::JOIN, post(join))
+        .route(link::PASS, post(pass))
+        .route_layer(from_fn(guard))
         .with_state(Arc::clone(shared))
 }
 
@@ -125,6 +127,7 @@ fn sender(headers: &HeaderMap) -> Result<String, Failure> {
 
 /// The body, after its signature was checked, and before anything in it was read.
 async fn body_of(
+    path: &str,
     from: &str,
     headers: &HeaderMap,
     body: Body,
@@ -137,7 +140,7 @@ async fn body_of(
         body: String::from_utf8(body.into()).map_err(|_| bad())?,
         signature: signature.ok_or_else(forbidden)?.to_owned(),
     };
-    verify(from, REQUEST, &signed).map_err(|_| forbidden())?;
+    verify(from, &request_to(path), &signed).map_err(|_| forbidden())?;
     Ok(signed.body)
 }
 
@@ -159,9 +162,8 @@ impl Shared {
 }
 
 /// Signs an answer for the one that asked.
-fn answer(me: &Me, to: String, nonce: String, reply: Reply) -> Result<Response, Failure> {
-    let reply = Reply { to, nonce, ..reply };
-    let body = serde_json::to_string(&reply).map_err(anyhow::Error::from)?;
+fn answer(me: &Me, reply: &impl Serialize) -> Result<Response, Failure> {
+    let body = serde_json::to_string(reply).map_err(anyhow::Error::from)?;
     let signed = sign(&me.key, ANSWER, body);
     let headers = [
         (CONTENT_TYPE.as_str(), "application/json"),
@@ -179,7 +181,7 @@ async fn sync(
     let from = sender(&headers)?;
     // Before a large body is read.
     let is_in = shared.is_in(&from).await?.ok_or_else(forbidden)?;
-    let body = body_of(&from, &headers, body, link::MAX_BODY).await?;
+    let body = body_of(link::SYNC, &from, &headers, body, link::MAX_BODY).await?;
     let me = shared.me().await?;
     let mut request: Sync = read(&body)?;
     shared.is_for(&me, &request.to, &request.challenge)?;
@@ -192,7 +194,12 @@ async fn sync(
     let reply = shared.give_and_take(&me, &from, &request, changes).await?;
     let reply = reply.map_err(|Stranger| forbidden())?;
     line.trust(reply.removed_by.is_none().then_some(&from));
-    answer(&me, from, request.nonce, reply)
+    let reply = Reply {
+        to: from,
+        nonce: request.nonce,
+        ..reply
+    };
+    answer(&me, &reply)
 }
 
 async fn join(
@@ -202,7 +209,7 @@ async fn join(
     body: Body,
 ) -> Result<Response, Failure> {
     let from = sender(&headers)?;
-    let body = body_of(&from, &headers, body, MAX_JOIN).await?;
+    let body = body_of(link::JOIN, &from, &headers, body, MAX_JOIN).await?;
     let proof = headers.get(link::PROOF).and_then(|p| p.to_str().ok());
     let proof: Option<[u8; 32]> = proof.and_then(unhex);
     let me = shared.me().await?;
@@ -212,7 +219,37 @@ async fn join(
         .ok_or_else(forbidden)?;
     let reply = shared.let_in(&me, &from, &body, &proof, &request).await?;
     line.trust(Some(&from));
-    answer(&me, from, request.nonce, reply)
+    let reply = Reply {
+        to: from,
+        nonce: request.nonce,
+        ..reply
+    };
+    answer(&me, &reply)
+}
+
+async fn pass(
+    State(shared): State<Arc<Shared>>,
+    Extension(line): Extension<Arc<Line>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, Failure> {
+    let from = sender(&headers)?;
+    if shared.is_in(&from).await? != Some(true) {
+        return Err(forbidden());
+    }
+    let body = body_of(link::PASS, &from, &headers, body, MAX_JOIN).await?;
+    let me = shared.me().await?;
+    let request: AskPass = read(&body)?;
+    shared.is_for(&me, &request.to, &request.challenge)?;
+    let (pass, expires_at) = shared.give_pass(&from).await?.unzip();
+    line.trust(Some(&from));
+    let given = GivePass {
+        to: from,
+        nonce: request.nonce,
+        pass,
+        expires_at,
+    };
+    answer(&me, &given)
 }
 
 #[cfg(test)]

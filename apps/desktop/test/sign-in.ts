@@ -7,7 +7,7 @@ import { join } from "node:path";
 import type { ElectronApplication, Page } from "playwright-core";
 import type { SignInMethod, SignInState } from "../../../packages/client/src/protocol.ts";
 import { FakeServer } from "../../../packages/client/test/fake-server.ts";
-import { built, check, finish, folder, launch, shot, sleep, until } from "./harness.ts";
+import { built, check, chooseAgent, finish, folder, launch, shot, signInFromForm, sleep, typeFolder, until } from "./harness.ts";
 
 const at = process.argv.indexOf("--only");
 const only = at > 0 ? process.argv[at + 1] : undefined;
@@ -111,7 +111,7 @@ async function page(): Promise<void> {
     }
     // From the form there is no message to send.
     await page.click(id("new-session"));
-    await page.click(id("new-session-sign-in"));
+    await signInFromForm(page);
     await reaches(page, "starting");
     say(choose([web], { status: "signed_in" }));
     await reaches(page, "choose");
@@ -229,8 +229,8 @@ async function server(): Promise<void> {
     const lastText = async () => (await page.locator(".row.text").last().textContent({ timeout: 200 }).catch(() => "")) ?? "";
 
     // From the notice, with a link
-    await page.selectOption(id("new-session-agent"), "many");
-    await page.fill(id("new-session-folder"), work);
+    await chooseAgent(page, "many");
+    await typeFolder(page, work);
     await page.fill(id("new-session-text"), "hello there");
     await page.click(id("new-session-start"));
     await page.locator(id("notice-sign-in")).click();
@@ -265,8 +265,8 @@ async function server(): Promise<void> {
 
     // From the form, in a terminal
     await page.click(id("new-session"));
-    await page.selectOption(id("new-session-agent"), "one");
-    await page.click(id("new-session-sign-in"));
+    await chooseAgent(page, "one");
+    await signInFromForm(page);
     await reaches(page, "choose");
     check("without a status, none is claimed", (await page.locator(id("sign-in-status")).count()) === 0);
     await page.click(id("sign-in-continue"));
@@ -289,8 +289,8 @@ async function server(): Promise<void> {
 
     // Accounts, and signing out
     await page.click(id("new-session"));
-    await page.selectOption(id("new-session-agent"), "many");
-    await page.click(id("new-session-sign-in"));
+    await chooseAgent(page, "many");
+    await signInFromForm(page);
     await reaches(page, "choose");
     check("the account is shown", (await page.locator(id("sign-in")).textContent())!.includes("person@example.com"));
     await page.click(id("sign-out"));

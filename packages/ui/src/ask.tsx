@@ -1,12 +1,13 @@
 import type { Option } from "@ade/client";
-import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
-import { changeParts, effect, hasAll, isAllow, isLong, outcome, shownDetail, size, type AskRow, type Loading, type Shown } from "./approval.ts";
+import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { changeParts, effect, hasAll, isAllow, isLong, isPlain, outcome, shownDetail, size, type AskRow, type Loading, type Shown } from "./approval.ts";
 import { chunks } from "./blocks.ts";
-import { ClickGuard, SETTLE } from "./click-guard.ts";
-import { client, entry, list } from "./core.ts";
+import { client, entry } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { fullTexts } from "./kept.ts";
+import { shortPath } from "./links.ts";
 import { metrics, subscribeMetrics } from "./metrics.ts";
+import { useClickGuard } from "./use-click-guard.ts";
 
 const MAX_FULL_TEXTS = 8;
 
@@ -48,6 +49,7 @@ export function Ask({ sessionId, row }: { sessionId: string; row: AskRow }) {
         <span className="ask-title code-order">{title}</span>
         <span className={`status ${end ? end.tone : "needs_you"}`}>{end ? end.words : "Needs approval"}</span>
       </div>
+      {open && <Folder sessionId={sessionId} />}
       <Detail text={visible.text} open={open} />
       <Size row={row} shown={shown} load={load} />
       {visible.count > 0 && (
@@ -59,6 +61,12 @@ export function Ask({ sessionId, row }: { sessionId: string; row: AskRow }) {
       {end?.option && <div className="ask-note">Your answer: {showHidden(end.option.name).text}</div>}
     </div>
   );
+}
+
+/** Where it would happen. The server says this, not the agent. */
+function Folder({ sessionId }: { sessionId: string }) {
+  const folder = useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === sessionId)?.folder);
+  return folder ? <div className="ask-folder">In <span className="code-order">{shortPath(folder)}</span></div> : null;
 }
 
 const Detail = memo(function Detail({ text, open }: { text: string; open: boolean }) {
@@ -106,34 +114,11 @@ function Size({ row, shown, load }: { row: AskRow; shown: Shown; load: () => voi
 function Options({ sessionId, row, ready, complete }: { sessionId: string; row: AskRow; ready: boolean; complete: boolean }) {
   const picked = useSyncExternalStore(client.subscribeRequests, () => client.picked(sessionId, row.id));
   const element = useRef<HTMLDivElement>(null);
-  const guard = useRef<ClickGuard>(undefined);
-
-  // Starts again when the full text arrives, because only then is there something to decide on.
-  useLayoutEffect(() => {
-    const box = element.current!;
-    guard.current = new ClickGuard(performance.now());
-    let timer: ReturnType<typeof setTimeout> | undefined;
-    // Not a state: this changes while scrolling, and React has nothing to draw for it.
-    const dim = (on: boolean) => {
-      for (const button of box.querySelectorAll("button")) button.ariaDisabled = on ? "true" : null;
-    };
-    const look = () => {
-      const { top, right, bottom, left } = box.getBoundingClientRect();
-      if (!guard.current!.at([top, right, bottom, left], performance.now())) return;
-      dim(true);
-      clearTimeout(timer);
-      timer = setTimeout(() => dim(false), SETTLE);
-    };
-    look();
-    const stop = list.onMoved(look);
-    return () => {
-      stop();
-      clearTimeout(timer);
-    };
-  }, [complete]);
+  // The full text can arrive later, and the decision starts then.
+  const counts = useClickGuard(element, "button", complete);
 
   const answer = (event: MouseEvent, option: Option) => {
-    if (guard.current?.allows(event.nativeEvent.timeStamp)) client.answer(sessionId, row.id, option.id);
+    if (counts(event.nativeEvent)) client.answer(sessionId, row.id, option.id);
   };
   const primary = row.options.find((o) => o.kind === "allow_once");
   // A thumb covers a button, so on a phone the refusals come last, apart from the rest.
@@ -142,13 +127,13 @@ function Options({ sessionId, row, ready, complete }: { sessionId: string; row: 
     <div ref={element} className="ask-options">
       {options.map((option, i) => (
         <button
-          key={i} type="button" className={option === primary ? "primary" : ""} data-testid="ask-option"
+          key={i} type="button" className={option === primary ? "primary" : isAllow(option.kind) ? "secondary" : "refuse"} data-testid="ask-option"
           data-option-id={option.id} data-option-kind={option.kind}
           disabled={!ready || picked !== undefined || (isAllow(option.kind) && !complete)}
           onClick={(event) => answer(event, option)}
         >
           <span className="code-order">{showHidden(option.name).text}</span>
-          <span className="effect">{picked === option.id ? "Sending" : effect(option.kind)}</span>
+          {picked === option.id ? <span className="effect">Sending</span> : !isPlain(option) && <span className="effect">{effect(option.kind)}</span>}
         </button>
       ))}
       {row.options.length === 0 && <div className="ask-note warning">The agent gave no choices. Stop it to go on</div>}

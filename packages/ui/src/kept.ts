@@ -1,4 +1,5 @@
 import type { FullText } from "@ade/client";
+import type { Draft } from "./answers.ts";
 
 // Texts that outlive their elements. In memory only.
 
@@ -8,7 +9,9 @@ export const fullTexts = new Map<string, FullText>();
 export const outputs = new Map<string, string | undefined>();
 /** Unsent text of each session. */
 export const drafts = new Map<string, string>();
+/** Answers that were not sent, by question. */
+export const questionDrafts = new Map<string, Draft>();
 
 export function forgetKept(): void {
-  for (const map of [fullTexts, outputs, drafts]) map.clear();
+  for (const map of [fullTexts, outputs, drafts, questionDrafts]) map.clear();
 }

@@ -78,7 +78,7 @@ pub enum Message {
     Update { session: String, update: Update },
     /// `session/request_permission`.
     Permission { id: Box<RawValue>, ask: Permission },
-    /// `elicitation/create`: a question for the user, such as to open a link.
+    /// `elicitation/create`: a form for the user, or a link to open.
     Elicitation { id: Box<RawValue>, ask: Elicitation },
     /// `elicitation/complete`, with the agent's id of the question.
     LinkDone { id: String },
@@ -111,6 +111,8 @@ pub enum Update {
         new: bool,
     },
     Mode(String),
+    /// The complete options of the session.
+    Settings(Settings),
     Other,
 }
 
@@ -160,6 +162,10 @@ pub struct PermissionOption {
 #[serde(rename_all = "camelCase")]
 pub struct Elicitation {
     pub mode: String,
+    /// Nothing when it belongs to a request, such as a sign-in.
+    pub session_id: Option<String>,
+    /// The fields of a form, as JSON Schema.
+    pub requested_schema: Option<Box<RawValue>>,
     pub url: Option<String>,
     pub elicitation_id: Option<String>,
     #[serde(default)]
@@ -288,9 +294,7 @@ fn update(params: &str) -> serde_json::Result<Message> {
         "current_mode_update" => {
             Update::Mode(serde_json::from_str::<Mode>(update)?.current_mode_id)
         }
-        "config_option_update" => serde_json::from_str::<Settings>(update)?
-            .mode_option()
-            .map_or(Update::Other, |option| Update::Mode(option.current)),
+        "config_option_update" => Update::Settings(serde_json::from_str(update)?),
         _ => Update::Other,
     };
     Ok(Message::Update {
@@ -485,7 +489,7 @@ pub struct Settings {
     /// Only for a new session.
     pub session_id: Option<String>,
     pub modes: Option<Modes>,
-    config_options: Option<Vec<ConfigOption>>,
+    pub config_options: Option<Vec<ConfigOption>>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -496,10 +500,13 @@ pub struct Modes {
 
 #[derive(Debug, Deserialize)]
 #[serde(rename_all = "camelCase")]
-struct ConfigOption {
-    id: String,
-    category: Option<String>,
-    current_value: serde_json::Value,
+pub struct ConfigOption {
+    pub id: String,
+    pub name: Option<String>,
+    pub category: Option<String>,
+    pub current_value: Value,
+    /// A list of choices, or of groups of choices.
+    pub options: Option<Box<RawValue>>,
 }
 
 /// The option that holds the mode.

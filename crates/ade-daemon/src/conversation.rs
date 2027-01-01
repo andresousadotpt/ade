@@ -11,7 +11,7 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
-use tokio::sync::mpsc;
+use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 use crate::acp::{self, Broken, Message, Settings, Update};
@@ -19,9 +19,11 @@ use crate::agents::{Agents, Command, FULL, lock};
 use crate::describe::visible_line;
 use crate::log;
 use crate::model::{Action, Level};
+use crate::options::{self, Category, Chosen, Offer};
 use crate::process::{Errors, Process};
-use crate::store::{self, Saved, Work};
-use crate::transcript::{TooMuch, Transcript};
+use crate::questions;
+use crate::store::{self, Options, Saved, Work};
+use crate::transcript::{Closed, TooMuch, Transcript, no_answer, no_reply};
 
 /// How long an agent may take to start, and to answer everything except a prompt.
 const SETUP_TIME: Duration = Duration::from_secs(60);
@@ -46,6 +48,8 @@ struct Agent {
     mode: Option<String>,
     /// The setting that holds the mode, if the agent has one.
     mode_option: Option<String>,
+    /// What can be chosen, with the values that it uses now.
+    offers: Vec<Offer>,
 }
 
 /// Why a turn ended.
@@ -54,6 +58,8 @@ enum End {
     Reason(String),
     /// The agent answered with an error. It still runs.
     Refused(acp::RpcError),
+    /// The agent did not accept a choice of the user. It still runs, but got no message.
+    NotAccepted(String),
     /// The user stopped it, and the process must end.
     Stopped,
     /// The process must end, and the user should read why.
@@ -120,6 +126,16 @@ pub struct Conversation {
     worked: bool,
     /// The next start of the agent is for a message that waited for a sign-in.
     after_sign_in: bool,
+    /// The agent is making or continuing its session, and has no work yet.
+    connecting: bool,
+    /// The agent rests, and gets the user's choices.
+    applying: bool,
+    /// What the user asked for during that time. It follows right after.
+    later: VecDeque<Command>,
+    /// What the user chose, such as the model.
+    chosen: Chosen,
+    /// Says that it is time to look at the files again.
+    look: Arc<Notify>,
 }
 
 impl Conversation {
@@ -128,6 +144,7 @@ impl Conversation {
         id: String,
         commands: mpsc::Receiver<Command>,
         idle: Arc<Mutex<Option<std::time::Instant>>>,
+        look: Arc<Notify>,
     ) -> Self {
         Self {
             agents,
@@ -140,10 +157,19 @@ impl Conversation {
             remember: None,
             worked: false,
             after_sign_in: false,
+            connecting: false,
+            applying: false,
+            later: VecDeque::new(),
+            chosen: Chosen::new(),
+            look,
         }
     }
 
     pub async fn run(mut self, first: Option<(Transcript, String, std::time::Instant)>) {
+        match self.live().await {
+            Some(live) => self.chosen = live.chosen,
+            None => log(format_args!("{}: cannot read its settings", self.id)),
+        }
         if let Some((transcript, text, received)) = first {
             self.transcript = transcript;
             if self.turn(&text, received).await.is_err() {
@@ -157,7 +183,11 @@ impl Conversation {
                 .transcript
                 .has_open_text()
                 .then(|| Instant::now() + PAUSE);
-            let result = match self.next(until).await {
+            let next = match self.later.pop_front() {
+                Some(command) => Ok(Next::Command(command)),
+                None => self.next(until).await,
+            };
+            let result = match next {
                 Ok(Next::Command(Command::Prompt {
                     text,
                     received,
@@ -198,7 +228,25 @@ impl Conversation {
                     }
                     Ok(())
                 }
-                Ok(Next::Command(command)) => self.obey(command),
+                Ok(Next::Command(Command::SetOption {
+                    option_id,
+                    value,
+                    reply,
+                })) => {
+                    *lock(&self.idle) = None;
+                    let chosen = self.choose(option_id, value).await;
+                    let apply = chosen.is_ok() && self.agent.is_some();
+                    let _ = reply.send(chosen);
+                    if apply {
+                        self.applying = true;
+                        let applied = self.apply_now().await;
+                        self.applying = false;
+                        applied
+                    } else {
+                        Ok(())
+                    }
+                }
+                Ok(Next::Command(command)) => self.obey(command).await,
                 Ok(Next::Message(message, bytes)) => self.follow(message, bytes),
                 Ok(Next::TimeIsUp) => {
                     self.transcript.close_text();
@@ -262,6 +310,16 @@ impl Conversation {
         }
     }
 
+    /// What is saved about this session.
+    async fn live(&self) -> Option<store::LiveSession> {
+        let num = self.agents.store.session_num(&self.id)?;
+        let live = self
+            .agents
+            .store
+            .read(move |conn| store::read_live(conn, num));
+        live.await.ok().flatten()
+    }
+
     fn agent_id(&self) -> String {
         let sessions = self.agents.store.sessions();
         let sessions = sessions.borrow();
@@ -291,7 +349,7 @@ impl Conversation {
                 return Err(end);
             }
             End::Stopped | End::Failed(_) => self.end_agent().await,
-            End::Reason(_) | End::Refused(_) => {}
+            End::Reason(_) | End::Refused(_) | End::NotAccepted(_) => {}
         }
         self.finish(&end);
         Ok(())
@@ -305,6 +363,7 @@ impl Conversation {
             End::Closing => None,
             End::Stopped => info("Stopped"),
             End::Failed(text) => error(text),
+            End::NotAccepted(text) => error(&format!("{text}. ADE did not send your message")),
             End::Refused(problem) if problem.code == acp::AUTH_REQUIRED => {
                 let text = format!("{} is not signed in", self.agent_name());
                 Some((Level::Error, text, Some(Action::SignIn)))
@@ -323,7 +382,11 @@ impl Conversation {
                 other => info(&format!("The agent ended with: {}", shown_error(other))),
             },
         };
-        self.transcript.finish(notice);
+        let closed = self.transcript.finish(notice);
+        // The agent can still wait for these. If it has ended, that is no problem any more.
+        for closed in closed {
+            let _ = self.close(&closed);
+        }
         self.save();
     }
 
@@ -335,6 +398,8 @@ impl Conversation {
             self.end_agent().await;
             return Err(end);
         }
+        // In this order, because a model can bring its own mode.
+        self.set_options().await?;
         self.set_ask_mode().await?;
 
         let prompt = json!([{ "type": "text", "text": text }]);
@@ -369,7 +434,10 @@ impl Conversation {
                 }
                 // Nobody will answer it any more.
                 Next::Message(Message::Permission { id, .. }, _) if stop_by.is_some() => {
-                    self.answer(&id, &cancelled())?;
+                    self.answer(&id, &no_answer())?;
+                }
+                Next::Message(Message::Elicitation { id, .. }, _) if stop_by.is_some() => {
+                    self.answer(&id, &no_reply())?;
                 }
                 Next::Message(message, bytes) => {
                     let arrived = std::time::Instant::now();
@@ -384,7 +452,7 @@ impl Conversation {
                     self.stop_turn()?;
                     stop_by.get_or_insert(Instant::now() + STOP_TIME);
                 }
-                Next::Command(command) => self.obey(command)?,
+                Next::Command(command) => self.obey(command).await?,
                 Next::TimeIsUp => return Err(End::Stopped),
             }
         }
@@ -415,20 +483,21 @@ impl Conversation {
 
     /// Starts the agent, and makes or continues its session.
     async fn connect(&mut self) -> Result<(), End> {
+        self.connecting = true;
+        let connected = self.make_session().await;
+        self.connecting = false;
+        connected
+    }
+
+    async fn make_session(&mut self) -> Result<(), End> {
         let failed = |text: &str| End::Failed(text.to_owned());
         let agents = Arc::clone(&self.agents);
         let agent_id = self.agent_id();
         let program = agents
             .program(&agent_id)
             .ok_or_else(|| failed("This server does not have this agent any more"))?;
-        let num = agents.store.session_num(&self.id).unwrap_or_default();
-        let live = agents
-            .store
-            .read(move |conn| store::read_live(conn, num))
-            .await
-            .ok()
-            .flatten()
-            .ok_or_else(|| failed("ADE cannot read this session"))?;
+        let live = self.live().await;
+        let live = live.ok_or_else(|| failed("ADE cannot read this session"))?;
         if !Path::new(&live.folder).is_dir() {
             return Err(failed("The folder of this session does not exist any more"));
         }
@@ -448,10 +517,11 @@ impl Conversation {
             last_id: 0,
             mode: None,
             mode_option: None,
+            offers: Vec::new(),
         });
 
-        // A session supports nothing extra. Signing in has a process of its own.
-        let params = acp::initialize(&json!({}));
+        // Links are only for signing in, which has a process of its own.
+        let params = acp::initialize(&json!({ "elicitation": { "form": {} } }));
         let started: acp::Initialized = self.call("initialize", params).await?;
         if started.protocol_version != 1 {
             return Err(failed("This agent speaks another version of the protocol"));
@@ -459,6 +529,7 @@ impl Conversation {
 
         let mut params = json!({ "cwd": live.folder, "mcpServers": [] });
         let can = started.agent_capabilities;
+        let is_new = live.agent_session.is_none();
         let settings: Settings = match live.agent_session {
             None => {
                 let mut settings: Settings = self.call("session/new", params).await?;
@@ -492,12 +563,135 @@ impl Conversation {
             }
         };
         let agent = self.agent()?;
-        let option = settings.mode_option();
-        agent.mode_option = option.as_ref().map(|option| option.id.clone());
-        agent.mode = option
-            .map(|option| option.current)
-            .or(settings.modes.map(|modes| modes.current_mode_id));
+        agent.mode_option = settings.mode_option().map(|option| option.id);
+        agent.mode = settings.modes.as_ref().map(|m| m.current_mode_id.clone());
+        self.take_settings(&settings, is_new)
+    }
+
+    /// Takes over the complete options of the session, as the agent reports them.
+    fn take_settings(&mut self, settings: &Settings, is_new: bool) -> Result<(), End> {
+        let agent = self.agent()?;
+        if let Some(option) = settings.mode_option() {
+            agent.mode = Some(option.current);
+        }
+        if let Some(offers) = options::read(settings)
+            && (is_new || offers != agent.offers)
+        {
+            agent.offers.clone_from(&offers);
+            self.save_options(offers, is_new);
+        }
         Ok(())
+    }
+
+    fn save_options(&mut self, offers: Vec<Offer>, for_new_sessions: bool) {
+        self.queue(Work {
+            options: Some(Options {
+                offers,
+                chosen: self.chosen.clone(),
+                for_new_sessions,
+            }),
+            ..Work::default()
+        });
+    }
+
+    /// Saves a choice of the user. An error is for the user to read.
+    async fn choose(&mut self, option: String, value: String) -> Result<(), String> {
+        let offers = match &self.agent {
+            Some(agent) if !agent.offers.is_empty() => agent.offers.clone(),
+            _ => {
+                let live = self.live().await.ok_or("ADE cannot read this session")?;
+                match live.offers {
+                    Some(offers) => offers,
+                    None => self
+                        .agents
+                        .offers(&self.agent_id())
+                        .await
+                        .map_err(|_| "ADE cannot read what this agent offers")?,
+                }
+            }
+        };
+        let choice = Chosen::from([(option.clone(), value)]);
+        options::check(&offers, &choice)?;
+        let is_model = |id: &str| {
+            let offer = offers.iter().find(|offer| offer.id == id);
+            offer.is_some_and(|offer| offer.category == Category::Model)
+        };
+        if is_model(&option) {
+            // The other choices were made for the model before.
+            self.chosen.retain(|id, _| is_model(id));
+        }
+        self.chosen.extend(choice);
+        self.save_options(offers, false);
+        Ok(())
+    }
+
+    /// Passes a new choice to an agent that rests.
+    async fn apply_now(&mut self) -> Result<(), End> {
+        if let Err(end) = self.set_options().await {
+            let End::NotAccepted(text) = end else {
+                return Err(end);
+            };
+            self.transcript.notice(Level::Error, text);
+            self.save();
+        }
+        self.set_ask_mode().await
+    }
+
+    /// Makes sure that the agent works with what the user chose. Work never goes on with another
+    /// model in silence: a choice that the agent does not accept is given up with a notice.
+    async fn set_options(&mut self) -> Result<(), End> {
+        let mut wanted: Vec<_> = self.chosen.clone().into_iter().collect();
+        let offers = &self.agent()?.offers;
+        let category = |id: &str| Some(offers.iter().find(|offer| offer.id == id)?.category);
+        // The model decides about the others.
+        wanted.sort_by_key(|(id, _)| category(id));
+        for (id, value) in wanted {
+            let Some(offer) = self.offer(&id)? else {
+                return Err(self.give_up(&id, &id, &value)?);
+            };
+            if offer.value == value {
+                continue;
+            }
+            if offer.choice(&value).is_some() {
+                let session = self.agent()?.session.clone();
+                let params = json!({ "sessionId": session, "configId": id, "value": value });
+                match self.call("session/set_config_option", params).await {
+                    Ok(settings) => self.take_settings(&settings, false)?,
+                    Err(End::Refused(problem)) if problem.code != acp::AUTH_REQUIRED => {}
+                    Err(end) => return Err(end),
+                }
+                let agent = self.agent()?;
+                // Nothing said which mode it has now, so it must be set again.
+                if agent.mode_option.is_none() && agent.mode.is_some() {
+                    agent.mode = Some(String::new());
+                }
+            }
+            if self.offer(&id)?.is_none_or(|offer| offer.value != value) {
+                return Err(self.give_up(&id, &offer.name, offer.name_of(&value))?);
+            }
+        }
+        Ok(())
+    }
+
+    fn offer(&mut self, id: &str) -> Result<Option<Offer>, End> {
+        let offers = &self.agent()?.offers;
+        Ok(offers.iter().find(|offer| offer.id == id).cloned())
+    }
+
+    /// Forgets a choice, so that the app shows again what the agent really uses.
+    fn give_up(&mut self, id: &str, option: &str, value: &str) -> Result<End, End> {
+        self.chosen.remove(id);
+        let offers = self.agent()?.offers.clone();
+        let mut text = format!("{} did not accept \"{value}\"", self.agent_name());
+        match offers.iter().find(|offer| offer.id == id) {
+            Some(offer) if !offer.value.is_empty() => {
+                let current = offer.name_of(&offer.value);
+                text.push_str(&format!(" for {option}, and stays with \"{current}\""));
+            }
+            _ => text.push_str(&format!(" for {option}")),
+        }
+        self.save_options(offers, false);
+        Ok(End::NotAccepted(text))
     }
 
     /// Makes sure that the agent is in the mode that asks for approval, before every turn. An
@@ -518,8 +712,11 @@ impl Conversation {
         let session = agent.session.clone();
         if let Some(option) = agent.mode_option.clone() {
             let params = json!({ "sessionId": session, "configId": option, "value": wanted });
+            agent.mode = None;
             let settings: Settings = self.call("session/set_config_option", params).await?;
-            self.agent()?.mode = settings.mode_option().map(|option| option.current);
+            // Only the answer counts.
+            self.agent()?.mode = None;
+            self.take_settings(&settings, false)?;
         } else if agent.mode.is_some() {
             let params = json!({ "sessionId": session, "modeId": wanted });
             // The answer says nothing about the mode. An agent that chose another one reports it
@@ -538,8 +735,8 @@ impl Conversation {
         )))
     }
 
-    /// Sends a request and waits for its answer. Until then, the agent has no work, so its
-    /// updates are not shown.
+    /// Sends a request and waits for its answer. While it makes its session, the agent has no
+    /// work, so its updates are not shown.
     async fn call<T: DeserializeOwned>(&mut self, method: &str, params: Value) -> Result<T, End> {
         let id = self.request(method, params)?;
         let until = Instant::now() + SETUP_TIME;
@@ -555,17 +752,25 @@ impl Conversation {
                     let result = result.map_err(End::Refused)?;
                     return read(&result).map_err(|_| Broken::Unreadable.into());
                 }
-                Next::Message(Message::Permission { id, .. }, _) => {
-                    self.answer(&id, &cancelled())?;
+                Next::Message(Message::Permission { id, .. }, _) if self.connecting => {
+                    self.answer(&id, &no_answer())?;
                 }
-                Next::Message(Message::Update { update, .. }, _) => {
+                Next::Message(Message::Elicitation { id, .. }, _) if self.connecting => {
+                    self.answer(&id, &no_reply())?;
+                }
+                Next::Message(Message::Update { update, .. }, _) if self.connecting => {
                     if let Update::Mode(mode) = update {
                         self.agent()?.mode = Some(mode);
                     }
                 }
                 Next::Message(message, bytes) => self.follow(message, bytes)?,
+                Next::Command(
+                    command @ (Command::Prompt { .. }
+                    | Command::Retry { .. }
+                    | Command::SetOption { .. }),
+                ) if self.applying => self.later.push_back(command),
                 Next::Command(Command::Stop) => return Err(End::Stopped),
-                Next::Command(command) => self.obey(command)?,
+                Next::Command(command) => self.obey(command).await?,
                 Next::TimeIsUp => {
                     let text = format!("{} did not answer in time", self.agent_name());
                     return Err(End::Failed(text));
@@ -614,27 +819,38 @@ impl Conversation {
                     Update::Text { text, message_id } => self.transcript.text(&text, message_id),
                     Update::Tool { patch, new } => self.transcript.tool(patch, new, bytes)?,
                     Update::Mode(mode) => self.agent()?.mode = Some(mode),
+                    Update::Settings(settings) => self.take_settings(&settings, false)?,
                     Update::Other => {}
                 }
             }
             Message::Permission { id, ask } => {
                 if ask.session != self.agent()?.session {
-                    self.answer(&id, &cancelled())?;
+                    self.answer(&id, &no_answer())?;
                 } else if let Some(id) = self.transcript.ask(id, ask, bytes)? {
-                    self.answer(&id, &cancelled())?;
+                    self.answer(&id, &no_answer())?;
                 }
             }
             Message::Withdrawn { id } => {
-                if let Some(id) = self.transcript.withdraw(&id) {
-                    self.answer(&id, &cancelled())?;
+                if let Some(closed) = self.transcript.withdraw(&id) {
+                    self.close(&closed)?;
                 }
             }
             Message::Refused { id, code } => {
                 self.agent()?.process.send(&acp::refusal(&id, code))?;
             }
-            Message::Elicitation { id, .. } => {
-                let message = acp::refusal(&id, acp::METHOD_NOT_FOUND);
-                self.agent()?.process.send(&message)?;
+            Message::Elicitation { id, ask } => {
+                let ours = ask.session_id.as_ref() == Some(&self.agent()?.session);
+                match questions::read(&ask).filter(|_| ours) {
+                    Some(question) => self.transcript.question(id, question)?,
+                    None => {
+                        let message = acp::refusal(&id, acp::INVALID_PARAMS);
+                        self.agent()?.process.send(&message)?;
+                        self.transcript.notice(
+                            Level::Error,
+                            "The agent asked a question that ADE cannot show, so it got no answer",
+                        );
+                    }
+                }
             }
             Message::Update { .. }
             | Message::Response { .. }
@@ -647,7 +863,7 @@ impl Conversation {
     }
 
     /// Handles a command that does not start or stop a turn.
-    fn obey(&mut self, command: Command) -> Result<(), End> {
+    async fn obey(&mut self, command: Command) -> Result<(), End> {
         match command {
             Command::Prompt { reply, .. } | Command::Retry { reply, .. } => {
                 let _ = reply.send(Err(BUSY.to_owned()));
@@ -668,6 +884,30 @@ impl Conversation {
                     let _ = reply.send(Err(problem.to_owned()));
                 }
             },
+            Command::Reply {
+                row_id,
+                content,
+                reply,
+            } => match self.transcript.reply(&row_id, content) {
+                Ok(closed) => {
+                    let sent = self.close(&closed);
+                    self.save();
+                    let _ = reply.send(Ok(()));
+                    sent?;
+                }
+                Err(problem) => {
+                    let _ = reply.send(Err(problem));
+                }
+            },
+            // The agent works, and must not get another mode now. So this waits for the next
+            // message.
+            Command::SetOption {
+                option_id,
+                value,
+                reply,
+            } => {
+                let _ = reply.send(self.choose(option_id, value).await);
+            }
             // Between turns, there can still be an approval for work in the background.
             Command::Stop if self.transcript.has_open_rows() => self.stop_turn()?,
             Command::Stop | Command::Release => {}
@@ -680,8 +920,8 @@ impl Conversation {
         let params = json!({ "sessionId": self.agent()?.session });
         let cancel = json!({ "jsonrpc": "2.0", "method": "session/cancel", "params": params });
         self.agent()?.process.send(&cancel)?;
-        for request in self.transcript.cancel_asks() {
-            self.answer(&request, &cancelled())?;
+        for closed in self.transcript.cancel_asks() {
+            self.close(&closed)?;
         }
         self.save();
         Ok(())
@@ -705,6 +945,11 @@ impl Conversation {
         Ok(self.agent()?.process.send(&message)?)
     }
 
+    /// Sends the result of an approval or question that is over.
+    fn close(&mut self, closed: &Closed) -> Result<(), End> {
+        self.answer(&closed.request, &closed.result)
+    }
+
     async fn end_agent(&mut self) {
         if let Some(agent) = self.agent.take() {
             agent.process.end().await;
@@ -720,6 +965,13 @@ impl Conversation {
         if self.worked {
             work.agent_session = self.remember.take();
         }
+        self.queue(work);
+        if self.transcript.take_look() {
+            self.look.notify_one();
+        }
+    }
+
+    fn queue(&mut self, work: Work) {
         let bytes = work.size();
         match self.agents.store.save(&self.id, work) {
             Ok(saved) => self.unsaved.push_back((bytes, saved)),
@@ -740,10 +992,6 @@ impl Conversation {
             Err(_) => Err(End::Closing),
         }
     }
-}
-
-fn cancelled() -> Value {
-    json!({ "outcome": { "outcome": "cancelled" } })
 }
 
 fn read<T: DeserializeOwned>(result: &RawValue) -> serde_json::Result<T> {

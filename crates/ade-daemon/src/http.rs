@@ -18,8 +18,11 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
+use crate::agents::{Task, folder_state};
 use crate::load::Load;
-use crate::{App, content, log, memory, store, ws};
+use crate::options::Chosen;
+use crate::store::Work;
+use crate::{App, changes, content, log, memory, store, ws};
 
 const ORIGINS: [&str; 2] = ["app://ade", "http://localhost:5173"];
 /// Bounds a load to what the writer can surely save in time.
@@ -32,6 +35,11 @@ pub fn router(app: &Arc<App>) -> Router {
         .route("/health", get(async || Json(json!({ "ok": true }))))
         .route("/agents", get(agents))
         .route("/sessions", get(sessions).post(create_session))
+        .route("/agents/{id}/options", get(agent_options))
+        .route("/folder", get(folder))
+        .route("/sessions/{id}/changes", get(session_changes))
+        .route("/sessions/{id}/options", get(session_options))
+        .route("/sessions/{id}/settle", post(settle))
         .route("/sessions/{id}/rows", get(rows))
         .route("/sessions/{id}/rows/{row_id}/output", get(output))
         .route("/diff/bench", get(diff))
@@ -154,7 +162,7 @@ pub async fn agents(State(app): State<Arc<App>>) -> Json<Value> {
     let agents: Vec<_> = app
         .agents
         .list()
-        .map(|(id, name)| json!({ "id": id, "name": name }))
+        .map(|(id, name, icon)| json!({ "id": id, "name": name, "icon": icon }))
         .collect();
     Json(json!({ "agents": agents }))
 }
@@ -164,6 +172,10 @@ struct NewSession {
     agent: String,
     folder: String,
     text: String,
+    #[serde(default)]
+    worktree: bool,
+    #[serde(default)]
+    options: Chosen,
 }
 
 async fn create_session(
@@ -172,12 +184,112 @@ async fn create_session(
 ) -> Result<Json<Value>, Failure> {
     let bad = |message: String| Failure(StatusCode::BAD_REQUEST, message);
     let Json(request) = request.map_err(|error| bad(error.body_text()))?;
-    let session = app
-        .agents
-        .create(&request.agent, &request.folder, request.text)
-        .await?
+    let task = Task {
+        agent: request.agent,
+        folder: request.folder,
+        text: request.text,
+        worktree: request.worktree,
+        options: request.options,
+    };
+    // Goes on when the app is gone, so that no half of a copy stays behind.
+    let agents = Arc::clone(&app.agents);
+    let created = app.tasks.spawn(async move { agents.create(task).await });
+    let session = created
+        .await
+        .map_err(|error| anyhow!(error))??
         .map_err(bad)?;
     Ok(Json(json!({ "session": session })))
+}
+
+#[derive(Deserialize)]
+struct Folder {
+    path: String,
+}
+
+async fn folder(Query(folder): Query<Folder>) -> Result<Json<Value>, Failure> {
+    let state = folder_state(&folder.path)
+        .await
+        .map_err(|problem| Failure(StatusCode::BAD_REQUEST, problem))?;
+    Ok(Json(json!({
+        "git": state.git,
+        "branch": state.branch,
+        "dirty": state.dirty,
+    })))
+}
+
+async fn session_changes(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Failure> {
+    if app.store.session_num(&id).is_none() {
+        return Err(not_found("session"));
+    }
+    let changes = changes::look(&app.agents, &id).await.map_err(|error| {
+        let message = format!("ADE cannot see the changes: {error}");
+        Failure(StatusCode::INTERNAL_SERVER_ERROR, message)
+    })?;
+    Ok(Json(match changes {
+        None => json!({ "git": false }),
+        Some(changes) => {
+            let mut answer = json!(changes);
+            answer["git"] = true.into();
+            answer
+        }
+    }))
+}
+
+async fn agent_options(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Failure> {
+    if app.agents.program(&id).is_none() {
+        return Err(not_found("agent"));
+    }
+    Ok(Json(json!({ "options": app.agents.offers(&id).await? })))
+}
+
+async fn session_options(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Failure> {
+    if app.store.session_num(&id).is_none() {
+        return Err(not_found("session"));
+    }
+    Ok(Json(
+        json!({ "options": app.agents.session_offers(&id).await? }),
+    ))
+}
+
+#[derive(Deserialize)]
+struct Settle {
+    settled: bool,
+}
+
+async fn settle(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Result<Json<Settle>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    let request = request.map_err(|error| Failure(StatusCode::BAD_REQUEST, error.body_text()))?;
+    let settled = request.0.settled;
+    if app.store.session_num(&id).is_none() {
+        return Err(not_found("session"));
+    }
+    let work = Work {
+        settled: Some(settled),
+        ..Work::default()
+    };
+    let saved = app.store.save(&id, work)?.await;
+    saved
+        .map_err(|error| anyhow!(error))?
+        .map_err(|error| anyhow!(error))?;
+    match app.agents.session(&id) {
+        Some(session) if session.settled == settled => Ok(Json(json!({ "session": session }))),
+        _ => Err(Failure(
+            StatusCode::CONFLICT,
+            "only a session that is done can be settled".to_owned(),
+        )),
+    }
 }
 
 #[derive(Deserialize)]

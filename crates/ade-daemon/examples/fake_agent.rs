@@ -1,5 +1,6 @@
 //! A pretend agent for tests. It speaks ACP version 1 over standard input and output, and it copies
-//! the habits of several real agents. It uses no network and no account, and changes no file.
+//! the habits of several real agents. It uses no network and no account, and changes no file except
+//! with `write`.
 //!
 //! Build it with `cargo build --example fake_agent`. It is then `target/debug/examples/fake_agent`.
 //! An `--agents` file for it:
@@ -17,6 +18,10 @@
 //!
 //! It has the modes `ask` and `auto`, and starts in `auto`. Without `askMode`, it stays there. It
 //! asks for approval in both, because the prompt decides that.
+//!
+//! It also offers the models `small` (at the start), `large`, `loose` and `broken`, in two groups, and
+//! the effort `low` or `medium`, or also `high` with `large`. `loose` brings the mode `auto`, and it
+//! refuses `broken`. It remembers none of this after a restart.
 //!
 //! **The first word of the prompt picks what it does:**
 //!
@@ -49,6 +54,14 @@
 //! | `child` | Starts a program that ignores polite requests to end. Answers `child <pid>` and streams like `slow` |
 //! | `session` | Answers `new`, `resume` or `load`: how this process got its session |
 //! | `mode` | Answers with the mode that it is in |
+//! | `model` | Answers with its model and its effort |
+//! | `own-model` | Changes its own model to `large` during the turn |
+//! | `write FILE TEXT` | Writes the text and a newline to a file in its folder, and reports it as an edit |
+//! | `question` | Asks for a text, a choice and several choices with own answers, a number, and yes or no |
+//! | `question-one` | Asks for one choice, where an own answer is possible |
+//! | `question-late` | Asks like `question-one`, and ends the turn without waiting |
+//! | `question-withdraw` | Asks like `question-one`, and takes it back after 300 ms |
+//! | `question-big` `question-odd` `question-link` | Asks for 21 texts, for an unknown type, or to open a link |
 //! | `cut-off` `steps` `refuse` | Ends the turn with `max_tokens`, `max_turn_requests` or `refusal` |
 //! | `signed-out` | Refuses the prompt with error -32000 |
 //! | `client` | Answers with the `clientCapabilities` that it got, as JSON |
@@ -58,7 +71,8 @@
 //! A prompt that arrives during a turn gets error -32600, and does not change the turn.
 //!
 //! After an approval it runs or skips the tool, and ends with the text `Answer: <option id>`, or
-//! `Answer: cancelled`. With `ask-two`, both are on one line with a space between them.
+//! `Answer: cancelled`. With `ask-two`, both are on one line with a space between them. After a
+//! question it ends with `Reply: ` and the client's whole answer as JSON, or the code of its error.
 //!
 //! **Flags** change how it starts:
 //!
@@ -68,7 +82,9 @@
 //! | `--no-continue` | Offers neither |
 //! | `--only-modes` | Offers `modes` without `configOptions` |
 //! | `--ignore-mode` | Accepts a change of mode, but stays in `auto` |
-//! | `--no-modes` | Offers no modes at all |
+//! | `--no-modes` | Offers no modes at all, and no models |
+//! | `--many-models` | Offers 30 more models, `extra-1` to `extra-30` |
+//! | `--ignore-model` | Accepts another model or effort, but stays with the old one |
 //! | `--noisy` | Writes 1 MiB to standard error at the start |
 //!
 //! **Signing in.** Without these options it offers no methods and is always signed in. Nothing here
@@ -139,6 +155,8 @@ fn main() {
         started: "",
         folder: String::new(),
         mode: "auto".to_owned(),
+        model: "small".to_owned(),
+        effort: "medium".to_owned(),
         stopped: false,
         working: false,
         calls: 0,
@@ -204,6 +222,78 @@ fn sign_in_terminal() -> ! {
     }
 }
 
+fn capital(text: &str) -> String {
+    text[..1].to_uppercase() + &text[1..]
+}
+
+fn models() -> Value {
+    let model = |id: &str| json!({ "value": id, "name": capital(id), "description": format!("The {id} model") });
+    let mut strong = vec![model("large"), model("loose"), model("broken")];
+    if flag("--many-models") {
+        strong.extend((1..=30).map(|number| model(&format!("extra-{number}"))));
+    }
+    json!([
+        { "group": "quick", "name": "Quick", "options": [model("small")] },
+        { "group": "strong", "name": "Strong", "options": strong },
+    ])
+}
+
+/// A question like those of several agents together. The keys are in the order of the alphabet,
+/// because `json!` sorts them.
+fn form() -> Value {
+    json!({
+        "type": "object",
+        "required": ["a_name", "b_method"],
+        "properties": {
+            "a_name": {
+                "type": "string", "title": "Name", "description": "What people see",
+                "default": "Login", "maxLength": 40,
+            },
+            "b_method": {
+                "type": "string", "title": "Method",
+                "oneOf": [
+                    { "const": "password", "title": "Password", "description": "The old way" },
+                    { "const": "passkey", "title": "Passkey", "description": "Nothing to remember" },
+                ],
+            },
+            "b_method_custom": { "type": "string", "title": "Other" },
+            "c_places": {
+                "type": "array", "title": "Places", "maxItems": 3,
+                "items": { "anyOf": [
+                    { "const": "web", "title": "Web" },
+                    { "const": "phone", "title": "Phone" },
+                    { "const": "desktop", "title": "Desktop" },
+                ] },
+                "default": ["web"],
+            },
+            "c_places_note": { "type": "string", "title": "Additional answer or note" },
+            "d_tries": {
+                "type": "integer", "title": "Tries", "minimum": 1, "maximum": 5, "default": 3,
+            },
+            "e_remember": { "type": "boolean", "title": "Remember me", "default": true },
+        },
+    })
+}
+
+fn one_choice() -> Value {
+    json!({
+        "type": "object",
+        "properties": {
+            "question_0": {
+                "type": "string", "title": "Method",
+                "oneOf": [
+                    { "const": "Keep it", "title": "Keep it", "description": "Change nothing" },
+                    { "const": "Replace it", "title": "Replace it" },
+                ],
+            },
+            "question_0_custom": {
+                "type": "string", "title": "Other",
+                "description": "Type your own answer, or add a note to the option you chose above (optional).",
+            },
+        },
+    })
+}
+
 fn send(message: &Value) {
     let mut line = message.to_string();
     line.push('\n');
@@ -232,6 +322,8 @@ struct Agent {
     started: &'static str,
     folder: String,
     mode: String,
+    model: String,
+    effort: String,
     /// The client sent `session/cancel` during this turn.
     stopped: bool,
     /// A turn is running.
@@ -347,8 +439,21 @@ impl Agent {
                 answer(id, json!({}));
             }
             Some("session/set_config_option") => {
-                assert_eq!(params["configId"], "mode");
-                self.set_mode(&params["value"]);
+                let value = &params["value"];
+                match params["configId"].as_str() {
+                    Some("mode") => self.set_mode(value),
+                    Some("model") if value == "broken" => {
+                        return refuse(id, -32602, "This model is not available");
+                    }
+                    Some("model" | "effort") if flag("--ignore-model") => {}
+                    Some("model") => self.set_model(value.as_str().unwrap()),
+                    Some("effort") => {
+                        let value = value.as_str().unwrap();
+                        assert!(self.efforts().contains(&value));
+                        self.effort = value.to_owned();
+                    }
+                    other => panic!("unknown option {other:?}"),
+                }
                 answer(
                     id,
                     json!({ "configOptions": self.settings()["configOptions"] }),
@@ -498,9 +603,44 @@ impl Agent {
                 "type": "select",
                 "currentValue": self.mode,
                 "options": names.map(|(id, name)| json!({ "value": id, "name": name })),
+            }, {
+                "id": "model",
+                "name": "Model",
+                "category": "model",
+                "type": "select",
+                "currentValue": self.model,
+                "options": models(),
+            }, {
+                "id": "effort",
+                "name": "Effort",
+                "category": "thought_level",
+                "type": "select",
+                "currentValue": self.effort,
+                "options": self
+                    .efforts()
+                    .iter()
+                    .map(|effort| json!({ "value": effort, "name": capital(effort) }))
+                    .collect::<Vec<_>>(),
             }]);
         }
         settings
+    }
+
+    fn efforts(&self) -> &'static [&'static str] {
+        match self.model.as_str() {
+            "large" => &["low", "medium", "high"],
+            _ => &["low", "medium"],
+        }
+    }
+
+    fn set_model(&mut self, model: &str) {
+        self.model = model.to_owned();
+        if model == "loose" {
+            self.mode = "auto".to_owned();
+        }
+        if !self.efforts().contains(&self.effort.as_str()) {
+            self.effort = "medium".to_owned();
+        }
     }
 
     fn set_mode(&mut self, mode: &Value) {
@@ -593,6 +733,43 @@ impl Agent {
 
     fn diff(&self, name: &str, old: &str, new: &str) -> Value {
         json!({ "type": "diff", "path": self.path(name), "oldText": old, "newText": new })
+    }
+
+    /// Asks a question, and ends with what the client answers.
+    fn question(&mut self, message: &str, schema: Value, give_up: Option<Duration>) {
+        self.send_question(message, schema);
+        let mut give_up = give_up.map(|time| Instant::now() + time);
+        loop {
+            let Some(message) = self.receive(give_up) else {
+                let params = json!({ "requestId": "question" });
+                send(&json!({
+                    "jsonrpc": "2.0", "method": "$/cancel_request", "params": params
+                }));
+                give_up = None;
+                continue;
+            };
+            if message["id"] == "question" && message["method"].is_null() {
+                let reply = match &message["error"] {
+                    Value::Null => &message["result"],
+                    error => &error["code"],
+                };
+                return self.text(&format!("Reply: {reply}"));
+            }
+        }
+    }
+
+    fn send_question(&self, message: &str, schema: Value) {
+        send(&json!({
+            "jsonrpc": "2.0",
+            "id": "question",
+            "method": "elicitation/create",
+            "params": {
+                "mode": "form",
+                "sessionId": self.session,
+                "message": message,
+                "requestedSchema": schema,
+            },
+        }));
     }
 
     /// Asks for each call at once. Gives the chosen options, or `cancelled`, in the same order.
@@ -787,6 +964,65 @@ impl Agent {
                 self.update(json!({
                     "sessionUpdate": "current_mode_update", "currentModeId": "auto"
                 }));
+            }
+            "model" => self.text(&format!("{} {}", self.model, self.effort)),
+            "own-model" => {
+                self.set_model("large");
+                let options = self.settings()["configOptions"].clone();
+                self.update(json!({
+                    "sessionUpdate": "config_option_update", "configOptions": options
+                }));
+            }
+            "write" => {
+                let mut words = text.splitn(3, char::is_whitespace).skip(1);
+                let name = words.next().expect("write needs a file");
+                let new = format!("{}\n", words.next().unwrap_or("made up"));
+                let old = std::fs::read_to_string(self.path(name)).unwrap_or_default();
+                let call = self.start_tool(
+                    "edit",
+                    &format!("Write {name}"),
+                    json!({ "locations": [{ "path": self.path(name) }] }),
+                );
+                std::fs::write(self.path(name), &new).unwrap();
+                self.end_tool(&call, true, json!([self.diff(name, &old, &new)]));
+                self.text("The file is written.");
+            }
+            "question" => self.question("How should the login work?", form(), None),
+            "question-one" => self.question("Which method should we use?", one_choice(), None),
+            "question-withdraw" => {
+                let time = Some(Duration::from_millis(300));
+                self.question("Which method should we use?", one_choice(), time);
+            }
+            "question-late" => self.send_question("Which method should we use?", one_choice()),
+            "question-big" => {
+                let fields: serde_json::Map<_, _> = (1..=21)
+                    .map(|number| (format!("text_{number}"), json!({ "type": "string" })))
+                    .collect();
+                self.question("Too much", json!({ "properties": fields }), None);
+            }
+            "question-odd" => {
+                let fields = json!({ "file": { "type": "upload" } });
+                self.question("Which file?", json!({ "properties": fields }), None);
+            }
+            "question-link" => {
+                send(&json!({
+                    "jsonrpc": "2.0",
+                    "id": "question",
+                    "method": "elicitation/create",
+                    "params": {
+                        "mode": "url",
+                        "sessionId": self.session,
+                        "elicitationId": "page",
+                        "url": "https://example.com/",
+                        "message": "Open this page",
+                    },
+                }));
+                while let Some(message) = self.receive(None) {
+                    if message["id"] == "question" {
+                        self.text(&format!("Reply: {}", message["error"]["code"]));
+                        break;
+                    }
+                }
             }
             "ask" => self.ask_for_commands(&[COMMAND], None),
             "ask-two" => self.ask_for_commands(&["git status", "git push"], None),

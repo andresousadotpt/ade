@@ -44,6 +44,12 @@ export function effect(kind: OptionKind): string {
   }
 }
 
+/** Labels that say exactly what the option does. Every other label gets our own words next to it. */
+const PLAIN: Record<OptionKind, string[]> = {
+  allow_once: ["allow once"], allow_always: ["always allow", "allow always"], reject_once: ["reject", "refuse", "deny"], reject_always: ["always reject", "reject always"],
+};
+export const isPlain = ({ name, kind }: Option): boolean => PLAIN[kind]?.includes(name.trim().toLowerCase()) === true;
+
 const OUTCOME: Record<OptionKind, string> = {
   allow_once: "Allowed once", allow_always: "Allowed from now on", reject_once: "Refused", reject_always: "Refused from now on",
 };
@@ -100,16 +106,34 @@ export const isLong = (text: string, open: boolean): boolean =>
 /** A guess from the content, so that the chat hardly moves when the row is drawn. */
 export function askHeight(row: AskRow, width: number): number {
   const open = row.state === "open";
-  const { scale, option } = metrics;
+  const { scale } = metrics;
   const text = Math.max(20, (width - 58) / 7.3 / scale);
-  const lines = wrappedLines(row.detail, text, 40);
+  // A newline at the very end draws nothing.
+  const lines = wrappedLines(row.detail.replace(/\n$/, ""), text, 40);
   const box = Math.min(open ? BOX.open : BOX.closed, lines * LINE * scale + 20);
   const note = isLong(row.detail, open) || !hasAll(row) ? 22 * scale + 4 : 0;
   let below = 0;
-  if (open) {
-    const label = Math.max(20, (width - 200) / 7.2 / scale);
-    for (const { name } of row.options) below += wrappedLines(name, label, 10) * 22 * scale + option;
-    below += 4;
-  } else if (row.state === "answered") below = 22 * scale + 4;
-  return 16 + 26 + 22 * scale + 8 + box + note + below;
+  if (open) below = 20 * scale + 12 + optionsHeight(row.options, width - 30);
+  else if (row.state === "answered") below = 22 * scale + 4;
+  return 16 + 28 + 22 * scale + 8 + box + note + below;
+}
+
+/** Buttons side by side on the desktop, and one below the other on a phone. */
+function optionsHeight(options: Option[], width: number): number {
+  const { scale, option, stacked } = metrics;
+  if (stacked) {
+    const label = Math.max(20, (width - 170) / 7.2 / scale);
+    return options.reduce((sum, { name }) => sum + wrappedLines(name, label, 10) * 22 * scale + option, 0);
+  }
+  let height = 0;
+  let left = 0;
+  for (const item of options) {
+    const wanted = item.name.length * 6.1 + 26 + (isPlain(item) ? 0 : effect(item.kind).length * 6.2 + 10);
+    if (wanted > left || height === 0) {
+      height += 22 * Math.ceil(wanted / width) + 6 + 8;
+      left = width;
+    }
+    left -= wanted + 8;
+  }
+  return height - 8;
 }

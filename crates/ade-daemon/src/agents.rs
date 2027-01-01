@@ -4,26 +4,32 @@
 //! agents. There is no code here for one particular agent.
 
 use std::collections::{BTreeMap, HashMap};
+use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
-use tokio::sync::{OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
+use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
+use crate::changes::{self, Looks};
 use crate::conversation::Conversation;
-use crate::model::Session;
+use crate::git::{self, Git, Place};
+use crate::model::{Content, Session};
+use crate::options::{self, Chosen, Offer};
 use crate::process::Program;
-use crate::store::{NewSession, Store, Work};
+use crate::store::{self, NewSession, Store, Work};
 use crate::transcript::Transcript;
+use crate::{log, worktrees};
 
 /// How many agents may run at the same time.
 const MAX_PROCESSES: usize = 4;
 /// How long to wait for an idle agent to make room.
 const ROOM_TIME: Duration = Duration::from_secs(5);
 const MAX_TITLE: usize = 80;
+const MAX_ICON: u64 = 64 * 1024;
 pub const FULL: &str = "4 agents are already working. Stop one, or wait until one is done";
 
 /// What an app asks of a session.
@@ -36,6 +42,18 @@ pub enum Command {
     Answer {
         row_id: String,
         option_id: String,
+        reply: Reply,
+    },
+    /// Answers a question. Without content, the user declined.
+    Reply {
+        row_id: String,
+        content: Option<Content>,
+        reply: Reply,
+    },
+    /// Chooses a model, or how hard it thinks.
+    SetOption {
+        option_id: String,
+        value: String,
         reply: Reply,
     },
     /// Sends the last message again, if it waits for a sign-in.
@@ -59,8 +77,23 @@ struct Contact {
     idle: Arc<Mutex<Option<Instant>>>,
 }
 
+/// What the user asks for in a new session.
+pub struct Task {
+    pub agent: String,
+    pub folder: String,
+    pub text: String,
+    /// Work in a separate copy of the project.
+    pub worktree: bool,
+    pub options: Chosen,
+}
+
 pub struct Agents {
     programs: BTreeMap<String, Program>,
+    /// The pictures of the agents, as addresses.
+    icons: BTreeMap<String, String>,
+    /// The folder for separate copies of projects.
+    worktrees: PathBuf,
+    pub looks: Looks,
     pub store: Arc<Store>,
     pub tasks: TaskTracker,
     pub stop: CancellationToken,
@@ -118,12 +151,13 @@ impl Drop for Claim {
 impl Agents {
     pub fn new(
         file: Option<&Path>,
+        worktrees: PathBuf,
         store: Arc<Store>,
         tasks: TaskTracker,
         stop: CancellationToken,
         sign_in_time: Duration,
     ) -> Result<Self> {
-        let programs = match file {
+        let programs: BTreeMap<String, Program> = match file {
             Some(file) => {
                 let json = std::fs::read(file)
                     .with_context(|| format!("cannot read {}", file.display()))?;
@@ -132,8 +166,22 @@ impl Agents {
             }
             None => BTreeMap::new(),
         };
+        let folder = file.and_then(Path::parent).unwrap_or(Path::new(""));
+        let icons = programs
+            .iter()
+            .filter_map(|(id, program)| {
+                let icon = read_icon(&folder.join(program.icon.as_ref()?));
+                let icon = icon.map_err(|error| {
+                    log(format_args!("cannot use the icon of {id}: {error:#}"));
+                });
+                Some((id.clone(), icon.ok()?))
+            })
+            .collect();
         Ok(Self {
             programs,
+            icons,
+            worktrees,
+            looks: Looks::default(),
             store,
             tasks,
             stop,
@@ -144,11 +192,12 @@ impl Agents {
         })
     }
 
-    /// The id and the name of each agent.
-    pub fn list(&self) -> impl Iterator<Item = (&str, &str)> {
-        self.programs
-            .iter()
-            .map(|(id, program)| (id.as_str(), program.name.as_str()))
+    /// The id, the name and the icon of each agent.
+    pub fn list(&self) -> impl Iterator<Item = (&str, &str, Option<&str>)> {
+        self.programs.iter().map(|(id, program)| {
+            let icon = self.icons.get(id).map(String::as_str);
+            (id.as_str(), program.name.as_str(), icon)
+        })
     }
 
     pub fn program(&self, id: &str) -> Option<&Program> {
@@ -188,46 +237,120 @@ impl Agents {
         }
     }
 
-    /// Makes a session and starts its first turn. An outer error is for the user to read.
-    pub async fn create(
-        self: &Arc<Self>,
-        agent: &str,
-        folder: &str,
-        text: String,
-    ) -> Result<Result<Session, String>> {
+    /// Makes a session and starts its first turn. An outer error is for the log, and an inner one
+    /// for the user to read.
+    pub async fn create(self: &Arc<Self>, task: Task) -> Result<Result<Session, String>> {
         let received = Instant::now();
-        if self.program(agent).is_none() {
+        let (agent, text) = (task.agent, task.text);
+        if self.program(&agent).is_none() {
             return Ok(Err(format!("this server has no agent \"{agent}\"")));
         }
         let Some(title) = title(&text) else {
             return Ok(Err("write a task first".to_owned()));
         };
-        let folder = match check_folder(folder) {
+        let folder = match check_folder(&task.folder) {
             Ok(folder) => folder,
             Err(problem) => return Ok(Err(problem)),
         };
+        let offers = self.offers(&agent).await?;
+        if let Err(problem) = options::check(&offers, &task.options) {
+            return Ok(Err(problem));
+        }
+        let model = if task.options.is_empty() {
+            None
+        } else {
+            options::model_name(&options::with_choices(offers, &task.options))
+        };
         let project = Path::new(&folder).file_name().unwrap_or_default();
+        let mut new = NewSession {
+            project: project.to_string_lossy().into_owned(),
+            title,
+            agent,
+            folder,
+            worktree: task.worktree,
+            branch: None,
+            base: None,
+            chosen: task.options,
+            model,
+        };
+        let copy = if task.worktree {
+            let folder = Path::new(&new.folder);
+            let made = worktrees::make(
+                &self.worktrees,
+                &new.project,
+                folder,
+                &new.title,
+                &self.stop,
+            );
+            let copy = match made.await {
+                Ok(copy) => copy,
+                Err(problem) => return Ok(Err(problem)),
+            };
+            new.folder = copy.folder.to_string_lossy().into_owned();
+            new.branch = Some(copy.branch.clone());
+            new.base = Some(copy.base.clone());
+            Some(copy)
+        } else {
+            // If Git does not answer now, the first look finds out.
+            if let Ok(place) = place(Path::new(&new.folder)).await {
+                let (head, branch) = place.map_or((None, None), |p| (p.head, p.branch));
+                new.base = Some(head.unwrap_or_default());
+                new.branch = branch;
+            }
+            None
+        };
 
         let id = format!("live-{}", crate::random_id());
         let mut transcript = Transcript::default();
         transcript.user(text.clone());
         let work = Work {
-            create: Some(NewSession {
-                title,
-                project: project.to_string_lossy().into_owned(),
-                agent: agent.to_owned(),
-                folder,
-            }),
+            create: Some(new),
             ..transcript.take()
         };
-        let saved = self.store.save(&id, work)?.await?;
-        saved.map_err(|error| anyhow!(error))?;
+        let saved = match self.store.save(&id, work) {
+            Ok(saved) => saved.await?,
+            Err(error) => Err(error.to_string()),
+        };
+        if let Err(error) = saved {
+            if let Some(copy) = copy {
+                copy.remove().await;
+            }
+            return Err(anyhow!(error));
+        }
         let session = self.session(&id).context("the new session is missing")?;
         self.contact(&id, Some((transcript, text, received)));
         Ok(Ok(session))
     }
 
-    fn session(&self, id: &str) -> Option<Session> {
+    /// What this agent offered for its last new session.
+    pub async fn offers(&self, agent: &str) -> Result<Vec<Offer>> {
+        let agent = agent.to_owned();
+        let read = self
+            .store
+            .read(move |conn| store::read_offers(conn, &agent));
+        read.await
+    }
+
+    /// What can be chosen in a session, with the user's choices.
+    pub async fn session_offers(&self, id: &str) -> Result<Vec<Offer>> {
+        let Some(num) = self.store.session_num(id) else {
+            return Ok(Vec::new());
+        };
+        let live = self.store.read(move |conn| store::read_live(conn, num));
+        let Some(live) = live.await? else {
+            return Ok(Vec::new());
+        };
+        let offers = match live.offers {
+            Some(offers) => offers,
+            None => {
+                let agent = self.session(id).map(|session| session.agent);
+                self.offers(&agent.unwrap_or_default()).await?
+            }
+        };
+        Ok(options::with_choices(offers, &live.chosen))
+    }
+
+    pub fn session(&self, id: &str) -> Option<Session> {
         let sessions = self.store.sessions();
         let sessions = sessions.borrow();
         sessions.get(id).map(|entry| entry.session.clone())
@@ -267,7 +390,14 @@ impl Agents {
         };
         contacts.insert(id.to_owned(), contact);
         // Tracked, so that the server waits for its agent to end.
-        let conversation = Conversation::new(Arc::clone(self), id.to_owned(), queue, idle);
+        let look = Arc::new(Notify::new());
+        look.notify_one();
+        self.tasks.spawn(changes::watch(
+            Arc::clone(self),
+            id.to_owned(),
+            Arc::clone(&look),
+        ));
+        let conversation = Conversation::new(Arc::clone(self), id.to_owned(), queue, idle, look);
         self.tasks.spawn(conversation.run(first));
         commands
     }
@@ -321,6 +451,61 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 fn title(text: &str) -> Option<String> {
     let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
     Some(line.chars().take(MAX_TITLE).collect())
+}
+
+/// What the form for a new session shows about a folder.
+pub struct FolderState {
+    pub git: bool,
+    pub branch: Option<String>,
+    /// There are changes that are not committed.
+    pub dirty: bool,
+}
+
+/// An error is for the user to read.
+pub async fn folder_state(folder: &str) -> Result<FolderState, String> {
+    let folder = check_folder(folder)?;
+    let work = async {
+        let git = Git::new(Path::new(&folder), git::TIME).await?;
+        let Some(place) = git.place().await? else {
+            return Ok(None);
+        };
+        let args = ["status", "--porcelain", "-z", "--ignore-submodules=dirty"];
+        let dirty = git.says_anything(args).await?;
+        Ok::<_, git::Problem>(Some((place.branch, dirty)))
+    };
+    let (git, branch, dirty) = match work.await {
+        Ok(Some((branch, dirty))) => (true, branch, dirty),
+        Ok(None) | Err(git::Problem::Missing) => (false, None, false),
+        Err(problem) => return Err(format!("ADE cannot look at this folder: {problem}")),
+    };
+    Ok(FolderState { git, branch, dirty })
+}
+
+async fn place(folder: &Path) -> Result<Option<Place>, git::Problem> {
+    Git::new(folder, git::TIME).await?.place().await
+}
+
+/// Reads an SVG file into an address that holds all of it.
+fn read_icon(file: &Path) -> Result<String> {
+    let mut svg = Vec::new();
+    std::fs::File::open(file)?
+        .take(MAX_ICON + 1)
+        .read_to_end(&mut svg)?;
+    if svg.len() as u64 > MAX_ICON {
+        bail!("it is larger than 64 KiB");
+    }
+    if !svg.windows(4).any(|part| part == b"<svg") {
+        bail!("it is not an SVG file");
+    }
+    let mut address = "data:image/svg+xml,".to_owned();
+    for byte in svg {
+        if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
+            address.push(char::from(byte));
+        } else {
+            address.push_str(&format!("%{byte:02X}"));
+        }
+    }
+    Ok(address)
 }
 
 /// Gives the real path of a folder that an agent may work in.

@@ -41,7 +41,7 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
   const { ADE_URL, ADE_TOKEN, ADE_AGENTS, ...env } = process.env;
   const app = await _electron.launch({
     executablePath: electron, args: [join(root, "apps/desktop")],
-    env: { ...(env as Record<string, string>), ADE_BENCH: "1", ADE_DAEMON: daemon!, ADE_DATA: data, ADE_USER_DATA: join(folder, "user") },
+    env: { ...(env as Record<string, string>), ADE_BENCH: "1", ADE_DAEMON: daemon!, ADE_DATA: data, ADE_USER_DATA: join(folder, "user"), ADE_WORKTREES: join(folder, "worktrees") },
   });
   const page = await app.firstWindow();
   page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") console.log(`     page: ${m.text().slice(0, 300)}`); });
@@ -286,19 +286,35 @@ try {
   await sleep(700);
   await page.keyboard.type("printf 'x%sy' 42 > /dev/null; echo ready\n");
   await sleep(500);
-  for (let i = 0; i < 2; i++) await page.click('[data-testid="open-terminal"]');
+  check("one tool at a time", (await page.locator('[data-testid="diff"]').count()) === 0);
+  for (let i = 0; i < 2; i++) await page.click('[data-testid="new-terminal"]');
   await page.click('[data-testid="open-flood"]');
   await sleep(300);
-  check("four terminals at most", (await page.locator('[data-testid^="terminal-"]').count()) === 4 && (await page.locator('[data-testid="open-terminal"]').isDisabled()));
+  const terminals = page.locator('[data-testid^="terminal-"]');
+  check("four terminals at most, and one on screen", (await terminals.count()) === 4 && (await page.locator('[data-testid="new-terminal"]').isDisabled()) && (await terminals.evaluateAll((all) => all.filter((e) => (e as HTMLElement).offsetWidth > 0).length)) === 1);
   await sleep(1_500);
   // Looks at pixels, because nothing else proves that a terminal shows its output.
-  const screens = page.locator(".pty-screen");
-  const before = await screens.nth(3).screenshot();
-  const quiet = await screens.nth(0).screenshot();
-  await page.locator(".pty-screen").nth(0).click();
+  const screen = page.locator(".pty:not([hidden]) .pty-screen");
+  const before = await screen.screenshot();
+  await sleep(300);
+  check("a terminal shows what it prints", !before.equals(await screen.screenshot()));
+  await page.locator('[data-testid="shell-tab"]').first().click();
+  await sleep(300);
+  const quiet = await screen.screenshot();
   await page.keyboard.type("seq 1 40\n");
   await sleep(500);
-  check("terminals show what they print", !before.equals(await screens.nth(3).screenshot()) && !quiet.equals(await screens.nth(0).screenshot()));
+  check("a tab shows its own terminal, and the keys go there", !quiet.equals(await screen.screenshot()));
+  await page.keyboard.press("Alt+KeyD");
+  check("Option keys belong to the terminal", (await page.locator('[data-testid="diff"]').count()) === 0);
+  await page.click('[data-testid="session-s2"]');
+  check("another session hides them, and they stay", (await terminals.count()) === 4 && !(await page.locator(".side").isVisible()));
+  await page.keyboard.press("Alt+KeyD");
+  await page.locator('[data-testid="diff"]').waitFor();
+  await page.keyboard.press("Alt+KeyD");
+  await page.click('[data-testid="session-s1"]');
+  await screen.waitFor();
+  check("the session still has its tool", true);
+  await page.locator('[data-testid="shell-tab"]').last().click();
   // Frames while a terminal prints without end
   const frames = await page.evaluate(() => new Promise<{ fps: number; worst: number }>((done) => {
     const times: number[] = [];
@@ -309,7 +325,7 @@ try {
     requestAnimationFrame(f);
   }));
   check("frames continue while a terminal prints", frames.fps > 50, frames);
-  await shot(page, "3-diff-and-terminals");
+  await shot(page, "3-terminals");
 
   // Safety
   const safe = await page.evaluate(async () => {

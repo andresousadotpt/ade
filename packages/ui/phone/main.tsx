@@ -1,21 +1,22 @@
 import { markPainted } from "../src/bench.ts";
-import type { Session, SessionStatus } from "@ade/client";
-import { memo, useState, useSyncExternalStore, type MouseEvent } from "react";
+import type { Session } from "@ade/client";
+import { useState, useSyncExternalStore, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { Composer } from "../src/composer.tsx";
 import { client } from "../src/core.ts";
 import { Dialog } from "../src/dialog.tsx";
+import { showHidden } from "../src/hidden-characters.ts";
+import { Icon } from "../src/icons.tsx";
+import { Question } from "../src/question.tsx";
+import { groupSessions } from "../src/session-list.ts";
+import { SessionRow, Status } from "../src/session-row.tsx";
 import { Transcript } from "../src/transcript.tsx";
 import { change, closeOffer, computer, disconnect, getScreen, goBack, install, openSession, phoneName, start, subscribeScreen, unreachable } from "./app.ts";
 import { CodeScreen, HomeScreenFirst } from "./connect.tsx";
 
-const GROUPS: { status: SessionStatus; title: string; word: string }[] = [
-  { status: "needs_you", title: "Needs you", word: "Needs you" },
-  { status: "running", title: "Working", word: "Running" },
-  { status: "done", title: "Done", word: "Done" },
-];
-const wordFor = (status: SessionStatus) => GROUPS.find((group) => group.status === status)?.word;
+/** First what needs the user. What is settled starts closed. */
+const GROUPS = [["needs_you", "Needs you"], ["done", "Done"], ["working", "Working"], ["settled", "Settled"]] as const;
 
 const useLink = () => useSyncExternalStore(client.subscribeConnected, client.link);
 
@@ -25,32 +26,29 @@ function Unreachable() {
 /** In a place that is always there: after each sleep it shows for a moment, and nothing may move for that. */
 const Updating = () => <span role="status" data-testid="freshness">Updating…</span>;
 
-const SessionItem = memo(function SessionItem({ session, agent }: { session: Session; agent: string }) {
+function Group({ name, title, sessions }: { name: string; title: string; sessions: Session[] }) {
+  const [open, setOpen] = useState(name !== "settled");
+  if (sessions.length === 0) return null;
   return (
-    <button type="button" className="session" data-testid={`session-${session.id}`} onClick={() => openSession(session.id)}>
-      <span className="project">{session.project}</span>
-      <span className={`status ${session.status}`}>{wordFor(session.status)}</span>
-      <span className="title">{session.title}</span>
-      <span className="agent">{agent}</span>
-    </button>
+    <section aria-label={title} data-testid={`group-${name}`}>
+      {name === "settled" ? (
+        <button type="button" className="group-title" aria-expanded={open} onClick={() => setOpen(!open)}>{title}<span>{sessions.length}</span><Icon name={open ? "down" : "right"} /></button>
+      ) : <h2 className="group-title">{title}<span>{sessions.length}</span></h2>}
+      {open && sessions.map((session) => <SessionRow key={session.id} session={session} computer={computer} open={false} pick={openSession} />)}
+    </section>
   );
-}, (a, b) => {
-  // Counts change up to four times a second and are not shown.
-  const [x, y] = [a.session, b.session];
-  return x.id === y.id && x.title === y.title && x.project === y.project && a.agent === b.agent && x.status === y.status;
-});
+}
 
 function Sessions({ offer, canInstall }: { offer: boolean; canInstall: boolean }) {
   const sessions = useSyncExternalStore(client.subscribeSessions, client.sessions);
-  const agents = useSyncExternalStore(client.subscribeAgents, client.agents);
   const link = useLink();
-  const names = new Map(agents?.map(({ id, name }) => [id, name]));
+  const groups = groupSessions(sessions);
   return (
     <section className="list" data-testid="sessions">
       <header>
         <h1>Sessions</h1>
         <p>{link === "connecting" && <Updating />}</p>
-        <button type="button" className="icon" aria-label="This phone" data-testid="menu" onClick={() => change({ menu: true })}>•••</button>
+        <button type="button" className="icon" aria-label="This phone" data-testid="menu" onClick={() => change({ menu: true })}><Icon name="more" size={20} /></button>
       </header>
       <Unreachable />
       <div className="scroll">
@@ -63,16 +61,7 @@ function Sessions({ offer, canInstall }: { offer: boolean; canInstall: boolean }
             </div>
           </aside>
         )}
-        {GROUPS.map(({ status, title }) => {
-          const group = sessions.filter((session) => session.status === status);
-          if (group.length === 0) return null;
-          return (
-            <section key={status} aria-label={title} data-testid={`group-${status}`}>
-              <h2>{title}<span>{group.length}</span></h2>
-              {group.map((session) => <SessionItem key={session.id} session={session} agent={names.get(session.agent) ?? session.agent} />)}
-            </section>
-          );
-        })}
+        {GROUPS.map(([name, title]) => <Group key={name} name={name} title={title} sessions={groups[name]} />)}
         {link === "connected" && sessions.length === 0 && <p className="empty">No sessions yet. Start one on your computer.</p>}
       </div>
     </section>
@@ -86,15 +75,16 @@ function Chat({ sessionId }: { sessionId: string }) {
   return (
     <section className="chat" data-testid="chat">
       <header>
-        <button type="button" className="icon" aria-label="Back to sessions" data-testid="back" onClick={goBack}>←</button>
+        <button type="button" className="icon" aria-label="Back to sessions" data-testid="back" onClick={goBack}><Icon name="back" size={20} /></button>
         <div>
           <h1>{session?.title}</h1>
-          <p>{updating ? <Updating /> : session?.project}</p>
+          <p>{updating ? <Updating /> : session && `${computer}, ${showHidden(session.branch ?? session.project).text}`}</p>
         </div>
-        {session && <span className={`status ${session.status}`}>{wordFor(session.status)}</span>}
+        {session && <Status session={session} />}
       </header>
       <Unreachable />
       <Transcript />
+      <Question sessionId={sessionId} />
       <Composer sessionId={sessionId} />
     </section>
   );
@@ -130,7 +120,7 @@ function Menu({ canInstall }: { canInstall: boolean }) {
 
 /** Touching a button must not close the keyboard first: the button would move away under the finger. */
 const keepKeyboard = (event: MouseEvent) => {
-  if ((event.target as Element).closest(".composer button")) event.preventDefault();
+  if ((event.target as Element).closest(".composer button, .question-card button")) event.preventDefault();
 };
 
 function App() {

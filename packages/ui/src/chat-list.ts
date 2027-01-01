@@ -1,4 +1,5 @@
 import type { Row, SessionView } from "@ade/client";
+import { answerWords } from "./answers.ts";
 import { askHeight, wrappedLines } from "./approval.ts";
 import { HeightIndex } from "./height-index.ts";
 import { metrics } from "./metrics.ts";
@@ -16,7 +17,7 @@ type Anchor =
 /** Heights are measured for one width. */
 type Place = { heights: HeightIndex; measured: Set<number>; anchor: Anchor; width: number };
 
-const PADDING = 24;
+const PADDING = 16;
 const UNKNOWN_HEIGHT = 64;
 const TOUCHES = ["touchstart", "touchend", "touchcancel"] as const;
 /** Pixels drawn before the edge you scroll towards, and behind the other one. */
@@ -41,9 +42,15 @@ export function estimateHeight(row: Row | undefined, width: number): number {
   const letter = 7.2 * scale;
   if (row.type === "tool") return tool;
   if (row.type === "ask") return askHeight(row, width);
+  if (row.type === "question") {
+    if (row.state === "open") return 32 * scale;
+    const wide = Math.max(20, (width - 30) / letter);
+    const answers = row.state === "answered" ? row.fields.reduce((sum, field) => sum + wrappedLines(answerWords(field, row.content?.[field.key]), wide * 0.65) * line + 4, 6) : line;
+    return 42 + (row.message ? wrappedLines(row.message, wide) * line : 0) + answers;
+  }
   if (row.type === "notice") return wrappedLines(row.text, Math.max(20, (width - 14) / letter)) * line + (row.action ? 20 : 12);
-  const perLine = Math.max(20, (row.type === "user" ? width * 0.75 : width) / letter);
-  return wrappedLines(row.text, perLine) * line + (row.type === "user" ? 44 : 20);
+  const perLine = Math.max(20, (row.type === "user" ? Math.min(width * 0.75, 440) - 28 : width) / letter);
+  return wrappedLines(row.text, perLine) * line + (row.type === "user" ? 44 : 32);
 }
 
 /**

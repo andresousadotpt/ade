@@ -730,6 +730,21 @@ async function server(): Promise<void> {
     await pick(first);
     await until("the agent goes on after the answer", async () => (await page.locator('.card[data-state="answered"]').count()) === 1);
     await until("the turn ends", async () => (await page.locator(".chat > header .status").textContent()) === "Done");
+    // A question
+    await page.fill(id("composer"), "question-one");
+    await tap(page, id("send"));
+    await page.locator(id("question")).waitFor();
+    check("the question is large enough to touch", (await small(page, 44, id("question"))).length === 0 && (await fits(page)), await small(page, 44, id("question")));
+    check("it does not open the keyboard", !(await page.evaluate(() => document.activeElement?.closest('[data-testid="question"]') != null)));
+    // A touch right after the card appears was meant for something else.
+    await sleep(600);
+    await tap(page, `${id("question-option")}[data-value="Replace it"]`);
+    check("a touch chooses an answer", await page.locator(`${id("question-option")}[data-value="Replace it"] input`).isChecked());
+    await shot(page, "question");
+    await page.locator(`${id("question-submit")}:not([aria-disabled])`).waitFor();
+    await tap(page, id("question-submit"));
+    await until("the answer reaches the agent", async () => ((await page.locator(".row.text").last().textContent()) ?? "").includes('"question_0":"Replace it"'));
+    await until("the turn ends after the answer", async () => (await page.locator(".chat > header .status").textContent()) === "Done");
     await page.fill(id("composer"), "hello");
     await tap(page, id("send"));
     await until("the agent answers the phone's message", async () => ((await page.locator(".row.text").last().textContent()) ?? "").includes("Olá, 日本 👋"));
@@ -749,7 +764,10 @@ async function server(): Promise<void> {
     check("100 drops lose and repeat nothing", stats.gaps === 0 && stats.duplicates === 0 && stats.reconnects > 20, stats);
     const { rows } = (await ask("GET", `/sessions/${session.id}/rows?limit=200`)) as { rows: Row[] };
     const drawn = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".row.user")].map((r) => r.textContent));
-    check("every message is there once", JSON.stringify(drawn) === JSON.stringify(rows.filter((r) => r.type === "user").map((r) => (r as { text: string }).text)), drawn);
+    const sent = rows.filter((r) => r.type === "user").map((r) => (r as { text: string }).text);
+    check("the server has every message once", sent.join() === "ask,question-one,hello,slow", sent);
+    // The list only draws rows near the screen, so the first ones can be missing here.
+    check("the page shows the same at the end", drawn.length > 1 && drawn.join() === sent.slice(-drawn.length).join(), drawn);
 
     // A long session
     await tap(page, id("back"));

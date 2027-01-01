@@ -144,7 +144,16 @@ fn fill_session(conn: &Connection, rng: &mut Rng, index: usize, total: i64) -> R
             row_count: 0,
             updated_at: 0,
             live: false,
+            status_at: 0,
+            waiting: None,
+            settled: false,
+            folder: None,
+            branch: None,
+            worktree: false,
+            changes: None,
+            model: None,
         },
+        options_rev: 0,
     };
     // Each session ends about 40 minutes before the previous one.
     let ts = NEWEST_MS - index as i64 * 2_400_000 - total * 210;

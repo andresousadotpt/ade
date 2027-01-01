@@ -4,14 +4,17 @@ import { WebglAddon } from "@xterm/addon-webgl";
 import { Terminal as Xterm } from "@xterm/xterm";
 import "@xterm/xterm/css/xterm.css";
 import { useEffect, useRef } from "react";
-import { closeTerminal } from "./app.ts";
+import type { Shell } from "./app.ts";
 import { client } from "./core.ts";
 import { TerminalWriter } from "./terminal-writer.ts";
 
 const THEME = {
-  background: "#0d0d0d", foreground: "#d8d8d8", cursor: "#d8d8d8", selectionBackground: "#3a3a3a",
+  background: "#141414", foreground: "#ededed", cursor: "#ededed", selectionBackground: "#3a3a3a",
   black: "#222222", red: "#f2777a", green: "#4cc38a", yellow: "#e2a336", blue: "#6ea8fe", magenta: "#c39ae8", cyan: "#6cc7c7", white: "#d8d8d8",
 };
+
+const focus = new Map<number, () => void>();
+export const focusTerminal = (id: number): void => focus.get(id)?.();
 
 /** `connect` runs once, when the size is known. It opens the terminal on the server and returns its number. */
 export type Connect = (cols: number, rows: number, handlers: TerminalHandlers) => number;
@@ -49,10 +52,15 @@ export function TerminalScreen({ connect }: { connect: Connect }) {
     });
     xterm.onData((data) => terminals.input(id, data));
     xterm.onResize(({ cols, rows }) => terminals.resize(id, cols, rows));
-    const observer = new ResizeObserver(() => fit.fit());
+    const observer = new ResizeObserver(() => {
+      // A hidden terminal has no size, and keeps the one it had.
+      if (holder.current!.offsetWidth > 0) fit.fit();
+    });
     observer.observe(holder.current!);
+    focus.set(id, () => xterm.focus());
     xterm.focus();
     return () => {
+      focus.delete(id);
       observer.disconnect();
       writer.dispose();
       terminals.close(id);
@@ -62,15 +70,16 @@ export function TerminalScreen({ connect }: { connect: Connect }) {
   return <div ref={holder} className="pty-screen" />;
 }
 
-export default function Terminal({ id, flood }: { id: number; flood: boolean }) {
+export default function Terminal({ shell: { id, sessionId, flood }, shown }: { shell: Shell; shown: boolean }) {
   const connect: Connect = (cols, rows, handlers) => {
-    client.terminals.open(id, flood ? "flood" : "shell", cols, rows, handlers);
+    // A made-up session has no folder, and the shell then starts where it always did.
+    const folder = client.sessions().find((s) => s.id === sessionId)?.folder;
+    client.terminals.open(id, flood ? "flood" : "shell", folder ? sessionId : undefined, cols, rows, handlers);
     return id;
   };
   return (
-    <section className="pty" data-testid={`terminal-${id}`} aria-label={`Terminal ${id}`}>
+    <section className="pty" hidden={!shown} data-testid={`terminal-${id}`} aria-label={`Terminal ${id}`}>
       <TerminalScreen connect={connect} />
-      <button type="button" aria-label={`Close terminal ${id}`} onClick={() => closeTerminal(id)}>×</button>
     </section>
   );
 }

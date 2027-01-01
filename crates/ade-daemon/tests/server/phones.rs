@@ -572,13 +572,23 @@ async fn a_phone_should_have_only_the_listed_requests() {
     let remove = format!("/phones/{id}/remove");
     let session = json!({ "agent": "fake", "folder": "/", "text": "x" });
     for caller in [&stranger, &made_up, &phone] {
-        for path in ["/phones", "/phones/code", "/diff/bench", "/bench/memory"] {
+        for path in [
+            "/phones",
+            "/phones/code",
+            "/diff/bench",
+            "/bench/memory",
+            "/folder?path=/",
+            "/agents/fake/options",
+            "/sessions/s1/options",
+            "/sessions/s1/changes",
+        ] {
             assert_eq!(caller.get(path).status, 404, "{path}");
         }
         for path in [
             "/phones/code",
             &remove,
             "/sessions",
+            "/sessions/s1/settle",
             "/bench/load",
             "/bench/drop",
         ] {
@@ -653,6 +663,7 @@ async fn a_phone_should_send_only_the_listed_messages() {
         json!({ "type": "term_ack", "termId": 1, "bytes": 1 }),
         json!({ "type": "term_close", "termId": 1 }),
         json!({ "type": "retry", "sessionId": "s1" }),
+        json!({ "type": "set_option", "sessionId": "s1", "optionId": "model", "value": "x" }),
         json!({ "type": "sign_in_open", "agent": "fake" }),
         json!({ "type": "sign_in_start", "agent": "fake", "methodId": "x" }),
         json!({ "type": "sign_in_link", "agent": "fake", "linkId": "x", "accept": true }),
@@ -731,6 +742,7 @@ fn files_should_be_served_by_exact_name_with_strict_headers() {
         for part in [
             "default-src 'none'",
             "script-src 'self';",
+            "img-src 'self' data:;",
             "connect-src 'self' wss://made-up.example.ts.net;",
             "frame-ancestors 'none'",
             "referrer-policy: no-referrer",
@@ -1087,6 +1099,24 @@ async fn an_approval_should_take_one_answer_from_phone_or_desktop() {
         let row = state_of_ask(&chat).await;
         assert!(row.to_string().contains(one.as_str().unwrap()), "{row}");
     }
+}
+
+#[tokio::test]
+async fn a_phone_should_answer_a_question() {
+    let (_app, home) = home();
+    let phone = connect(&home.server, "phone");
+    let mut chat = home.start("question-one").await;
+    let question = chat.question().await;
+    let mut socket = phone.socket().await;
+    socket
+        .send(json!({
+            "type": "reply", "sessionId": chat.id, "rowId": question["rowId"],
+            "result": "answered", "content": { "question_0": "Keep it" },
+        }))
+        .await;
+    let events = chat.done().await;
+    let end = events.iter().find(|e| e["kind"] == "question_end").unwrap();
+    assert_eq!(end["content"], json!({ "question_0": "Keep it" }));
 }
 
 #[tokio::test]

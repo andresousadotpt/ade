@@ -230,9 +230,10 @@ async fn the_methods_should_be_shown_and_checked() {
     dialog.send("sign_in_cancel", json!({})).await;
     assert_eq!(dialog.step("choose").await, choice);
 
-    // A session supports nothing extra.
+    // A session supports questions, and nothing for signing in.
     let mut chat = home.start("client").await;
-    assert_eq!(text(&chat.done().await), "{}");
+    let declared = r#"{"elicitation":{"form":{}}}"#;
+    assert_eq!(text(&chat.done().await), declared);
 }
 
 #[tokio::test]

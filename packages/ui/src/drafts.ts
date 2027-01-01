@@ -10,7 +10,8 @@ export function withoutSent(text: string, sent: string): string {
 
 const AGENT = "ade:last-agent";
 const FOLDER = "ade:last-folder";
-export const newSession: NewSession = { agent: "", folder: "", text: "" };
+/** `worktree` is what the user chose. Until then, a folder with Git gets a separate copy. */
+export const newSession: NewSession & { options: Record<string, string> } = { agent: "", folder: "", text: "", options: {} };
 
 export function restoreChoices(): void {
   newSession.agent ||= localStorage.getItem(AGENT) ?? "";
@@ -18,6 +19,8 @@ export function restoreChoices(): void {
 }
 export function rememberChoices({ agent, folder }: NewSession): void {
   newSession.text = "";
+  newSession.options = {};
+  delete newSession.worktree;
   localStorage.setItem(AGENT, agent);
   localStorage.setItem(FOLDER, folder);
 }

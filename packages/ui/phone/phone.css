@@ -16,9 +16,9 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 .phone > section { display: flex; flex-direction: column; height: 100%; }
 .phone section > header { display: flex; flex: none; align-items: center; gap: 4px; min-height: 56px; padding: 4px 8px 4px 16px; }
 .phone h1, .phone h2 { margin: 0; }
-.icon { flex: none; min-width: 48px; height: 48px; border-radius: 12px; font-size: 1.1rem; color: var(--dim); }
+.icon { display: grid; place-items: center; flex: none; min-width: 48px; height: 48px; border-radius: 12px; font-size: 1.1rem; color: var(--dim); }
 .icon:active { background: var(--control); }
-.primary, .secondary, .phone .quiet-button { min-height: 48px; padding: 8px 16px; border-radius: 12px; }
+.primary, .secondary, .refuse, .phone .quiet-button { min-height: 48px; padding: 8px 16px; border-radius: 12px; }
 .unreachable { flex: none; margin: 0; padding: 8px 16px; font-size: 0.85rem; color: var(--warning); }
 .starting { padding: 24px 16px; color: var(--dim); }
 
@@ -27,18 +27,20 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 /* On an open foldable or a phone on its side, lines stay short enough to read. */
 .scroll > *, .list > header { width: 100%; max-width: var(--widest); margin-inline: auto; }
 .scroll { flex: 1; min-height: 0; overflow-y: auto; overscroll-behavior: contain; padding-bottom: var(--bottom); }
-.list h2 { display: flex; justify-content: space-between; padding: 14px 16px 4px; font-size: 0.9rem; font-weight: 400; color: var(--dim); }
-.session { display: grid; grid-template-columns: minmax(0, 1fr) auto; gap: 2px 12px; width: 100%; min-height: 48px; padding: 12px 16px; border-bottom: 1px solid var(--border); text-align: left; }
+.list .group-title { display: flex; align-items: center; gap: 8px; width: 100%; min-height: 40px; padding: 10px 16px 2px; font-size: 0.9rem; font-weight: 400; color: var(--dim); text-align: left; }
+.list button.group-title { min-height: 48px; }
+.group-title span { margin-left: auto; }
+.session { gap: 4px; min-height: 48px; padding: 12px 16px 14px; border-bottom: 1px solid var(--border); }
 .session:active { background: var(--raised); }
-.session .project, .session .agent { font-size: 0.85rem; color: var(--dim); }
-.session > .status { font-size: 0.85rem; }
-.session .title { grid-column: 1 / 3; overflow-wrap: anywhere; display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; overflow: hidden; }
+.session-line { gap: 8px; font-size: 0.9rem; }
+.session .title { display: -webkit-box; -webkit-box-orient: vertical; -webkit-line-clamp: 2; white-space: normal; overflow-wrap: anywhere; }
+.counts { font-size: 0.85rem; }
 .empty { padding: 24px 16px; color: var(--dim); }
 .scroll > .offer { width: calc(100% - 32px); margin-block: 4px 8px; padding: 12px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--raised); }
 .offer p { margin: 0 0 8px; }
 .offer div { display: flex; gap: 8px; }
 
-.chat > header { padding-left: 4px; border-bottom: 1px solid var(--border); }
+.phone .chat > header { padding-left: 4px; border-bottom: 1px solid var(--border); }
 .chat > header > div { flex: 1; min-width: 0; }
 .chat > header h1 { font-size: 1rem; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat > header p { margin: 0; font-size: 0.85rem; line-height: 1.35; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
@@ -56,13 +58,37 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 .ask-note, .form-note, .ask-options .effect { font-size: calc(13 * var(--u)); line-height: 1.4; }
 .ask-note .quiet { min-height: 44px; padding: 0 8px; }
 .card[data-state="open"] { border-color: var(--warning); }
-.ask-options { gap: 10px; max-width: 28rem; }
-.ask-options button { min-height: 48px; flex-wrap: wrap; align-items: center; gap: 0 16px; padding: 8px 14px; border-radius: 12px; text-align: left; overflow-wrap: anywhere; }
+.ask-folder, .since, .question-option small, .question-card > header, .question-body h2 small { font-size: calc(13 * var(--u)); line-height: 1.5; }
+.ask-options { display: grid; gap: 10px; max-width: 28rem; }
+.ask-options button { background: var(--control); min-height: 48px; flex-wrap: wrap; align-items: center; gap: 0 16px; padding: 8px 14px; border-radius: 12px; text-align: left; overflow-wrap: anywhere; }
+/* Nothing more to say than the name. */
+.ask-options button > :only-child { text-align: center; }
 /* With large text, what it does goes below the name. */
 .ask-options button > :first-child { flex: 1 1 8em; }
 /* Apart from the rest, and it looks different, because a thumb covers what it touches. */
+.ask-options .primary { background: var(--strong); }
 .ask-options button:not([data-option-kind^="reject"]) + [data-option-kind^="reject"] { margin-top: 14px; }
 .ask-options [data-option-kind^="reject"] { border: 1px solid var(--border); background: none; }
+
+/* The mockup's card, for a thumb. */
+.question-card { flex: 0 1 auto; width: calc(100% - 24px); max-width: calc(var(--widest) - 24px); max-height: 72%; border-color: var(--warning); border-radius: 16px; }
+.question-card > header { flex: none; height: auto; min-height: 44px; padding-right: 4px; border-bottom: 0; }
+.question-card .icon-button { width: 48px; height: 44px; }
+.question-body { gap: 10px; padding: 0 16px; }
+.question-body h2 { font-size: 1rem; line-height: 1.5; }
+.question-option { min-height: 48px; padding: 10px 14px; border-radius: 12px; }
+/* The border says what is picked, and the text needs the width. */
+.question-option:not(.own) input { position: absolute; opacity: 0; }
+.question-option:has(input:checked) { border-color: var(--text); }
+.question-option.own { align-items: center; }
+.question-option.own input { margin: 0; }
+.question-card textarea, .question-card .question-text { font-size: max(16px, 1rem); }
+.question-card .question-text { min-height: 48px; padding: 10px 14px; border-radius: 12px; }
+.question-actions { flex-wrap: wrap; gap: 10px; padding: 12px 16px; }
+.question-actions button { flex: 1 1 0; }
+.question-actions .refuse { order: 3; flex-basis: 100%; margin: 0; }
+.keyboard .question-actions .refuse { display: none; }
+.keyboard .question-card { max-height: 78%; }
 
 .composer { flex: none; width: calc(100% - 24px); max-width: calc(var(--widest) - 24px); margin: 8px auto var(--bottom); padding: 10px 12px; border-radius: 16px; }
 .composer textarea { min-height: 1.55em; max-height: 30vh; font-size: max(16px, 1rem); }

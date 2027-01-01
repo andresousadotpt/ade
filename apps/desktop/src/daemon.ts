@@ -38,14 +38,16 @@ export type DaemonOptions = {
   data: string;
   /** The file that says how to start each agent. */
   agents: string | undefined;
+  /** Where it makes separate copies of projects. */
+  worktrees: string;
   phones: PhoneDoor | undefined;
   bench: boolean;
 };
 
 /** The server refuses --agents together with --bench, so real agents win. */
-export function daemonArgs({ data, agents, phones, bench }: DaemonOptions): string[] {
+export function daemonArgs({ data, agents, worktrees, phones, bench }: DaemonOptions): string[] {
   return [
-    "--port", "0", "--data", data,
+    "--port", "0", "--data", data, "--worktrees", worktrees,
     ...(agents ? ["--agents", agents] : bench ? ["--bench"] : []),
     ...(phones ? ["--phone-port", phones.port, "--phone-origin", phones.origin, "--phone-files", phones.files] : []),
   ];

@@ -3,6 +3,7 @@
 use std::path::Path;
 use std::time::Duration;
 
+use crate::agents::Home;
 use crate::support::{Server, Socket, assert_ends, command_of, is_alive};
 use serde_json::json;
 use tokio_tungstenite::tungstenite::Message;
@@ -145,4 +146,37 @@ async fn closing_should_not_run_a_command_that_is_not_finished() {
         .await;
     tokio::time::sleep(Duration::from_secs(1)).await;
     assert!(!folder.path().join("unwanted").exists());
+}
+
+#[tokio::test]
+async fn a_terminal_should_start_in_the_folder_of_its_session() {
+    let home = Home::new(&[]);
+    let mut chat = home.start("hello").await;
+    chat.done().await;
+    let open = |id: u32, session: &str| {
+        json!({
+            "type": "term_open", "termId": id, "cols": 300, "rows": 24, "mode": "shell",
+            "sessionId": session,
+        })
+    };
+    let socket = &mut chat.socket;
+    socket.send(open(1, &chat.id)).await;
+    socket
+        .type_text(1, "echo \"at=[$PWD] [$(pwd -P)]\"\r")
+        .await;
+    let folder = home.project();
+    let folder = folder.to_str().unwrap();
+    socket
+        .read_until(1, &format!("at=[{folder}] [{folder}]"))
+        .await;
+
+    socket.send(open(2, "nobody")).await;
+    let error = socket.next_of("error").await;
+    assert_eq!(
+        (&error["termId"], &error["message"]),
+        (&json!(2), &json!("unknown session"))
+    );
+    std::fs::remove_dir_all(folder).unwrap();
+    socket.send(open(3, &chat.id)).await;
+    assert_eq!(socket.next_of("error").await["termId"], 3);
 }

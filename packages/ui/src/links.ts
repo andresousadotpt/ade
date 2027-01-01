@@ -1,3 +1,5 @@
+import { showHidden } from "./hidden-characters.ts";
+
 export type Link = {
   /** The only form that is shown and opened. */
   href: string;
@@ -33,3 +35,6 @@ export function serveCommand(address: string, port: number): string | undefined 
   const https = /^https:\/\/[^/:]+(?::(\d+))?\/?$/.exec(address);
   return https ? `tailscale serve --bg --https=${https[1] ?? 443} http://127.0.0.1:${port}` : undefined;
 }
+
+/** A path with "~" for the home folder, and with everything invisible made visible. */
+export const shortPath = (path: string): string => showHidden(path).text.replace(/^\/(?:Users|home)\/[^/]+(?=\/|$)/, "~");

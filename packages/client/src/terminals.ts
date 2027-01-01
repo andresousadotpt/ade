@@ -8,7 +8,7 @@ export type TerminalHandlers = {
 };
 
 /** Without a mode it belongs to a sign-in, which opens and ends it with its own messages. */
-type Entry = { handlers: TerminalHandlers; mode: TermMode | undefined; cols: number; rows: number; opened: boolean; exited: boolean };
+type Entry = { handlers: TerminalHandlers; mode: TermMode | undefined; sessionId: string | undefined; cols: number; rows: number; opened: boolean; exited: boolean };
 
 export class Terminals {
   #send: (message: ClientMessage) => boolean;
@@ -24,16 +24,21 @@ export class Terminals {
     return this.#nextId++;
   }
 
-  open(termId: number, mode: TermMode, cols: number, rows: number, handlers: TerminalHandlers): void {
-    const entry: Entry = { handlers, mode, cols, rows, opened: false, exited: false };
+  /** With a session, the shell starts in its folder. */
+  open(termId: number, mode: TermMode, sessionId: string | undefined, cols: number, rows: number, handlers: TerminalHandlers): void {
+    const entry: Entry = { handlers, mode, sessionId, cols, rows, opened: false, exited: false };
     this.#entries.set(termId, entry);
-    entry.opened = this.#send({ type: "term_open", termId, cols, rows, mode });
+    entry.opened = this.#start(termId, entry, mode);
+  }
+
+  #start(termId: number, { sessionId, cols, rows }: Entry, mode: TermMode): boolean {
+    return this.#send({ type: "term_open", termId, cols, rows, mode, ...(sessionId === undefined ? {} : { sessionId }) });
   }
 
   /** For a terminal that the server opens as a part of a sign-in. Returns its number. */
   adopt(cols: number, rows: number, handlers: TerminalHandlers): number {
     const termId = this.nextId();
-    this.#entries.set(termId, { handlers, mode: undefined, cols, rows, opened: true, exited: false });
+    this.#entries.set(termId, { handlers, mode: undefined, sessionId: undefined, cols, rows, opened: true, exited: false });
     return termId;
   }
 
@@ -69,8 +74,7 @@ export class Terminals {
         continue;
       }
       if (entry.opened) entry.handlers.restarted();
-      const { cols, rows, mode } = entry;
-      entry.opened = this.#send({ type: "term_open", termId, cols, rows, mode });
+      entry.opened = this.#start(termId, entry, entry.mode);
     }
   }
 

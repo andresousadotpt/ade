@@ -5,11 +5,13 @@ use std::collections::HashSet;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
 
 use serde_json::value::RawValue;
+use serde_json::{Value, json};
 
 use crate::acp::{Permission, ToolPatch};
 use crate::content::preview;
 use crate::describe::{Tool, start_of, visible_line};
-use crate::model::{Action, Choice, EventBody, Level, Status};
+use crate::model::{Action, Choice, Content, EventBody, Field, Level, Reply, Status, Waiting};
+use crate::questions::{self, Question};
 use crate::store::Work;
 
 /// The longest `detail` in an event or a row. The full text is saved as the row's output.
@@ -49,6 +51,18 @@ struct Ask {
     options: Vec<String>,
 }
 
+struct OpenQuestion {
+    row_id: String,
+    request: Box<RawValue>,
+    fields: Vec<Field>,
+}
+
+/// A request of the agent that is over, with the result to send.
+pub struct Closed {
+    pub request: Box<RawValue>,
+    pub result: Value,
+}
+
 #[derive(Default)]
 pub struct Transcript {
     folder: String,
@@ -57,6 +71,9 @@ pub struct Transcript {
     text: Option<Text>,
     tools: Vec<OpenTool>,
     asks: Vec<Ask>,
+    questions: Vec<OpenQuestion>,
+    /// Something happened that may have changed files, or that the user will look at.
+    look: bool,
     /// The tool calls that have ended, because agents can still send updates about them.
     ended: HashSet<u64>,
     work: Work,
@@ -72,8 +89,14 @@ impl Transcript {
         self.text.is_some()
     }
 
+    /// The agent waits for the user.
     pub fn has_open_asks(&self) -> bool {
-        !self.asks.is_empty()
+        !self.asks.is_empty() || !self.questions.is_empty()
+    }
+
+    /// Whether it is time to look at the files again. True only once.
+    pub fn take_look(&mut self) -> bool {
+        std::mem::take(&mut self.look)
     }
 
     pub fn has_open_rows(&self) -> bool {
@@ -209,6 +232,7 @@ impl Transcript {
             self.ended.clear();
         }
         self.ended.insert(short(&open.id));
+        self.look |= !matches!(open.tool.verb(), "Read" | "Search" | "Fetch" | "Think");
         let (output, result) = open.tool.end(&self.folder, ok, last_content);
         self.add(EventBody::ToolEnd {
             row_id: open.row_id.clone(),
@@ -226,7 +250,8 @@ impl Transcript {
             .iter()
             .map(|open| open.bytes + open.tool.streamed_bytes())
             .sum();
-        if bytes > MAX_HELD_BYTES || self.tools.len() + self.asks.len() > MAX_HELD {
+        let held = self.tools.len() + self.asks.len() + self.questions.len();
+        if bytes > MAX_HELD_BYTES || held > MAX_HELD {
             return Err(TooMuch);
         }
         Ok(())
@@ -291,18 +316,106 @@ impl Transcript {
         };
         self.add(event);
         self.work.outputs.push((row_id.clone(), full));
-        if self.asks.is_empty() {
-            self.add(EventBody::Status {
-                status: Status::NeedsYou,
-            });
-        }
+        self.wait_for_user();
         self.asks.push(Ask {
             row_id,
             request,
             options,
         });
+        self.set_waiting();
         self.check_held()?;
         Ok(None)
+    }
+
+    pub fn question(&mut self, request: Box<RawValue>, question: Question) -> Result<(), TooMuch> {
+        self.close_text();
+        let row_id = row_id("question");
+        self.add(EventBody::Question {
+            row_id: row_id.clone(),
+            message: question.message,
+            fields: question.fields.clone(),
+        });
+        self.wait_for_user();
+        self.questions.push(OpenQuestion {
+            row_id,
+            request,
+            fields: question.fields,
+        });
+        self.set_waiting();
+        self.check_held()
+    }
+
+    /// Call this before the approval or question is added to the open ones.
+    fn wait_for_user(&mut self) {
+        if !self.has_open_asks() {
+            self.look = true;
+            self.add(EventBody::Status {
+                status: Status::NeedsYou,
+            });
+        }
+    }
+
+    /// An approval holds up the agent more surely than a question, so it goes first.
+    fn set_waiting(&mut self) {
+        self.work.waiting = if !self.asks.is_empty() {
+            Some(Waiting::Approval)
+        } else if !self.questions.is_empty() {
+            Some(Waiting::Question)
+        } else {
+            None
+        };
+    }
+
+    /// Accepts the user's reply to a question. Without content, the user declined. An error is for
+    /// the user to read, and leaves the question open.
+    pub fn reply(&mut self, row_id: &str, content: Option<Content>) -> Result<Closed, String> {
+        let position = self
+            .questions
+            .iter()
+            .position(|question| question.row_id == row_id)
+            .ok_or("This question is no longer open")?;
+        Ok(match content {
+            Some(content) => {
+                let answer = questions::check(&self.questions[position].fields, content)?;
+                let request = self.end_question(position, Reply::Answered, Some(answer.content));
+                let result = json!({ "action": "accept", "content": answer.for_agent });
+                Closed { request, result }
+            }
+            None => Closed {
+                request: self.end_question(position, Reply::Declined, None),
+                result: json!({ "action": "decline" }),
+            },
+        })
+    }
+
+    fn end_question(
+        &mut self,
+        position: usize,
+        result: Reply,
+        content: Option<Content>,
+    ) -> Box<RawValue> {
+        let question = self.questions.remove(position);
+        self.add(EventBody::QuestionEnd {
+            row_id: question.row_id,
+            result,
+            content,
+        });
+        self.user_is_done();
+        question.request
+    }
+
+    fn cancel_question(&mut self, position: usize) -> Closed {
+        Closed {
+            request: self.end_question(position, Reply::Cancelled, None),
+            result: no_reply(),
+        }
+    }
+
+    fn cancel_ask(&mut self, position: usize) -> Closed {
+        Closed {
+            request: self.end_ask(position, None),
+            result: no_answer(),
+        }
     }
 
     /// Accepts an answer, and gives the agent's request that it belongs to.
@@ -318,22 +431,26 @@ impl Transcript {
         Ok(self.end_ask(position, Some(option.to_owned())))
     }
 
-    /// Closes an approval that the agent takes back.
-    pub fn withdraw(&mut self, request: &RawValue) -> Option<Box<RawValue>> {
-        let position = self
-            .asks
-            .iter()
-            .position(|ask| ask.request.get() == request.get())?;
-        Some(self.end_ask(position, None))
+    /// Closes an approval or question that the agent takes back.
+    pub fn withdraw(&mut self, request: &RawValue) -> Option<Closed> {
+        let same = |other: &RawValue| other.get() == request.get();
+        if let Some(position) = self.asks.iter().position(|ask| same(&ask.request)) {
+            return Some(self.cancel_ask(position));
+        }
+        let position = self.questions.iter().position(|q| same(&q.request))?;
+        Some(self.cancel_question(position))
     }
 
-    /// Closes every approval, and gives the requests that must be answered with `cancelled`.
-    pub fn cancel_asks(&mut self) -> Vec<Box<RawValue>> {
-        let mut requests = Vec::new();
+    /// Closes every approval and question. The agent must still get the results.
+    pub fn cancel_asks(&mut self) -> Vec<Closed> {
+        let mut closed = Vec::new();
         while !self.asks.is_empty() {
-            requests.push(self.end_ask(0, None));
+            closed.push(self.cancel_ask(0));
         }
-        requests
+        while !self.questions.is_empty() {
+            closed.push(self.cancel_question(0));
+        }
+        closed
     }
 
     fn end_ask(&mut self, position: usize, answer: Option<String>) -> Box<RawValue> {
@@ -342,7 +459,14 @@ impl Transcript {
             row_id: ask.row_id,
             answer,
         });
-        if self.asks.is_empty() {
+        self.user_is_done();
+        ask.request
+    }
+
+    /// Call this after an approval or question has ended.
+    fn user_is_done(&mut self) {
+        self.set_waiting();
+        if !self.has_open_asks() {
             let status = if self.working {
                 Status::Running
             } else {
@@ -350,7 +474,6 @@ impl Transcript {
             };
             self.add(EventBody::Status { status });
         }
-        ask.request
     }
 
     pub fn notice(&mut self, level: Level, text: impl Into<String>) {
@@ -367,13 +490,30 @@ impl Transcript {
         });
     }
 
-    /// Ends the turn: closes every open row, adds the notice, and sets the status to `done`.
-    pub fn finish(&mut self, notice: Option<(Level, String, Option<Action>)>) {
+    /// Ends the turn: closes every open row, adds the notice, and sets the status to `done`. Gives
+    /// what the agent still waits for, if it lives on.
+    pub fn finish(&mut self, notice: Option<(Level, String, Option<Action>)>) -> Vec<Closed> {
         self.close_text();
+        let mut closed = Vec::new();
         for ask in std::mem::take(&mut self.asks) {
             self.add(EventBody::AskEnd {
                 row_id: ask.row_id,
                 answer: None,
+            });
+            closed.push(Closed {
+                request: ask.request,
+                result: no_answer(),
+            });
+        }
+        for question in std::mem::take(&mut self.questions) {
+            self.add(EventBody::QuestionEnd {
+                row_id: question.row_id,
+                result: Reply::Cancelled,
+                content: None,
+            });
+            closed.push(Closed {
+                request: question.request,
+                result: no_reply(),
             });
         }
         for open in std::mem::take(&mut self.tools) {
@@ -383,14 +523,26 @@ impl Transcript {
             self.notice_with(level, text, action);
         }
         self.working = false;
+        self.look = true;
         self.add(EventBody::Status {
             status: Status::Done,
         });
+        closed
     }
 
     fn add(&mut self, body: EventBody) {
         self.work.bodies.push(body);
     }
+}
+
+/// The result of an approval that nobody answered.
+pub fn no_answer() -> Value {
+    json!({ "outcome": { "outcome": "cancelled" } })
+}
+
+/// The result of a question that nobody answered.
+pub fn no_reply() -> Value {
+    json!({ "action": "cancel" })
 }
 
 /// Ids come from the agent and can be long.

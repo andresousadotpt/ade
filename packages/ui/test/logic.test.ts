@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { BlockStream, chunks, codeText } from "../src/blocks.ts";
-import { parseDiff } from "../src/diff-lines.ts";
+import { lineOf, parseDiff, placeAt } from "../src/diff-lines.ts";
 import { HeightIndex } from "../src/height-index.ts";
 
 describe("HeightIndex", () => {
@@ -84,14 +84,38 @@ describe("BlockStream", () => {
 
 describe("parseDiff", () => {
   it("numbers lines, and is not fooled by content that looks like a header", () => {
-    const patch = "--- a/x\n+++ b/x\n@@ -3,3 +3,3 @@ fn\n same\n--- old\n+++ new\n last\n\\ No newline at end of file\n@@ -9 +9 @@\n-a\n+b\n";
+    const patch = "--- a/x\n+++ b/x\n@@ -3,3 +3,3 @@ fn\n same\n--- old\n+++ new\n last\n\\ No newline at end of file\n@@ -9 +9 @@ other\n-a\n+b\n";
     const doc = parseDiff([{ path: "x", patch }]);
     expect(doc.lines.map((l) => [l.kind, l.before, l.after, l.text])).toEqual([
-      ["file", undefined, undefined, "x"],
-      ["hunk", undefined, undefined, "@@ -3,3 +3,3 @@ fn"],
+      ["file", undefined, undefined, "x"], ["space", undefined, undefined, ""],
       ["same", 3, 3, "same"], ["del", 4, undefined, "-- old"], ["add", undefined, 4, "++ new"], ["same", 5, 5, "last"],
-      ["hunk", undefined, undefined, "@@ -9 +9 @@"], ["del", 9, undefined, "a"], ["add", undefined, 9, "b"],
+      ["hunk", undefined, undefined, "other"], ["del", 9, undefined, "a"], ["add", undefined, 9, "b"],
     ]);
-    expect(doc.files).toEqual([{ path: "x", line: 0, added: 2, removed: 2 }]);
+    expect(doc.files).toEqual([{ path: "x", line: 0, added: 2, removed: 2, status: undefined, binary: false }]);
+  });
+
+  it("says what is missing, with the server's own counts", () => {
+    const file = { oldPath: null, status: "changed", added: 0, removed: 0, binary: false, cut: false } as const;
+    const doc = parseDiff([
+      { ...file, path: "logo.png", patch: "", binary: true },
+      { ...file, path: "long.txt", patch: "@@ -0,0 +1,900 @@\n+a\n", added: 900, cut: true },
+      { ...file, path: "new", oldPath: "old", status: "renamed", patch: "" },
+    ], 3);
+    expect(doc.lines.filter((l) => l.kind === "file").map((l) => l.text)).toEqual(["logo.png", "long.txt", "old → new"]);
+    expect(doc.lines.filter((l) => l.kind === "note").map((l) => l.text)).toEqual([
+      "This file is not text", "The rest of this change is too long to show", "Only the name changed", "3 more files are not shown",
+    ]);
+    expect(doc.files[1]!.added).toBe(900);
+  });
+
+  it("finds the same place after the files changed", () => {
+    const patch = (lines: number) => `@@ -0,0 +1,${lines} @@\n${"+x\n".repeat(lines)}`;
+    const before = parseDiff([{ path: "a", patch: patch(5) }, { path: "b", patch: patch(9) }]);
+    const place = placeAt(before, 7 + 4, 30)!;
+    expect(place).toEqual({ path: "b", inside: 4, left: 30 });
+    const after = parseDiff([{ path: "a", patch: patch(50) }, { path: "b", patch: patch(9) }]);
+    expect(lineOf(after, place)).toBe(52 + 4);
+    expect(lineOf(parseDiff([{ path: "b", patch: patch(1) }]), place)).toBe(2);
+    expect(lineOf(parseDiff([{ path: "c", patch: patch(1) }]), place)).toBe(0);
   });
 });

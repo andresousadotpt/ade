@@ -35,6 +35,22 @@ describe("folding events into rows", () => {
     expect(state.row(2)).toMatchObject({ type: "tool", state: "failed", result: "exit 1", outputBytes: 9 });
   });
 
+  it("builds questions, and knows which one waits", () => {
+    const { state } = empty();
+    const fields = [{ key: "a", title: "A", description: "", required: true, type: "yes_no" as const, default: null }];
+    const question = (seq: number, rowId: string): AdeEvent => ({ seq, ts: 0, kind: "question", rowId, message: "Which?", fields });
+    for (const event of [question(1, "q1"), question(2, "q2")]) state.apply(event);
+    expect(state.question).toMatchObject({ id: "q1", state: "open", fields, content: null });
+    state.apply({ seq: 3, ts: 0, kind: "question_end", rowId: "q1", result: "answered", content: { a: true } });
+    expect(state.row(0)).toMatchObject({ state: "answered", content: { a: true } });
+    expect(state.question?.id).toBe("q2");
+    state.apply({ seq: 4, ts: 0, kind: "question_end", rowId: "q2", result: "cancelled", content: null });
+    expect(state.question).toBeUndefined();
+    state.apply(question(5, "q3"));
+    state.loadTail({ rows: [], seq: 9, rowCount: 3 });
+    expect(state.question).toBeUndefined();
+  });
+
   it("builds approvals and notices, and changes the target of a tool", () => {
     const { state } = empty();
     const options = [{ id: "y", name: "Yes", kind: "allow_once" as const }];

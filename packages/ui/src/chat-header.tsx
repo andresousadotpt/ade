@@ -1,0 +1,38 @@
+import { memo, useSyncExternalStore } from "react";
+import { AgentIcon, useAgent } from "./agent-icon.tsx";
+import { computer } from "./app.ts";
+import { copyText } from "./copy.ts";
+import { client } from "./core.ts";
+import { showHidden } from "./hidden-characters.ts";
+import { Icon } from "./icons.tsx";
+import { Menu } from "./menu.tsx";
+
+/** Undefined for a session that this server does not have. */
+export const useSession = (id: string | undefined) => useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === id));
+
+export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: string | undefined }) {
+  const session = useSession(sessionId);
+  const agent = useAgent(session?.agent);
+  if (!session) return <header className="panel-header" />;
+  const { id, title, branch, project, folder, settled } = session;
+  const canSettle = settled || (session.status === "done" && session.live);
+  return (
+    <header className="panel-header">
+      <AgentIcon name={agent?.name ?? session.agent} icon={agent?.icon} />
+      <h1>{title}</h1>
+      <p>{computer}, <span className="code-order">{showHidden(branch ?? project).text}</span></p>
+      {(canSettle || folder) && (
+        <Menu button={<Icon name="more" />} label="More" testId="more" className="icon-button">
+          {(close) => (
+            <div role="menu" aria-label="Session" className="menu-items">
+              {canSettle && (
+                <button type="button" role="menuitem" data-testid="settle" onClick={() => { close(); void client.settle(id, !settled); }}>{settled ? "Move out of Settled" : "Settle"}</button>
+              )}
+              {folder && <button type="button" role="menuitem" data-testid="copy-folder" onClick={() => { copyText(folder); close(); }}>Copy folder path</button>}
+            </div>
+          )}
+        </Menu>
+      )}
+    </header>
+  );
+});

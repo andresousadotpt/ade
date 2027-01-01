@@ -9,6 +9,8 @@ use std::time::{Duration, Instant};
 use crate::support::{Server, Socket, assert_ends, folder_contains, is_alive, seed};
 use serde_json::{Value, json};
 
+const ICON: &str = "<svg xmlns=\"http://www.w3.org/2000/svg\"/>";
+
 /// A server with the pretend agent, and a project folder.
 pub struct Home {
     pub folder: tempfile::TempDir,
@@ -26,7 +28,7 @@ fn fake_agent() -> PathBuf {
 }
 
 impl Home {
-    fn new(flags: &[&str]) -> Self {
+    pub fn new(flags: &[&str]) -> Self {
         Self::with(flags, &[])
     }
 
@@ -42,6 +44,8 @@ impl Home {
         let agent = json!({ "name": "Pretend", "command": fake_agent(), "args": flags });
         let mut asking = agent.clone();
         asking["askMode"] = "ask".into();
+        asking["icon"] = "icon.svg".into();
+        std::fs::write(folder.path().join("icon.svg"), ICON).unwrap();
         let file = json!({ "fake": asking, "plain": agent });
         std::fs::write(folder.path().join("agents.json"), file.to_string()).unwrap();
         let server = Self::serve(folder.path(), server_flags);
@@ -70,7 +74,7 @@ impl Home {
         self.server = Self::serve(self.folder.path(), &flags);
     }
 
-    fn project(&self) -> PathBuf {
+    pub fn project(&self) -> PathBuf {
         self.folder.path().join("project").canonicalize().unwrap()
     }
 
@@ -84,7 +88,16 @@ impl Home {
     }
 
     async fn start_with(&self, agent: &str, text: &str) -> Chat<'_> {
-        let body = json!({ "agent": agent, "folder": self.project(), "text": text });
+        self.start_more(json!({ "agent": agent, "text": text }))
+            .await
+    }
+
+    /// Starts a session in the project folder, with more fields.
+    pub async fn start_more(&self, mut body: Value) -> Chat<'_> {
+        body["folder"] = body["folder"].as_str().map_or_else(
+            || json!(self.project()),
+            |inside| json!(self.project().join(inside)),
+        );
         let session = self.server.post("/sessions", &body).json()["session"].clone();
         self.watch(session["id"].as_str().unwrap()).await
     }
@@ -103,7 +116,7 @@ impl Home {
 
 /// One app that watches one session.
 pub struct Chat<'a> {
-    server: &'a Server,
+    pub server: &'a Server,
     pub socket: Socket,
     pub id: String,
     pub events: Vec<Value>,
@@ -144,7 +157,7 @@ impl Chat<'_> {
         asks
     }
 
-    async fn send(&mut self, text: &str) {
+    pub async fn send(&mut self, text: &str) {
         self.command(json!({ "type": "prompt", "text": text }))
             .await;
     }
@@ -160,7 +173,7 @@ impl Chat<'_> {
             .await;
     }
 
-    async fn stop(&mut self) {
+    pub async fn stop(&mut self) {
         self.command(json!({ "type": "stop" })).await;
     }
 
@@ -254,8 +267,12 @@ pub fn agents_of(server: &Server) -> Vec<String> {
 async fn a_turn_should_stream_the_answer() {
     let home = Home::new(&[]);
     let list = home.server.get("/agents").json();
-    let expected =
-        json!([{ "id": "fake", "name": "Pretend" }, { "id": "plain", "name": "Pretend" }]);
+    let icon =
+        "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E";
+    let expected = json!([
+        { "id": "fake", "name": "Pretend", "icon": icon },
+        { "id": "plain", "name": "Pretend", "icon": null },
+    ]);
     assert_eq!(list["agents"], expected);
 
     let mut other = home.server.connect().await;
@@ -456,7 +473,7 @@ async fn an_approval_should_wait_for_an_offered_answer() {
 
 impl Chat<'_> {
     /// All events of the session so far, after errors that `until` does not expect.
-    async fn again(&mut self) -> Vec<Value> {
+    pub async fn again(&mut self) -> Vec<Value> {
         self.events.clear();
         self.socket.subscribe(&self.id.clone(), 0).await;
         self.done().await

@@ -1,6 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { mayOpen } from "../../../apps/desktop/src/links.ts";
-import { codeParts, readLink, showCommand } from "../src/links.ts";
+import { codeParts, readLink, shortPath, showCommand } from "../src/links.ts";
 
 describe("links", () => {
   it("are opened as they are shown", () => {
@@ -44,5 +44,14 @@ describe("codeParts", () => {
 describe("showCommand", () => {
   it("shows where each argument begins and ends", () => {
     expect(showCommand(["/bin/agent", "auth", "--name=x", "two words", "it's", "", "a;b"])).toBe(`/bin/agent auth --name=x 'two words' 'it'\\''s' '' 'a;b'`);
+  });
+});
+
+describe("shortPath", () => {
+  it("leaves out the home folder", () => {
+    expect(shortPath("/Users/someone/work/app")).toBe("~/work/app");
+    expect(shortPath("/home/someone")).toBe("~");
+    expect(shortPath("/srv/app")).toBe("/srv/app");
+    expect(shortPath("/Users/someone/a\u202Eb")).toBe("~/a<U+202E>b");
   });
 });

@@ -1,9 +1,36 @@
+import type { Agent, AgentOption } from "@ade/client";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
-import { closeNewSession, getScreen, openSession, openSignIn, subscribeScreen } from "./app.ts";
+import { AgentIcon } from "./agent-icon.tsx";
+import { closeNewSession, getScreen, isMac, openSession, openSignIn, subscribeScreen } from "./app.ts";
 import { client } from "./core.ts";
 import { newSession, rememberChoices, restoreChoices } from "./drafts.ts";
+import { useFolderInfo } from "./folder-info.ts";
+import { showHidden } from "./hidden-characters.ts";
+import { Icon } from "./icons.tsx";
 
-/** Agent, folder and task. The server checks all three, because the page can't read folders. */
+import { Menu } from "./menu.tsx";
+import { ModelMenu } from "./model-menu.tsx";
+
+const words = (text: string) => showHidden(text).text;
+const NONE: AgentOption[] = [];
+
+/** What an agent offered the last time, with the user's choices for this session in it. */
+function useAgentOptions(agent: string, connected: boolean, chosen: Record<string, string>): AgentOption[] {
+  const [known, setKnown] = useState<{ agent: string; options: AgentOption[] }>();
+  useEffect(() => {
+    if (!connected || agent === "") return;
+    let on = true;
+    client.options.ofAgent(agent).then((options) => on && setKnown({ agent, options }), (error: unknown) => console.warn("options", error));
+    return () => void (on = false);
+  }, [agent, connected]);
+  if (known?.agent !== agent) return NONE;
+  const model = known.options.find(({ category }) => category === "model");
+  const other = model !== undefined && (chosen[model.id] ?? model.value) !== model.value;
+  // Another model can have other efforts. Nobody knows them before it runs, so they are not offered then.
+  return known.options.filter((option) => option === model || !other).map((option) => (option.id in chosen ? { ...option, value: chosen[option.id]! } : option));
+}
+
+/** The task and one row of choices. The server checks all of it, because the page can't read folders. */
 export function NewSession({ canClose }: { canClose: boolean }) {
   const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
   const agents = useSyncExternalStore(client.subscribeAgents, client.agents);
@@ -15,6 +42,9 @@ export function NewSession({ canClose }: { canClose: boolean }) {
   const [error, setError] = useState("");
   const [starting, setStarting] = useState(false);
   const task = useRef<HTMLTextAreaElement>(null);
+  const folder = fields.folder.trim();
+  const { checked, check } = useFolderInfo(folder, connected);
+  const options = useAgentOptions(fields.agent, connected, fields.options);
 
   const change = (part: Partial<typeof fields>) => {
     Object.assign(newSession, part);
@@ -23,26 +53,28 @@ export function NewSession({ canClose }: { canClose: boolean }) {
   useEffect(() => task.current!.focus(), []);
   useEffect(() => {
     if (!agents || agents.some(({ id }) => id === newSession.agent)) return;
-    change({ agent: agents.length === 1 ? agents[0]!.id : "" });
+    change({ agent: agents.length === 1 ? agents[0]!.id : "", options: {} });
   }, [agents]);
 
-  const choose = () => {
-    window.ade!.pickFolder().then((folder) => {
-      if (folder) change({ folder });
-    }, () => setError("The folder dialog could not be opened"));
+  const ready = connected && !starting && fields.agent !== "" && folder !== "" && fields.text.trim() !== "";
+  const start = async () => {
+    const { info, problem } = await check(folder);
+    if (!info) throw new Error(problem);
+    const wanted = {
+      agent: fields.agent, folder, text: newSession.text.trim(),
+      ...(info.git ? { worktree: fields.worktree ?? true } : {}),
+      ...(Object.keys(fields.options).length > 0 ? { options: fields.options } : {}),
+    };
+    const session = await client.createSession(wanted);
+    rememberChoices(wanted);
+    openSession(session.id);
   };
-
-  const ready = connected && !starting && fields.agent !== "" && fields.folder.trim() !== "" && fields.text.trim() !== "";
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
     if (!ready) return;
-    const wanted = { agent: fields.agent, folder: fields.folder.trim(), text: fields.text.trim() };
     setStarting(true);
     setError("");
-    client.createSession(wanted).then((session) => {
-      rememberChoices(wanted);
-      openSession(session.id);
-    }, (problem: Error) => {
+    start().catch((problem: Error) => {
       setError(problem.message);
       setStarting(false);
     });
@@ -51,54 +83,102 @@ export function NewSession({ canClose }: { canClose: boolean }) {
     if (event.key === "Enter" && (event.metaKey || event.ctrlKey) && !event.nativeEvent.isComposing) submit(event);
   };
 
-  const none = agents?.length === 0;
+  const info = checked?.info;
+  const copy = fields.worktree ?? true;
+  const from = info?.branch == null ? "the current commit" : words(info.branch);
   return (
     <section className="chat new" aria-label="New session">
       <form className="new-session" onSubmit={submit}>
-        <h1>What should the agent do?</h1>
-        <label>
-          <span>Task</span>
+        <header>
+          <h1>What should the agent do?</h1>
+          {canClose && <button type="button" className="icon-button" data-testid="new-session-cancel" aria-label="Cancel" title="Cancel" onClick={closeNewSession}><Icon name="close" /></button>}
+        </header>
+        <div className="task">
           <textarea
-            ref={task} data-testid="new-session-text" rows={4} spellCheck={false} readOnly={starting}
-            value={fields.text} onChange={(e) => change({ text: e.target.value })} onKeyDown={keyDown}
+            ref={task} data-testid="new-session-text" aria-label="Task" rows={2} spellCheck={false} readOnly={starting} placeholder="Describe the task"
+            defaultValue={fields.text} onInput={(e) => typed(e.currentTarget.value, fields.text, change)} onKeyDown={keyDown}
           />
-        </label>
-        <label>
-          <span>Folder</span>
-          <span className="with-button">
-            <input
-              data-testid="new-session-folder" type="text" spellCheck={false} readOnly={starting} placeholder="The full path of a folder"
-              value={fields.folder} onChange={(e) => change({ folder: e.target.value })}
-            />
-            <button type="button" className="secondary" data-testid="new-session-choose" disabled={starting} onClick={choose}>Choose</button>
-          </span>
-        </label>
-        <div className="field">
-          <label htmlFor="new-session-agent">Agent</label>
-          <span className="with-button">
-            <select id="new-session-agent" data-testid="new-session-agent" disabled={starting || !agents?.length} value={fields.agent} onChange={(e) => change({ agent: e.target.value })}>
-              {agents?.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
-              {!agents?.length ? <option value={fields.agent}>{none ? "None" : "Loading"}</option>
-                : fields.agent === "" && <option value="" disabled>Choose an agent</option>}
-            </select>
-            <button
-              type="button" className="secondary" data-testid="new-session-sign-in" disabled={!connected || starting || !agents?.some(({ id }) => id === fields.agent)}
-              onClick={() => openSignIn(fields.agent)}
-            >
-              Sign in
-            </button>
-            {signedIn !== undefined && signedIn === fields.agent && <span className="status allowed" data-testid="signed-in">Signed in</span>}
-          </span>
+          <div className="choices">
+            <AgentMenu agents={agents} chosen={fields.agent} disabled={starting} connected={connected} pick={(agent) => change({ agent, options: {} })} />
+            {options.length > 0 && <ModelMenu options={options} disabled={starting} pick={(id, value) => change({ options: options.find((o) => o.id === id)?.category === "model" ? { [id]: value } : { ...fields.options, [id]: value } })} />}
+            <FolderMenu folder={fields.folder} disabled={starting} change={(folder) => { change({ folder }); setError(""); }} failed={setError} />
+            {info?.git && (
+              <Menu testId="worktree" disabled={starting} button={<><Icon name={copy ? "branch" : "folder"} /><span className="cut">{copy ? `New worktree from ${from}` : "Work in this folder"}</span></>}>
+                {(close) => (
+                  <div role="menu" aria-label="Where the agent works" className="menu-items">
+                    {([[true, `New worktree from ${from}`, "A separate copy of the project, on its own branch"], [false, "Work in this folder", "The agent changes the files that you see"]] as const).map(([worktree, title, about]) => (
+                      <button key={title} type="button" role="menuitemradio" aria-checked={copy === worktree} data-testid="worktree-choice" data-value={worktree} onClick={() => { change({ worktree }); close(); }}>
+                        <span>{title}<small>{about}</small></span>
+                        {copy === worktree && <Icon name="check" />}
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </Menu>
+            )}
+            <button type="submit" className="primary" data-testid="new-session-start" disabled={!ready}><Icon name="up" />{starting ? "Starting" : "Start"}</button>
+          </div>
         </div>
-        <p className="form-note">The agent works with the rights of your account. What it does without asking also depends on its own settings.</p>
-        {none && <p className="form-note warning">The server has no agents. Start ADE with ADE_AGENTS set to the path of your agents file.</p>}
-        <p className="form-note error" role="alert" data-testid="new-session-error">{error}</p>
-        <div className="form-actions">
-          <button type="submit" className="primary" data-testid="new-session-start" disabled={!ready}>{starting ? "Starting" : "Start"}</button>
-          {canClose && <button type="button" className="secondary" onClick={closeNewSession}>Cancel</button>}
-          <span className="form-note">{connected ? "" : "Reconnecting"}</span>
-        </div>
+        {signedIn !== undefined && signedIn === fields.agent && <p className="status with-icon allowed" data-testid="signed-in"><Icon name="check" size={14} />Signed in</p>}
+        {info?.git && info.dirty && copy && <p className="form-note warning" data-testid="left-behind">This folder has changes that are not committed. They stay there, and the separate copy doesn't have them.</p>}
+        {agents?.length === 0 && <p className="form-note warning">The server has no agents. Start ADE with ADE_AGENTS set to the path of your agents file.</p>}
+        <p className="form-note error" role="alert" data-testid="new-session-error">{error || checked?.problem}</p>
+        <p className="form-note">{connected ? "The agent works with the rights of your account. What it does without asking also depends on its own settings." : "Reconnecting"}</p>
       </form>
     </section>
+  );
+}
+
+/** The browser owns the text. The form is drawn again only when the field becomes empty or stops being so. */
+function typed(text: string, drawn: string, change: (part: { text: string }) => void): void {
+  newSession.text = text;
+  if ((text.trim() === "") !== (drawn.trim() === "")) change({ text });
+}
+
+function AgentMenu({ agents, chosen, disabled, connected, pick }: { agents: Agent[] | undefined; chosen: string; disabled: boolean; connected: boolean; pick: (agent: string) => void }) {
+  const agent = agents?.find(({ id }) => id === chosen);
+  const name = agent ? words(agent.name) : !agents ? "Loading" : agents.length === 0 ? "No agents" : "Choose an agent";
+  return (
+    <Menu testId="new-session-agent" className="pill strong" disabled={disabled || !agents?.length} button={<>{agent && <AgentIcon name={agent.name} icon={agent.icon} />}<span className="cut">{name}</span></>}>
+      {(close) => (
+        <div role="menu" aria-label="Agent" className="menu-items">
+          {agents?.map(({ id, name, icon }) => (
+            <button key={id} type="button" role="menuitemradio" aria-checked={id === chosen} data-testid="agent-choice" data-value={id} onClick={() => { pick(id); close(); }}>
+              <AgentIcon name={name} icon={icon} />
+              <span>{words(name)}</span>
+              {id === chosen && <Icon name="check" />}
+            </button>
+          ))}
+          {agent && (
+            <button type="button" role="menuitem" className="apart" data-testid="new-session-sign-in" disabled={!connected} onClick={() => { close(); openSignIn(agent.id); }}>
+              <span>Sign in to {words(agent.name)}</span>
+            </button>
+          )}
+        </div>
+      )}
+    </Menu>
+  );
+}
+
+function FolderMenu({ folder, disabled, change, failed }: { folder: string; disabled: boolean; change: (folder: string) => void; failed: (problem: string) => void }) {
+  const name = words(folder.trim().replace(/\/+$/, "").split("/").at(-1) ?? "");
+  return (
+    <Menu testId="folder" panel disabled={disabled} button={<><Icon name="project" /><span className="cut">{name || "Choose a folder"}</span></>}>
+      {(close) => (
+        <div className="folder-menu">
+          <input
+            className="menu-search" type="text" spellCheck={false} placeholder="The full path of a folder" aria-label="Folder" data-testid="new-session-folder" defaultValue={folder}
+            onInput={(e) => change(e.currentTarget.value)}
+            onKeyDown={(e) => { if (e.key === "Enter" && !e.nativeEvent.isComposing) { e.preventDefault(); close(); } }}
+          />
+          <button
+            type="button" className="secondary" data-testid="new-session-choose"
+            onClick={() => window.ade!.pickFolder().then((picked) => { if (picked) { change(picked); close(); } }, () => failed("The folder dialog could not be opened"))}
+          >
+            {isMac ? "Choose in Finder" : "Choose a folder"}
+          </button>
+        </div>
+      )}
+    </Menu>
   );
 }

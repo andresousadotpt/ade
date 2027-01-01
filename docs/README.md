@@ -2,7 +2,7 @@
 
 Last updated: 31 December 2026.
 
-This is a personal app for running coding agents on your own machines, from a Mac, other desktops and a phone. Nothing is built yet. This page sums up the mockups and the research. If a report disagrees with this page, this page is right.
+This is a personal app for running coding agents on your own machines, from a Mac, other desktops and a phone. The first parts work on a Mac and an Android phone. See the [build order](#build-order). This page sums up the mockups and the research. If a report disagrees with this page, this page is right.
 
 **How to read it.** "Decided" means you chose it. "Proposed" comes from the research and still needs your yes.
 
@@ -128,7 +128,7 @@ Four rules do most of the work:
 ## Build order
 
 1. The speed test above, with one real agent. The part with made-up sessions is done, and [every measure passed](speed-test.md#results-of-step-1). [Claude, Codex and OpenCode work](real-agent.md#results) through the server, and the app has [one sign-in for every agent](real-agent.md#part-two-signing-in-for-every-agent). A real login has not been tried yet. The [phone app](phone.md#results) works on a real Android phone by cable. Next: the same over Tailscale.
-2. Sessions on one machine: chat, approvals, changes and terminal.
+2. Sessions on one machine: chat, approvals, changes and terminal. The first round is [done](sessions.md): the layout, real changes, separate copies, questions, model choice and terminals for each session. Next: images, waiting messages, plans, folded runs, files and Settings.
 3. Environment variables on one machine: the agent's request, approved commands and hidden output.
 4. A second machine over Tailscale, with shared settings and variables, backup and restore.
 5. Phone: session list, approvals, questions and results.

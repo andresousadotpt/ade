@@ -8,7 +8,7 @@ use std::ffi::OsString;
 use std::io;
 use std::os::fd::BorrowedFd;
 use std::os::unix::process::CommandExt;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
@@ -41,6 +41,8 @@ pub struct Program {
     pub args: Vec<String>,
     /// The id of the agent's mode that asks for approval.
     pub ask_mode: Option<String>,
+    /// A picture of the agent: an SVG file, seen from the folder of the file of `--agents`.
+    pub icon: Option<PathBuf>,
 }
 
 /// The names of the variables that are only for ADE. No program that it starts may get them.

@@ -1,8 +1,9 @@
 import type { Cache } from "./cache.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, type FrameHost } from "./frame.ts";
-import type { AdeEvent, Agent, DiffFile, Endpoint, NewSession, PhoneCode, Phones, Row, RowsPage, ServerMessage, Session } from "./protocol.ts";
-import { PAGE_SIZE, SessionState, TAIL_ROWS } from "./session-state.ts";
+import { Options } from "./options.ts";
+import type { AdeEvent, Agent, Changes, Content, DiffFile, Endpoint, FolderInfo, NewSession, PhoneCode, Phones, Row, RowsPage, ServerMessage, Session } from "./protocol.ts";
+import { PAGE_SIZE, SessionState, TAIL_ROWS, type QuestionRow } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
 import { Terminals } from "./terminals.ts";
@@ -72,7 +73,9 @@ export class SessionView {
   current = false;
 
   sending: Sending | undefined;
-  /** Approvals that the user answered, by row, until the server confirms or refuses. */
+  /** What the open approval or question waits for, until the server says it with the whole session. */
+  asked: Session["waiting"] = null;
+  /** Approvals and questions that the user answered, by row, until the server confirms or refuses. */
   readonly answering = new Map<string, string>();
   answersLost = false;
   /** What the server said the last time it refused something. */
@@ -115,6 +118,7 @@ export class AdeClient {
   readonly ledger = new Ledger();
   readonly terminals: Terminals;
   readonly signIns: SignIns;
+  readonly options: Options;
   readonly requestFrame: () => void;
 
   #options: ClientOptions;
@@ -160,6 +164,7 @@ export class AdeClient {
     });
     this.terminals = new Terminals((message) => this.#connection.send(message));
     this.signIns = new SignIns((message) => this.#connection.send(message), () => this.#requestChange());
+    this.options = new Options((message) => this.#connection.send(message), (path) => this.#json(path), () => this.#requestChange());
     this.#loop = new FrameLoop(() => this.#frame(), options.frameHost);
     this.requestFrame = this.#loop.request;
   }
@@ -204,6 +209,7 @@ export class AdeClient {
       this.ledger.forget(view.id);
     }
     this.#views.clear();
+    this.options.forget();
     this.#active = undefined;
     this.#sessions = [];
     this.#agents = undefined;
@@ -252,8 +258,10 @@ export class AdeClient {
   subscribeRequests = (listener: Listener) => subscribeTo(this.#requestListeners, listener);
   isSending = (sessionId: string): boolean => this.#views.get(sessionId)?.sending !== undefined;
   problem = (sessionId: string): string => this.#views.get(sessionId)?.problem ?? "";
-  /** The option that was picked for an approval, while the server has not answered. */
+  /** The option that was picked for an approval, or the result of a question, while the server has not answered. */
   picked = (sessionId: string, rowId: string): string | undefined => this.#views.get(sessionId)?.answering.get(rowId);
+  /** The question that waits for an answer. */
+  question = (sessionId: string): QuestionRow | undefined => this.#views.get(sessionId)?.state.question;
   /** False while the server is away, or while the rows on screen may be older than the server's. */
   canAnswer = (sessionId: string): boolean => this.connected && this.#views.get(sessionId)?.current === true;
 
@@ -301,6 +309,7 @@ export class AdeClient {
     this.#toSave.delete(view);
     this.#store(view);
     this.ledger.forget(view.id);
+    this.options.forget(view.id);
   }
 
   // What the user asks. Nothing is kept to send later: by then it could mean something else.
@@ -346,6 +355,38 @@ export class AdeClient {
     return true;
   }
 
+  /** Answers a question once, or leaves it to the agent. The server checks it, and only the first good one counts. */
+  reply(sessionId: string, rowId: string, result: "answered" | "declined", content?: Content): boolean {
+    const view = this.#views.get(sessionId);
+    if (!view || !this.canAnswer(sessionId) || view.answering.has(rowId)) return false;
+    if (!this.#connection.send({ type: "reply", sessionId, rowId, result, ...(content ? { content } : {}) })) return false;
+    this.#connection.check();
+    view.answering.set(rowId, result);
+    this.#setProblem(view, "");
+    this.#requestChange();
+    return true;
+  }
+
+  /** Saves the model, or how hard it thinks. */
+  setOption(sessionId: string, optionId: string, value: string): boolean {
+    const view = this.#views.get(sessionId);
+    const sent = this.options.set(sessionId, optionId, value);
+    if (view) this.#setProblem(view, sent ? "" : OFFLINE);
+    return sent;
+  }
+
+  /** The user decides that a finished session needs nothing more, or takes that back. */
+  async settle(sessionId: string, settled: boolean): Promise<void> {
+    const view = this.#views.get(sessionId);
+    try {
+      const { session } = await this.#post<{ session: Session }>(`/sessions/${encodeURIComponent(sessionId)}/settle`, { settled });
+      this.#putSession(session);
+      this.requestFrame();
+    } catch (error) {
+      if (view) this.#setProblem(view, error instanceof TypeError ? "The server did not answer" : (error as Error).message);
+    }
+  }
+
   stopTurn(sessionId: string): boolean {
     const view = this.#views.get(sessionId);
     if (view) this.#setProblem(view, "");
@@ -375,6 +416,7 @@ export class AdeClient {
   #refused(view: SessionView, message: string): void {
     if (view.sending) this.#sent(view, { ok: false, message });
     view.answering.clear();
+    this.options.refused(view.id);
     this.#setProblem(view, message);
     this.#requestChange();
   }
@@ -397,7 +439,7 @@ export class AdeClient {
     if (sending && rows.some((r) => r.type === "user" && r.firstSeq > sending.afterSeq && r.text.trim() === sending.text)) {
       this.#sent(view, { ok: true });
     }
-    for (const row of rows) if (row.type === "ask" && row.state !== "open") view.answering.delete(row.id);
+    for (const row of rows) if ((row.type === "ask" || row.type === "question") && row.state !== "open") view.answering.delete(row.id);
   }
 
   async #readCache(view: SessionView): Promise<void> {
@@ -553,6 +595,18 @@ export class AdeClient {
     return session;
   }
 
+  /** What Git knows about a folder. Throws an error whose message can be shown. */
+  async folder(path: string, signal?: AbortSignal): Promise<FolderInfo> {
+    const response = await this.#request(`/folder?path=${encodeURIComponent(path)}`, { signal: signal ?? null });
+    const body = (await response.json().catch(() => ({}))) as FolderInfo & { error?: string };
+    if (!response.ok) throw new Error(body.error || `The server answered with an error (${response.status})`);
+    return body;
+  }
+
+  /** What is different in the folder of a session since it started. */
+  changes = (sessionId: string): Promise<Changes> => this.#json(`/sessions/${encodeURIComponent(sessionId)}/changes`);
+
+  /** The made-up change for the speed test. */
   async diff(): Promise<DiffFile[]> {
     return (await this.#json<{ files: DiffFile[] }>("/diff/bench")).files;
   }
@@ -564,8 +618,8 @@ export class AdeClient {
   removePhone = (id: string): Promise<unknown> => this.#post(`/phones/${encodeURIComponent(id)}/remove`);
 
   /** Throws an error whose message can be shown. */
-  async #post<T>(path: string): Promise<T> {
-    const response = await this.#request(path, { method: "POST" });
+  async #post<T>(path: string, content?: object): Promise<T> {
+    const response = await this.#request(path, { method: "POST", ...(content ? { body: JSON.stringify(content) } : {}) });
     const body = (await response.json().catch(() => ({}))) as T & { error?: string };
     if (!response.ok) throw new Error(body.error || `The server answered with an error (${response.status})`);
     return body;
@@ -586,6 +640,7 @@ export class AdeClient {
         this.#setSessions(message.sessions);
         for (const view of this.#views.values()) void this.#sync(view, false);
         this.terminals.connected();
+        this.options.connected();
         break;
       case "reset": {
         this.#drain();
@@ -598,6 +653,9 @@ export class AdeClient {
       }
       case "session":
         this.#putSession(message.session);
+        break;
+      case "options":
+        this.options.stale(message.sessionId);
         break;
       case "term_exit":
         this.terminals.exited(message.termId, message.code);
@@ -654,12 +712,14 @@ export class AdeClient {
         if (result === "ignored") continue;
         applied = true;
         if (event.kind === "status") {
-          this.#setStatus(sessionId, event.status);
+          this.#setStatus(sessionId, event.status, event.ts, view.asked);
           this.#setProblem(view, "");
         } else if (event.kind === "user") {
           const { sending } = view;
           if (sending && event.seq > sending.afterSeq && event.text.trim() === sending.text) this.#sent(view, { ok: true });
-        } else if (event.kind === "ask_end" && view.answering.delete(event.rowId)) this.#requestChange();
+        } else if (event.kind === "ask") view.asked = "approval";
+        else if (event.kind === "question") view.asked = "question";
+        else if ((event.kind === "ask_end" || event.kind === "question_end") && view.answering.delete(event.rowId)) this.#requestChange();
       }
       if (gap) this.#gap(view);
       else this.#caughtUp(view);
@@ -695,9 +755,11 @@ export class AdeClient {
     this.#sessionsChanged = true;
   }
 
-  #setStatus(sessionId: string, status: Session["status"]): void {
+  /** The event comes before the message with the whole session, which then has the last word. */
+  #setStatus(sessionId: string, status: Session["status"], statusAt: number, asked: Session["waiting"]): void {
     const session = this.#sessions.find((s) => s.id === sessionId);
-    if (session && session.status !== status) this.#putSession({ ...session, status });
+    if (!session || session.status === status) return;
+    this.#putSession({ ...session, status, statusAt, waiting: status === "needs_you" ? asked : null, settled: session.settled && status === "done" });
   }
 
   // Drawing

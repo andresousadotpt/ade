@@ -12,7 +12,7 @@ const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
   ".png": "image/png", ".webmanifest": "application/manifest+json",
 };
-const ALLOWED = new Set<ClientMessage["type"]>(["hello", "subscribe", "unsubscribe", "prompt", "answer", "stop", "ping"]);
+const ALLOWED = new Set<ClientMessage["type"]>(["hello", "subscribe", "unsubscribe", "prompt", "answer", "reply", "stop", "ping"]);
 const LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
 
 /** The phone's port from docs/phone.md. */
@@ -108,7 +108,7 @@ export class PhoneDoor {
     const same = req.headers["sec-fetch-site"];
     const headers = {
       "content-security-policy":
-        `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; manifest-src 'self'; connect-src 'self' ${this.address.replace("http", "ws")}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; manifest-src 'self'; connect-src 'self' ${this.address.replace("http", "ws")}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       "referrer-policy": "no-referrer", "x-content-type-options": "nosniff",
     };
     for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
@@ -127,7 +127,7 @@ export class PhoneDoor {
       this.remove(phone.id);
       return json(200, { ok: true }, { "set-cookie": "ade=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0" });
     }
-    if (req.method !== "GET" || !(path === "/agents" || path.startsWith("/sessions/"))) return json(404, { error: "Not here" });
+    if (req.method !== "GET" || !(path === "/agents" || /^\/sessions\/[^/]+\/rows/.test(path))) return json(404, { error: "Not here" });
     await this.#server.handle(req, res, new URL(req.url!, this.address));
   }
 

@@ -1,7 +1,9 @@
 import { memo, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { client, entry, sendPrompt } from "./core.ts";
 import { withoutSent } from "./drafts.ts";
+import { grow } from "./grow.ts";
 import { drafts } from "./kept.ts";
+import { Model } from "./model.tsx";
 
 /** The agent may not answer a stop at once. After this time the button works again. */
 const STOP_AGAIN = 3_000;
@@ -12,11 +14,7 @@ function agentState(sessionId: string): "no" | "idle" | "working" {
   if (!session?.live) return "no";
   return session.status === "done" ? "idle" : "working";
 }
-/** Safari 17 can't grow a field with its text by itself. */
-const grow = CSS.supports("field-sizing", "content") ? () => {} : (field: HTMLTextAreaElement) => {
-  field.style.height = "auto";
-  field.style.height = `${field.scrollHeight}px`;
-};
+
 const PLACEHOLDER = { no: "Steer the agent", idle: "Send a message", working: "The agent is working. Write the next message" };
 
 /**
@@ -73,9 +71,11 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
         onInput={(event) => grow(event.currentTarget)}
       />
       <div className="composer-bar">
+        {!entry.phone && agent !== "no" && <Model sessionId={sessionId} />}
         <span role="status">{problem || (connected || entry.phone ? "" : "Reconnecting")}</span>
         {agent === "working" && <Stop key={sessionId} sessionId={sessionId} connected={connected} />}
-        <button type="button" data-testid="send" onClick={send}>Send</button>
+        {/* While the agent works, the server takes no message, and the mockups show only Stop. */}
+        {(entry.phone || agent !== "working") && <button type="button" className={entry.phone ? "secondary" : "primary"} data-testid="send" onClick={send}>Send</button>}
       </div>
     </div>
   );
@@ -89,7 +89,7 @@ function Stop({ sessionId, connected }: { sessionId: string; connected: boolean 
     return () => clearTimeout(timer);
   }, [stopping]);
   return (
-    <button type="button" data-testid="stop" disabled={!connected || stopping} onClick={() => setStopping(client.stopTurn(sessionId))}>
+    <button type="button" className="secondary" data-testid="stop" disabled={!connected || stopping} onClick={() => setStopping(client.stopTurn(sessionId))}>
       {stopping ? "Stopping" : "Stop"}
     </button>
   );

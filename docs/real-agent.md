@@ -79,7 +79,7 @@ Start a session in a folder, send a task, read the answer as it arrives, see too
 - Limit one message from the agent to 32 MiB, and what waits in memory. A broken or endless message ends that agent, not the server.
 - Agent errors go to standard error, at most 64 KiB for each process, and never into the database.
 - Stop ends the whole process group. When the server ends, for any reason that lets it act, no agent stays behind.
-- Declare only what we support. No `fs`, `terminal`, `elicitation` or other capability, so the agent doesn't wait for something that never comes.
+- Declare only what we support. No `fs`, `terminal` or other capability except forms for [questions](sessions.md#questions), so the agent doesn't wait for something that never comes.
 
 ## HTTP
 

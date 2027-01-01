@@ -431,6 +431,95 @@ describe("approvals", () => {
   });
 });
 
+describe("questions", () => {
+  const fields = [{ key: "a", title: "A", description: "", required: true, type: "text" as const, default: null, maxLength: null }];
+
+  it("replies once, and never later by itself", async () => {
+    const client = connect();
+    const view = client.open("s1");
+    await caughtUp(client, "s1");
+    server.add("s1", { kind: "question", rowId: "q", message: "Which?", fields });
+    await until(() => view.state.question !== undefined);
+    server.lose = "reply";
+    expect(client.reply("s1", "q", "answered", { a: "one" })).toBe(true);
+    expect(client.reply("s1", "q", "declined")).toBe(false);
+    expect(client.picked("s1", "q")).toBe("answered");
+    server.drop();
+    expect(await vi.waitFor(() => { if (client.connected) throw new Error("not yet"); return client.reply("s1", "q", "declined"); })).toBe(false);
+    server.lose = undefined;
+    await until(() => client.canAnswer("s1") && client.picked("s1", "q") === undefined);
+    expect(client.reply("s1", "q", "answered", { a: "two" })).toBe(true);
+    await until(() => view.state.question === undefined);
+    await caughtUp(client, "s1");
+    expectSameRows(client, "s1");
+    expect(view.state.row(30)).toMatchObject({ state: "answered", content: { a: "two" } });
+  });
+
+  it("stays open after a refusal", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const client = connect();
+    const view = client.open("s1");
+    await caughtUp(client, "s1");
+    server.add("s1", { kind: "question", rowId: "q", message: "Which?", fields });
+    await until(() => view.state.question !== undefined);
+    server.refuse = "reply";
+    client.reply("s1", "q", "answered", { a: "" });
+    await until(() => client.problem("s1") !== "");
+    expect([client.picked("s1", "q"), view.state.question?.id]).toEqual([undefined, "q"]);
+  });
+});
+
+describe("the state of a session", () => {
+  const of = (client: AdeClient) => client.sessions().find((s) => s.id === "s1")!;
+
+  it("says at once what it waits for, and since when", async () => {
+    const client = connect();
+    client.open("s1");
+    await caughtUp(client, "s1");
+    server.add("s1", { kind: "question", rowId: "q", message: "Which?", fields: [] }, { kind: "status", status: "needs_you" });
+    await until(() => of(client).status === "needs_you");
+    expect(of(client)).toMatchObject({ waiting: "question", statusAt: 0 });
+  });
+
+  it("can be settled only when it is done", async () => {
+    const client = connect();
+    client.open("s1");
+    await caughtUp(client, "s1");
+    await client.settle("s1", true);
+    expect([of(client).settled, client.problem("s1")]).toEqual([false, "Only a finished session can be settled"]);
+    server.status = "done";
+    await client.settle("s1", true);
+    expect(of(client).settled).toBe(true);
+    server.add("s1", { kind: "status", status: "running" });
+    await until(() => of(client).status === "running");
+    expect(of(client).settled).toBe(false);
+  });
+});
+
+describe("the choices of an agent", () => {
+  const choices = ["small", "large"].map((value) => ({ value, name: value, description: "", group: null }));
+  const now = (client: AdeClient) => client.options.get("s1")?.[0]?.value;
+
+  it("shows a choice at once, and the real one after a refusal", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    server.options = [{ id: "model", name: "Model", category: "model", value: "small", choices }];
+    const client = connect();
+    client.open("s1");
+    await caughtUp(client, "s1");
+    expect(client.options.get("s1")).toBeUndefined();
+    await client.options.load("s1");
+    expect(now(client)).toBe("small");
+    expect(client.setOption("s1", "model", "large")).toBe(true);
+    expect(now(client)).toBe("large");
+    await until(() => server.options[0]!.value === "large");
+    await until(() => server.requests.filter((r) => r.endsWith("/options")).length === 2);
+    server.refuse = "set_option";
+    client.setOption("s1", "model", "small");
+    await until(() => client.problem("s1") !== "");
+    await until(() => now(client) === "large");
+  });
+});
+
 describe("signing in", () => {
   const terminalMethod: SignInMethod = { id: "cli", name: "Terminal", description: "", type: "terminal", command: ["agent", "login"], env: {}, refused: null };
   const agentMethod: SignInMethod = { ...terminalMethod, id: "web", type: "agent", command: [] };
@@ -615,7 +704,7 @@ describe("terminals", () => {
     await until(() => client.connected);
     const got: string[] = [];
     const restarted = vi.fn();
-    client.terminals.open(7, "shell", 80, 24, { data: (b) => got.push(new TextDecoder().decode(b)), exit: () => {}, restarted });
+    client.terminals.open(7, "shell", "s1", 80, 24, { data: (b) => got.push(new TextDecoder().decode(b)), exit: () => {}, restarted });
     client.terminals.received(new Uint8Array([7, 0, 0, 0, 104, 105]).buffer);
     client.terminals.received(new Uint8Array([8, 0, 0, 0, 110, 111]).buffer);
     expect(got).toEqual(["hi"]);
@@ -624,6 +713,7 @@ describe("terminals", () => {
     await until(() => client.reconnects === 1);
     expect(restarted).toHaveBeenCalledOnce();
     await until(() => server.received.filter((m) => m.type === "term_open").length === 2);
+    expect(server.received.filter((m) => m.type === "term_open").every((m) => m.sessionId === "s1")).toBe(true);
   });
 });
 

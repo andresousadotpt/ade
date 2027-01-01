@@ -2,11 +2,11 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { PhoneDoor } from "./fake-phone-door.ts";
-import type { AdeEvent, ClientMessage, NewSession, Row, ServerMessage, Session } from "../src/protocol.ts";
+import type { AdeEvent, Agent, AgentOption, Changes, ClientMessage, FolderInfo, NewSession, Row, ServerMessage, Session } from "../src/protocol.ts";
 
 type NewEvent = AdeEvent extends infer E ? (E extends unknown ? Omit<E, "seq" | "ts"> : never) : never;
 
-/** The contracts from docs/speed-test.md, docs/real-agent.md and docs/phone.md, kept in memory, with ways to misbehave. */
+/** The contracts from docs/speed-test.md, docs/real-agent.md, docs/phone.md and docs/sessions.md, kept in memory, with ways to misbehave. */
 export class FakeServer {
   readonly token = "test-token";
   url = "";
@@ -20,7 +20,15 @@ export class FakeServer {
   /** Loses messages of this type without a word. */
   lose: ClientMessage["type"] | undefined;
   status: Session["status"] = "running";
-  agents = [{ id: "claude", name: "Claude" }];
+  agents: Agent[] = [{ id: "claude", name: "Claude" }];
+  /** Changes what the list says about a session. */
+  readonly about = new Map<string, Partial<Session>>();
+  readonly changes = new Map<string, Changes>();
+  /** The choices of every agent and session. */
+  options: AgentOption[] = [];
+  /** Folders that exist. */
+  readonly folders = new Map<string, FolderInfo>([["/work", { git: false, branch: null, dirty: false }]]);
+  readonly created: NewSession[] = [];
   /** Full texts by row, for approvals that are too long for one event. */
   readonly texts = new Map<string, string>();
   readonly requests: string[] = [];
@@ -56,12 +64,28 @@ export class FakeServer {
     const json = (status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     if (url.pathname === "/agents") return json(200, { agents: this.agents });
     if (url.pathname === "/sessions" && req.method === "POST") {
-      const { folder, text } = JSON.parse(Buffer.concat(await req.toArray()).toString()) as NewSession;
-      if (folder !== "/work") return json(400, { error: "This folder does not exist" });
+      const wanted = JSON.parse(Buffer.concat(await req.toArray()).toString()) as NewSession;
+      const { folder, text } = wanted;
+      if (!this.folders.has(folder)) return json(400, { error: "This folder does not exist" });
+      this.created.push(wanted);
       const id = `new${this.#events.size}`;
       this.add(id, { kind: "user", rowId: "u1", text });
       return json(200, { session: this.session(id) });
     }
+    if (url.pathname === "/folder") {
+      const info = this.folders.get(url.searchParams.get("path") ?? "");
+      return info ? json(200, info) : json(400, { error: "This folder does not exist" });
+    }
+    if (/^\/(sessions|agents)\/[^/]+\/options$/.test(url.pathname)) return json(200, { options: this.options });
+    const settle = /^\/sessions\/([^/]+)\/settle$/.exec(url.pathname)?.[1];
+    if (settle && req.method === "POST") {
+      const { settled } = JSON.parse(Buffer.concat(await req.toArray()).toString()) as { settled: boolean };
+      if (this.session(settle).status !== "done") return json(409, { error: "Only a finished session can be settled" });
+      this.tell(settle, { settled });
+      return json(200, { session: this.session(settle) });
+    }
+    const changed = /^\/sessions\/([^/]+)\/changes$/.exec(url.pathname)?.[1];
+    if (changed) return json(200, this.changes.get(changed) ?? { git: false });
     const output = /^\/sessions\/[^/]+\/rows\/([^/]+)\/output$/.exec(url.pathname);
     if (output && this.texts.has(output[1]!)) return void res.writeHead(200).end(this.texts.get(output[1]!));
     const match = /^\/sessions\/([^/]+)\/rows$/.exec(url.pathname);
@@ -128,6 +152,12 @@ export class FakeServer {
     this.add(sessionId, ...events);
   }
 
+  /** Changes what the list says about a session, and sends it. */
+  tell(id: string, part: Partial<Session>): void {
+    this.about.set(id, { ...this.about.get(id), ...part });
+    this.send({ type: "session", session: this.session(id) });
+  }
+
   send(message: ServerMessage): void {
     for (const socket of this.#sockets.keys()) socket.send(JSON.stringify(message));
   }
@@ -155,6 +185,7 @@ export class FakeServer {
         rows.push({ ...base, type: "tool", verb: e.verb, target: e.target, state: "running", result: "", preview: "", outputBytes: 0 });
       else if (e.kind === "ask")
         rows.push({ ...base, type: "ask", title: e.title, detail: e.detail, detailBytes: e.detailBytes, options: e.options, state: "open", answer: null });
+      else if (e.kind === "question") rows.push({ ...base, type: "question", message: e.message, fields: e.fields, state: "open", content: null });
       else if (e.kind === "notice") rows.push({ ...base, type: "notice", level: e.level, text: e.text, ...(e.action ? { action: e.action } : {}) });
       else {
         const row = find(e.rowId);
@@ -163,6 +194,7 @@ export class FakeServer {
         if (e.kind === "text_end" && row.type === "text") row.done = true;
         if (e.kind === "tool_update" && row.type === "tool") Object.assign(row, { verb: e.verb, target: e.target });
         if (e.kind === "ask_end" && row.type === "ask") Object.assign(row, { state: e.answer === null ? "cancelled" : "answered", answer: e.answer });
+        if (e.kind === "question_end" && row.type === "question") Object.assign(row, { state: e.result, content: e.content });
         if (e.kind === "tool_end" && row.type === "tool")
           Object.assign(row, { state: e.ok ? "ok" : "failed", result: e.result, preview: e.preview, outputBytes: e.outputBytes });
       }
@@ -174,6 +206,7 @@ export class FakeServer {
     return {
       id, title: id, project: "demo", agent: this.agents[0]!.id, status: this.status,
       lastSeq: this.lastSeq(id), rowCount: this.rows(id).length, updatedAt: 0, live: true,
+      statusAt: 0, waiting: null, settled: false, branch: null, worktree: false, changes: null, model: null, folder: "/work", ...this.about.get(id),
     };
   }
 
@@ -214,8 +247,15 @@ export class FakeServer {
       this.add(message.sessionId, { kind: "user", rowId: `u${this.lastSeq(message.sessionId) + 1}`, text: message.text });
     } else if (message.type === "answer") {
       this.add(message.sessionId, { kind: "ask_end", rowId: message.rowId, answer: message.optionId });
+    } else if (message.type === "reply") {
+      const row = this.rows(message.sessionId).find((r) => r.id === message.rowId);
+      if (row?.type === "question" && row.state === "open") this.add(message.sessionId, { kind: "question_end", rowId: message.rowId, result: message.result, content: message.content ?? null });
+    } else if (message.type === "set_option") {
+      this.options = this.options.map((option) => (option.id === message.optionId ? { ...option, value: message.value } : option));
+      this.send({ type: "options", sessionId: message.sessionId });
     } else if (message.type === "stop") {
       for (const row of this.rows(message.sessionId)) {
+        if (row.type === "question" && row.state === "open") this.add(message.sessionId, { kind: "question_end", rowId: row.id, result: "cancelled", content: null });
         if (row.type === "ask" && row.state === "open") this.add(message.sessionId, { kind: "ask_end", rowId: row.id, answer: null });
       }
     }

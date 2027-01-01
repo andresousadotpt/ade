@@ -62,7 +62,7 @@ impl Door {
         };
         let socket = origin.replacen("http", "ws", 1);
         let policy = format!(
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self'; \
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
              font-src 'self'; manifest-src 'self'; connect-src 'self' {socket}; \
              base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         );

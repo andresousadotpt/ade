@@ -41,7 +41,7 @@ export async function launch(env: Record<string, string>): Promise<{ app: Electr
   const { ADE_URL, ADE_TOKEN, ADE_AGENTS, ...rest } = process.env;
   const app = await _electron.launch({
     executablePath: electron, args: [join(root, "apps/desktop")],
-    env: { ...(rest as Record<string, string>), ADE_BENCH: "1", ADE_USER_DATA: join(folder, "user"), ...env },
+    env: { ...(rest as Record<string, string>), ADE_BENCH: "1", ADE_USER_DATA: join(folder, "user"), ADE_WORKTREES: join(folder, "worktrees"), ...env },
   });
   const page = await app.firstWindow();
   page.setDefaultTimeout(10_000);
@@ -49,6 +49,23 @@ export async function launch(env: Record<string, string>): Promise<{ app: Electr
   await page.waitForFunction(() => window.__adeBench?.stats().connected, null, { timeout: 15_000 });
   return { app, page };
 }
+/** Makes the choices in the form of a new session. */
+export async function chooseAgent(page: Page, id: string): Promise<void> {
+  await page.click('[data-testid="new-session-agent"]');
+  await page.click(`[data-testid="agent-choice"][data-value="${id}"]`);
+}
+export async function typeFolder(page: Page, path: string): Promise<void> {
+  await page.click('[data-testid="folder"]');
+  await page.fill('[data-testid="new-session-folder"]', path);
+  await page.keyboard.press("Escape");
+}
+export async function signInFromForm(page: Page): Promise<void> {
+  await page.click('[data-testid="new-session-agent"]');
+  await page.click('[data-testid="new-session-sign-in"]');
+}
+/** The name of the agent in the form. */
+export const chosenAgent = async (page: Page) => (await page.locator('[data-testid="new-session-agent"] .cut').textContent()) ?? "";
+
 export const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
 
 export function finish(): never {

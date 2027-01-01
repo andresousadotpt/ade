@@ -1,25 +1,30 @@
-//! The server of the speed test, with real agents and phones. `docs/speed-test.md`,
-//! `docs/real-agent.md` and `docs/phone.md` are the contracts.
+//! The server of ADE. `docs/speed-test.md`, `docs/real-agent.md`, `docs/phone.md` and
+//! `docs/sessions.md` are the contracts.
 
 mod acp;
 mod agents;
+mod changes;
 mod content;
 mod conversation;
 mod describe;
+mod git;
 mod http;
 mod load;
 mod memory;
 mod methods;
 mod model;
+mod options;
 mod phone_files;
 mod phone_http;
 mod phones;
 mod process;
+mod questions;
 mod seed;
 mod signin;
 mod store;
 mod term;
 mod transcript;
+mod worktrees;
 mod ws;
 
 use std::fs::File;
@@ -72,6 +77,9 @@ struct ServeArgs {
     /// File that says how to start each agent. Without it, no agent can start
     #[arg(long, conflicts_with = "bench")]
     agents: Option<PathBuf>,
+    /// Folder for separate copies of projects. Without it, `worktrees` in the data folder
+    #[arg(long)]
+    worktrees: Option<PathBuf>,
     /// How long a sign-in may go on without success. Only for tests
     #[arg(long, hide = true, default_value_t = 600)]
     sign_in_seconds: u64,
@@ -194,6 +202,8 @@ async fn serve(args: ServeArgs) -> Result<()> {
     let store = Store::open(&args.data)?;
     let agents = Agents::new(
         args.agents.as_deref(),
+        args.worktrees
+            .unwrap_or_else(|| args.data.join("worktrees")),
         Arc::clone(&store),
         tasks.clone(),
         stop.clone(),

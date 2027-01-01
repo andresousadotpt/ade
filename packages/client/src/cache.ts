@@ -16,7 +16,7 @@ export interface Cache {
 
 const MAX_CACHED_SESSIONS = 30;
 /** Raise this when the saved shape changes. Everything saved in an older shape is then thrown away. */
-const VERSION = 3;
+const VERSION = 4;
 
 function done<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {

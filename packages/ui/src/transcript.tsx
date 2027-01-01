@@ -1,11 +1,15 @@
-import type { Row, SessionView } from "@ade/client";
+import type { QuestionRow, Row, SessionView } from "@ade/client";
 import { memo, useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { answerWords } from "./answers.ts";
 import { Ask } from "./ask.tsx";
 import { probe } from "./bench.ts";
+import { getNow, subscribeNow } from "./clock.ts";
 import { client, entry, list } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
+import { Icon, type IconName } from "./icons.tsx";
 import { outputs } from "./kept.ts";
 import { Markdown } from "./markdown.tsx";
+import { age } from "./session-list.ts";
 
 export const Transcript = memo(function Transcript() {
   const { view, start, end } = useSyncExternalStore(list.subscribe, list.getRange);
@@ -51,16 +55,41 @@ const RowView = memo(function RowView({ view, index }: { view: SessionView; inde
         : row.type === "tool" ? <Tool sessionId={view.id} row={row} />
         // The key keeps a click for one approval from ever reaching another.
         : row.type === "ask" ? <Ask key={row.id} sessionId={view.id} row={row} />
+        : row.type === "question" ? <Asked row={row} />
         : <Notice view={view} row={row} />}
     </div>
   );
 });
 
+/** A question in the chat. The card above the composer is where it is answered. */
+function Asked({ row }: { row: QuestionRow }) {
+  const since = useSyncExternalStore(subscribeNow, () => (row.state === "open" ? age(row.ts, getNow()) : ""));
+  if (row.state === "open") {
+    return <div className="waiting"><Icon name="alert" /><span>Waiting for your answer</span><span className="since">{since}</span></div>;
+  }
+  return (
+    <div className="asked" data-state={row.state}>
+      <p>{row.message && showHidden(row.message).text}</p>
+      {row.state === "answered" ? (
+        <dl>
+          {row.fields.map((field) => (
+            <div key={field.key}>
+              <dt>{showHidden(field.title || field.key).text}</dt>
+              <dd>{showHidden(answerWords(field, row.content?.[field.key])).text}</dd>
+            </div>
+          ))}
+        </dl>
+      ) : <p className="since">{row.state === "declined" ? "You let the agent decide" : "The question was cancelled"}</p>}
+    </div>
+  );
+}
+
 type NoticeRow = Extract<Row, { type: "notice" }>;
 
 function Notice({ view, row }: { view: SessionView; row: NoticeRow }) {
   return (
-    <div className={`status ${row.level}`}>
+    <div className={`status with-icon ${row.level}`}>
+      {row.level === "error" && <Icon name="alert" />}
       <span>{row.text}</span>
       {row.action === "sign_in" && <SignInButton view={view} row={row} />}
     </div>
@@ -77,6 +106,9 @@ function SignInButton({ view, row }: { view: SessionView; row: NoticeRow }) {
   if (!signIn) return <span data-testid="notice-sign-in">Sign in on the computer</span>;
   return <button type="button" className="secondary" data-testid="notice-sign-in" disabled={!connected} onClick={() => signIn(agent, view.id)}>Sign in</button>;
 }
+
+/** By the server's own words for what a tool does. */
+const TOOLS: Record<string, IconName> = { Read: "file", Edit: "edit", Delete: "remove", Move: "move", Search: "search", Run: "terminal", Think: "think", Fetch: "web" };
 
 type ToolRow = Extract<Row, { type: "tool" }>;
 const LONGEST_OUTPUT = 200_000;
@@ -106,6 +138,7 @@ function Tool({ sessionId, row }: { sessionId: string; row: ToolRow }) {
   return (
     <>
       <button type="button" className="tool-line" aria-expanded={open} onClick={toggle}>
+        <Icon name={TOOLS[row.verb] ?? "tool"} />
         <span className="verb">{row.verb}</span>
         <span className="target code-order">{showHidden(row.target).text}</span>
         <span className={`result ${row.state}`}>{result}</span>

@@ -1,0 +1,60 @@
+import type { Session } from "@ade/client";
+import { describe, expect, it } from "vitest";
+import { age, badge, groupSessions, nextWaiting, statusOf } from "../src/session-list.ts";
+import { commandFor, type Key } from "../src/keys.ts";
+
+const MINUTE = 60_000;
+const NOW = 100 * 1_440 * MINUTE;
+const session = (id: string, part: Partial<Session> = {}): Session => ({
+  id, title: id, project: "shop-web", agent: "a", status: "done", lastSeq: 1, rowCount: 1, updatedAt: 0, live: true,
+  statusAt: NOW, waiting: null, settled: false, branch: null, worktree: false, changes: null, model: null, folder: null, ...part,
+});
+
+describe("the list of sessions", () => {
+  it("says how long it has been so", () => {
+    expect([0, NOW, NOW + MINUTE, NOW - 59_000, NOW - MINUTE, NOW - 60 * MINUTE, NOW - 1_440 * MINUTE].map((since) => age(since, NOW))).toEqual(["", "", "", "", "1m", "1h", "1d"]);
+    expect(statusOf(session("a", { status: "needs_you", waiting: "question", statusAt: NOW - 3 * MINUTE }), NOW).words).toBe("Answer 3m");
+    expect(statusOf(session("a", { status: "needs_you", waiting: "approval" }), NOW).words).toBe("Approve");
+    expect(statusOf(session("a", { status: "needs_you" }), NOW).words).toBe("Needs you");
+    expect(statusOf(session("a", { status: "running", statusAt: NOW - MINUTE }), NOW).words).toBe("Running 1m");
+  });
+
+  const all = [
+    session("old", { status: "needs_you", statusAt: 1 }), session("new", { status: "needs_you", statusAt: 2 }),
+    session("busy", { status: "running" }), session("Versão nova"), session("put away", { settled: true }),
+  ];
+  it("puts first what needs the user", () => {
+    const ids = Object.fromEntries(Object.entries(groupSessions(all)).map(([name, group]) => [name, group.map((s) => s.id)]));
+    expect(ids).toEqual({ needs_you: ["new", "old"], done: ["Versão nova"], working: ["busy"], settled: ["put away"] });
+  });
+  it("finds titles and projects, whatever the accents", () => {
+    expect(groupSessions(all, "VERSAO").done).toHaveLength(1);
+    expect(groupSessions(all, "shop away").settled).toHaveLength(1);
+    expect(Object.values(groupSessions(all, "nothing")).flat()).toEqual([]);
+  });
+  it("goes round the sessions that wait", () => {
+    expect(nextWaiting(all, undefined)).toBe("new");
+    expect(nextWaiting(all, "new")).toBe("old");
+    expect(nextWaiting(all, "old")).toBe("new");
+    expect(nextWaiting([session("x")], "x")).toBeUndefined();
+  });
+  it("gives a project the same badge every time", () => {
+    expect(badge("shop-web")).toEqual(badge("shop-web"));
+    expect(badge("shop-web").letters).toBe("SH");
+    expect(badge("--").letters).toBe("?");
+  });
+});
+
+describe("keys", () => {
+  const key = (code: string, part: Partial<Key> = {}): Key => ({ code, altKey: false, metaKey: false, ctrlKey: false, shiftKey: false, ...part });
+  it("leaves Option alone where somebody types", () => {
+    expect(commandFor(key("KeyD", { altKey: true }), true, false)).toBe("changes");
+    expect(commandFor(key("KeyD", { altKey: true }), true, true)).toBeUndefined();
+    expect(commandFor(key("KeyT", { altKey: true }), true, false)).toBe("terminal");
+    expect(commandFor(key("KeyN", { metaKey: true }), true, true)).toBe("new");
+    expect(commandFor(key("KeyN", { ctrlKey: true }), true, true)).toBeUndefined();
+    expect(commandFor(key("KeyN", { ctrlKey: true }), false, true)).toBe("new");
+    expect(commandFor(key("KeyA", { metaKey: true, shiftKey: true }), true, true)).toBe("next");
+    expect(commandFor(key("KeyA", { metaKey: true }), true, true)).toBeUndefined();
+  });
+});

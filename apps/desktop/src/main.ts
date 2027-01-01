@@ -1,6 +1,7 @@
 import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, shell, type IpcMainInvokeEvent } from "electron";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
+import { homedir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { Daemon, givenEndpoint, phoneDoor, type Endpoint } from "./daemon.ts";
 import { mayOpen } from "./links.ts";
@@ -15,6 +16,8 @@ const POLICY = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
+  // Agents' icons. They are SVG, and only ever in an <img>, where they can't run or load anything.
+  "img-src data:",
   "connect-src http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:*",
   "base-uri 'none'",
   "form-action 'none'",
@@ -45,6 +48,7 @@ if (given) {
     program: process.env.ADE_DAEMON ?? built ?? join(ROOT, "target/release/ade-daemon"),
     data: process.env.ADE_DATA ?? join(app.getPath("userData"), "server"),
     agents: process.env.ADE_AGENTS ? resolve(process.env.ADE_AGENTS) : undefined,
+    worktrees: resolve(process.env.ADE_WORKTREES || join(homedir(), "ade/worktrees")),
     phones: phoneDoor(process.env, join(ROOT, "packages/ui/phone/dist")),
     bench,
   });
@@ -112,6 +116,7 @@ function openWindow(): void {
     minHeight: 500,
     backgroundColor: "#0d0d0d",
     titleBarStyle: "hiddenInset",
+    trafficLightPosition: { x: 14, y: 12 },
     webPreferences: {
       preload: join(import.meta.dirname, "preload.cjs"),
       contextIsolation: true,

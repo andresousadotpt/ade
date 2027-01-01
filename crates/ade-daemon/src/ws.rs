@@ -10,6 +10,7 @@
 
 use std::collections::{BTreeMap, HashMap};
 use std::ops::ControlFlow;
+use std::path::Path;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,7 +26,7 @@ use tokio_util::sync::DropGuard;
 use tokio_util::task::TaskTracker;
 
 use crate::agents::{Command, Reply, lock};
-use crate::model::{EventBody, Session};
+use crate::model::{Content, EventBody, Session};
 use crate::phones::{self, Closing, Presence};
 use crate::signin::{self, SignIn};
 use crate::store::{self, Pull};
@@ -72,6 +73,17 @@ enum FromApp {
         row_id: String,
         option_id: String,
     },
+    Reply {
+        session_id: String,
+        row_id: String,
+        result: Reaction,
+        content: Option<Content>,
+    },
+    SetOption {
+        session_id: String,
+        option_id: String,
+        value: String,
+    },
     Stop {
         session_id: String,
     },
@@ -107,6 +119,8 @@ enum FromApp {
         cols: u16,
         rows: u16,
         mode: Mode,
+        /// The shell starts in the folder of this session.
+        session_id: Option<String>,
     },
     TermInput {
         term_id: u32,
@@ -129,6 +143,14 @@ enum FromApp {
     },
 }
 
+/// What the user does with a question.
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Reaction {
+    Answered,
+    Declined,
+}
+
 impl FromApp {
     /// What a phone may send. A new kind of message is not for phones until it is added here.
     fn is_for_phones(&self) -> bool {
@@ -139,6 +161,7 @@ impl FromApp {
                 | Self::Unsubscribe { .. }
                 | Self::Prompt { .. }
                 | Self::Answer { .. }
+                | Self::Reply { .. }
                 | Self::Stop { .. }
                 | Self::Ping { .. }
         )
@@ -160,7 +183,11 @@ pub enum ToApp {
         seq: i64,
     },
     Session {
-        session: Session,
+        session: Box<Session>,
+    },
+    /// The options of a session are not what they were.
+    Options {
+        session_id: String,
     },
     TermExit {
         term_id: u32,
@@ -509,6 +536,8 @@ async fn read_loop(
                 None
             }
             FromApp::Answer { session_id, .. }
+            | FromApp::Reply { session_id, .. }
+            | FromApp::SetOption { session_id, .. }
             | FromApp::Stop { session_id }
             | FromApp::Retry { session_id }
                 if !app.agents.is_live(&session_id) =>
@@ -524,6 +553,35 @@ async fn read_loop(
                 ask_agent(app, tasks, session_id, |reply| Command::Answer {
                     row_id,
                     option_id,
+                    reply,
+                });
+                None
+            }
+            FromApp::Reply {
+                session_id,
+                row_id,
+                result,
+                content,
+            } => {
+                let content = match result {
+                    Reaction::Answered => Some(content.unwrap_or_default()),
+                    Reaction::Declined => None,
+                };
+                ask_agent(app, tasks, session_id, |reply| Command::Reply {
+                    row_id,
+                    content,
+                    reply,
+                });
+                None
+            }
+            FromApp::SetOption {
+                session_id,
+                option_id,
+                value,
+            } => {
+                ask_agent(app, tasks, session_id, |reply| Command::SetOption {
+                    option_id,
+                    value,
                     reply,
                 });
                 None
@@ -594,13 +652,15 @@ async fn read_loop(
                 cols,
                 rows,
                 mode,
+                session_id,
             } => {
                 if mode == Mode::Flood && !app.bench {
                     Some(term_error(term_id, "flood needs a server with --bench"))
                 } else {
-                    let opened = terminals
-                        .open(term_id, None, mode.command(), cols, rows)
-                        .await;
+                    let opened = match shell(app, mode, session_id) {
+                        Ok(command) => terminals.open(term_id, None, command, cols, rows).await,
+                        Err(error) => Err(error),
+                    };
                     Some(match opened {
                         Ok(screen) => Task::ShowTerminal { term_id, screen },
                         Err(error) => term_error(term_id, error),
@@ -630,6 +690,21 @@ async fn read_loop(
             tasks.send(task).await?;
         }
     }
+}
+
+/// The program of a terminal, in the folder of its session. An error is for the user to read.
+fn shell(app: &App, mode: Mode, session_id: Option<String>) -> Result<CommandBuilder, String> {
+    let mut command = mode.command();
+    if let Some(id) = session_id {
+        let session = app.agents.session(&id).ok_or("unknown session")?;
+        let folder = session.folder.ok_or("this session has no folder")?;
+        if !Path::new(&folder).is_dir() {
+            return Err("the folder of this session does not exist any more".to_owned());
+        }
+        command.env("PWD", &folder);
+        command.cwd(folder);
+    }
+    Ok(command)
 }
 
 fn term_error(term_id: u32, message: impl Into<String>) -> Task {
@@ -736,6 +811,8 @@ struct Subscription {
     sent: i64,
     /// Not yet compared with the database.
     new: bool,
+    /// The options that the app knows, or is about to ask for.
+    options_rev: u64,
 }
 
 struct Shown {
@@ -815,6 +892,7 @@ async fn send_loop(
         // Terminals first: typing must not wait for chat.
         sender.send_terminals(&mut next).await?;
         sender.send_events(&mut commits, &mut next).await?;
+        sender.send_options(&commits).await?;
         sender.send_sessions(&commits, &mut next).await?;
     }
 }
@@ -832,12 +910,15 @@ impl Sender<'_> {
                 return Ok(ControlFlow::Break(()));
             }
             Task::Subscribe { session_id, after } => {
-                match self.app.store.session_num(&session_id) {
-                    Some(num) => {
+                let sessions = self.app.store.sessions();
+                let known = sessions.borrow().get(&session_id).cloned();
+                match known {
+                    Some(entry) => {
                         let subscription = Subscription {
-                            num,
+                            num: entry.num,
                             sent: after,
                             new: true,
+                            options_rev: entry.options_rev,
                         };
                         self.subscriptions.insert(session_id, subscription);
                     }
@@ -951,6 +1032,24 @@ impl Sender<'_> {
         Ok(())
     }
 
+    /// Tells the app when it must ask for the options of a session again.
+    async fn send_options(
+        &mut self,
+        commits: &tokio::sync::watch::Receiver<store::Sessions>,
+    ) -> Result<()> {
+        let mut changed = Vec::new();
+        for (id, subscription) in &mut self.subscriptions {
+            let newest = commits.borrow().get(id).map_or(0, |e| e.options_rev);
+            if std::mem::replace(&mut subscription.options_rev, newest) != newest {
+                changed.push(id.clone());
+            }
+        }
+        for session_id in changed {
+            send(self.sink, &ToApp::Options { session_id }).await?;
+        }
+        Ok(())
+    }
+
     async fn send_sessions(
         &mut self,
         commits: &tokio::sync::watch::Receiver<store::Sessions>,
@@ -979,6 +1078,7 @@ impl Sender<'_> {
             }
         }
         for session in changed {
+            let session = Box::new(session);
             send(self.sink, &ToApp::Session { session }).await?;
         }
         Ok(())

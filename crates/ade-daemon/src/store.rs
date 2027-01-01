@@ -24,7 +24,11 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::{oneshot, watch};
 
 use crate::log;
-use crate::model::{AskState, Event, EventBody, Level, Row, RowBody, Session, Status, ToolState};
+use crate::model::{
+    AskState, ChangeCounts, Event, EventBody, Level, QuestionState, Reply, Row, RowBody, Session,
+    Status, ToolState, Waiting,
+};
+use crate::options::{self, Chosen, Offer};
 use crate::transcript::row_id;
 
 pub const DB_FILE: &str = "ade.sqlite3";
@@ -52,7 +56,14 @@ CREATE TABLE IF NOT EXISTS sessions (
     status     TEXT NOT NULL,
     last_seq   INTEGER NOT NULL,
     row_count  INTEGER NOT NULL,
-    updated_at INTEGER NOT NULL
+    updated_at INTEGER NOT NULL,
+    status_at  INTEGER NOT NULL DEFAULT 0,
+    waiting    TEXT,
+    settled    INTEGER NOT NULL DEFAULT 0,
+    branch     TEXT,
+    worktree   INTEGER NOT NULL DEFAULT 0,
+    changes    TEXT,
+    model      TEXT
 );
 -- json is the complete event, exactly as it is sent.
 CREATE TABLE IF NOT EXISTS events (
@@ -80,10 +91,22 @@ CREATE TABLE IF NOT EXISTS outputs (
     PRIMARY KEY (session, row_id)
 );
 -- Sessions with a real agent. agent_session is the agent's own id, needed to continue it.
+-- base is the commit that was current at the start, or empty when there was none. rev and digest
+-- belong to the last look at the changes. offers and chosen are JSON.
 CREATE TABLE IF NOT EXISTS live (
     session       INTEGER PRIMARY KEY,
     folder        TEXT NOT NULL,
-    agent_session TEXT
+    agent_session TEXT,
+    base          TEXT,
+    rev           INTEGER NOT NULL DEFAULT 0,
+    digest        TEXT,
+    offers        TEXT,
+    chosen        TEXT
+);
+-- What each agent offered for its last new session, as JSON.
+CREATE TABLE IF NOT EXISTS offers (
+    agent TEXT PRIMARY KEY,
+    json  TEXT NOT NULL
 );
 -- Connected phones. key_hash is the SHA-256 of the key, which only the phone has.
 CREATE TABLE IF NOT EXISTS phones (
@@ -95,11 +118,29 @@ CREATE TABLE IF NOT EXISTS phones (
 );
 ";
 
+/// Columns that older databases do not have: the table, the name, and the rest.
+const NEW_COLUMNS: &[(&str, &str, &str)] = &[
+    ("sessions", "status_at", "INTEGER NOT NULL DEFAULT 0"),
+    ("sessions", "waiting", "TEXT"),
+    ("sessions", "settled", "INTEGER NOT NULL DEFAULT 0"),
+    ("sessions", "branch", "TEXT"),
+    ("sessions", "worktree", "INTEGER NOT NULL DEFAULT 0"),
+    ("sessions", "changes", "TEXT"),
+    ("sessions", "model", "TEXT"),
+    ("live", "base", "TEXT"),
+    ("live", "rev", "INTEGER NOT NULL DEFAULT 0"),
+    ("live", "digest", "TEXT"),
+    ("live", "offers", "TEXT"),
+    ("live", "chosen", "TEXT"),
+];
+
 /// A session and its number in the database.
 #[derive(Debug, Clone)]
 pub struct Entry {
     pub num: i64,
     pub session: Session,
+    /// Grows when its options change, so that apps ask for them again. Not saved.
+    pub options_rev: u64,
 }
 
 /// The committed state of every session, by id.
@@ -116,6 +157,29 @@ pub struct Work {
     /// The full texts of rows, by row id.
     pub outputs: Vec<(String, String)>,
     pub bodies: Vec<EventBody>,
+    /// What the session waits for, if it needs the user after these events.
+    pub waiting: Option<Waiting>,
+    pub look: Option<Look>,
+    pub options: Option<Options>,
+    /// The user's decision. It counts only when the session is done.
+    pub settled: Option<bool>,
+}
+
+/// What a look at the folder of a session found.
+pub struct Look {
+    pub base: Option<String>,
+    pub branch: Option<String>,
+    pub changes: Option<ChangeCounts>,
+    /// Of the content of the changes.
+    pub digest: Option<String>,
+}
+
+/// What can be chosen in a session now.
+pub struct Options {
+    pub offers: Vec<Offer>,
+    pub chosen: Chosen,
+    /// Also keep them as what this agent offers for a new session.
+    pub for_new_sessions: bool,
 }
 
 impl Work {
@@ -127,6 +191,9 @@ impl Work {
             .iter()
             .map(|body| match body {
                 EventBody::TextDelta { text, .. } => text.len(),
+                EventBody::Question { fields, .. } => {
+                    serde_json::to_string(fields).map_or(0, |json| json.len())
+                }
                 _ => 0,
             })
             .sum();
@@ -139,12 +206,23 @@ pub struct NewSession {
     pub project: String,
     pub agent: String,
     pub folder: String,
+    pub worktree: bool,
+    pub branch: Option<String>,
+    /// The commit that is current now. Empty when there is none, and nothing if it is not known.
+    pub base: Option<String>,
+    pub chosen: Chosen,
+    pub model: Option<String>,
 }
 
 /// What the server must know to continue a session with a real agent.
 pub struct LiveSession {
     pub folder: String,
     pub agent_session: Option<String>,
+    pub base: Option<String>,
+    pub rev: i64,
+    pub digest: Option<String>,
+    pub offers: Option<Vec<Offer>>,
+    pub chosen: Chosen,
 }
 
 struct Append {
@@ -201,6 +279,7 @@ impl Store {
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "fullfsync", true)?;
         conn.execute_batch(SCHEMA)?;
+        add_new_columns(&mut conn)?;
 
         let mut sessions = load_sessions(&conn)?;
         end_interrupted(&mut conn, &mut sessions)?;
@@ -381,6 +460,26 @@ fn write_loop(
     }
 }
 
+/// Brings an older database up to date.
+fn add_new_columns(conn: &mut Connection) -> Result<()> {
+    let tx = conn.transaction()?;
+    for (table, name, kind) in NEW_COLUMNS {
+        let known: bool = tx.query_row(
+            "SELECT EXISTS (SELECT 1 FROM pragma_table_info(?1) WHERE name = ?2)",
+            [table, name],
+            |row| row.get(0),
+        )?;
+        if !known {
+            tx.execute_batch(&format!("ALTER TABLE {table} ADD COLUMN {name} {kind}"))?;
+        }
+    }
+    tx.execute_batch(
+        "UPDATE sessions SET status_at = updated_at WHERE status_at = 0;
+         UPDATE sessions SET waiting = 'approval' WHERE status = 'needs_you' AND waiting IS NULL;",
+    )?;
+    Ok(tx.commit()?)
+}
+
 /// Adds a job, or joins its piece of text to the previous one of the same row.
 fn add_to_batch(batch: &mut Vec<Append>, job: Append) {
     if job.join
@@ -427,6 +526,21 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
             for body in &job.work.bodies {
                 apply(&tx, entry, now, body.clone())?;
             }
+            let session = &mut entry.session;
+            if session.status == Status::NeedsYou && job.work.waiting.is_some() {
+                session.waiting = job.work.waiting;
+            }
+            if let Some(settled) = job.work.settled
+                && session.status == Status::Done
+            {
+                session.settled = settled;
+            }
+            if let Some(look) = &job.work.look {
+                save_look(&tx, entry, look)?;
+            }
+            if let Some(options) = &job.work.options {
+                save_options(&tx, entry, options)?;
+            }
         }
     }
     for entry in changed.values() {
@@ -446,11 +560,17 @@ fn create_session(
     let used = sessions.values().chain(changed.values()).map(|e| e.num);
     let num = used.max().unwrap_or(0) + 1;
     conn.execute(
-        "INSERT INTO live (session, folder) VALUES (?1, ?2)",
-        params![num, new.folder],
+        "INSERT INTO live (session, folder, base, chosen) VALUES (?1, ?2, ?3, ?4)",
+        params![
+            num,
+            new.folder,
+            new.base,
+            serde_json::to_string(&new.chosen)?
+        ],
     )?;
     Ok(Entry {
         num,
+        options_rev: 0,
         session: Session {
             id: id.to_owned(),
             title: new.title.clone(),
@@ -461,8 +581,50 @@ fn create_session(
             row_count: 0,
             updated_at: 0,
             live: true,
+            status_at: now_ms(),
+            waiting: None,
+            settled: false,
+            folder: Some(new.folder.clone()),
+            branch: new.branch.clone(),
+            worktree: new.worktree,
+            changes: None,
+            model: new.model.clone(),
         },
     })
+}
+
+fn save_look(conn: &Connection, entry: &mut Entry, look: &Look) -> Result<()> {
+    entry.session.branch.clone_from(&look.branch);
+    entry.session.changes = look.changes;
+    // Without Git, the last number stays, so that it still grows when Git is back.
+    conn.prepare_cached(
+        "UPDATE live SET base = ?2, digest = ?3, rev = coalesce(?4, rev) WHERE session = ?1",
+    )?
+    .execute(params![
+        entry.num,
+        look.base,
+        look.digest,
+        look.changes.map(|changes| changes.rev)
+    ])?;
+    Ok(())
+}
+
+fn save_options(conn: &Connection, entry: &mut Entry, new: &Options) -> Result<()> {
+    let offers = serde_json::to_string(&new.offers)?;
+    conn.prepare_cached("UPDATE live SET offers = ?2, chosen = ?3 WHERE session = ?1")?
+        .execute(params![
+            entry.num,
+            offers,
+            serde_json::to_string(&new.chosen)?
+        ])?;
+    if new.for_new_sessions {
+        conn.prepare_cached("INSERT OR REPLACE INTO offers (agent, json) VALUES (?1, ?2)")?
+            .execute(params![entry.session.agent, offers])?;
+    }
+    let shown = options::with_choices(new.offers.clone(), &new.chosen);
+    entry.session.model = options::model_name(&shown);
+    entry.options_rev += 1;
+    Ok(())
 }
 
 /// Ends the turns that a previous server left open. Made-up sessions are left alone.
@@ -485,6 +647,11 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions) -> Result<()>
                 "ask" => EventBody::AskEnd {
                     row_id,
                     answer: None,
+                },
+                "question" => EventBody::QuestionEnd {
+                    row_id,
+                    result: Reply::Cancelled,
+                    content: None,
                 },
                 _ => EventBody::ToolEnd {
                     row_id,
@@ -522,6 +689,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, body: EventBody) -> 
     match &body {
         EventBody::User { row_id, text } => {
             let row = RowBody::User { text: text.clone() };
+            session.settled = false;
             insert_row(conn, num, session, row_id, seq, ts, &row)?;
         }
         EventBody::TextStart { row_id } => {
@@ -653,7 +821,48 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, body: EventBody) -> 
             };
             insert_row(conn, num, session, row_id, seq, ts, &row)?;
         }
-        EventBody::Status { status } => session.status = *status,
+        EventBody::Question {
+            row_id,
+            message,
+            fields,
+        } => {
+            let row = RowBody::Question {
+                message: message.clone(),
+                fields: fields.clone(),
+                state: QuestionState::Open,
+                content: None,
+            };
+            insert_row(conn, num, session, row_id, seq, ts, &row)?;
+        }
+        EventBody::QuestionEnd {
+            row_id,
+            result,
+            content,
+        } => {
+            let mut row = read_body(conn, num, row_id)?;
+            let RowBody::Question {
+                state,
+                content: saved,
+                ..
+            } = &mut row
+            else {
+                bail!("a reply in a row that is not a question");
+            };
+            *state = (*result).into();
+            saved.clone_from(content);
+            finish_row(conn, num, row_id, seq, &row)?;
+        }
+        EventBody::Status { status } => {
+            if session.status != *status {
+                session.status_at = ts;
+            }
+            session.status = *status;
+            session.settled &= *status == Status::Done;
+            session.waiting = match status {
+                Status::NeedsYou => session.waiting.or(Some(Waiting::Approval)),
+                Status::Running | Status::Done => None,
+            };
+        }
     }
 
     let json = serde_json::to_string(&Event { seq, ts, body })?;
@@ -710,10 +919,12 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
     let s = &entry.session;
     conn.prepare_cached(
         "INSERT INTO sessions
-             (num, id, title, project, agent, status, last_seq, row_count, updated_at)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9)
-         ON CONFLICT (num) DO UPDATE SET status = ?6, last_seq = ?7, row_count = ?8,
-             updated_at = ?9",
+             (num, id, title, project, agent, worktree, status, last_seq, row_count, updated_at,
+              status_at, waiting, settled, branch, changes, model)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+         ON CONFLICT (num) DO UPDATE SET status = ?7, last_seq = ?8, row_count = ?9,
+             updated_at = ?10, status_at = ?11, waiting = ?12, settled = ?13, branch = ?14,
+             changes = ?15, model = ?16",
     )?
     .execute(params![
         entry.num,
@@ -721,10 +932,22 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
         s.title,
         s.project,
         s.agent,
+        s.worktree,
         status_name(s.status),
         s.last_seq,
         s.row_count,
-        s.updated_at
+        s.updated_at,
+        s.status_at,
+        s.waiting.map(|waiting| match waiting {
+            Waiting::Approval => "approval",
+            Waiting::Question => "question",
+        }),
+        s.settled,
+        s.branch,
+        s.changes
+            .map(|changes| serde_json::to_string(&changes))
+            .transpose()?,
+        s.model,
     ])?;
     Ok(())
 }
@@ -755,26 +978,42 @@ pub fn now_ms() -> i64 {
 
 const SESSION_COLUMNS: &str =
     "num, id, title, project, agent, status, last_seq, row_count, updated_at,
-     EXISTS (SELECT 1 FROM live WHERE live.session = sessions.num)";
+     (SELECT folder FROM live WHERE live.session = sessions.num) AS folder,
+     status_at, waiting, settled, branch, worktree, changes, model";
 
 fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
-    let status: String = row.get(5)?;
+    let status: String = row.get("status")?;
+    let waiting: Option<String> = row.get("waiting")?;
+    let folder: Option<String> = row.get("folder")?;
+    let changes: Option<String> = row.get("changes")?;
     Ok(Entry {
-        num: row.get(0)?,
+        num: row.get("num")?,
+        options_rev: 0,
         session: Session {
-            id: row.get(1)?,
-            title: row.get(2)?,
-            project: row.get(3)?,
-            agent: row.get(4)?,
+            id: row.get("id")?,
+            title: row.get("title")?,
+            project: row.get("project")?,
+            agent: row.get("agent")?,
             status: match status.as_str() {
                 "running" => Status::Running,
                 "needs_you" => Status::NeedsYou,
                 _ => Status::Done,
             },
-            last_seq: row.get(6)?,
-            row_count: row.get(7)?,
-            updated_at: row.get(8)?,
-            live: row.get(9)?,
+            last_seq: row.get("last_seq")?,
+            row_count: row.get("row_count")?,
+            updated_at: row.get("updated_at")?,
+            live: folder.is_some(),
+            status_at: row.get("status_at")?,
+            waiting: waiting.map(|waiting| match waiting.as_str() {
+                "question" => Waiting::Question,
+                _ => Waiting::Approval,
+            }),
+            settled: row.get("settled")?,
+            folder,
+            branch: row.get("branch")?,
+            worktree: row.get("worktree")?,
+            changes: changes.and_then(|json| serde_json::from_str(&json).ok()),
+            model: row.get("model")?,
         },
     })
 }
@@ -852,15 +1091,34 @@ pub fn read_output(conn: &Connection, num: i64, row_id: &str) -> Result<Option<S
 
 /// What is needed to continue a session. Nothing for a made-up one.
 pub fn read_live(conn: &Connection, num: i64) -> Result<Option<LiveSession>> {
+    let json = |row: &rusqlite::Row<'_>, name: &str| -> rusqlite::Result<String> {
+        Ok(row.get::<_, Option<String>>(name)?.unwrap_or_default())
+    };
     Ok(conn
-        .prepare_cached("SELECT folder, agent_session FROM live WHERE session = ?1")?
+        .prepare_cached("SELECT * FROM live WHERE session = ?1")?
         .query_row([num], |row| {
             Ok(LiveSession {
-                folder: row.get(0)?,
-                agent_session: row.get(1)?,
+                folder: row.get("folder")?,
+                agent_session: row.get("agent_session")?,
+                base: row.get("base")?,
+                rev: row.get("rev")?,
+                digest: row.get("digest")?,
+                offers: serde_json::from_str(&json(row, "offers")?).ok(),
+                chosen: serde_json::from_str(&json(row, "chosen")?).unwrap_or_default(),
             })
         })
         .optional()?)
+}
+
+/// What this agent offered for its last new session.
+pub fn read_offers(conn: &Connection, agent: &str) -> Result<Vec<Offer>> {
+    let json: Option<String> = conn
+        .prepare_cached("SELECT json FROM offers WHERE agent = ?1")?
+        .query_row([agent], |row| row.get(0))
+        .optional()?;
+    Ok(json
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default())
 }
 
 /// The last message of the user, if the agent refused it because nobody was signed in. This looks

@@ -10,11 +10,13 @@ function finished(row: Row): boolean {
   switch (row.type) {
     case "text": return row.done;
     case "tool": return row.state !== "running";
-    case "ask": return row.state !== "open";
+    case "ask":
+    case "question": return row.state !== "open";
     default: return true;
   }
 }
 
+export type QuestionRow = Extract<Row, { type: "question" }>;
 export type ApplyResult = "applied" | "ignored" | "gap";
 
 /** A saved copy of the end of a session. Rows, number and count always belong together. */
@@ -37,6 +39,8 @@ export class SessionState {
   /** Changed since the last takeChanges(). */
   readonly dirtyRows = new Set<number>();
   countChanged = false;
+  /** Indexes of the questions that wait for an answer. */
+  readonly #questions = new Set<number>();
 
   #rows = new Map<number, Row>();
   #indexById = new Map<string, number>();
@@ -58,6 +62,12 @@ export class SessionState {
 
   row(index: number): Row | undefined {
     return this.#rows.get(index);
+  }
+
+  /** The oldest question that waits for an answer. */
+  get question(): QuestionRow | undefined {
+    if (this.#questions.size === 0) return undefined;
+    return this.#rows.get(Math.min(...this.#questions)) as QuestionRow;
   }
 
   apply(event: AdeEvent): ApplyResult {
@@ -96,6 +106,11 @@ export class SessionState {
       });
       return;
     }
+    if (event.kind === "question") {
+      const { message, fields } = event;
+      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "question", message, fields, state: "open", content: null });
+      return;
+    }
     if (event.kind === "notice") {
       this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "notice", level: event.level, text: event.text, action: event.action });
       return;
@@ -116,16 +131,14 @@ export class SessionState {
     else if (event.kind === "tool_update" && row.type === "tool") next = { ...row, verb: event.verb, target: event.target, lastSeq: seq };
     else if (event.kind === "ask_end" && row.type === "ask") {
       next = { ...row, state: event.answer === null ? "cancelled" : "answered", answer: event.answer, lastSeq: seq };
-    } else if (event.kind === "tool_end" && row.type === "tool") {
+    } else if (event.kind === "question_end" && row.type === "question") next = { ...row, state: event.result, content: event.content, lastSeq: seq };
+    else if (event.kind === "tool_end" && row.type === "tool") {
       next = {
         ...row, state: event.ok ? "ok" : "failed", result: event.result,
         preview: event.preview, outputBytes: event.outputBytes, lastSeq: seq,
       };
     }
-    if (next) {
-      this.#rows.set(index, next);
-      this.dirtyRows.add(index);
-    }
+    if (next) this.#put(next);
   }
 
   #append(row: Row): void {
@@ -138,12 +151,15 @@ export class SessionState {
     this.#rows.set(row.index, row);
     this.#indexById.set(row.id, row.index);
     this.dirtyRows.add(row.index);
+    if (row.type === "question" && row.state === "open") this.#questions.add(row.index);
+    else this.#questions.delete(row.index);
   }
 
   #drop(index: number): void {
     const row = this.#rows.get(index);
     if (!row) return;
     this.#rows.delete(index);
+    this.#questions.delete(index);
     this.#indexById.delete(row.id);
   }
 

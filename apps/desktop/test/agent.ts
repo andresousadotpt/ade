@@ -2,20 +2,31 @@
 // Usage: cargo build && cargo build --example fake_agent, build the app, then:
 // node test/agent.ts [--target <cargo target folder>] [--shots <folder>]
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
-import { mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import type { ElectronApplication, Locator, Page } from "playwright-core";
 import { askHeight } from "../../../packages/ui/src/approval.ts";
-import { built, check, finish, folder, launch, shot, shots, sleep, until } from "./harness.ts";
+import { built, check, chosenAgent, finish, folder, launch, shot, shots, sleep, typeFolder, until } from "./harness.ts";
 
 const daemon = built("ade-daemon");
 const pretend = built("examples/fake_agent");
 const work = join(folder, "demo-project");
 mkdirSync(work);
+const icon = join(folder, "icon.svg");
+writeFileSync(icon, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" onload="top.seen='icon'"><script>top.seen = "icon"</script><circle cx="8" cy="8" r="7" fill="#d97757"/></svg>`);
 const agents = join(folder, "agents.json");
-writeFileSync(agents, JSON.stringify({ pretend: { name: "Pretend agent", command: pretend, args: [], askMode: "ask" } }));
+writeFileSync(agents, JSON.stringify({ pretend: { name: "Pretend agent", command: pretend, args: [], askMode: "ask", icon } }));
+/** A project with Git, and a change that is not committed. */
+const shop = join(folder, "shop");
+mkdirSync(shop);
+const git = (...args: string[]) => execFileSync("git", ["-C", shop, "-c", "user.name=Example", "-c", "user.email=person@example.com", "-c", "commit.gpgsign=false", ...args], { stdio: "pipe" });
+git("init", "--initial-branch", "main");
+writeFileSync(join(shop, "readme.txt"), "A shop\n");
+git("add", ".");
+git("commit", "--message", "Start");
+writeFileSync(join(shop, "draft.txt"), "not committed\n");
 
 const composer = '[data-testid="composer"]';
 const card = (page: Page, state = "open") => page.locator(`.card[data-state="${state}"]`);
@@ -49,7 +60,7 @@ const serverRows = (page: Page) => page.evaluate(async () => {
 /** Compares the drawn approvals with the heights that the list guesses. A wrong guess makes the chat jump. */
 async function heights(page: Page): Promise<void> {
   const { rows } = await serverRows(page);
-  const drawn = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".row.ask")].map((e) => ({ index: Number(e.dataset.index), height: e.offsetHeight, width: e.clientWidth - 48 })));
+  const drawn = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".row.ask")].map((e) => ({ index: Number(e.dataset.index), height: e.offsetHeight, width: e.clientWidth - Number.parseFloat(getComputedStyle(e).paddingLeft) - Number.parseFloat(getComputedStyle(e).paddingRight) })));
   const wrong = drawn.map((d) => ({ ...d, guess: askHeight(rows.find((r) => r.index === d.index), d.width) })).filter((d) => Math.abs(d.guess - d.height) > 30);
   check(`the guessed heights of ${drawn.length} approvals are close`, drawn.length > 0 && wrong.length === 0, wrong);
 }
@@ -85,25 +96,28 @@ try {
   // The form
   await page.waitForSelector('[data-testid="new-session-start"]');
   check("without sessions, the form is open", true);
-  await until("the only agent is chosen", async () => (await page.inputValue('[data-testid="new-session-agent"]')) === "pretend");
-  check("the form shows the agent's name", (await page.locator('[data-testid="new-session-agent"]').textContent()) === "Pretend agent");
+  await until("the only agent is chosen, and has its name", async () => (await chosenAgent(page)) === "Pretend agent");
+  await page.click('[data-testid="new-session-agent"]');
+  await page.keyboard.press("Escape");
+  check("Escape closes a menu, and the focus goes back", (await page.locator(".popover").count()) === 0 && (await page.evaluate(() => document.activeElement?.matches('[data-testid="new-session-agent"]'))) === true);
   check("an empty form can't start", await page.locator('[data-testid="new-session-start"]').isDisabled());
   await page.fill('[data-testid="new-session-text"]', "hello there");
-  await page.fill('[data-testid="new-session-folder"]', join(folder, "missing"));
+  await typeFolder(page, join(folder, "missing"));
   await page.click('[data-testid="new-session-start"]');
   await until("a wrong folder is explained", async () => ((await page.locator('[data-testid="new-session-error"]').textContent()) ?? "") !== "");
   check("the form keeps the task after an error", (await page.inputValue('[data-testid="new-session-text"]')) === "hello there");
   // A stand-in for the system's dialog, which a test can't click.
   await app.evaluate(({ dialog }, path) => { dialog.showOpenDialog = (async () => ({ canceled: false, filePaths: [path] })) as any; }, work);
+  await page.click('[data-testid="folder"]');
   await page.click('[data-testid="new-session-choose"]');
-  await until("the folder dialog fills in the folder", async () => (await page.inputValue('[data-testid="new-session-folder"]')) === work);
+  await until("the folder dialog fills in the folder", async () => (await page.locator('[data-testid="folder"]').textContent()) === "demo-project");
   // The picture must not show a real folder of this computer.
   if (shots) {
-    await page.fill('[data-testid="new-session-folder"]', "/work/demo-project");
+    await typeFolder(page, "/work/demo-project");
     await page.fill('[data-testid="new-session-text"]', "Run the tests, and fix what fails.");
     await page.locator('[data-testid="new-session-error"]').evaluate((e) => (e.textContent = ""));
     await shot(page, "new-session");
-    await page.fill('[data-testid="new-session-folder"]', work);
+    await typeFolder(page, work);
     await page.fill('[data-testid="new-session-text"]', "hello there");
   }
   await page.click('[data-testid="new-session-start"]');
@@ -112,7 +126,11 @@ try {
   await idle(page);
   const made = (await serverRows(page)).sessions[0];
   check("the session has the right title, project and agent", made.title === "hello there" && made.project === "demo-project" && made.agent === "pretend" && made.live === true, made);
-  check("the list shows the agent's name", (await page.locator(".session .agent").first().textContent()) === "Pretend agent");
+  const picture = page.locator(".session .agent").first();
+  check("the list shows the agent's icon, which runs nothing", (await picture.evaluate((e) => e.tagName === "IMG" && (e as HTMLImageElement).naturalWidth > 0)) && (await picture.getAttribute("alt")) === "Pretend agent" && (await page.evaluate(() => window.seen)) === undefined);
+  await page.click('[data-testid="open-diff"]');
+  await until("a folder without Git says so", async () => ((await page.locator('[data-testid="diff"]').textContent()) ?? "").includes("doesn't use Git"));
+  await page.click('[data-testid="open-diff"]');
   check("no Stop button when nothing runs", (await page.locator('[data-testid="stop"]').count()) === 0);
 
   // Allowing, and everything that must not count as an answer
@@ -129,7 +147,7 @@ try {
   await say(page, "ask");
   await card(page).waitFor();
   check("the full command is shown", (await card(page).locator('[data-testid="ask-detail"]').textContent()) === "cargo test --workspace");
-  check("the session needs you", (await status(page)) === "Needs you" && (await page.locator('[data-testid="needs-you"]').textContent()) === "1 needs you");
+  check("the session needs you", (await status(page)) === "Approve" && (await page.locator('[data-testid="needs-you"]').textContent()) === "1 needs you");
   check("no approval button has the focus", !(await page.evaluate(() => document.activeElement?.matches('[data-testid="ask-option"]'))));
   await sleep(300);
   check("a click right after it appears does not answer", (await card(page).count()) === 1);
@@ -162,7 +180,7 @@ try {
   await until("two approvals are open", async () => (await card(page).count()) === 2);
   await pick(card(page).nth(1).locator('[data-option-id="reject"]'));
   await until("one approval is left", async () => (await card(page).count()) === 1);
-  check("the other approval is untouched", (await card(page).locator('[data-testid="ask-detail"]').textContent()) === "git status" && (await status(page)) === "Needs you");
+  check("the other approval is untouched", (await card(page).locator('[data-testid="ask-detail"]').textContent()) === "git status" && (await status(page)) === "Approve");
   await pick(option(page, "allow-always"));
   await idle(page);
   check("each answer goes to its own question", (await lastText(page)) === "Answer: allow-always reject", await lastText(page));
@@ -241,6 +259,109 @@ try {
   await until("the agent answers it", async () => (await lastText(page)) === "You said: do this next");
   await idle(page);
 
+  // A question
+  await say(page, "question");
+  const question = page.locator('[data-testid="question"]');
+  await question.waitFor();
+  check("the session waits for an answer", (await status(page)) === "Answer" && (await page.evaluate(() => document.activeElement?.matches('[data-testid="composer"]'))) === true);
+  const next = async () => {
+    await until("the question stands still", async () => (await question.locator('[data-testid="question-submit"]').getAttribute("aria-disabled")) === null);
+    await sleep(550);
+    await question.locator('[data-testid="question-submit"]').click();
+  };
+  await question.locator("textarea").fill("Front door");
+  await page.keyboard.press("Enter");
+  await next();
+  check("a required field can't be left out", (await question.locator('[data-testid="question-problem"]').textContent()) === "Choose one");
+  await question.locator('[data-testid="question-own"]').fill("A letter");
+  check("typing picks the own answer", await question.locator(".own input").isChecked());
+  await shot(page, "question");
+  await page.click('[data-testid="open-diff"]');
+  await page.click('[data-testid="new-session"]');
+  await page.click('[data-testid="new-session-cancel"]');
+  await page.click('[data-testid="open-diff"]');
+  check("the answers stay while the user looks elsewhere", (await question.locator('[data-testid="question-own"]').inputValue()) === "A letter");
+  await next();
+  await question.locator('[data-value="phone"]').click();
+  await next();
+  await next();
+  await question.locator('[data-value="false"]').click();
+  await next();
+  await idle(page);
+  const reply = JSON.parse((await lastText(page)).replace("Reply: ", ""));
+  check("every answer reaches the agent", reply.content.a_name === "Front door" && reply.content.b_method_custom === "A letter" && reply.content.c_places.join() === "web,phone" && reply.content.d_tries === 3 && reply.content.e_remember === false, reply);
+  check("the chat shows the answers", ((await page.locator(".asked").last().textContent()) ?? "").includes("Web, Phone"));
+  await say(page, "question-one");
+  await question.waitFor();
+  await sleep(700);
+  await page.click('[data-testid="question-decline"]');
+  await idle(page);
+  check("the agent can decide", (await lastText(page)).includes("decline") && (await question.count()) === 0);
+
+  // The model
+  await page.click('[data-testid="model"]');
+  await page.click('[data-testid="model-choice"][data-value="large"]');
+  await until("the model is chosen", async () => ((await page.locator('[data-testid="model"]').textContent()) ?? "").startsWith("Large"));
+  await say(page, "model");
+  await idle(page);
+  check("the agent works with it", (await lastText(page)).startsWith("large "), await lastText(page));
+
+  // Settling
+  await page.click('[data-testid="more"]');
+  await page.click('[data-testid="settle"]');
+  await page.locator('[data-testid="group-settled"]').waitFor();
+  check("a settled session is folded away", (await page.locator(".session").count()) === 0);
+  await page.fill('[data-testid="search-sessions"]', "HELLO");
+  check("the search finds it", (await page.locator(".session").count()) === 1);
+  await page.fill('[data-testid="search-sessions"]', "nothing like it");
+  check("and nothing else", (await page.locator(".session").count()) === 0);
+  await page.fill('[data-testid="search-sessions"]', "");
+  await say(page, "hello");
+  await until("a new message brings it back", async () => (await page.locator(".session").count()) === 1);
+  await idle(page);
+
+  // A separate copy
+  await page.keyboard.press("Meta+KeyN");
+  await typeFolder(page, shop);
+  await until("a copy is the default with Git", async () => ((await page.locator('[data-testid="worktree"]').textContent().catch(() => "")) ?? "") === "New worktree from main");
+  check("the form says what stays behind", await page.locator('[data-testid="left-behind"]').isVisible());
+  await page.click('[data-testid="model"]');
+  await page.click('[data-testid="model-choice"][data-value="large"]');
+  await page.fill('[data-testid="new-session-text"]', "write notes.txt first");
+  await page.click('[data-testid="new-session-start"]');
+  await until("the copy is made", async () => (await lastText(page).catch(() => "")) === "The file is written.");
+  await idle(page);
+  const copy = (await serverRows(page)).sessions.find((s) => s.title.startsWith("write"));
+  check("the agent works in the copy", copy.worktree === true && copy.branch.startsWith("ade/") && copy.folder.includes("worktrees") && readFileSync(join(copy.folder, "notes.txt"), "utf8") === "first\n", copy);
+  check("the header shows its branch", ((await page.locator(".chat .panel-header p").textContent()) ?? "").endsWith(`, ${copy.branch}`));
+
+  await until("the model from the form is used", async () => ((await page.locator('[data-testid="model"]').textContent()) ?? "").startsWith("Large"));
+
+  // Its changes
+  await page.keyboard.press("Escape");
+  await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+  await page.keyboard.press("Alt+KeyD");
+  const diff = page.locator('[data-testid="diff"]');
+  await until("the changes are there", async () => ((await diff.textContent()) ?? "").includes("notes.txt") && ((await diff.locator(".line.add").first().textContent()) ?? "").endsWith("first"));
+  await until("the list counts them", async () => (await page.locator(".session[aria-current] .counts").textContent()) === "+1");
+  await say(page, "write notes.txt second");
+  await until("they change with the folder", async () => ((await diff.locator(".line.add").first().textContent()) ?? "").endsWith("second"));
+  await idle(page);
+  await shot(page, "changes");
+
+  // Its terminal
+  await page.click('[data-testid="open-terminal"]');
+  await page.locator(".pty-screen canvas").first().waitFor();
+  await sleep(700);
+  await page.keyboard.type("pwd -P > where.txt\n");
+  await until("a terminal opens in the folder of its session", async () => {
+    try { return readFileSync(join(copy.folder, "where.txt"), "utf8").trim() === realpathSync(copy.folder); } catch { return false; }
+  });
+  await page.click('[data-testid="close-terminal"]');
+  await until("closing the last terminal closes the tool", async () => (await page.locator(".side").count()) === 0);
+  await page.locator(".session", { hasText: "hello there" }).click();
+  await until("the first session opens", async () => (await page.locator(".chat h1").textContent()) === "hello there");
+
   // Crash and continue
   await say(page, "crash");
   await page.locator(".row.notice .error").waitFor();
@@ -283,7 +404,7 @@ try {
   });
   network = await proxy(port);
   ({ app, page } = await launch({ ADE_URL: network.url, ADE_TOKEN: token, ADE_USER_DATA: join(folder, "user-2") }));
-  await page.fill('[data-testid="new-session-folder"]', work);
+  await typeFolder(page, work);
   await page.fill('[data-testid="new-session-text"]', "burst");
   await until("the form is ready", () => page.locator('[data-testid="new-session-start"]').isEnabled());
   await page.click('[data-testid="new-session-start"]');

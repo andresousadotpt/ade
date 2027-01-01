@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { askHeight, changeParts, effect, LONGEST_DETAIL, outcome, shownDetail, type AskRow } from "../src/approval.ts";
+import { askHeight, changeParts, effect, isPlain, LONGEST_DETAIL, outcome, shownDetail, type AskRow } from "../src/approval.ts";
 import { ClickGuard, SETTLE } from "../src/click-guard.ts";
 import { withoutSent } from "../src/drafts.ts";
 import { showHidden } from "../src/hidden-characters.ts";
@@ -57,6 +57,15 @@ describe("answers", () => {
     expect(outcome(ask({ options, state: "answered", answer: "2" }))).toMatchObject({ words: "Refused", tone: "refused" });
     expect(outcome(ask({ state: "cancelled" }))).toMatchObject({ words: "Cancelled", tone: "refused" });
     expect(outcome(ask({ state: "answered", answer: "gone" }))).toMatchObject({ words: "Answered", tone: "refused" });
+  });
+});
+
+describe("isPlain", () => {
+  it("trusts only a label that says what the option does", () => {
+    expect(isPlain({ id: "1", name: "Allow once", kind: "allow_once" })).toBe(true);
+    expect(isPlain({ id: "1", name: "Reject", kind: "allow_once" })).toBe(false);
+    expect(isPlain({ id: "1", name: "Allow once", kind: "allow_always" })).toBe(false);
+    expect(isPlain({ id: "1", name: "Yes", kind: "allow_once" })).toBe(false);
   });
 });
 

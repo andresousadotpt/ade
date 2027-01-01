@@ -172,6 +172,7 @@ The design file is [design/ade.figcraft](design/ade.figcraft). A picture of each
 | 39 | First run: the step for screen access |
 | 40, 41 | Settings, and searching them |
 | 42 | Signing in to any agent: its own methods, the browser, a terminal, and problems |
+| 43 | A server that is almost out of disk space: the sign, the card, its stronger level, how to dismiss it, and the phone app |
 
 ## Research
 

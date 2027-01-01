@@ -27,7 +27,7 @@ fn outside(text: &str) -> Value {
     ] })
 }
 
-fn body(home: &Home, text: &str) -> Value {
+pub fn body(home: &Home, text: &str) -> Value {
     json!({
         "agent": "fake", "text": text, "folder": home.project(), "title": "The cart is empty",
         "outside": outside("The cart is empty"),

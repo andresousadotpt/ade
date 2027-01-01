@@ -139,6 +139,9 @@ async fn a_pass_and_a_token_should_only_count_on_their_own_port() {
     // What is only for programs on that computer is not here.
     for path in [
         "/mcp",
+        "/mcp/x",
+        "/tools/await",
+        "/tools/signed-in",
         "/terminal/run",
         "/terminal/program",
         "/diff/bench",

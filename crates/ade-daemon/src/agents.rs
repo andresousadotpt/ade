@@ -15,6 +15,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::changes::{self, Looks};
+use crate::connected::{Asked, Connected, Verdict};
 use crate::conversation::{Approval, Conversation, Ended, SecretAnswer, Taken};
 use crate::copies::InUse;
 use crate::describe::visible_line;
@@ -90,6 +91,11 @@ pub enum Command {
     Tool {
         call: ToolCall,
         reply: oneshot::Sender<Told>,
+    },
+    /// An agent wants to call a tool of an app.
+    App {
+        asked: Asked,
+        reply: oneshot::Sender<Verdict>,
     },
     /// The user answers a request for a secret.
     Secret {
@@ -170,6 +176,8 @@ pub struct Agents {
     pub variables: Variables,
     /// The agents that may use ADE's tools now.
     pub tools: Arc<Tools>,
+    /// The apps whose tools agents can use.
+    pub connected: Arc<Connected>,
     room: Arc<Semaphore>,
     contacts: Mutex<HashMap<String, Contact>>,
     /// The last sign-in for each agent.
@@ -190,6 +198,7 @@ pub struct Parts<'a> {
     pub sign_in_time: Duration,
     pub variables: Variables,
     pub tools: Tools,
+    pub connected: Connected,
 }
 
 struct Claimed {
@@ -276,6 +285,7 @@ impl Agents {
             stop: parts.stop,
             variables: parts.variables,
             tools: Arc::new(parts.tools),
+            connected: Arc::new(parts.connected),
             room: Arc::new(Semaphore::new(MAX_PROCESSES)),
             contacts: Mutex::default(),
             claims: Mutex::default(),
@@ -289,6 +299,13 @@ impl Agents {
             let icon = self.icons.get(id).map(String::as_str);
             (id.as_str(), program.name.as_str(), icon)
         })
+    }
+
+    /// The project of a session, by its key.
+    pub fn project_of(&self, session: &str) -> Option<String> {
+        let sessions = self.store.sessions();
+        let sessions = sessions.borrow();
+        sessions.get(session)?.project_key.clone()
     }
 
     pub fn program(&self, id: &str) -> Option<&Program> {
@@ -521,7 +538,7 @@ impl Agents {
     pub fn send(self: &Arc<Self>, id: &str, command: Command) -> Result<()> {
         let (commands, calls) = self.contact(id, None);
         let queue = match command {
-            Command::Tool { .. } => calls,
+            Command::Tool { .. } | Command::App { .. } => calls,
             _ => commands,
         };
         if queue.try_send(command).is_err() {

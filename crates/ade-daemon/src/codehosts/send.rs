@@ -388,7 +388,7 @@ fn has(text: &[u8], token: &Secret) -> bool {
 }
 
 /// Whether this fits in memory once it is read. It only counts, and doesn't know JSON.
-fn is_small(text: &[u8]) -> bool {
+pub fn is_small(text: &[u8]) -> bool {
     let (mut objects, mut values) = (0, 0);
     let (mut in_text, mut escaped) = (false, false);
     for &byte in text {
@@ -474,7 +474,8 @@ type Connector = Result<TlsConnector, rustls::Error>;
 
 static KNOWN: LazyLock<Connector> = LazyLock::new(|| connector_with(Vec::new()));
 
-fn connector(certificate: Option<&str>) -> Result<TlsConnector> {
+/// With the usual certificates, and the ones in this text.
+pub fn connector(certificate: Option<&str>) -> Result<TlsConnector> {
     let Some(text) = certificate else {
         return KNOWN
             .as_ref()

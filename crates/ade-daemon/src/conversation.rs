@@ -26,6 +26,7 @@ use tokio::time::Instant;
 use crate::acp::{self, Broken, Message, Settings, Steered, ToolContent, Update};
 use crate::agents::{Agents, Command, FULL, lock};
 use crate::comments;
+use crate::connected::Entry;
 use crate::describe::visible_line;
 use crate::mcp::{self, Access};
 use crate::mentions::{self, Part};
@@ -70,6 +71,8 @@ struct Agent {
     process: Process,
     /// Lets it use ADE's tools. Nothing when it does not take tools.
     access: Option<Access>,
+    /// The apps whose tools it got.
+    apps: Vec<Entry>,
     /// Its own id of the session.
     session: String,
     last_id: i64,
@@ -963,7 +966,7 @@ impl Conversation {
         let (project_key, tool_server) = self.place(&live.folder);
         let variables = agents
             .variables
-            .usable(project_key, Environment::Development)
+            .usable(project_key.clone(), Environment::Development)
             .await
             .map_err(|error| {
                 log(format_args!(
@@ -983,6 +986,7 @@ impl Conversation {
         self.agent = Some(Agent {
             process,
             access: None,
+            apps: Vec::new(),
             session: String::new(),
             last_id: 0,
             mode: None,
@@ -1015,11 +1019,16 @@ impl Conversation {
         let can = started.agent_capabilities;
         let mut servers = Vec::new();
         if can.mcp_capabilities.http {
-            let opened = agents.tools.open(&self.id, &tool_server);
-            let (access, entry) = opened.map_err(|error| End::Failed(error.to_string()))?;
-            self.agent()?.access = Some(access);
+            let apps = &agents.connected;
+            let apps = apps.for_project(project_key.as_deref(), &tool_server).await;
+            let opened = agents.tools.open(&self.id, &tool_server, apps.clone());
+            let (access, entries) = opened.map_err(|error| End::Failed(error.to_string()))?;
+            let agent = self.agent()?;
+            agent.access = Some(access);
+            agent.apps.clone_from(&apps);
             self.transcript.set_tool_server(tool_server);
-            servers.push(entry);
+            self.transcript.set_apps(apps);
+            servers = entries;
         }
         let mut params = json!({ "cwd": live.folder, "mcpServers": servers });
         let is_new = live.agent_session.is_none();
@@ -1408,7 +1417,7 @@ impl Conversation {
             Message::Permission { id, ask } => {
                 if ask.session != self.agent()?.session {
                     self.answer(&id, &no_answer())?;
-                } else if let Some(option) = self.own_permission(&ask) {
+                } else if let Some(option) = self.own_permission(&ask).await {
                     // The user answers ADE's own question, and not this one too.
                     let outcome = json!({ "outcome": "selected", "optionId": option });
                     self.transcript.tool(ask.tool, false, bytes)?;
@@ -1449,18 +1458,35 @@ impl Conversation {
         Ok(())
     }
 
-    /// The answer that allows a tool of ADE itself once. Nothing when this can be anything else.
-    fn own_permission(&self, ask: &acp::Permission) -> Option<String> {
-        self.agent.as_ref()?.access.as_ref()?;
-        let sessions = self.agents.store.sessions();
-        let server = sessions.borrow().get(&self.id)?.tool_server.clone()?;
+    /// The answer to a question about a tool of ADE itself, or about one of an app: yes, because
+    /// ADE looks at the call when it comes. Nothing when this can be anything else.
+    async fn own_permission(&self, ask: &acp::Permission) -> Option<String> {
+        let agent = self.agent.as_ref()?;
+        agent.access.as_ref()?;
+        let server = {
+            let sessions = self.agents.store.sessions();
+            let sessions = sessions.borrow();
+            sessions.get(&self.id)?.tool_server.clone()?
+        };
         let known = self.transcript.open_call(&ask.tool.id);
         let calls: Vec<_> = known.into_iter().chain([ask.tool.call()]).collect();
-        if !mcp::may_call(&server, &calls) {
+        let mut answer = OptionKind::AllowOnce;
+        if let Some((app, tool)) = mcp::app_tool(&agent.apps, &calls) {
+            match self.agents.connected.takes(app, &tool).await {
+                Some(takes) => {
+                    let takes: Vec<_> = takes.iter().map(String::as_str).collect();
+                    if !mcp::may_call_app(&app.name, &tool, &takes, &calls) {
+                        return None;
+                    }
+                }
+                // The user has disconnected it, so there is nothing to ask.
+                None => answer = OptionKind::RejectOnce,
+            }
+        } else if !mcp::may_call(&server, &calls) {
             return None;
         }
         let mut options = ask.options.iter();
-        let once = options.find(|option| option.kind == OptionKind::AllowOnce)?;
+        let once = options.find(|option| option.kind == answer)?;
         Some(once.option_id.clone())
     }
 
@@ -1491,6 +1517,7 @@ impl Conversation {
                 let _ = reply.send(Err(BUSY.to_owned()));
             }
             Command::Tool { call, reply } => self.tool_call(call, reply).await?,
+            Command::App { asked, reply } => self.app_call(asked, reply),
             Command::Secret {
                 row_id,
                 answer,
@@ -1533,6 +1560,14 @@ impl Conversation {
             Command::WaitingResume { reply } => {
                 self.resume();
                 let _ = reply.send(self.save_now().await);
+            }
+            Command::Answer {
+                row_id,
+                option_id,
+                reply,
+            } if self.requests.is_app_call(&row_id) => {
+                let answered = self.answer_app_call(&row_id, &option_id);
+                let _ = reply.send(answered.map_err(str::to_owned));
             }
             Command::Answer {
                 row_id,

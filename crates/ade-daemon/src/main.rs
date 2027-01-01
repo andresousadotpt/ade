@@ -10,6 +10,7 @@ mod changes;
 mod checks;
 mod codehosts;
 mod comments;
+mod connected;
 mod content;
 mod conversation;
 mod copies;
@@ -81,6 +82,7 @@ use crate::about::Meter;
 use crate::agents::{Agents, Parts};
 use crate::backup::Backup;
 use crate::codehosts::CodeHosts;
+use crate::connected::Connected;
 use crate::far::Far;
 use crate::images::Images;
 use crate::install::Installs;
@@ -412,6 +414,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
         sign_in_time: Duration::from_secs(args.sign_in_seconds),
         variables: Variables::new(&args.data, Arc::clone(&store)),
         tools: Tools::new(port, Duration::from_secs(args.tool_seconds)),
+        connected: Connected::new(&args.data, Arc::clone(&store), tasks.clone(), stop.clone()),
     })?;
     copies::add_older(&agents).await?;
     let phones = Phones::open(Arc::clone(&store), args.phone_code_seconds).await?;

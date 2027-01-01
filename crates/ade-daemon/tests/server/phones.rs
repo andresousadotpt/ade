@@ -620,6 +620,8 @@ async fn a_phone_should_have_only_the_listed_requests() {
             "/computer",
             "/variables",
             "/mcp",
+            "/tools",
+            "/tools/signed-in",
         ] {
             assert_eq!(caller.get(path).status, 404, "{path}");
         }
@@ -633,6 +635,8 @@ async fn a_phone_should_have_only_the_listed_requests() {
             "/sessions/s1/secrets/x",
             "/sessions/s1/commands/x",
             "/mcp",
+            "/tools",
+            "/tools/await",
             "/bench/load",
             "/bench/drop",
         ] {

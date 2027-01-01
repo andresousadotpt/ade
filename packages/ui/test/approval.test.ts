@@ -65,6 +65,8 @@ describe("isPlain", () => {
     expect(isPlain({ id: "1", name: "Allow once", kind: "allow_once" })).toBe(true);
     expect(isPlain({ id: "1", name: "Reject", kind: "allow_once" })).toBe(false);
     expect(isPlain({ id: "1", name: "Allow once", kind: "allow_always" })).toBe(false);
+    expect(isPlain({ id: "1", name: "Allow in this session", kind: "allow_always" })).toBe(false);
+    expect(isPlain({ id: "1", name: "Allow in this session", kind: "allow_session" })).toBe(true);
     expect(isPlain({ id: "1", name: "Yes", kind: "allow_once" })).toBe(false);
   });
 });

@@ -4,7 +4,7 @@ An **app** is a service or a tool that ADE works with, such as GitHub, GitLab or
 
 ## Status
 
-Decided on 1 January 2027. Built: the section **Marketplace** with GitHub and GitLab. The tool servers of agents (MCP) come next and follow the same rules.
+Decided on 1 January 2027. Built: the section **Marketplace** with GitHub and GitLab. The [connected apps](connected-apps.md), which give tools to agents (MCP), follow the same rules.
 
 ## Words
 
@@ -21,11 +21,11 @@ Decided on 1 January 2027. Built: the section **Marketplace** with GitHub and Gi
 6. **Each project says which accounts its agents may use.** More than one of the same app is fine: then an agent sees the tools of each, with the name of the account. Nothing is chosen for the user when there are several.
 7. Lists that only the user sees, such as the issues, can show all accounts together. Each row knows its account, and everything that is sent goes out with that one. The user sees its name before.
 
-Point 6 comes with the tool servers. GitHub and GitLab give nothing to agents now.
+Point 6 is for [connected apps](connected-apps.md). GitHub and GitLab give nothing to agents now.
 
 ## The pages
 
-**Apps:** one row for each, with the number of accounts, or the name when there is only one. What needs the user is said here and beside **Apps** on the left: **Work: ends in 5 days**. An app without an account has **Connect**.
+**Apps:** one row for each, with the number of accounts, or the name when there is only one. What needs the user is said here and beside **Apps** on the left: **Work: ends in 5 days**. An app without an account has **Connect**. **Add an app** connects one that ADE doesn't know.
 
 **One app:** the accounts, who made it, its address, how the sign-in works, and where that is kept. Tools and rules are there when the app has some.
 

@@ -140,7 +140,8 @@ export type Field = { key: string; title: string; description: string; required:
 /** Answers by the key of their field. An own answer is under the same key as the choices. */
 export type Content = Record<string, string | string[] | number | boolean>;
 
-export type OptionKind = "allow_once" | "allow_always" | "reject_once" | "reject_always";
+/** `allow_session` is only in the requests of ADE itself, for the tools of an app. */
+export type OptionKind = "allow_once" | "allow_session" | "allow_always" | "reject_once" | "reject_always";
 /** One way to answer an approval. The name is the agent's own text, the kind is what it does. */
 export type Option = { id: string; name: string; kind: OptionKind };
 export type NoticeLevel = "info" | "error";
@@ -384,6 +385,8 @@ export type ServerMessage =
   | { type: "shared" }
   /** The accounts at code hosts changed. Only the app on the same computer hears this. */
   | { type: "code" }
+  /** A connected app changed, or its tools, so ask for them again. */
+  | { type: "tools" }
   /** The choices of its agent changed, so ask for them again. */
   | { type: "options"; sessionId: string }
   /** The same for the commands of its agent. */
@@ -490,6 +493,73 @@ export type CodeWanted = { kind: CodeHostKind; address: string; how: "token" | "
 /** Whether the user is signed in to gh or glab. */
 export type CodeProgram = { state: "missing" | "signed_out" | "ready"; login: string | null };
 export type CodeProject = { path: string; name: string; url: string; private: boolean; archived: boolean; branch: string | null };
+/** Where the tools of a connected app are, as `docs/connected-apps.md` says: at an address, or in a program on the server. */
+export type ToolPlace = { url: string } | { command: string; args: string[] };
+export type ToolRule = "allow" | "ask" | "block";
+export type AppTool = {
+  name: string;
+  /** The one that counts now. */
+  rule: ToolRule;
+  /** Nobody has looked at it like this yet, so it asks. */
+  news: "new" | "changed" | null;
+  /** At least one. Accounts can have different ones, and a rule counts for all of them. */
+  versions: ToolVersion[];
+};
+/** What the app says about a tool. */
+export type ToolVersion = {
+  title: string;
+  about: string;
+  /** Only the app says so. */
+  readsOnly: boolean;
+  /** As a JSON Schema. */
+  arguments: unknown;
+  /** What ADE compares. */
+  print: string;
+  /** The ids of the accounts that have it. */
+  accounts: string[];
+};
+/** One sign-in at a connected app. It never has a value of it. */
+export type ToolAccount = {
+  id: string;
+  /** What the user calls it. */
+  name: string | null;
+  how: "none" | "fields" | "browser";
+  /** The names of its headers or variables. */
+  fields: string[];
+  /** `rights`: the app wants more than this sign-in may do. */
+  state: "ok" | "ended" | "rights";
+  wants: string | null;
+  tools: number;
+  /** Tools that ADE can't give to an agent. */
+  leftOut: number;
+  lookedAt: number;
+  usedAt: number | null;
+  addedAt: number;
+  /** Keys of projects, or `*` for all. */
+  projects: string[];
+};
+export type ToolApp = {
+  id: string;
+  name: string;
+  place: ToolPlace;
+  version: string;
+  /** What it calls itself. */
+  says: string;
+  addedAt: number;
+  accounts: ToolAccount[];
+  tools: AppTool[];
+};
+/** `back`: where a browser comes back to after a sign-in. */
+export type ToolApps = { apps: ToolApp[]; projects: Project[]; back: string };
+/** `fields`: headers, or variables of the program. */
+export type NewTool = { place: ToolPlace; name?: string; givenName?: string; fields: [name: string, value: string][] };
+/** For a new account, or for a new sign-in of one that is there. */
+export type ToolSignIn = ({ place: ToolPlace; name?: string; givenName?: string } | { account: string }) & { clientId?: string; clientSecret?: string; /** Who gets the client, as the user saw it. */ server?: string; back: string };
+/** The app chooses both places. `opens`: where the page is, from `url` itself. `server`: who gets the sign-in in the end. */
+export type StartedSignIn = { id: string; url: string; state: string; opens: string; server: string };
+/** What the browser brought. */
+export type BroughtBack = { code: string; iss: string | null } | { error: "denied" | "failed" | "over" };
+export type MadeAccount = { app: string; account: string };
 export type Trust = "inside" | "outside" | "unknown";
 /** `trust`: whether this person belongs to the project. */
 export type CodePerson = { login: string; trust: Trust };

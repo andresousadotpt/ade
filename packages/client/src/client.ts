@@ -1,10 +1,10 @@
 import type { Cache } from "./cache.ts";
-import { readAbout, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readTurns, readVariables } from "./check.ts";
+import { readAbout, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readMade, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, BroughtBack, MadeAccount, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -109,9 +109,17 @@ export class MoreCommits extends Error {
 /** An error with a word for the app, such as `certificate`. Its message can be shown. */
 export class CodeError extends Error {
   readonly code: string;
-  constructor(message: string, code: string) {
+  /** The app says how to sign in with the browser, and where. */
+  readonly browser: boolean;
+  readonly server: string | undefined;
+  /** The last lines of a program that did not start. */
+  readonly printed: string;
+  constructor(message: string, code: string, { browser, server, printed }: { browser?: unknown; server?: unknown; printed?: unknown } = {}) {
     super(message);
     this.code = code;
+    this.browser = browser === true;
+    this.server = typeof server === "string" && server !== "" ? server : undefined;
+    this.printed = typeof printed === "string" ? printed : "";
   }
 }
 /** What the user sees for an error of a request. It never holds what was sent. */
@@ -227,6 +235,7 @@ export class AdeClient {
   #runListeners = new Set<Listener>();
   #sharedListeners = new Set<Listener>();
   #codeListeners = new Set<Listener>();
+  #toolListeners = new Set<Listener>();
 
   #requestsChanged = false;
   #requestListeners = new Set<Listener>();
@@ -1067,6 +1076,31 @@ export class AdeClient {
     return this.#look(`/code/accounts/${encodeURIComponent(id)}/${what}?${new URLSearchParams(given)}`);
   }
 
+  // Connected apps, whose tools the agents of this server can use. A value goes out here, and never comes back.
+
+  toolApps = async (): Promise<ToolApps> => readToolApps(await this.#look("/tools"));
+  /** Runs when one of them changed. */
+  onTools = (listener: Listener) => subscribeTo(this.#toolListeners, listener);
+  /** Asks the app for its tools, and saves it when that works. */
+  addTool = async (wanted: NewTool): Promise<MadeAccount> => readMade(await this.#post("/tools", wanted));
+  startToolSignIn = async (wanted: ToolSignIn): Promise<StartedSignIn> => readStarted(await this.#post("/tools/sign-in", wanted));
+  finishToolSignIn = async (id: string, brought: { state: string; code: string; iss: string | null }): Promise<MadeAccount> => readMade(await this.#post(`/tools/sign-in/${encodeURIComponent(id)}`, brought));
+  cancelToolSignIn = (id: string): Promise<unknown> => this.#post(`/tools/sign-in/${encodeURIComponent(id)}/cancel`);
+  /** Waits for the browser. Only the server on this computer hears it. */
+  awaitBrowser = async (state: string, signal: AbortSignal): Promise<BroughtBack> => readBrought(await this.#answer(await this.#request("/tools/await", { method: "POST", body: JSON.stringify({ state }), signal })));
+  renewTool = async (account: string, fields: [name: string, value: string][]): Promise<MadeAccount> => readMade(await this.#toolAccount(account, "renew", { fields }));
+  /** Nothing: it is called like its app again. */
+  nameToolAccount = (account: string, name: string): Promise<unknown> => this.#toolAccount(account, "name", { name });
+  giveTool = (account: string, projects: string[]): Promise<unknown> => this.#toolAccount(account, "projects", { projects });
+  lookAtTool = (account: string): Promise<unknown> => this.#toolAccount(account, "look");
+  removeTool = (account: string): Promise<unknown> => this.#toolAccount(account, "remove");
+  nameToolApp = (app: string, name: string): Promise<unknown> => this.#post(`/tools/apps/${encodeURIComponent(app)}/name`, { name });
+  /** `prints`: what the user saw. The server refuses a tool that changed since then. */
+  ruleTools = (app: string, rules: { tool: string; rule: ToolRule; prints: string[] }[]): Promise<unknown> => this.#post(`/tools/apps/${encodeURIComponent(app)}/rules`, { rules });
+  #toolAccount<T>(id: string, what: string, content?: object): Promise<T> {
+    return this.#post(`/tools/accounts/${encodeURIComponent(id)}/${what}`, content);
+  }
+
   // From a session to a request. Its own server pushes, with the sign-in of that computer.
 
   pushable = async (sessionId: string): Promise<Push> => readPushable(await this.#look(`/sessions/${encodeURIComponent(sessionId)}/push`));
@@ -1113,9 +1147,9 @@ export class AdeClient {
   }
 
   async #answer<T>(response: Response): Promise<T> {
-    const body = (await response.json().catch(() => ({}))) as T & { error?: string; code?: unknown };
+    const body = (await response.json().catch(() => ({}))) as T & { error?: string; code?: unknown; browser?: unknown; server?: unknown; printed?: unknown };
     const problem = body.error || `The server answered with an error (${response.status})`;
-    if (!response.ok) throw typeof body.code === "string" ? new CodeError(problem, body.code) : new Error(problem);
+    if (!response.ok) throw typeof body.code === "string" ? new CodeError(problem, body.code, body) : new Error(problem);
     return body;
   }
 
@@ -1177,6 +1211,9 @@ export class AdeClient {
         break;
       case "code":
         tell(this.#codeListeners);
+        break;
+      case "tools":
+        tell(this.#toolListeners);
         break;
       case "options":
         this.options.stale(message.sessionId);

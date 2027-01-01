@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readAbout, readAgents, readCodeAccount, readCodeChecks, readCodeComment, readCodeDetail, readCodeProject, readCommands, readFolder, readMessage, readOptions, readPage, readPushable, readRuns, readSaved, readSession, readSessions, readShared, readTurn, readVariables } from "../src/check.ts";
+import { readAbout, readAgents, readCodeAccount, readCodeChecks, readCodeComment, readCodeDetail, readCodeProject, readCommands, readFolder, readMessage, readOptions, readPage, readPushable, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readStarted, readToolApps, readTurn, readVariables } from "../src/check.ts";
 import { FakeServer } from "./fake-server.ts";
 
 const without = (value: object, name: string) => Object.fromEntries(Object.entries(value).filter(([key]) => key !== name));
@@ -37,6 +37,28 @@ describe("what a server sends", () => {
     const machine = { id: "a", name: "A", addresses: [], lastSeen: null, lastChange: null, missing: null, problem: null, control: false };
     strict(readShared, { me: "a", machines: [machine], door: null, removedBy: null });
     strict((value) => (readAgents([value]) as unknown[])[0], { id: "a", name: "A" });
+  });
+
+  it("is checked for connected apps", () => {
+    const tool = { name: "list", rule: "allow", news: null, versions: [{ title: "", about: "", readsOnly: true, arguments: {}, print: "a", accounts: ["b"] }] };
+    const account = { id: "1", name: null, how: "browser", fields: [], state: "ok", wants: null, tools: 1, leftOut: 0, lookedAt: 1, usedAt: null, addedAt: 1, projects: ["*"] };
+    const app = { id: "a", name: "Linear", place: { url: "https://mcp.example.com/" }, version: "1", says: "Linear", addedAt: 1, accounts: [account], tools: [tool] };
+    const read = (app: unknown) => readToolApps({ apps: [app], projects: [], back: "" }).apps[0];
+    strict(read, app);
+    strict((value) => read({ ...app, accounts: [value] })!.accounts[0], account);
+    strict((value) => read({ ...app, tools: [value] })!.tools[0], tool, ["arguments"]);
+    expect(read({ ...app, place: { command: "npx", args: ["a"] } })).toBeTruthy();
+    for (const place of [{ command: "npx" }, { url: 1, command: "npx" }, null]) expect(() => read({ ...app, place })).toThrow("can't read");
+    expect(() => read({ ...app, tools: [tool, tool] })).toThrow("can't read");
+    expect(readBrought({ error: "denied" })).toBeTruthy();
+    expect(readBrought({ code: "a", iss: null })).toBeTruthy();
+    for (const wrong of [{ error: "other" }, { code: 1, iss: null }, {}]) expect(() => readBrought(wrong)).toThrow("can't read");
+  });
+  it("takes the name of a sign-in page from its address", () => {
+    const given = { id: "a", url: "https://evil.example/login?x=1", state: "b", server: "github.com" };
+    expect(readStarted(given)).toMatchObject({ opens: "evil.example", server: "github.com" });
+    expect(readStarted({ ...given, url: "http://127.0.0.1:4711/a" }).opens).toBe("127.0.0.1:4711");
+    for (const url of ["http://evil.example/", "javascript:alert(1)", "https://github.com@evil.example/", "", "x"]) expect(() => readStarted({ ...given, url }), url).toThrow();
   });
 
   it("can't say that a chat has a billion rows", () => {

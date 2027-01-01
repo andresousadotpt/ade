@@ -30,6 +30,7 @@ use crate::variables::{key_for_sealing, read_key, seal_text, unseal};
 pub use http::routes;
 pub use read::{ItemKind, check_project};
 use send::{Live, Problem, Sender};
+pub use send::{connector, is_small};
 
 const MAX_ACCOUNTS: usize = 20;
 const MAX_TOKEN: usize = 500;

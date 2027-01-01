@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { About, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, SignInState, TerminalRun, Turn, Variables } from "./protocol.ts";
+import type { About, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, BroughtBack, MadeAccount, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -175,6 +175,28 @@ export const readMore = checked<Pick<Push, "commits" | "more">>("the commits", s
 export const readPushable = checked<Push>("its branch", shape({
   branch: nullOr(text), commit: nullOr(text), url: nullOr(text), place: nullOr(text), main: nullOr(text), commits, more: number, dirty: flag, problem: nullOr(text),
 }));
+
+const toolPlace: Check = (value) => (typeof (value as { url?: unknown } | null)?.url === "string" ? shape({ url: text }) : shape({ command: text, args: listOf(text) }))(value);
+const version = shape({ title: text, about: text, readsOnly: flag, print: text, accounts: listOf(text) });
+const appTool = shape({ name: text, rule: oneOf("allow", "ask", "block"), news: nullOr(oneOf("new", "changed")), versions: (value) => listOf(version)(value) && (value as unknown[]).length > 0 });
+const toolAccount = shape({
+  id: text, name: nullOr(text), how: oneOf("none", "fields", "browser"), fields: listOf(text), state: oneOf("ok", "ended", "rights"), wants: nullOr(text),
+  tools: number, leftOut: number, lookedAt: number, usedAt: nullOr(number), addedAt: number, projects: listOf(text),
+});
+const named = (one: Check): Check => (value) => listOf(one)(value) && new Set((value as { name: string }[]).map(({ name }) => name)).size === (value as unknown[]).length;
+const toolApp = shape({ id: text, name: text, place: toolPlace, version: text, says: text, addedAt: number, accounts: distinct(toolAccount), tools: named(appTool) });
+export const readToolApps = checked<ToolApps>("its apps", shape({ apps: distinct(toolApp), projects: listOf(project), back: text }));
+export const readMade = checked<MadeAccount>("an account", shape({ app: text, account: text }));
+const started = checked<Omit<StartedSignIn, "opens">>("a sign-in", shape({ id: text, url: text, state: text, server: text }));
+/** The name of the page comes from its address, and not from who sent it. */
+export function readStarted(answer: unknown): StartedSignIn {
+  const given = started(answer);
+  const url = URL.parse(given.url);
+  const isSafe = url?.protocol === "https:" || (url?.protocol === "http:" && ["127.0.0.1", "[::1]", "localhost"].includes(url.hostname));
+  if (!url || !isSafe || url.username !== "" || url.password !== "") throw new Unreadable("a sign-in");
+  return { ...given, url: url.href, opens: url.host };
+}
+export const readBrought = checked<BroughtBack>("a sign-in", (value) => shape({ error: oneOf("denied", "failed", "over") })(value) || shape({ code: text, iss: nullOr(text) })(value));
 
 const isMessage = shape({ type: text });
 /** What is in each message that ADE reads. The rest of an event is for one session only, and so an error there is, too. */

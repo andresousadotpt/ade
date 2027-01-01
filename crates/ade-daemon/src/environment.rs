@@ -87,6 +87,42 @@ const REFUSED_STARTS: &[&str] = &[
     "ADE_",
     "XDG_",
 ];
+/// Names that say where tools like `npx`, `uvx` and `docker` get a program from.
+const SOURCES: &[&str] = &[
+    "GOPROXY",
+    "GOFLAGS",
+    "GOENV",
+    "GOPATH",
+    "GOROOT",
+    "GOSUMDB",
+    "GONOSUMDB",
+    "GONOSUMCHECK",
+    "GOPRIVATE",
+    "GOINSECURE",
+    "GOTOOLCHAIN",
+    "DOCKER_HOST",
+    "DOCKER_CONFIG",
+    "DOCKER_CONTEXT",
+    "DOCKER_CERT_PATH",
+];
+const SOURCES_STARTS: &[&str] = &[
+    "UV_",
+    "PIP_",
+    "PIPX_",
+    "POETRY_",
+    "BUN_",
+    "COREPACK_",
+    "YARN_",
+    "PNPM_",
+    "DENO_",
+    "CARGO_",
+    "RUSTUP_",
+    "BUNDLE_",
+    "GEM_",
+    "MISE_",
+    "ASDF_",
+    "VOLTA_",
+];
 const MAX_NAME: usize = 100;
 
 /// The variables of this server that every program may have.
@@ -142,6 +178,20 @@ pub fn check_name(name: &str) -> Result<(), String> {
     {
         return Err(format!(
             "{name} can change how programs start or where they connect, so ADE does not set it"
+        ));
+    }
+    Ok(())
+}
+
+/// For a program that an app or the web names, with its variables. With one of these, a command that
+/// looks harmless would run something else.
+pub fn check_with_command(name: &str) -> Result<(), String> {
+    check_name(name)?;
+    let big = name.to_ascii_uppercase();
+    if SOURCES.contains(&big.as_str()) || SOURCES_STARTS.iter().any(|start| big.starts_with(start))
+    {
+        return Err(format!(
+            "{name} can change which program a command gets, so ADE does not set it"
         ));
     }
     Ok(())

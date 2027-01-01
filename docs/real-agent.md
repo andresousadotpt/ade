@@ -108,7 +108,7 @@ New events:
 | { kind: "ask_end"; rowId: string; answer: string | null } // the option's id. null: cancelled
 | { kind: "notice"; rowId: string; level: "info" | "error"; text: string }
 
-type Option = { id: string; name: string; kind: "allow_once" | "allow_always" | "reject_once" | "reject_always" }
+type Option = { id: string; name: string; kind: "allow_once" | "allow_session" | "allow_always" | "reject_once" | "reject_always" }
 ```
 
 New rows:

@@ -28,6 +28,7 @@ use tokio::sync::oneshot;
 use zeroize::Zeroizing;
 
 use crate::agents::{Command, Task, folder_state, project_of};
+use crate::connected;
 use crate::conversation::{Approval, NotTaken, SecretAnswer, Taken};
 use crate::copies;
 use crate::lines::Line;
@@ -108,11 +109,13 @@ fn routes() -> Router<Arc<App>> {
         .route("/phones/{id}/remove", post(remove_phone))
         .route("/about", get(about))
         .merge(shared::app::routes())
+        .merge(connected::routes())
 }
 
 pub fn router(app: &Arc<App>) -> Router {
     let mut router = routes()
         .merge(shared::app::at_home())
+        .merge(connected::at_home())
         .route("/ws", get(web_socket))
         .route("/diff/bench", get(diff));
     if app.bench {
@@ -154,6 +157,7 @@ async fn only_controls(State(app): State<Arc<App>>, request: Request, next: Next
 /// What can be changed on a computer that runs no agents.
 fn may_change_on_client(path: &str) -> bool {
     path == "/copies/remove"
+        || path == "/tools/await"
         || ["/shared/", "/servers/", "/installs", "/backup/", "/code/"]
             .iter()
             .any(|begin| path.starts_with(begin))
@@ -233,9 +237,10 @@ async fn checked(request: Request, next: Next, may: impl FnOnce(&[u8]) -> bool) 
     response
 }
 
-/// `/ws` checks the token in its first message, because browsers cannot add a header there.
+/// `/ws` checks the token in its first message, because browsers cannot add a header there. And a
+/// browser that comes back from a sign-in has no token at all.
 fn is_open(path: &str) -> bool {
-    path == "/health" || path == "/ws"
+    path == "/health" || path == "/ws" || path == connected::SIGNED_IN
 }
 
 pub fn host_is_local(headers: &HeaderMap) -> bool {

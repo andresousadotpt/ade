@@ -302,6 +302,8 @@ pub enum ToApp {
     Shared,
     /// The accounts at code hosts. Only for the app on this computer.
     Code,
+    /// The connected apps of this server, or what they may do. Apps ask again.
+    Tools,
     TermExit {
         term_id: u32,
         code: u32,
@@ -1130,6 +1132,7 @@ async fn send_loop(
     let is_phone = kind.phone.is_some();
     let is_home = !is_phone && !kind.is_far;
     let mut code = app.code_hosts.changes();
+    let mut tools = app.agents.connected.changes();
     let mut variables = app.agents.variables.changes();
     let mut runs = app.terminals.changes();
     let mut shared = app.shared.changes();
@@ -1175,6 +1178,10 @@ async fn send_loop(
             changed = runs.changed(), if !is_phone => {
                 changed?;
                 send(sender.sink, &ToApp::Runs).await?;
+            }
+            changed = tools.changed(), if !is_phone => {
+                changed?;
+                send(sender.sink, &ToApp::Tools).await?;
             }
             changed = code.changed(), if is_home => {
                 changed?;

@@ -11,6 +11,7 @@ use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use rustix::io::{Errno, FdFlags, fcntl_setfd};
@@ -21,6 +22,7 @@ use tokio::process::{Child, ChildStderr, ChildStdout};
 use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
 
 use crate::acp::{Broken, Lines};
+use crate::agents::lock;
 use crate::describe::visible_text;
 use crate::{environment, log};
 
@@ -64,6 +66,28 @@ pub enum Errors {
     Log,
     /// Nobody sees it.
     Hide,
+    /// The end of it is kept.
+    Keep(Tail),
+}
+
+/// The end of what a program wrote.
+#[derive(Clone, Default)]
+pub struct Tail(Arc<Mutex<Vec<u8>>>);
+
+impl Tail {
+    /// Much more than anybody shows, so that a secret that stands at the cut is still found in it.
+    const MAX: usize = 64 * 1024;
+
+    fn add(&self, bytes: &[u8]) {
+        let mut kept = lock(&self.0);
+        kept.extend_from_slice(bytes);
+        let more = kept.len().saturating_sub(Self::MAX);
+        kept.drain(..more);
+    }
+
+    pub fn text(&self) -> String {
+        String::from_utf8_lossy(&lock(&self.0)).into_owned()
+    }
 }
 
 /// A program and everything that it starts. Dropping it ends its process group at once.
@@ -161,7 +185,7 @@ impl Process {
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(match errors {
-                Errors::Log => Stdio::piped(),
+                Errors::Log | Errors::Keep(_) => Stdio::piped(),
                 Errors::Hide => Stdio::null(),
             });
         let mut group = Group::start(command, None)?;
@@ -179,7 +203,10 @@ impl Process {
         });
         let stdout = group.child.stdout.take().ok_or_else(missing)?;
         if let Some(stderr) = group.child.stderr.take() {
-            tokio::spawn(copy_errors(program.name.clone(), stderr));
+            match errors {
+                Errors::Keep(tail) => tokio::spawn(keep_errors(tail, stderr)),
+                _ => tokio::spawn(copy_errors(program.name.clone(), stderr)),
+            };
         }
         Ok(Self {
             group,
@@ -281,6 +308,13 @@ fn prepare(command: &mut std::process::Command, folder: Option<OwnedFd>) -> io::
         command.pre_exec(mark);
     }
     Ok(())
+}
+
+async fn keep_errors(tail: Tail, mut errors: ChildStderr) {
+    let mut buffer = vec![0; 8 * 1024];
+    while let Ok(count @ 1..) = errors.read(&mut buffer).await {
+        tail.add(&buffer[..count]);
+    }
 }
 
 /// Copies the start of the agent's errors, and throws the rest away so that it never has to wait.

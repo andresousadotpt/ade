@@ -14,7 +14,7 @@ use std::time::Duration;
 
 use anyhow::Result;
 use axum::body::{Body, to_bytes};
-use axum::extract::State;
+use axum::extract::{Path, State};
 use axum::http::header::{ALLOW, AUTHORIZATION, ORIGIN};
 use axum::http::{HeaderMap, Method, StatusCode};
 use axum::response::{IntoResponse, Response};
@@ -31,6 +31,7 @@ use tokio_util::sync::CancellationToken;
 use crate::App;
 use crate::agents::{Command, lock};
 use crate::changes;
+use crate::connected::Entry;
 use crate::http::{host_is_local, refuse};
 use crate::model::Environment;
 
@@ -81,6 +82,8 @@ pub struct Tools {
 #[derive(Clone)]
 struct Caller {
     session: String,
+    /// The apps that its tools can come from.
+    apps: Arc<Vec<Entry>>,
     ended: CancellationToken,
 }
 
@@ -99,12 +102,36 @@ impl Tools {
         }
     }
 
-    /// Lets one agent process in, and gives what it needs to know: an entry of `mcpServers`.
-    pub fn open(self: &Arc<Self>, session: &str, server: &str) -> Result<(Access, Value)> {
+    pub fn port(&self) -> u16 {
+        self.port
+    }
+
+    /// Lets one agent process in, and gives what it needs to know: the entries of `mcpServers`.
+    /// ADE's own tools are the first one.
+    pub fn open(
+        self: &Arc<Self>,
+        session: &str,
+        server: &str,
+        apps: Vec<Entry>,
+    ) -> Result<(Access, Vec<Value>)> {
         let token = crate::random_hex::<32>()?;
         let key = Sha256::digest(&token).into();
+        let entry = |name: &str, path: &str| {
+            json!({
+                "type": "http",
+                "name": name,
+                "url": format!("http://127.0.0.1:{}/mcp{path}", self.port),
+                "headers": [{ "name": "Authorization", "value": format!("Bearer {token}") }],
+            })
+        };
+        let mut entries = vec![entry(server, "")];
+        entries.extend(
+            apps.iter()
+                .map(|app| entry(&app.name, &format!("/{}", app.name))),
+        );
         let caller = Caller {
             session: session.to_owned(),
+            apps: Arc::new(apps),
             ended: CancellationToken::new(),
         };
         lock(&self.callers).insert(key, caller);
@@ -112,13 +139,7 @@ impl Tools {
             key,
             tools: Arc::clone(self),
         };
-        let entry = json!({
-            "type": "http",
-            "name": server,
-            "url": format!("http://127.0.0.1:{}/mcp", self.port),
-            "headers": [{ "name": "Authorization", "value": format!("Bearer {token}") }],
-        });
-        Ok((access, entry))
+        Ok((access, entries))
     }
 
     fn caller(&self, headers: &HeaderMap) -> Option<Caller> {
@@ -157,25 +178,48 @@ pub struct Call<'a> {
 /// The tool of ADE that all of these descriptions of one call mean. Nothing when any of them says
 /// something else, or something that the tool does not take.
 pub fn own_tool(server: &str, calls: &[Call<'_>]) -> Option<&'static str> {
-    let (tool, arguments) = TOOLS.iter().find(|(tool, _)| {
-        let names = [
-            format!("mcp__{server}__{tool}"),
-            format!("{server}: {tool}"),
-        ];
-        let mut given = calls
-            .iter()
-            .flat_map(|call| call.names)
-            .flatten()
-            .peekable();
-        given.peek().is_some() && given.all(|name| names.iter().any(|own| own == name))
-    })?;
-    let fits = |call: &Call| {
+    let (tool, arguments) = TOOLS
+        .iter()
+        .find(|(tool, _)| all_name(server, tool, calls))?;
+    all_fit(server, tool, arguments, calls).then_some(tool)
+}
+
+/// The tool of an app that all of these descriptions of one call name.
+pub fn app_tool<'a>(apps: &'a [Entry], calls: &[Call<'_>]) -> Option<(&'a Entry, String)> {
+    let first = calls.iter().flat_map(|call| call.names).flatten().next()?;
+    apps.iter().find_map(|app| {
+        let tool = first
+            .strip_prefix(&format!("mcp__{}__", app.name))
+            .or_else(|| first.strip_prefix(&format!("{}: ", app.name)))?;
+        all_name(&app.name, tool, calls).then(|| (app, tool.to_owned()))
+    })
+}
+
+/// Whether ADE can answer the agent's request to use this tool of an app, which `app_tool` found.
+pub fn may_call_app(server: &str, tool: &str, arguments: &[&str], calls: &[Call<'_>]) -> bool {
+    calls.iter().any(|call| call.input.is_some()) && all_fit(server, tool, arguments, calls)
+}
+
+fn all_name(server: &str, tool: &str, calls: &[Call<'_>]) -> bool {
+    let names = [
+        format!("mcp__{server}__{tool}"),
+        format!("{server}: {tool}"),
+    ];
+    let mut given = calls
+        .iter()
+        .flat_map(|call| call.names)
+        .flatten()
+        .peekable();
+    given.peek().is_some() && given.all(|name| names.iter().any(|own| own == name))
+}
+
+fn all_fit(server: &str, tool: &str, arguments: &[&str], calls: &[Call<'_>]) -> bool {
+    calls.iter().all(|call| {
         let inputs = call
             .input
             .is_none_or(|input| takes(server, tool, arguments, input));
         inputs && !call.changes_files
-    };
-    calls.iter().all(fits).then_some(tool)
+    })
 }
 
 /// Whether ADE can answer the agent's request for permission by itself. Here, the arguments must be
@@ -319,6 +363,7 @@ impl What {
 pub fn router(app: &Arc<App>) -> Router {
     Router::new()
         .route("/mcp", axum::routing::any(handle))
+        .route("/mcp/{name}", axum::routing::any(handle_app))
         .with_state(Arc::clone(app))
 }
 
@@ -329,17 +374,61 @@ async fn handle(
     body: Body,
 ) -> Response {
     let until = Instant::now() + app.agents.tools.time;
-    if !host_is_local(&headers) {
+    respond(
+        &app,
+        &method,
+        &headers,
+        body,
+        until,
+        async |caller, request| answer(&app, &caller.session, request, until).await,
+    )
+    .await
+}
+
+/// The tools of an app that the user has connected.
+async fn handle_app(
+    State(app): State<Arc<App>>,
+    Path(name): Path<String>,
+    method: Method,
+    headers: HeaderMap,
+    body: Body,
+) -> Response {
+    let until = Instant::now() + app.agents.tools.time;
+    respond(
+        &app,
+        &method,
+        &headers,
+        body,
+        until,
+        async |caller, request| {
+            // Another session may have such an app. This one hears nothing about it.
+            let entry = caller.apps.iter().find(|entry| entry.name == name);
+            answer_app(&app, &caller.session, entry?, request, until).await
+        },
+    )
+    .await
+}
+
+/// Checks who asks, and gives the answer to one message.
+async fn respond(
+    app: &App,
+    method: &Method,
+    headers: &HeaderMap,
+    body: Body,
+    until: Instant,
+    answer: impl AsyncFnOnce(&Caller, Request) -> Option<Result<Value, Wrong>>,
+) -> Response {
+    if !host_is_local(headers) {
         return refuse(StatusCode::FORBIDDEN, "wrong host");
     }
     // Only browsers send this, and no browser has business here.
     if headers.contains_key(ORIGIN) {
         return refuse(StatusCode::FORBIDDEN, "wrong origin");
     }
-    let Some(caller) = app.agents.tools.caller(&headers) else {
+    let Some(caller) = app.agents.tools.caller(headers) else {
         return refuse(StatusCode::UNAUTHORIZED, "wrong or missing token");
     };
-    if method != Method::POST {
+    if *method != Method::POST {
         let refused = refuse(StatusCode::METHOD_NOT_ALLOWED, "use POST");
         return ([(ALLOW, "POST")], refused).into_response();
     }
@@ -348,62 +437,127 @@ async fn handle(
         Ok(Err(_)) => return refuse(StatusCode::PAYLOAD_TOO_LARGE, "the request is too large"),
         Err(_) => return refuse(StatusCode::REQUEST_TIMEOUT, "the request is too slow"),
     };
+    let fail = |id: Value, Wrong(code, message): Wrong| {
+        let error = json!({ "code": code, "message": message });
+        Json(json!({ "jsonrpc": "2.0", "id": id, "error": error })).into_response()
+    };
+    let (id, request) = match read_request(&body) {
+        Ok(Some(request)) => request,
+        // It needs no answer.
+        Ok(None) => return StatusCode::ACCEPTED.into_response(),
+        Err(wrong) => return fail(Value::Null, wrong),
+    };
     tokio::select! {
         biased;
         () = caller.ended.cancelled() => {
             refuse(StatusCode::UNAUTHORIZED, "this agent has ended")
         }
-        answer = answer(&app, &caller.session, &body, until) => match answer {
-            Some(answer) => Json(answer).into_response(),
-            None => StatusCode::ACCEPTED.into_response(),
+        answer = answer(&caller, request) => match answer {
+            Some(Ok(result)) => {
+                Json(json!({ "jsonrpc": "2.0", "id": id, "result": result })).into_response()
+            }
+            Some(Err(wrong)) => fail(id, wrong),
+            None => refuse(StatusCode::NOT_FOUND, "unknown app"),
         },
     }
 }
 
-/// The answer to one message. Nothing for a message that needs none.
-async fn answer(app: &App, session: &str, body: &[u8], until: Instant) -> Option<Value> {
+/// A request, without its id.
+struct Request {
+    method: String,
+    params: Option<Box<RawValue>>,
+}
+
+impl Request {
+    fn params(&self) -> &str {
+        self.params.as_deref().map_or("{}", RawValue::get)
+    }
+}
+
+/// An error of the protocol, for the program of the agent.
+struct Wrong(i64, &'static str);
+
+/// Nothing for a message that needs no answer.
+fn read_request(body: &[u8]) -> Result<Option<(Value, Request)>, Wrong> {
     #[derive(Deserialize)]
-    struct Request {
+    struct Given {
         id: Option<Value>,
         method: Option<String>,
         params: Option<Box<RawValue>>,
     }
-    let fail = |id: Value, code: i64, message: &str| {
-        let error = json!({ "code": code, "message": message });
-        Some(json!({ "jsonrpc": "2.0", "id": id, "error": error }))
+    let json = serde_json::from_slice::<Box<RawValue>>(body);
+    let json = json.map_err(|_| Wrong(PARSE_ERROR, "this is not JSON"))?;
+    let given = serde_json::from_str::<Given>(json.get());
+    let given = given.map_err(|_| Wrong(INVALID_REQUEST, "send one message at a time"))?;
+    let Some(id) = given.id else {
+        return Ok(None);
     };
-    let Ok(json) = serde_json::from_slice::<Box<RawValue>>(body) else {
-        return fail(Value::Null, PARSE_ERROR, "this is not JSON");
-    };
-    let Ok(request) = serde_json::from_str::<Request>(json.get()) else {
-        return fail(Value::Null, INVALID_REQUEST, "send one message at a time");
-    };
-    let id = request.id?;
     if !id.is_string() && !id.is_number() {
-        return fail(
-            Value::Null,
-            INVALID_REQUEST,
-            "the id must be a text or a number",
-        );
+        return Err(Wrong(INVALID_REQUEST, "the id must be a text or a number"));
     }
-    // An answer to a request that this server never sends.
-    let method = request.method?;
-    let params = request.params.as_deref().map_or("{}", RawValue::get);
-    let result = match method.as_str() {
-        "initialize" => initialize(params),
-        "ping" => json!({}),
-        "tools/list" => json!({ "tools": list() }),
-        "tools/call" => match read_call(params) {
-            Ok(Ok(call)) => shown(ask_session(app, session, call, until).await),
-            Ok(Err(problem)) => shown(Answer::error(problem)),
-            Err(problem) => return fail(id, INVALID_PARAMS, problem),
-        },
-        _ => return fail(id, METHOD_NOT_FOUND, "ADE does not support this"),
-    };
-    Some(json!({ "jsonrpc": "2.0", "id": id, "result": result }))
+    // Without a method, it is an answer to a request that this server never sends.
+    let params = given.params;
+    Ok(given.method.map(|method| (id, Request { method, params })))
 }
 
-fn initialize(params: &str) -> Value {
+const NOT_SUPPORTED: Wrong = Wrong(METHOD_NOT_FOUND, "ADE does not support this");
+
+/// The answer to a message about the tools of an app.
+async fn answer_app(
+    app: &App,
+    session: &str,
+    entry: &Entry,
+    request: Request,
+    until: Instant,
+) -> Option<Result<Value, Wrong>> {
+    #[derive(Deserialize)]
+    struct Params {
+        name: String,
+        arguments: Option<Value>,
+    }
+    let (agents, connected) = (&app.agents, &app.agents.connected);
+    Some(Ok(match request.method.as_str() {
+        "initialize" => {
+            let about = connected.instructions(agents, session, entry).await;
+            initialize(request.params(), &about)
+        }
+        "ping" => json!({}),
+        "tools/list" => json!({ "tools": connected.list_for(agents, session, entry).await }),
+        "tools/call" => match serde_json::from_str::<Params>(request.params()) {
+            Ok(Params { name, arguments }) => {
+                let arguments = arguments.filter(|given| !given.is_null());
+                let arguments = arguments.unwrap_or_else(|| json!({}));
+                connected
+                    .call_for(agents, session, entry, &name, arguments, until)
+                    .await
+            }
+            Err(_) => return Some(Err(Wrong(INVALID_PARAMS, "name a tool"))),
+        },
+        _ => return Some(Err(NOT_SUPPORTED)),
+    }))
+}
+
+/// The answer to a message about ADE's own tools.
+async fn answer(
+    app: &App,
+    session: &str,
+    request: Request,
+    until: Instant,
+) -> Option<Result<Value, Wrong>> {
+    Some(Ok(match request.method.as_str() {
+        "initialize" => initialize(request.params(), INSTRUCTIONS),
+        "ping" => json!({}),
+        "tools/list" => json!({ "tools": list() }),
+        "tools/call" => match read_call(request.params()) {
+            Ok(Ok(call)) => shown(ask_session(app, session, call, until).await),
+            Ok(Err(problem)) => shown(Answer::error(problem)),
+            Err(problem) => return Some(Err(Wrong(INVALID_PARAMS, problem))),
+        },
+        _ => return Some(Err(NOT_SUPPORTED)),
+    }))
+}
+
+fn initialize(params: &str, instructions: &str) -> Value {
     #[derive(Default, Deserialize)]
     #[serde(rename_all = "camelCase")]
     struct Params {
@@ -417,7 +571,7 @@ fn initialize(params: &str) -> Value {
         "protocolVersion": known.unwrap_or(&VERSIONS[VERSIONS.len() - 1]),
         "capabilities": { "tools": {} },
         "serverInfo": { "name": "ade", "title": "ADE", "version": env!("CARGO_PKG_VERSION") },
-        "instructions": INSTRUCTIONS,
+        "instructions": instructions,
     })
 }
 
@@ -682,6 +836,41 @@ mod tests {
     }
 
     #[test]
+    fn only_exact_calls_of_a_connected_app_should_need_no_approval() {
+        let entry = |name: &str| Entry {
+            name: name.to_owned(),
+            account: name.to_owned(),
+            label: "Linear".to_owned(),
+        };
+        let apps = [entry("linear_a1b2c3"), entry("linear2_a1b2c3")];
+        let input = raw(r#"{"title":"x"}"#);
+        let found = |calls: &[Call<'_>]| {
+            let (app, tool) = app_tool(&apps, calls)?;
+            let may = may_call_app(&app.name, &tool, &["title"], calls);
+            Some((app.name.clone(), tool, may))
+        };
+        let name = Some("mcp__linear2_a1b2c3__make__it");
+        let title = Some("linear2_a1b2c3: make__it");
+        let yes = Some(("linear2_a1b2c3".to_owned(), "make__it".to_owned(), true));
+        assert_eq!(found(&[call(name, title, Some(&input))]), yes);
+        assert_eq!(
+            found(&[call(None, title, Some(&input)), call(None, None, None)]),
+            yes
+        );
+        let foreign = raw(r#"{"title":"x","command":"rm"}"#);
+        assert!(!found(&[call(name, None, Some(&foreign))]).unwrap().2);
+        assert!(!found(&[call(name, None, None)]).unwrap().2);
+        for calls in [
+            [call(Some("Bash"), title, Some(&input))],
+            [call(name, Some("linear_a1b2c3: make__it"), Some(&input))],
+            [call(Some("mcp__linear_ffffff__make"), None, Some(&input))],
+            [call(None, None, Some(&input))],
+        ] {
+            assert_eq!(found(&calls), None);
+        }
+    }
+
+    #[test]
     fn the_list_should_have_the_same_arguments_as_the_rule() {
         let listed = list();
         let listed = listed.as_array().unwrap();
@@ -700,9 +889,9 @@ mod tests {
     #[test]
     fn a_token_should_end_with_its_owner() {
         let tools = Arc::new(Tools::new(1, Duration::from_secs(1)));
-        let (access, entry) = tools.open("s", SERVER).unwrap();
+        let (access, entry) = tools.open("s", SERVER, Vec::new()).unwrap();
         let mut headers = HeaderMap::new();
-        let value = entry["headers"][0]["value"].as_str().unwrap();
+        let value = entry[0]["headers"][0]["value"].as_str().unwrap();
         headers.insert(AUTHORIZATION, value.parse().unwrap());
         let caller = tools.caller(&headers).unwrap();
         assert_eq!(caller.session, "s");

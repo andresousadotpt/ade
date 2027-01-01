@@ -37,5 +37,6 @@ mod shell;
 mod signin;
 mod support;
 mod terminals;
+mod tools;
 mod variables;
 mod worktrees;

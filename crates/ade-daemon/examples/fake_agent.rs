@@ -206,6 +206,7 @@ fn main() {
         signed_in: option("--signed-in=").is_none_or(|file| Path::new(&file).exists()),
         client: Value::Null,
         tools: None,
+        apps: Vec::new(),
         last_command: String::new(),
     };
     while let Some(message) = agent.receive(None) {
@@ -450,6 +451,8 @@ struct Agent {
     /// The `clientCapabilities`.
     client: Value,
     tools: Option<ToolServer>,
+    /// The apps that the user has connected.
+    apps: Vec<ToolServer>,
     /// The id of the last command that it heard of.
     last_command: String,
 }
@@ -510,8 +513,9 @@ impl ToolServer {
         TcpStream::connect(&self.host).expect("the tool server does not answer")
     }
 
-    /// What every client does before the first call.
-    fn greet(&self) {
+    /// What every client does before the first call. Gives the tools, and what the server says
+    /// about them.
+    fn greet(&self) -> (Vec<Value>, String) {
         let params = json!({
             "protocolVersion": "2025-06-18",
             "capabilities": {},
@@ -523,11 +527,15 @@ impl ToolServer {
         let (status, answer) = self.send(self.connect(), &hello).unwrap();
         assert_eq!(status, "200");
         assert_eq!(answer["result"]["protocolVersion"], "2025-06-18");
+        let about = answer["result"]["instructions"]
+            .as_str()
+            .unwrap()
+            .to_owned();
         let ready = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
         assert_eq!(self.send(self.connect(), &ready).unwrap().0, "202");
         let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
         let (_, answer) = self.send(self.connect(), &list).unwrap();
-        assert_eq!(answer["result"]["tools"].as_array().unwrap().len(), 6);
+        (answer["result"]["tools"].as_array().unwrap().clone(), about)
     }
 }
 
@@ -823,10 +831,11 @@ impl Agent {
 
     fn start(&mut self, params: &Value, how: &'static str) {
         let servers = params["mcpServers"].as_array().unwrap();
-        assert_eq!(servers.len(), usize::from(!flag("--no-tools")));
+        assert_eq!(servers.is_empty(), flag("--no-tools"));
         self.tools = servers.first().map(ToolServer::read);
+        self.apps = servers.iter().skip(1).map(ToolServer::read).collect();
         if let Some(tools) = &self.tools {
-            tools.greet();
+            assert_eq!(tools.greet().0.len(), 6);
         }
         self.started = how;
         self.folder = params["cwd"].as_str().unwrap().to_owned();
@@ -1163,9 +1172,14 @@ impl Agent {
 
     /// Calls a tool of ADE, and says what comes back. Gives up when the client stops the turn.
     fn call_tool(&mut self, tool: &str, arguments: Value) {
-        let Some(server) = self.tools.clone() else {
-            return self.text("no tools");
-        };
+        match self.tools.clone() {
+            Some(server) => self.call_server(&server, tool, arguments),
+            None => self.text("no tools"),
+        }
+    }
+
+    fn call_server(&mut self, server: &ToolServer, tool: &str, arguments: Value) {
+        let server = server.clone();
         let Some(call) = self.ask_for_tool(&server.name, tool, &arguments) else {
             return;
         };
@@ -1295,6 +1309,23 @@ impl Agent {
             "tool" => {
                 let arguments = serde_json::from_str(&after(2)).expect("tool needs JSON");
                 self.call_tool(word(1), arguments);
+            }
+            // Such as: app linear create_issue {"title":"x"}
+            "app" => {
+                let arguments = serde_json::from_str(&after(3)).expect("app needs JSON");
+                let found = self.apps.iter().find(|app| app.name.starts_with(word(1)));
+                match found.cloned() {
+                    Some(app) => self.call_server(&app, word(2), arguments),
+                    None => self.text("no such app"),
+                }
+            }
+            "apps" => {
+                let apps = self.apps.iter().map(|app| {
+                    let (tools, about) = app.greet();
+                    json!({ "name": app.name, "tools": tools, "about": about })
+                });
+                let apps = Value::Array(apps.collect());
+                self.text(&apps.to_string());
             }
             "secret-odd" => {
                 let server = self.tools.as_ref().expect("no tools").name.clone();

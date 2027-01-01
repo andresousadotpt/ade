@@ -374,6 +374,8 @@ pub enum Reply {
 #[serde(rename_all = "snake_case")]
 pub enum OptionKind {
     AllowOnce,
+    /// Only ADE offers this, for the tools of an app.
+    AllowSession,
     AllowAlways,
     RejectOnce,
     RejectAlways,

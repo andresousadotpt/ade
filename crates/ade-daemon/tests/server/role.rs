@@ -42,6 +42,8 @@ async fn a_client_should_run_nothing_and_open_no_other_port() {
         ("/images", json!({})),
         ("/runs/1", json!({ "answer": "once" })),
         ("/phones/code", json!({})),
+        ("/tools", json!({})),
+        ("/tools/sign-in", json!({})),
         // What begins like an allowed one is not allowed.
         ("/shared", json!({})),
         ("/backup", json!({})),
@@ -51,8 +53,15 @@ async fn a_client_should_run_nothing_and_open_no_other_port() {
         assert_eq!(answer.status, 409, "{path} {}", answer.body);
         assert_eq!(answer.json()["error"], REFUSED);
     }
+    // The browser is here, also when the apps are somewhere else.
+    assert_eq!(
+        client
+            .try_post("/tools/await", &json!({ "state": "x" }))
+            .status,
+        400
+    );
     // These don't even exist.
-    for path in ["/mcp", "/terminal/run"] {
+    for path in ["/mcp", "/mcp/x", "/terminal/run"] {
         assert_ne!(client.try_post(path, &json!({})).status, 200, "{path}");
     }
     let no = client.raw("POST", "/sessions", &[("Host", "127.0.0.1")], "{}");

@@ -180,6 +180,48 @@ CREATE TABLE IF NOT EXISTS code_accounts (
     added_at    INTEGER NOT NULL,
     sealed      BLOB
 );
+-- Apps that give tools to agents. place is an address or a command, as JSON. about is what the app
+-- says about itself. See docs/connected-apps.md.
+CREATE TABLE IF NOT EXISTS tool_apps (
+    id       TEXT PRIMARY KEY,
+    name     TEXT NOT NULL,
+    place    TEXT NOT NULL UNIQUE,
+    about    TEXT NOT NULL,
+    added_at INTEGER NOT NULL
+);
+-- Their accounts. fields has the names of the headers or variables, and sealed has everything
+-- secret together with what it is for, encrypted. wants has the rights that the app asked for.
+CREATE TABLE IF NOT EXISTS tool_accounts (
+    id         TEXT PRIMARY KEY,
+    app        TEXT NOT NULL,
+    given_name TEXT,
+    how        TEXT NOT NULL,
+    fields     TEXT NOT NULL,
+    state      TEXT NOT NULL,
+    wants      TEXT,
+    tools      TEXT NOT NULL,
+    left_out   INTEGER NOT NULL,
+    looked_at  INTEGER NOT NULL,
+    used_at    INTEGER,
+    added_at   INTEGER NOT NULL,
+    sealed     BLOB
+);
+-- What a tool may do. prints has the versions of it that the user saw, and stamp is new with each
+-- change.
+CREATE TABLE IF NOT EXISTS tool_rules (
+    app    TEXT NOT NULL,
+    tool   TEXT NOT NULL,
+    rule   TEXT NOT NULL,
+    prints TEXT NOT NULL,
+    stamp  TEXT NOT NULL,
+    PRIMARY KEY (app, tool)
+);
+-- Which projects may use an account. * is every project.
+CREATE TABLE IF NOT EXISTS tool_projects (
+    account TEXT NOT NULL,
+    project TEXT NOT NULL,
+    PRIMARY KEY (account, project)
+);
 -- Variables. sealed holds the value and everything that says what it is for, encrypted.
 CREATE TABLE IF NOT EXISTS variables (
     id          TEXT PRIMARY KEY,

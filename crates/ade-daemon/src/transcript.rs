@@ -8,6 +8,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::acp::{Permission, ToolPatch};
+use crate::connected::Entry;
 use crate::content::preview;
 use crate::describe::{Tool, shorten, start_of, visible_line};
 use crate::mcp::{self, Call};
@@ -19,7 +20,7 @@ use crate::questions::{self, Question};
 use crate::store::Work;
 
 /// The longest `detail` in an event or a row. The full text is saved as the row's output.
-const MAX_DETAIL: usize = 16 * 1024;
+pub const MAX_DETAIL: usize = 16 * 1024;
 /// One event holds at most this much text, and one row at most this much.
 const MAX_DELTA: usize = 64 * 1024;
 const MAX_TEXT_ROW: usize = 1024 * 1024;
@@ -37,7 +38,7 @@ const MAX_IMAGE_BYTES: u64 = 200 * 1024 * 1024;
 
 const UNASKED: &str = "A command ran without a question, because the agent's own settings allow \
                        it. This session has text that other people wrote, so look at what it did";
-const ONLY_ONCE: &str = "This session has text that other people wrote, so each answer counts only \
+pub const ONLY_ONCE: &str = "This session has text that other people wrote, so each answer counts only \
                          once";
 
 /// The agent sent more than this server is willing to hold.
@@ -92,6 +93,7 @@ pub struct Transcript {
     folder: String,
     /// The name of ADE's tools in this session.
     tool_server: Option<String>,
+    apps: Vec<Entry>,
     /// The session has text that other people wrote.
     guarded: bool,
     /// Calls that the agent asked for before it described them.
@@ -152,6 +154,22 @@ impl Transcript {
     /// Calls of these tools get no row.
     pub fn set_tool_server(&mut self, name: String) {
         self.tool_server = Some(name);
+    }
+
+    /// The apps that the agent can use, so that their calls get a name that people know.
+    pub fn set_apps(&mut self, apps: Vec<Entry>) {
+        self.apps = apps;
+    }
+
+    /// What the row of a tool call says.
+    fn label(&self, tool: &Tool) -> (&'static str, String) {
+        match mcp::app_tool(&self.apps, &[tool.call()]) {
+            Some((app, tool)) => {
+                let text = format!("{tool} of {}", app.label);
+                ("Use", visible_line(&text).into_owned())
+            }
+            None => (tool.verb(), tool.target(&self.folder)),
+        }
     }
 
     /// From now on, no answer counts more than once.
@@ -253,6 +271,11 @@ impl Transcript {
     pub fn output(&mut self, row_id: String, output: String) {
         self.work.outputs.push((row_id, output));
         self.look = true;
+    }
+
+    /// Everything that a card of ADE is about, when the card shows only its start.
+    pub fn full_detail(&mut self, row_id: String, detail: String) {
+        self.work.outputs.push((row_id, detail));
     }
 
     /// What the agent has said so far about a tool call that is open.
@@ -407,8 +430,7 @@ impl Transcript {
                     || patch.paths.is_some()
                     || patch.input.is_some()
                     || open.hidden;
-                let label = |tool: &Tool| (tool.verb(), tool.target(&self.folder));
-                let before = described.then(|| label(&open.tool));
+                let before = described.then(|| self.label(&open.tool));
                 open.tool.change(patch);
                 open.bytes = open.bytes.max(bytes);
                 if open.hidden {
@@ -418,7 +440,7 @@ impl Transcript {
                         self.start_tool(&open);
                     }
                 } else if let Some(before) = before
-                    && let (verb, target) = label(&open.tool)
+                    && let (verb, target) = self.label(&open.tool)
                     && before != (verb, target.clone())
                 {
                     self.add(EventBody::ToolUpdate {
@@ -464,10 +486,11 @@ impl Transcript {
     }
 
     fn start_tool(&mut self, open: &OpenTool) {
+        let (verb, target) = self.label(&open.tool);
         self.add(EventBody::ToolStart {
             row_id: open.row_id.clone(),
-            verb: open.tool.verb().to_owned(),
-            target: open.tool.target(&self.folder),
+            verb: verb.to_owned(),
+            target,
         });
     }
 
@@ -546,6 +569,13 @@ impl Transcript {
 
         let choices: Vec<Choice> = options
             .into_iter()
+            .map(|mut option| {
+                // Nobody but ADE can promise this.
+                if option.kind == OptionKind::AllowSession {
+                    option.kind = OptionKind::AllowAlways;
+                }
+                option
+            })
             .filter(|option| !(self.guarded && option.kind == OptionKind::AllowAlways))
             .map(|option| Choice {
                 id: option.option_id,
@@ -833,6 +863,31 @@ mod tests {
                         tool_start tool_end text_start text_delta text_end \
                         tool_start tool_end status";
         assert_eq!(kinds(&mut transcript).join(" "), expected);
+    }
+
+    #[test]
+    fn an_agent_should_not_offer_an_answer_that_only_ade_can_promise() {
+        let mut transcript = Transcript::default();
+        let permission = Permission {
+            session: "s".into(),
+            tool: patch("x", "pending"),
+            options: vec![crate::acp::PermissionOption {
+                option_id: "a".into(),
+                name: "Allow in this session".into(),
+                kind: OptionKind::AllowSession,
+            }],
+        };
+        let request = RawValue::from_string("1".into()).unwrap();
+        assert!(transcript.ask(request, permission, 10).unwrap().is_none());
+        let bodies = transcript.take().bodies;
+        let kinds = bodies.iter().find_map(|body| match body {
+            EventBody::Ask { options, .. } => Some(options.iter().map(|option| option.kind)),
+            _ => None,
+        });
+        assert_eq!(
+            kinds.unwrap().collect::<Vec<_>>(),
+            [OptionKind::AllowAlways]
+        );
     }
 
     #[test]

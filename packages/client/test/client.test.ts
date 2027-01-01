@@ -1126,3 +1126,17 @@ describe("files and news", () => {
     expect(client.sessions().find(({ id }) => id === "s1")?.title).toBe("Another");
   });
 });
+
+describe("connected apps", () => {
+  const answers = (status: number, body: object) => connect({ fetch: async (input, init) => (String(input).includes("/tools") ? Response.json(body, { status }) : fetch(input, init)) });
+  const wanted = { place: { url: "https://mcp.example.com/" }, fields: [] };
+  it("says how to sign in, when the app says it", async () => {
+    await expect(answers(403, { error: "This app wants a sign-in", code: "sign_in", browser: true, server: "login.example.com" }).addTool(wanted)).rejects.toMatchObject({ code: "sign_in", browser: true, server: "login.example.com", printed: "" });
+  });
+  it("takes nothing else for it", async () => {
+    await expect(answers(403, { error: "no", code: "sign_in", browser: "yes", server: {}, printed: 1 }).addTool(wanted)).rejects.toMatchObject({ browser: false, server: undefined, printed: "" });
+  });
+  it("gives the last lines of a program", async () => {
+    await expect(answers(422, { error: "no", code: "program", printed: "not found" }).addTool(wanted)).rejects.toMatchObject({ code: "program", printed: "not found" });
+  });
+});

@@ -52,7 +52,7 @@ impl Chat<'_> {
     }
 
     /// The next event that fits, which may have arrived together with the one before.
-    async fn sees(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+    pub async fn sees(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
         loop {
             let new = &self.events[self.seen..];
             if let Some(found) = new.iter().position(&wanted) {
@@ -64,16 +64,16 @@ impl Chat<'_> {
         }
     }
 
-    async fn event(&mut self, kind: &str) -> Value {
+    pub async fn event(&mut self, kind: &str) -> Value {
         self.sees(|event| event["kind"] == kind).await
     }
 
-    async fn is(&mut self, status: &str) {
+    pub async fn is(&mut self, status: &str) {
         self.sees(|event| event["status"] == status).await;
     }
 
     /// Reads until the agent has said this, and gives all of that message.
-    async fn hears(&mut self, wanted: &str) -> String {
+    pub async fn hears(&mut self, wanted: &str) -> String {
         loop {
             let end = self.event("text_end").await;
             let message = self.events.iter().filter(|e| e["rowId"] == end["rowId"]);
@@ -84,13 +84,13 @@ impl Chat<'_> {
         }
     }
 
-    fn row(&self, event: &Value) -> Value {
+    pub fn row(&self, event: &Value) -> Value {
         let rows = self.page()["rows"].as_array().unwrap().clone();
         let id = &event["rowId"];
         rows.into_iter().find(|row| row["id"] == *id).unwrap()
     }
 
-    fn session(&self) -> Value {
+    pub fn session(&self) -> Value {
         self.page()["session"].clone()
     }
 }

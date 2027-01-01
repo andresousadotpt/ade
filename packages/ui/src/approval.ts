@@ -37,6 +37,7 @@ export const isAllow = (kind: OptionKind): boolean => kind !== "reject_once" && 
 export function effect(kind: OptionKind): string {
   switch (kind) {
     case "allow_once": return "Allows once";
+    case "allow_session": return "Allows in this session";
     case "allow_always": return "Allows from now on";
     case "reject_once": return "Refuses";
     case "reject_always": return "Refuses from now on";
@@ -46,12 +47,12 @@ export function effect(kind: OptionKind): string {
 
 /** Labels that say exactly what the option does. Every other label gets our own words next to it. */
 const PLAIN: Record<OptionKind, string[]> = {
-  allow_once: ["allow once"], allow_always: ["always allow", "allow always"], reject_once: ["reject", "refuse", "deny"], reject_always: ["always reject", "reject always"],
+  allow_once: ["allow once"], allow_session: ["allow in this session"], allow_always: ["always allow", "allow always"], reject_once: ["reject", "refuse", "deny"], reject_always: ["always reject", "reject always"],
 };
 export const isPlain = ({ name, kind }: Option): boolean => PLAIN[kind]?.includes(name.trim().toLowerCase()) === true;
 
 const OUTCOME: Record<OptionKind, string> = {
-  allow_once: "Allowed once", allow_always: "Allowed from now on", reject_once: "Refused", reject_always: "Refused from now on",
+  allow_once: "Allowed once", allow_session: "Allowed in this session", allow_always: "Allowed from now on", reject_once: "Refused", reject_always: "Refused from now on",
 };
 
 /** How an approval ended, with the option that was picked. */

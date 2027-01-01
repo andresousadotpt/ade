@@ -1,4 +1,4 @@
-import type { CodeAccount } from "@ade/client";
+import type { CodeAccount, MadeAccount, Server, ToolApp } from "@ade/client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { createPortal } from "react-dom";
 import { AccountDialog, ConnectDialog, RenewDialog } from "./account-dialogs.tsx";
@@ -7,12 +7,18 @@ import { closeMarket, computer, openMarket, type MarketPage } from "./app.ts";
 import { AppIcon } from "./app-icon.tsx";
 import { APPS, type App } from "./apps.ts";
 import { getNow, subscribeNow } from "./clock.ts";
-import { client, useConnected } from "./core.ts";
+import { client, useConnected, useServers } from "./core.ts";
 import { Icon } from "./icons.tsx";
 import { moveFocus, PageView, SectionView, shown, words, type Row } from "./page.tsx";
+import { serverName } from "./server-words.ts";
+import { AddToolDialog } from "./tool-dialogs.tsx";
+import { LetterIcon, ToolPage } from "./tool-page.tsx";
+import { needsUser, placeText, toolAppState } from "./tool-words.ts";
+import { useToolApps } from "./use-tool-apps.ts";
 import "./market.css";
 
-// The section Marketplace, from the mockups 01, 03 and 15: the apps, and a page for each with its accounts.
+// The section Marketplace, from the mockups 01, 03 and 15: the apps, and a page for each with its accounts. The pages of
+// connected apps are in tool-page.tsx.
 
 /** Asks again when one of them changed. */
 function useAccounts() {
@@ -40,8 +46,15 @@ export default function Market({ page }: { page: MarketPage }) {
   const nav = useRef<HTMLElement>(null);
   const [connecting, setConnecting] = useState<App>();
   const [done, setDone] = useState<{ app: string; said: string }>();
+  const servers = useServers();
+  const connected = useToolApps(servers);
+  const ready = servers.filter(({ state }) => state === "ready");
+  const [adding, setAdding] = useState(false);
   const app = APPS.find(({ id }) => id === page);
-  const waiting = (accounts ?? []).filter((account) => needsYou(account, now)).length;
+  const tool = typeof page === "string" ? undefined : page;
+  const from = tool && connected.all.find(({ server }) => server.key === tool.server);
+  const toolApp = from?.apps.find(({ id }) => id === tool!.app);
+  const waiting = (accounts ?? []).filter((account) => needsYou(account, now)).length + connected.all.flatMap(({ apps }) => apps.flatMap((one) => one.accounts.filter(needsUser))).length;
 
   useLayoutEffect(() => nav.current!.querySelector<HTMLElement>("[aria-current]")?.focus(), []);
   useEffect(() => {
@@ -58,11 +71,25 @@ export default function Market({ page }: { page: MarketPage }) {
     setDone(undefined);
     setConnecting(one);
   };
+  // Its last account is gone, and so is its page.
+  const isGone = from !== undefined && !toolApp;
+  useEffect(() => {
+    if (!isGone) return;
+    setDone((last) => last && { ...last, app: "apps" });
+    openMarket("apps");
+  }, [isGone]);
+  const made = (server: Server, { app: id }: MadeAccount, said: string) => {
+    connected.load(server.key);
+    setAdding(false);
+    setDone({ app: id, said });
+    openMarket({ server: server.key, app: id });
+  };
   const say = (of: App, said: string) => {
     setDone({ app: of.id, said });
     load();
   };
   const trouble = problem && <p className="settings-note" role="alert">{problem} <button type="button" className="quiet-button" onClick={load}>Try again</button></p>;
+  const unread = connected.problems.map(({ server, words: said }) => <p key={server.key} className="settings-note" role="alert">{servers.length > 1 ? `${serverName(server)}: ` : ""}{said} <button type="button" className="quiet-button" onClick={() => connected.load(server.key)}>Try again</button></p>);
   return (
     <div className="settings" data-testid="market">
       <nav ref={nav} aria-label="Marketplace" onKeyDown={(event) => moveFocus(event, [...nav.current!.querySelectorAll<HTMLElement>("button")])}>
@@ -73,14 +100,19 @@ export default function Market({ page }: { page: MarketPage }) {
           </button>
         </div>
       </nav>
-      {app ? <AppPage key={app.id} app={app} accounts={accounts?.filter(({ kind }) => kind === app.id)} now={now} trouble={trouble} done={done?.app === app.id ? done.said : ""} connect={() => connect(app)} clear={() => setDone(undefined)} say={(said) => say(app, said)} /> : (
-        <PageView name="Apps" about="Connect the services that you work with. Each one can have several accounts." testId="market-page">
+      {app ? <AppPage key={app.id} app={app} accounts={accounts?.filter(({ kind }) => kind === app.id)} now={now} trouble={trouble} done={done?.app === app.id ? done.said : ""} connect={() => connect(app)} clear={() => setDone(undefined)} say={(said) => say(app, said)} />
+        : toolApp && from ? <ToolPage key={`${from.server.key} ${toolApp.id}`} server={from.server} several={servers.length > 1} app={toolApp} projects={from.projects} now={now} trouble={unread} done={done?.app === toolApp.id ? done.said : ""} say={(said) => setDone({ app: toolApp.id, said })} /> : (
+        <PageView name="Apps" about="Connect the services that you work with. Each one can have several accounts." testId="market-page" action={ready.length > 0 && <button type="button" className="secondary with-icon" data-testid="tool-add-open" onClick={() => { setDone(undefined); setAdding(true); }}><Icon name="plus" />Add an app</button>}>
           {trouble}
+          {unread}
+          {done?.app === "apps" && <p className="settings-note" role="status" data-testid="market-done">{done.said}</p>}
           <ul className="apps">
             {APPS.map((one) => <AppRow key={one.id} app={one} accounts={accounts?.filter(({ kind }) => kind === one.id)} now={now} connect={() => connect(one)} />)}
+            {connected.all.flatMap(({ server, apps }) => apps.map((one) => <ToolRow key={`${server.key} ${one.id}`} server={server} several={servers.length > 1} app={one} />))}
           </ul>
         </PageView>
       )}
+      {adding && ready.length > 0 && <AddToolDialog servers={ready} close={() => setAdding(false)} finish={made} />}
       {connecting && (
         <ConnectDialog app={connecting} close={() => setConnecting(undefined)} finish={(account) => {
           say(connecting, `${shown(accountName(account))} is connected.`);
@@ -100,6 +132,17 @@ function AppRow({ app, accounts, now, connect }: { app: App; accounts: CodeAccou
       <button type="button" className="app-name" data-testid="app-open" onClick={() => openMarket(app.id)}><span>{app.name}</span><small>{app.about}</small></button>
       {state ? <span className={`status ${state.tone}`}><span className="code-order">{shown(state.words)}</span></span>
         : accounts && <button type="button" className="secondary with-icon" data-testid="app-connect" aria-label={`Connect ${app.name}`} onClick={connect}><Icon name="plus" />Connect</button>}
+    </li>
+  );
+}
+
+function ToolRow({ server, several, app }: { server: Server; several: boolean; app: ToolApp }) {
+  const state = toolAppState(app);
+  return (
+    <li data-testid="tool-app" data-name={app.name}>
+      <LetterIcon name={app.name} />
+      <button type="button" className="app-name" data-testid="tool-app-open" onClick={() => openMarket({ server: server.key, app: app.id })}><span className="code-order">{shown(app.name)}</span><small className="code-order">{several ? `${serverName(server)}, ` : ""}{shown(placeText(app.place))}</small></button>
+      <span className={`status ${state.tone}`}><span className="code-order">{shown(state.words)}</span></span>
     </li>
   );
 }

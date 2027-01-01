@@ -12,12 +12,14 @@ use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
+use serde_json::Value;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use super::{BUSY, Conversation, End};
 use crate::agents::Command;
-use crate::describe::{shorten, visible_line, visible_text};
+use crate::connected::{AppCall, Asked, Verdict};
+use crate::describe::{shorten, start_of, visible_line, visible_text};
 use crate::environment::check_name;
 use crate::exposed::{Known, check_command};
 use crate::filter::{Filter, is_removed};
@@ -25,20 +27,25 @@ use crate::mcp::{
     Answer, Later, ReplyCall, RequestCall, RunCall, SecretCall, Told, ToolCall, What,
 };
 use crate::model::{
-    Author, Cautions, CommandState, Environment, EventBody, ProposalState, Proposed, Queued,
-    RowBody, SavedFor, SecretState, Waiting, When,
+    Author, Cautions, Choice, CommandState, Environment, EventBody, OptionKind, ProposalState,
+    Proposed, Queued, RowBody, SavedFor, SecretState, Waiting, When,
 };
 use crate::outside::CodeRef;
 use crate::run::{self, Done, Job};
 use crate::secret::Secret;
 use crate::store::{now_ms, read_body, read_comment, read_output};
-use crate::transcript::row_id;
+use crate::transcript::{MAX_DETAIL, ONLY_ONCE, row_id};
 use crate::variables::{Kind, New, Refusal, Stamp, Usable, Use};
 use crate::{files, log, project};
 
 /// How many requests of one session can be open, and how many there can be in an hour.
 const MAX_OPEN: usize = 3;
 const MAX_IN_AN_HOUR: usize = 30;
+/// The same for calls of apps.
+const MAX_OPEN_CALLS: usize = 8;
+const MAX_CALLS_IN_AN_HOUR: usize = 100;
+/// Of what an app calls its tool. In letters.
+const MAX_TITLE: usize = 200;
 const HOUR: Duration = Duration::from_secs(60 * 60);
 /// How long a command may run.
 const RUN_TIME: Duration = Duration::from_secs(30 * 60);
@@ -52,6 +59,11 @@ pub const MAX_PROPOSED: usize = 60_000;
 const MAX_OUTPUT: usize = 30_000;
 /// What comes before the id in the id of a row.
 const COMMAND: &str = "command";
+
+/// The answers to a call of an app.
+const ONCE: &str = "once";
+const SESSION: &str = "session";
+const NO: &str = "no";
 
 const NO_ANSWER: &str = "ADE cannot read the variables. Try again";
 
@@ -119,6 +131,35 @@ struct OpenCommand {
     stop: CancellationToken,
 }
 
+/// A tool of an account, as the user saw it.
+#[derive(Clone, PartialEq)]
+struct AppTool {
+    account: String,
+    tool: String,
+    print: String,
+    /// Of the rule that asked.
+    ruled: String,
+}
+
+impl AppTool {
+    fn of(call: &AppCall) -> Self {
+        Self {
+            account: call.account.clone(),
+            tool: call.tool.clone(),
+            print: call.print.clone(),
+            ruled: call.ruled.clone(),
+        }
+    }
+}
+
+struct OpenCall {
+    row_id: String,
+    call: AppCall,
+    /// The name of the tool for the agent.
+    name: String,
+    waiter: Option<oneshot::Sender<Verdict>>,
+}
+
 /// A command has ended.
 pub struct Ended {
     row_id: String,
@@ -128,6 +169,12 @@ pub struct Ended {
 pub struct Requests {
     /// The rows of what the agent wrote to send.
     proposals: Vec<String>,
+    /// Calls of apps that wait for the user.
+    app_calls: Vec<OpenCall>,
+    /// Tools of apps that may be called again.
+    allowed_tools: Vec<AppTool>,
+    /// Calls that the user allowed when nobody waited any more. Each goes through once.
+    granted: Vec<AppCall>,
     secrets: Vec<OpenSecret>,
     commands: Vec<OpenCommand>,
     /// Values only for this session. They win over every other one.
@@ -136,6 +183,8 @@ pub struct Requests {
     allowed: Vec<(Task, Stamps)>,
     /// When the last requests came.
     times: VecDeque<Instant>,
+    /// The same for the calls of apps.
+    app_times: VecDeque<Instant>,
     last_stamp: u64,
     tell: mpsc::UnboundedSender<Ended>,
     pub ended: mpsc::UnboundedReceiver<Ended>,
@@ -146,11 +195,15 @@ impl Default for Requests {
         let (tell, ended) = mpsc::unbounded_channel();
         Self {
             proposals: Vec::new(),
+            app_calls: Vec::new(),
+            allowed_tools: Vec::new(),
+            granted: Vec::new(),
             secrets: Vec::new(),
             commands: Vec::new(),
             values: HashMap::new(),
             allowed: Vec::new(),
             times: VecDeque::new(),
+            app_times: VecDeque::new(),
             last_stamp: 0,
             tell,
             ended,
@@ -162,6 +215,13 @@ impl Requests {
     /// Every command needs a new yes.
     pub fn forget_allowed(&mut self) {
         self.allowed.clear();
+        self.allowed_tools.clear();
+        self.granted.clear();
+    }
+
+    /// Whether this is the card of a call of an app.
+    pub fn is_app_call(&self, row_id: &str) -> bool {
+        self.app_calls.iter().any(|open| open.row_id == row_id)
     }
 
     /// Counts a new request. An error is for the agent to read.
@@ -230,6 +290,11 @@ fn shown_id(row_id: &str) -> &str {
         .strip_prefix(COMMAND)
         .and_then(|id| id.strip_prefix('-'))
         .unwrap_or(row_id)
+}
+
+/// What the agent hears when nobody waited for the yes of the user.
+fn allowed(name: &str) -> String {
+    format!("The user allowed {name}. Call it again with the same arguments")
 }
 
 fn is_available(name: &str) -> String {
@@ -845,6 +910,176 @@ impl Conversation {
         Ok(())
     }
 
+    // ---- Calls of apps ----
+
+    /// Says whether an app may get a call.
+    pub(super) fn app_call(&mut self, asked: Asked, reply: oneshot::Sender<Verdict>) {
+        let verdict = self.judge(asked);
+        // When the caller has gone, the answer of the user becomes a message.
+        let _ = reply.send(verdict);
+        self.save();
+    }
+
+    fn judge(&mut self, asked: Asked) -> Verdict {
+        let no = |words: &str| Verdict::No(words.to_owned());
+        // The turn is on its way to its end, and nothing new may start in it.
+        if self.user_stops {
+            return no("The user stopped the agent, so ADE does nothing. End your turn now");
+        }
+        let Asked { call, asks, .. } = &asked;
+        let name = format!("{}: {}", asked.server, call.tool);
+        let mut granted = self.requests.granted.iter();
+        if let Some(position) = granted.position(|granted| granted == call) {
+            self.requests.granted.remove(position);
+            self.forget_news(&allowed(&name));
+            return Verdict::Go;
+        }
+        let guarded = self.is_guarded();
+        let tool = AppTool::of(call);
+        if !guarded && (!asks || self.requests.allowed_tools.contains(&tool)) {
+            return Verdict::Go;
+        }
+        let mut open = self.requests.app_calls.iter_mut();
+        if let Some(open) = open.find(|open| open.call == *call) {
+            // Two calls at the same time would do the same thing twice.
+            if open
+                .waiter
+                .as_ref()
+                .is_some_and(|waiter| !waiter.is_closed())
+            {
+                return no("The same call waits for the user already");
+            }
+            let (waiter, verdict) = oneshot::channel();
+            open.waiter = Some(waiter);
+            return Verdict::Later(verdict);
+        }
+        if self.requests.app_calls.len() >= MAX_OPEN_CALLS {
+            return Verdict::No(format!(
+                "{MAX_OPEN_CALLS} calls of this session wait for the user already. Wait until one \
+                 is done"
+            ));
+        }
+        let times = &mut self.requests.app_times;
+        times.retain(|time| time.elapsed() < HOUR);
+        if times.len() >= MAX_CALLS_IN_AN_HOUR {
+            return Verdict::No(format!(
+                "This session has asked {MAX_CALLS_IN_AN_HOUR} times for calls of apps in the last \
+                 hour. That is the limit, so try again later"
+            ));
+        }
+        times.push_back(Instant::now());
+        self.show_app_call(asked, name, guarded)
+    }
+
+    /// Opens a card.
+    fn show_app_call(&mut self, asked: Asked, name: String, guarded: bool) -> Verdict {
+        let Asked {
+            call,
+            label,
+            title,
+            place,
+            ..
+        } = asked;
+        let row_id = row_id("ask");
+        let mut detail = match &call.arguments {
+            Value::Object(given) if given.is_empty() => "No arguments".to_owned(),
+            given => serde_json::to_string_pretty(given).unwrap_or_default(),
+        };
+        // After what counts, and short, so that an app can't put its own words in the place of it.
+        if !place.is_empty() {
+            detail = format!("{detail}\n\nThe app is at {place}");
+        }
+        if !title.is_empty() && title != call.tool {
+            let title = shorten(visible_line(&title).into_owned(), MAX_TITLE);
+            detail = format!("{detail}\n\nThe app calls this: {title}");
+        }
+        let detail = visible_text(&detail).into_owned();
+        let choice = |id: &str, name: &str, kind| Choice {
+            id: id.to_owned(),
+            name: name.to_owned(),
+            kind,
+        };
+        let mut options = vec![choice(ONCE, "Allow once", OptionKind::AllowOnce)];
+        if !guarded {
+            options.push(choice(
+                SESSION,
+                "Allow in this session",
+                OptionKind::AllowSession,
+            ));
+        }
+        options.push(choice(NO, "Refuse", OptionKind::RejectOnce));
+        let body = EventBody::Ask {
+            row_id: row_id.clone(),
+            title: visible_line(&format!("Use {} of {label}", call.tool)).into_owned(),
+            detail: start_of(&detail, MAX_DETAIL).to_owned(),
+            detail_bytes: detail.len() as i64,
+            options,
+        };
+        self.transcript
+            .open_own(row_id.clone(), body, Some(Waiting::Approval));
+        self.transcript.full_detail(row_id.clone(), detail);
+        let (waiter, verdict) = oneshot::channel();
+        self.requests.app_calls.push(OpenCall {
+            row_id,
+            call,
+            name,
+            waiter: Some(waiter),
+        });
+        Verdict::Later(verdict)
+    }
+
+    /// An error is for the user to read.
+    pub(super) fn answer_app_call(
+        &mut self,
+        row_id: &str,
+        option: &str,
+    ) -> Result<(), &'static str> {
+        if ![ONCE, SESSION, NO].contains(&option) {
+            return Err("ADE did not offer this answer");
+        }
+        // It was offered before there was such a text.
+        if option == SESSION && self.is_guarded() {
+            return Err(ONLY_ONCE);
+        }
+        let calls = &mut self.requests.app_calls;
+        let position = calls.iter().position(|open| open.row_id == row_id);
+        let open = calls.remove(position.ok_or("This approval is no longer open")?);
+        self.end_app_call(row_id, Some(option.to_owned()));
+        if option == SESSION {
+            let tool = AppTool::of(&open.call);
+            if !self.requests.allowed_tools.contains(&tool) {
+                self.requests.allowed_tools.push(tool);
+            }
+        }
+        let verdict = || match option {
+            NO => Verdict::No(format!("The user did not allow {}", open.name)),
+            _ => Verdict::Go,
+        };
+        let heard = open
+            .waiter
+            .is_some_and(|waiter| waiter.send(verdict()).is_ok());
+        if !heard {
+            if option == ONCE {
+                self.requests.granted.push(open.call);
+            }
+            let news = match verdict() {
+                Verdict::No(words) => words,
+                _ => allowed(&open.name),
+            };
+            self.tell_agent(Vec::new(), Answer::ok(""), news);
+        }
+        self.save();
+        Ok(())
+    }
+
+    fn end_app_call(&mut self, row_id: &str, answer: Option<String>) {
+        let body = EventBody::AskEnd {
+            row_id: row_id.to_owned(),
+            answer,
+        };
+        self.transcript.end_own(row_id, body);
+    }
+
     // ---- What the agent wants to send ----
 
     fn propose_request(&mut self, call: RequestCall) -> Answer {
@@ -992,10 +1227,24 @@ impl Conversation {
                 let _ = waiter.send(Answer::ok(STOPPED));
             }
         };
-        self.requests.allowed.clear();
+        self.requests.forget_allowed();
         // These came before the stop.
-        while let Ok(Command::Tool { reply, .. }) = self.calls.try_recv() {
-            let _ = reply.send(now(Answer::ok(STOPPED)));
+        while let Ok(call) = self.calls.try_recv() {
+            match call {
+                Command::Tool { reply, .. } => {
+                    let _ = reply.send(now(Answer::ok(STOPPED)));
+                }
+                Command::App { reply, .. } => {
+                    let _ = reply.send(Verdict::No(STOPPED.to_owned()));
+                }
+                _ => {}
+            }
+        }
+        for open in std::mem::take(&mut self.requests.app_calls) {
+            self.end_app_call(&open.row_id, None);
+            if let Some(waiter) = open.waiter {
+                let _ = waiter.send(Verdict::No(STOPPED.to_owned()));
+            }
         }
         for row_id in std::mem::take(&mut self.requests.proposals) {
             self.end_proposal(&row_id, ProposalState::Cancelled, None);

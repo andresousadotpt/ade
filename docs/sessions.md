@@ -4,7 +4,7 @@ Step 2 of the [build order](README.md#build-order). The server and the app are b
 
 ## Status
 
-Built on 1 January 2027 and tested with the pretend agent: 141 server tests, 103 unit tests for the app, and the desktop, sign-in and phone suites. **Not tested yet:** questions, model choice and separate copies with real agents, and the question card on a real phone.
+Built on 1 January 2027 and tested with the pretend agent: 141 server tests, 103 unit tests for the app, and the desktop, sign-in and phone suites. Questions, model choice and separate copies also [work with real agents](chat.md#status). **Not tested yet:** the question card on a real phone.
 
 Different from the mockups: system fonts instead of Inter and JetBrains Mono, approvals stay in the chat, and an own answer is typed in the question card.
 

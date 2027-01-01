@@ -4,7 +4,22 @@ The second round of step 2 in the [build order](README.md#build-order). It adds 
 
 ## Status
 
-Built on 1 January 2027 and tested with the pretend agent: 169 server tests, 144 unit tests for the app, and the chat, Settings, smoke, agent, sign-in and phone suites. **Not tested yet:** images, waiting messages and plans with real agents, the camera of a real phone, notifications on a real screen, and the speed test with the new layout.
+Built on 1 January 2027 and tested with the pretend agent: 169 server tests, 144 unit tests for the app, and the chat, Settings, smoke, agent, sign-in and phone suites.
+
+Tried once with each real agent on 1 January 2027, with small tasks in a temporary project:
+
+| | Claude | Codex | OpenCode |
+| --- | --- | --- | --- |
+| Works in a separate copy, and the project stays as it was | Yes | Yes | Yes |
+| Offers models | 15 | 2 | 141 |
+| Uses another model after a choice | Yes | Yes | Not tried |
+| Sees an image | Yes | Yes | Yes |
+| Asks a question, and gets the answer | Yes | No question tool in its normal mode | Yes |
+| Reads a message in the middle of a turn | Yes | Yes | Yes |
+| Sends a plan | No planning tool in that session | The same | The same |
+| Leaves no process behind | Yes | Yes | Yes |
+
+**Not tested yet:** a plan from a real agent, the camera of a real phone, notifications on a real screen, and the speed test with the new layout.
 
 ## Included
 

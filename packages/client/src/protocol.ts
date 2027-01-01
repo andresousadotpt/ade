@@ -380,6 +380,8 @@ export type Machine = {
   /** How many changes it doesn't have yet. */
   missing: number | null;
   problem: string | null;
+  /** It runs no agents, and only controls other computers. */
+  client?: boolean;
   /** The app of that computer may use this server. */
   control: boolean;
   /** What the user said for ssh, when this computer installed it. */

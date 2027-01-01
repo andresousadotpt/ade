@@ -1,7 +1,7 @@
 import { Decrypter, generateHybridIdentity, identityToRecipient } from "age-encryption";
 import type { Server, Shared, Variable, Variables } from "@ade/client";
 import { describe, expect, it } from "vitest";
-import { choiceOf, choicesOf, lostServers, missingOn, onlyAway, onWords, spread, thereAlready, whyNot } from "../src/all-variables.ts";
+import { choiceOf, choicesOf, clientsWith, lostServers, missingOn, onlyAway, onWords, spread, thereAlready, whyNot } from "../src/all-variables.ts";
 import { newId, seal } from "../src/seal.ts";
 
 const server = (key: string, name: string, state: Server["state"] = "ready"): Server => ({ key, id: key || "home", name, state, lastSeen: null, machine: undefined });
@@ -54,6 +54,34 @@ describe("one list for all servers", () => {
   it("counts what only a server that is away has", () => {
     const away = { ...mini, state: "offline" as const };
     expect(onlyAway([here, hetzner, away], list, shared)).toEqual([{ server: away, count: 1 }]);
+  });
+});
+
+describe("a computer of the group that runs no agents", () => {
+  const homelab = { ...server("x", "homelab"), machine: { id: "x", name: "homelab", client: true, lastSeen: 7 } as Server["machine"] };
+  const answers = new Map([["", said([made("1", "TOKEN")])], ["h", said([made("1", "TOKEN")])], ["m", said([made("1", "TOKEN")])]]);
+  const box = (id: string, machine: string) => ({ id, machine, at: 1, since: 1, claimed: false });
+  const shared = group({ machines: [homelab.machine!], variables: [box("1", "home"), box("1", "h"), box("1", "m"), box("1", "x"), box("2", "x")] });
+  const list = spread(all, answers, shared);
+
+  it("is named with what it has from before", () => {
+    expect(onWords(list[0]!, all)).toBe("on every server and homelab");
+    expect(clientsWith(list[0]!).map(({ name, lastSeen }) => [name, lastSeen])).toEqual([["homelab", 7]]);
+    expect(onlyAway(all, list, shared).map(({ server, count }) => [server.name, count])).toEqual([["homelab", 1]]);
+  });
+
+  it("is also there when this computer is the only server", () => {
+    const [one] = spread([here], answers, shared);
+    expect(onWords(one!, [here])).toBe("on This Mac and homelab");
+  });
+
+  it("is not blamed for what it didn't take, and gets nothing new", () => {
+    expect(missingOn(list[0]!, 1e9)).toEqual([]);
+    expect(whyNot(homelab, undefined, "age1", null)).toBe("It only controls other computers");
+  });
+
+  it("is not worth a line when it has nothing of its own", () => {
+    expect(onlyAway(all, list, { ...shared, variables: shared.variables!.filter(({ id }) => id === "1") })).toEqual([]);
   });
 });
 

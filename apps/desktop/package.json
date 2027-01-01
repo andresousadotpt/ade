@@ -19,7 +19,8 @@
     "variables-check": "node test/variables.ts",
     "servers-check": "node test/servers.ts",
     "server-variables-check": "node test/server-variables.ts",
-    "backup-check": "node test/backup.ts"
+    "backup-check": "node test/backup.ts",
+    "first-run-check": "node test/first-run.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

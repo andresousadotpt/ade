@@ -189,6 +189,27 @@ describe("several servers", () => {
     expect(fleet.server(FAR)!.reconnects).toBe(0);
   });
 
+  it("shows this computer as no server while it only controls others", async () => {
+    home.shared = group(machine(FAR, "hetzner-1"), { ...machine("c".repeat(64), "mac-mini"), client: true });
+    const fleet = connect({ homeRuns: false, homeName: "This Mac" });
+    await until(() => stateOf(fleet) === "ready" && fleet.sessions().length === 1);
+    expect(fleet.servers().map(({ name }) => name)).toEqual(["hetzner-1"]);
+    expect(fleet.self()).toMatchObject({ key: "", id: HOME, name: "This Mac" });
+    expect([fleet.has(""), fleet.knows("s1"), fleet.knows(far("s1"))]).toEqual([false, false, true]);
+    await until(() => fleet.home.agents() !== undefined);
+
+    // At once, because the page is drawn right after the user changed it.
+    fleet.setHomeRuns(true);
+    expect(fleet.servers().map(({ name }) => name)).toEqual(["This Mac", "hetzner-1"]);
+    expect(fleet.sessions().map(({ id }) => id)).toEqual(["s1", far("s1")]);
+    // Its server starts again, and can have other agents.
+    expect(fleet.home.agents()).toBeUndefined();
+    await until(() => fleet.home.isConnected() && fleet.home.agents() !== undefined);
+    fleet.setHomeRuns(false);
+    expect(fleet.servers().map(({ name }) => name)).toEqual(["hetzner-1"]);
+    expect(fleet.sessions().map(({ id }) => id)).toEqual([far("s1")]);
+  });
+
   it("draws one time for changes of all servers", async () => {
     let drawn = 0;
     const waiting: (() => void)[] = [];

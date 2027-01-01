@@ -9,6 +9,7 @@ import { measureText, setMetrics } from "./metrics.ts";
 import { watchForNotices } from "./news.ts";
 import { nextWaiting } from "./session-list.ts";
 import type { PageId } from "./settings-pages.ts";
+import { getSetup, runsHere, saveStep } from "./role.ts";
 import { showTextSize } from "./text-size.ts";
 import { forgetTools, rememberTool, toolOf, type Tool } from "./tools.ts";
 
@@ -44,6 +45,8 @@ export type Screen = {
   settings: PageId | undefined;
   /** The open page of Servers, in the same place. Never together with Settings. */
   servers: ServersPage | undefined;
+  /** The dialog that adds a server, and where it begins. It stays when the page under it changes. */
+  adding: AddStep | undefined;
   /** The file that is open in the files of each session. */
   files: Record<string, OpenFile>;
   /** Of all sessions. Those of other sessions are hidden and keep running. */
@@ -51,6 +54,7 @@ export type Screen = {
   /** The terminal in front, by session. */
   front: Record<string, number>;
 };
+export type AddStep = "choose" | "install" | "join";
 export type OpenFile = { path: string; /** Where to start reading. */ line: number | undefined };
 export type Shell = { id: number; sessionId: string; flood: boolean };
 /** For each session, and for the connection. */
@@ -59,7 +63,7 @@ const LAST_SESSION = "ade:last-session";
 
 // Which screens are open. Changes wait for the next frame, like everything else.
 
-let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, settings: undefined, servers: undefined, files: {}, terminals: [], front: {} };
+let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, settings: undefined, servers: undefined, adding: undefined, files: {}, terminals: [], front: {} };
 let nextScreen = screen;
 const screenListeners = new Set<() => void>();
 export const getScreen = (): Screen => screen;
@@ -70,6 +74,15 @@ export const subscribeScreen = (listener: () => void) => {
 function change(part: Partial<Screen>): void {
   nextScreen = { ...nextScreen, ...part };
   client.requestFrame();
+}
+
+/** What stands in the place of the app: what this computer does, its first task, or that no computer runs agents. */
+export type FirstScreen = "role" | "ready" | "none";
+export function firstScreen(): FirstScreen | undefined {
+  const { role, step } = getSetup();
+  if (role === null || step === "role") return "role";
+  if (role === "server") return step === "start" ? "ready" : undefined;
+  return client.servers().length === 0 ? "none" : undefined;
 }
 
 export function openSession(sessionId: string): void {
@@ -84,7 +97,7 @@ export function openSession(sessionId: string): void {
 
 /** The program's keys. They do nothing while a dialog is open. */
 function keyDown(event: KeyboardEvent): void {
-  if (event.isComposing || event.repeat || document.querySelector("dialog[open]")) return;
+  if (event.isComposing || event.repeat || document.querySelector("dialog[open]") || firstScreen()) return;
   const on = (places: string) => (event.target as Element | null)?.closest?.(places) != null;
   const shell = on(".pty");
   const command = commandFor(event, isMac, shell || on("input, textarea, select, [contenteditable]"), shell);
@@ -106,6 +119,9 @@ export const computer = isMac ? "This Mac" : "This computer";
 export const openServers = (page: ServersPage): void => withPart("Servers", () => change({ servers: page, settings: undefined }));
 export const closeServers = (): void => change({ servers: undefined });
 export const toggleServers = (): void => (nextScreen.servers ? closeServers() : openServers("all"));
+
+export const openAdd = (step: AddStep): void => withPart("AddServer", () => change({ adding: step }));
+export const closeAdd = (): void => change({ adding: undefined });
 
 /** A small window has no room for the list, the chat and a tool together. */
 const isNarrow = () => innerWidth < 1_000;
@@ -135,7 +151,7 @@ export const closeNewSession = (): void => change({ creating: false });
  * Panels are not needed for the first screen, so they load when the page has nothing to do.
  * React's lazy() is no help: it holds a panel back for 300 ms when it appears for the first time.
  */
-export const panels: { Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<SignInScreen>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId }>; Servers?: ComponentType<{ page: ServersPage }>; FindBar?: ComponentType<{ sessionId: string; asked: number }> } = {};
+export const panels: { Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<SignInScreen>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId }>; Servers?: ComponentType<{ page: ServersPage }>; FindBar?: ComponentType<{ sessionId: string; asked: number }>; FirstRun?: ComponentType<{ screen: FirstScreen }>; AddServer?: ComponentType<{ first: AddStep; close: () => void }> } = {};
 let loading: Promise<void> | undefined;
 export function loadPanels(): Promise<void> {
   loading ??= Promise.all([import("./diff.tsx"), import("./terminals.tsx"), import("./sign-in.tsx")]).then(([diff, terminals, signIn]) => {
@@ -153,6 +169,8 @@ function withPanels(open: () => void): void {
 
 /** These load only when they are opened. */
 const parts = {
+  AddServer: async () => { panels.AddServer = (await import("./add-server.tsx")).AddServer; },
+  FirstRun: async () => { panels.FirstRun = (await import("./first-run.tsx")).default; },
   Files: async () => { panels.Files = (await import("./files.tsx")).default; },
   FindBar: async () => { panels.FindBar = (await import("./find-bar.tsx")).FindBar; },
   Servers: async () => { panels.Servers = (await import("./servers.tsx")).default; },
@@ -164,7 +182,7 @@ function withPart(name: keyof typeof parts, open: () => void): void {
 }
 
 /** The session is not on screen, so its tools are not either. */
-const isCovered = () => nextScreen.creating || nextScreen.settings !== undefined || nextScreen.servers !== undefined;
+const isCovered = () => nextScreen.creating || nextScreen.settings !== undefined || nextScreen.servers !== undefined || firstScreen() !== undefined;
 
 function showTool(tool: Tool | undefined): void {
   const { sessionId } = nextScreen;
@@ -271,8 +289,9 @@ function leaveGone(): void {
   if (terminals.some((t) => !client.knows(t.sessionId))) change({ terminals: terminals.filter((t) => client.knows(t.sessionId)) });
   if (signIn && gone(signIn.server)) change({ signIn: undefined });
   if (typeof servers === "object" && gone(servers.server)) change({ servers: "all" });
-  if (gone(newSession.server)) {
-    changeServer("");
+  const other = client.has(newSession.server) ? newSession.server : (client.servers()[0]?.key ?? "");
+  if (other !== newSession.server) {
+    changeServer(other);
     uploadAgain();
   }
   if (sessionId === undefined || client.knows(sessionId)) return;
@@ -306,7 +325,20 @@ function measureScrollBar(): void {
   setMetrics({ gutter: 48 - bar, textWidth: measureText() });
 }
 
+/** A computer that only controls others has its first one. Its page says what is missing, when it doesn't let this app in. */
+let hadServers = false;
+function firstServer(): void {
+  const [first] = client.servers();
+  const isNew = first !== undefined && !hadServers;
+  hadServers = first !== undefined;
+  if (!isNew || runsHere()) return;
+  if (getSetup().step === "start") void saveStep("done");
+  openServers({ server: first.key });
+}
+
 export function start(): void {
+  if (firstScreen()) withPart("FirstRun", () => change({}));
+  hadServers = client.servers().length > 0;
   showTextSize();
   measureScrollBar();
   // Another text size makes the scroll bar another part of the page.
@@ -328,6 +360,8 @@ export function start(): void {
   window.addEventListener("pagehide", () => void client.save());
   window.addEventListener("online", () => client.wake());
   client.subscribeServers(() => {
+    firstServer();
+    if (firstScreen()) withPart("FirstRun", () => change({}));
     forgetChoices((server) => client.server(server) !== undefined);
     forgetTools(client.knows);
   });

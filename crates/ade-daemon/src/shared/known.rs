@@ -13,6 +13,7 @@ use serde_json::{Value, json};
 use super::State;
 use super::boxes::{VARIABLE, content_of, is_gone, parts};
 use super::change::Entry;
+use super::link::is_client;
 use super::log::{is_removal, machine_item};
 use crate::store::now_ms;
 
@@ -48,15 +49,22 @@ impl State {
                 .entry(machine)
                 .or_insert_with(|| self.removed(machine));
             let (won, claimed) = if let Some(removed) = removed {
-                let Some(last) = self.known_to(entries, removed) else {
+                let Some(last) = self.known_to(entries, machine, removed) else {
                     continue;
                 };
                 lost.insert(machine, removed.at);
                 (Arc::clone(last), false)
             } else {
                 let believed = |by: &str| by == machine || self.believes(by);
-                let won = self.log.item_from(item, believed).map(|item| item.won);
-                let Some(won) = won.filter(|won| !is_gone(won)) else {
+                let Some(won) = self.log.item_from(item, believed).map(|item| item.won) else {
+                    continue;
+                };
+                let won = match is_gone(&won) {
+                    false => Some(won),
+                    true if won.change.machine == machine => None,
+                    true => self.maybe_kept(entries, machine),
+                };
+                let Some(won) = won else {
                     continue;
                 };
                 (won, self.is_claimed(&said, id, machine))
@@ -81,6 +89,22 @@ impl State {
         (boxes, lost.collect())
     }
 
+    /// The box that a client still has for all that is known here. It lets nobody in at first, so
+    /// a `null` from here can change nothing there. It says it itself when it lost one.
+    fn maybe_kept(&self, entries: &[&Arc<Entry>], machine: &str) -> Option<Arc<Entry>> {
+        if machine == self.me.id || !is_client(&self.log, machine) {
+            return None;
+        }
+        let counts = |by: &str| by == machine || self.believes(by);
+        let own = |null: &&&Arc<Entry>| is_gone(null) && null.change.machine == machine;
+        let is_lost = |one: &Arc<Entry>| entries.iter().filter(own).any(|n| self.log.knew(n, one));
+        let boxes = entries.iter().filter(|entry| !is_gone(entry));
+        let boxes = boxes.filter(|entry| counts(&entry.change.machine) && !is_lost(entry));
+        boxes
+            .max_by_key(|entry| entry.change.at)
+            .map(|last| Arc::clone(last))
+    }
+
     /// Whether what this machine says about others counts here.
     pub(super) fn believes(&self, machine: &str) -> bool {
         machine == self.me.id || self.may_control(machine)
@@ -102,16 +126,23 @@ impl State {
     }
 
     /// The last box of a machine that is gone. What anyone says about it after the removal changes
-    /// nothing, and neither does its own `null` before that. Only the user hides one.
+    /// nothing, and neither does its own `null` before that. Only the user hides one. What was taken
+    /// away from a client before that counts when the client said that it lost it.
     fn known_to<'a>(
         &self,
         entries: &[&'a Arc<Entry>],
+        machine: &str,
         removed: &Removed<'_>,
     ) -> Option<&'a Arc<Entry>> {
+        let client = is_client(&self.log, machine);
+        let nulls = || entries.iter().filter(|entry| is_gone(entry));
+        let is_done = |null: &Arc<Entry>| {
+            let mut own = nulls().filter(|own| own.change.machine == machine);
+            !client || self.log.knew(null, removed.by) || own.any(|own| self.log.knew(own, null))
+        };
         let hidden = |one: &Arc<Entry>| {
-            let nulls = entries.iter().filter(|entry| is_gone(entry));
-            let mut nulls = nulls.filter(|entry| self.believes(&entry.change.machine));
-            nulls.any(|null| !self.log.knew(one, null))
+            let mut nulls = nulls().filter(|entry| self.believes(&entry.change.machine));
+            nulls.any(|null| !self.log.knew(one, null) && is_done(null))
         };
         let boxes = entries.iter().filter(|entry| !is_gone(entry));
         let known = boxes.filter(|entry| self.log.knew(removed.by, entry) && !hidden(entry));

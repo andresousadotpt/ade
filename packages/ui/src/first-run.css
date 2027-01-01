@@ -1,0 +1,27 @@
+/* The screens before the app. */
+.first-run > .window { margin-left: 8px; }
+.first { display: grid; flex: 1; min-width: 0; overflow-y: auto; }
+.first > :not(dialog) { width: calc(100% - 48px); margin: auto; padding: 32px 0; }
+.first > form { max-width: 760px; }
+.first-ready { max-width: 680px; }
+.first-none { max-width: 560px; }
+.first-title { margin-bottom: 24px; text-align: center; }
+.first h1 { margin: 0 0 8px; font-size: 28px; line-height: 36px; font-weight: 600; }
+.first-title > p { margin: 0; color: var(--dim); }
+.first .facts { margin-top: 14px; }
+.first section { margin: 0 0 24px; }
+.first section h2 { margin: 0 0 10px; font-size: 14px; line-height: 22px; font-weight: 600; }
+.roles { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px; margin-bottom: 20px; }
+.role { position: relative; display: grid; gap: 10px; align-content: start; padding: 22px; border: 1px solid var(--border); border-radius: 12px; background: var(--raised); }
+.role:hover { background: var(--control); }
+.role:has(:checked) { border-color: var(--text); background: var(--control); }
+.role:has(:focus-visible) { outline: 1.5px solid var(--info); outline-offset: 2px; }
+.role strong { font-size: 16px; font-weight: 600; }
+.role small { margin: -6px 0 4px; font-size: 13px; color: var(--dim); }
+.role > span { display: flex; align-items: center; gap: 10px; }
+.role > span > .i { color: var(--dim); }
+.first-actions { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.first-actions .with-icon, .first-skip { display: flex; align-items: center; gap: 8px; }
+.first-none .first-actions { margin-top: 14px; }
+.first-skip { margin: 0 auto; }
+.first .new-session { width: 100%; max-width: none; margin: 0 0 24px; }

@@ -9,7 +9,7 @@ import { client } from "./core.ts";
 import { Icon } from "./icons.tsx";
 import { PageView, SectionView, shown, words, type Row, type Section } from "./page.tsx";
 import { takeAway } from "./save-variables.ts";
-import { awayWords, serverName } from "./server-words.ts";
+import { awayWords, isClient, serverName } from "./server-words.ts";
 import { useAllVariables } from "./use-variables.ts";
 import { VariableDialogs, where, type Open } from "./variable-dialogs.tsx";
 import { list, PROMISE, whenWords } from "./variables.ts";
@@ -20,7 +20,7 @@ const MOST_USES = 50;
 
 export function EnvironmentPage({ servers }: { servers: Server[] }) {
   const book = useAllVariables(servers);
-  const { answers, shared, all, choices, allowed, problems, load } = book;
+  const { answers, shared, all, choices, allowed, problems, unread, load } = book;
   const sessions = useSyncExternalStore(client.subscribeSessions, client.sessions);
   useSyncExternalStore(client.subscribeAgents, client.home.agents); // for the icons
   const now = useSyncExternalStore(subscribeNow, getNow);
@@ -29,8 +29,10 @@ export function EnvironmentPage({ servers }: { servers: Server[] }) {
   const [done, setDone] = useState("");
   const [failed, setFailed] = useState("");
   const home = servers[0]!;
-  const several = servers.length > 1;
-  const isReady = answers.size > 0 && (!several || shared !== undefined);
+  /** This computer may run no agents itself, and then one other server is not alone either. */
+  const several = servers.some(({ key }) => key !== "");
+  /** Without the list of the computers, a dialog could leave out one that has the variable. */
+  const isReady = answers.size > 0 && shared !== undefined;
   const project = choices.some(({ key }) => key === filtered) ? filtered : undefined;
 
   /** Something that needs no dialog. */
@@ -58,7 +60,7 @@ export function EnvironmentPage({ servers }: { servers: Server[] }) {
     const onlyReplace = secret || broken.length === variable.on.length;
     const about = [
       unseen.length > 0 ? `Secret for ${where(variable)}. Someone added it in a terminal, and an agent can do that, too` : secret ? `Secret for ${where(variable)}` : `Plain variable for ${where(variable)}. Agents can read it`,
-      several && onWords(variable, servers).replace(/^o/, "O"),
+      (several || variable.sealedFor.length > 0) && onWords(variable, servers).replace(/^o/, "O"),
       differs && "Different values",
       missing.length > 0 && `${list(missing.map(serverName))} could not take it. Replace it, or take it away there`,
     ];
@@ -80,8 +82,8 @@ export function EnvironmentPage({ servers }: { servers: Server[] }) {
   };
 
   const visible = project === undefined ? all : all.filter((variable) => variable.project === null || choiceOf(choices, variable)?.key === project);
-  const away = several ? onlyAway(servers, all, shared) : [];
-  const problem = failed || [...problems].map(([key, problem]) => (several ? `${serverName(servers.find((server) => server.key === key))}: ${problem}` : problem)).join(". ");
+  const away = onlyAway(several ? servers : [home], all, shared).filter(({ server }) => several || server !== home);
+  const problem = failed || [...[...problems].map(([key, problem]) => (several ? `${serverName(servers.find((server) => server.key === key))}: ${problem}` : problem)), ...(unread ? [`ADE can't tell which computers have a copy. ${unread}`] : [])].join(". ");
   const uses = servers.flatMap(({ key }) => (answers.get(key)?.uses ?? []).map((use) => ({ key, use }))).sort((a, b) => b.use.at - a.use.at).slice(0, MOST_USES);
   const programs = answers.get("")?.programs;
   const sections: Section[] = [
@@ -94,7 +96,7 @@ export function EnvironmentPage({ servers }: { servers: Server[] }) {
             : all.length === 0 ? <p className="settings-note">There are none yet. Add one here, or type it when an agent asks for it.</p>
             : visible.length === 0 && <p className="settings-note">This project has none.</p>}
           {away.map(({ server, count }) => (
-            <p key={server.key} className="settings-note" data-testid="variable-away">{server.state === "offline" || server.state === "refused" ? awayWords(server) : `${serverName(server)} is not connected`}. {count === 0 ? "What is only there is not in this list." : `${count === 1 ? "1 variable is" : `${count} variables are`} only there, and nobody else knows ${count === 1 ? "its name" : "their names"}.`}</p>
+            <p key={server.key} className="settings-note" data-testid="variable-away">{isClient(server) ? `${serverName(server)} only controls other computers` : server.state === "offline" || server.state === "refused" ? awayWords(server) : `${serverName(server)} is not connected`}. {count === 0 ? "What is only there is not in this list." : `${count === 1 ? "1 variable is" : `${count} variables are`} only there, and nobody else knows ${count === 1 ? "its name" : "their names"}.`}</p>
           ))}
           <p className="settings-note" role="status" data-testid="variable-done">{done}</p>
         </>

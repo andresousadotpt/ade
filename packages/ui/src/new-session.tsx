@@ -36,8 +36,11 @@ function useAgentOptions(server: string, agent: string, connected: boolean, chos
   return known.options.filter((option) => option === model || !other).map((option) => (option.id in chosen ? { ...option, value: chosen[option.id]! } : option));
 }
 
-/** The task and one row of choices. The server checks all of it, because the page can't read folders. */
-export function NewSession({ canClose }: { canClose: boolean }) {
+/**
+ * The task and one row of choices. The server checks all of it, because the page can't read folders. `first`: it is a
+ * part of the first run, and this is called when a session starts.
+ */
+export function NewSession({ canClose = false, first }: { canClose?: boolean; first?: () => void }) {
   const signedIn = useSyncExternalStore(subscribeScreen, () => getScreen().signedIn);
   const [fields, setFields] = useState(() => {
     restoreChoices();
@@ -99,6 +102,7 @@ export function NewSession({ canClose }: { canClose: boolean }) {
     rememberChoices(wanted);
     detach(DRAFT, ready.keys);
     openSession(session.id);
+    first?.();
   };
   const submit = (event?: FormEvent) => {
     event?.preventDefault();
@@ -117,13 +121,12 @@ export function NewSession({ canClose }: { canClose: boolean }) {
   const info = checked?.info;
   const copy = fields.worktree ?? true;
   const from = info?.branch == null ? "the current commit" : words(info.branch);
-  return (
-    <section className="chat new" aria-label="New session">
-      <form className="new-session" onSubmit={submit}>
-        <header>
+  const form = (
+      <form className="new-session" aria-label={first && "First task"} onSubmit={submit}>
+        {!first && <header>
           <h1>What should the agent do?</h1>
           {canClose && <button type="button" className="icon-button" data-testid="new-session-cancel" aria-label="Cancel" title="Cancel" onClick={closeNewSession}><Icon name="close" /></button>}
-        </header>
+        </header>}
         <div
           className="task"
           onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
@@ -131,7 +134,7 @@ export function NewSession({ canClose }: { canClose: boolean }) {
         >
           <Attached draft={DRAFT} blind={agent?.seesImages === false ? agent.name : undefined} />
           <textarea
-            ref={task} data-testid="new-session-text" aria-label="Task" rows={2} spellCheck={false} readOnly={starting} placeholder="Describe the task"
+            ref={task} data-testid="new-session-text" aria-label="Task" rows={2} spellCheck={false} readOnly={starting} placeholder={first ? "What should the agent do first?" : "Describe the task"}
             defaultValue={fields.text} onInput={(e) => typed(e.currentTarget.value, fields.text, change)} onKeyDown={keyDown}
             onPaste={(event) => { const files = imagesIn(event.clipboardData); if (files.length > 0) { event.preventDefault(); attach(DRAFT, files); } }}
           />
@@ -164,8 +167,8 @@ export function NewSession({ canClose }: { canClose: boolean }) {
         <p className="form-note error" role="alert" data-testid="new-session-error">{error || checked?.problem}</p>
         <p className="form-note">{connected ? `The agent works with the rights of your account${server.key === "" ? "" : ` on ${serverName(server)}`}. What it does without asking also depends on its own settings.` : awayWords(server)}</p>
       </form>
-    </section>
   );
+  return first ? form : <section className="chat new" aria-label="New session">{form}</section>;
 }
 
 /** The browser owns the text. The form is drawn again only when the field becomes empty or stops being so. */

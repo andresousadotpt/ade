@@ -2,13 +2,13 @@ import type { BackupState, Server } from "@ade/client";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
 import { FEW, few, nameWithKey } from "./backup-names.ts";
 import { getNow, subscribeNow } from "./clock.ts";
-import { client } from "./core.ts";
+import { client, useSelf } from "./core.ts";
 import { KitDialog } from "./kit-dialog.tsx";
 import { Icon } from "./icons.tsx";
 import { PageView, SectionView, shown, words, type Row } from "./page.tsx";
 import { RepositoryDialog } from "./repository-dialog.tsx";
 import { RestoreDialog } from "./restore-dialog.tsx";
-import { copyWords, keyWords, seenWords, serverName } from "./server-words.ts";
+import { clientsOf, copyWords, isClient, keyWords, seenWords, serverName } from "./server-words.ts";
 import { list, whenWords } from "./variables.ts";
 
 // The page Shared settings, from the mockup 29: how far each copy is, and the backup.
@@ -37,14 +37,14 @@ function useBackup(ready: boolean) {
   return { state, problem, load, take };
 }
 
-export function SharedPage({ servers }: { servers: Server[] }) {
+export function SharedPage({ servers, remove }: { servers: Server[]; remove: (server: Server) => void }) {
   const now = useSyncExternalStore(subscribeNow, getNow);
-  const { state, problem, load, take } = useBackup(servers[0]?.state === "ready");
+  const self = useSelf();
+  const { state, problem, load, take } = useBackup(self.state === "ready");
   const [open, setOpen] = useState<Open>();
   const [done, setDone] = useState("");
   const [failed, setFailed] = useState("");
   const [busy, setBusy] = useState<Work>();
-  const several = servers.length > 1;
   const close = () => setOpen(undefined);
   const start = (dialog: Open) => { setDone(""); setFailed(""); setOpen(dialog); };
   const finish = (said: string, next?: BackupState) => {
@@ -76,11 +76,18 @@ export function SharedPage({ servers }: { servers: Server[] }) {
     return `New backups have nothing of ${shown(name)} any more.`;
   });
 
-  const copies: Row[] = servers.map((server) => {
+  // Those that only control others are no servers, and have a full copy, too.
+  const controllers = clientsOf(servers, client.shared()).filter(({ id }) => id !== self.id);
+  const all = [...(servers.some(({ key }) => key === "") ? [] : [self]), ...servers, ...controllers];
+  const several = all.length > 1;
+  const copies: Row[] = all.map((server) => {
     const changed = server.machine?.lastChange;
-    const about = [server.state === "offline" && seenWords(server.lastSeen, now), changed ? `Last changed a setting ${whenWords(changed, now)}` : "Has not changed a setting"].filter(Boolean).join(". ");
+    const about = [isClient(server) && `Only controls other computers. Key ${keyWords(server.id!)}`, server.state === "offline" && seenWords(server.lastSeen, now), changed ? `Last changed a setting ${whenWords(changed, now)}` : "Has not changed a setting"].filter(Boolean).join(". ");
     const { tone, ...state } = copyWords(server);
-    return { id: `copy-${server.key}`, testId: "copy", dataName: server.name, name: serverName(server), about, icon: <Icon name={server.key === "" ? "laptop" : "server"} />, state: { ...state, tone } };
+    return { id: `copy-${server.key}`, testId: "copy", dataName: server.name, name: serverName(server), about, icon: <Icon name={server.key === "" || isClient(server) ? "laptop" : "server"} />, state: { ...state, tone },
+      // A server has it on its own page.
+      ...(controllers.includes(server) ? { control: <button type="button" className="secondary" data-testid="copy-remove" aria-label={`Remove ${serverName(server)}`} onClick={() => remove(server)}>Remove</button> } : {}),
+    };
   });
   const { kit, repository } = state ?? {};
   const first = "Make a recovery kit first";
@@ -111,8 +118,8 @@ export function SharedPage({ servers }: { servers: Server[] }) {
       control: <button type="button" className="secondary" data-testid="backup-restore" onClick={() => start("restore")}>Restore</button>,
     },
   ];
-  const nameOf = (machine: string, name: string) => shown(nameWithKey(machine, name, servers));
-  const inGroup = servers.filter(({ id }) => state?.missing.some(({ machine }) => machine === id));
+  const nameOf = (machine: string, name: string) => shown(nameWithKey(machine, name, all));
+  const inGroup = all.filter(({ id }) => state?.missing.some(({ machine }) => machine === id));
   const count = (machine: string) => state?.missing.find((one) => one.machine === machine)?.count ?? 0;
   const own = inGroup.find(({ key }) => key === "");
   // A hacked computer can make up others. So those that the user installed from here come first.

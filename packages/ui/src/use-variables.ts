@@ -1,7 +1,7 @@
 import type { Server, Shared, TerminalRun, Variable, Variables } from "@ade/client";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { choicesOf, spread, type Names } from "./all-variables.ts";
-import { client } from "./core.ts";
+import { client, useSelf } from "./core.ts";
 import { shown, words } from "./page.tsx";
 import type { Book } from "./save-variables.ts";
 
@@ -15,13 +15,15 @@ const withOne = <T>(all: By<T>, key: string, value: T): By<T> => new Map(all).se
 const without = <T>(all: By<T>, key: string): By<T> => (all.has(key) ? new Map([...all].filter(([one]) => one !== key)) : all);
 
 /** The maps are by the key of the server. */
-export type Known = Book & { names: Names; allowed: By<TerminalRun[]>; problems: By<string>; load: () => void };
+export type Known = Book & { names: Names; allowed: By<TerminalRun[]>; problems: By<string>; /** Why the list of the computers could not be read. */ unread: string; load: () => void };
 
 export function useAllVariables(servers: Server[]): Known {
   const [answers, setAnswers] = useState<By<Variables>>(new Map());
   const [allowed, setAllowed] = useState<By<TerminalRun[]>>(new Map());
   const [problems, setProblems] = useState<By<string>>(new Map());
   const [shared, setShared] = useState<Shared>();
+  const [unread, setUnread] = useState("");
+  const readShared = useRef(() => {});
   const turns = useRef(new Map<string, number>());
   /** Takes an answer, unless a later one was asked for in the meantime. */
   const ask = useCallback(<T>(what: string, answer: Promise<T>, take: (answer: T) => void, fail: (problem: string) => void) => {
@@ -40,6 +42,7 @@ export function useAllVariables(servers: Server[]): Known {
   // One that is away keeps its last answer, and is asked again when it is back.
   const ready = JSON.stringify(servers.filter(({ state }) => state === "ready").map(({ key }) => key));
   const load = useCallback(() => (JSON.parse(ready) as string[]).forEach(readVariables), [ready, readVariables]);
+  const again = useCallback(() => { load(); readShared.current(); }, [load]);
   useEffect(() => {
     load();
     const stops = (JSON.parse(ready) as string[]).flatMap((key) => {
@@ -51,14 +54,15 @@ export function useAllVariables(servers: Server[]): Known {
     return () => stops.forEach((stop) => stop());
   }, [ready, load, readVariables, ask]);
 
-  const atHome = servers[0]?.state === "ready";
+  const atHome = useSelf().state === "ready";
   useEffect(() => {
-    const read = () => ask("shared", client.home.shared(), setShared, (problem) => console.warn("shared", problem));
+    const read = () => ask("shared", client.home.shared(), (next) => { setShared(next); setUnread(""); }, setUnread);
+    readShared.current = read;
     if (atHome) read();
     return client.home.onShared(read);
   }, [atHome, ask]);
   useEffect(() => () => turns.current.clear(), []);
 
   const book = useMemo((): Book => ({ servers, answers, shared, all: spread(servers, answers, shared), choices: choicesOf(servers, answers) }), [servers, answers, shared]);
-  return { ...book, names, allowed, problems, load };
+  return { ...book, names, allowed, problems, unread, load: again };
 }

@@ -114,7 +114,7 @@ const variable = shape({
 const use = shape({ at: number, sessionId: text, agent: text, command: text, names: listOf(text), exitCode: nullOr(number) });
 export const readVariables = checked<Variables>("its variables", shape({ variables: distinct(variable), projects: listOf(project), broken: listOf(text), uses: listOf(use), programs: text }));
 
-const machine = shape({ id: text, name: text, addresses: listOf(text), lastSeen: nullOr(number), lastChange: nullOr(number), missing: nullOr(number), problem: nullOr(text), control: flag, host: maybe(text), recipient: maybe(text) });
+const machine = shape({ id: text, name: text, addresses: listOf(text), lastSeen: nullOr(number), lastChange: nullOr(number), missing: nullOr(number), problem: nullOr(text), control: flag, client: maybe(flag), host: maybe(text), recipient: maybe(text) });
 export const readShared = checked<Shared>("its group", shape({ me: text, machines: distinct(machine), door: nullOr(number), removedBy: nullOr(text), variables: optional(listOf(shape({ id: text, machine: text, at: number }))), removed: optional(distinct(shape({ id: text, name: text, at: number }))) }));
 
 const count = shape({ settings: number, variables: number, others: number });

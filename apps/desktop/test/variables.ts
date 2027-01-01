@@ -57,6 +57,7 @@ let daemon: ChildProcess | undefined;
 async function pageChecks(): Promise<void> {
   const server = (pretendServer = await new FakeServer().start());
   server.agents = [{ id: "claude", name: "Claude" }];
+  server.shared = { me: "aaaa1111bbbb2222", machines: [{ id: "aaaa1111bbbb2222", name: "This Mac", addresses: [], lastSeen: null, lastChange: null, missing: 0, problem: null, control: false }], door: null, removedBy: null };
   story(server);
   const now = Date.now();
   const projects = [{ key: "/work/acme-api", name: "acme-api" }, { key: "/work/storefront", name: "storefront" }];

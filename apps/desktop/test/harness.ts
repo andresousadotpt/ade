@@ -1,5 +1,5 @@
 // What the end-to-end checks with an agent share.
-import { existsSync, mkdirSync, mkdtempSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, writeFileSync } from "node:fs";
 import { connect, createServer, type Socket } from "node:net";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
@@ -42,12 +42,22 @@ export async function until(what: string, test: () => Promise<boolean>, timeout 
 /** Nobody has to see the windows. But Linux never draws a hidden one, so there they are shown, on the virtual screen of scripts/check.sh. */
 export const windows: Record<string, string> = process.platform === "linux" ? {} : { ADE_WINDOW: "hidden" };
 
-export async function launch(env: Record<string, string>): Promise<{ app: ElectronApplication; page: Page }> {
+/** ADE was used here before, so it begins without the first run. */
+export function usedBefore(user: string): void {
+  mkdirSync(user, { recursive: true });
+  const file = join(user, "computer.json");
+  if (!existsSync(file)) writeFileSync(file, JSON.stringify({ role: "server", step: "done" }));
+}
+
+/** `fresh`: with the first run, when the folder of the app is new. */
+export async function launch(env: Record<string, string>, { fresh = false } = {}): Promise<{ app: ElectronApplication; page: Page }> {
+  const user = env.ADE_USER_DATA ?? join(folder, "user");
+  if (!fresh) usedBefore(user);
   const electron = (await import("electron")).default as unknown as string;
   const { ADE_URL, ADE_TOKEN, ADE_AGENTS, ADE_WINDOW, ...rest } = process.env;
   const app = await _electron.launch({
     executablePath: electron, args: [join(builtApp, "apps/desktop")],
-    env: { ...(rest as Record<string, string>), ADE_MACHINE_PORT: "0", ADE_BENCH: "1", ...windows, ADE_USER_DATA: join(folder, "user"), ADE_WORKTREES: join(folder, "worktrees"), ...env },
+    env: { ...(rest as Record<string, string>), ADE_MACHINE_PORT: "0", ADE_BENCH: "1", ...windows, ADE_USER_DATA: user, ADE_WORKTREES: join(folder, "worktrees"), ...env },
   });
   const page = await app.firstWindow();
   page.setDefaultTimeout(10_000);

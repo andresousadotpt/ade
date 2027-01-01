@@ -6,6 +6,7 @@ import { dirname, extname, join, resolve, sep } from "node:path";
 import { Daemon, givenEndpoint, machinePort, phoneDoor, type Endpoint } from "./daemon.ts";
 import { mayOpen } from "./links.ts";
 import { Notices, readNotice } from "./notices.ts";
+import { isRole, isStep, SetupFile, type Setup } from "./role.ts";
 import { Ways } from "./ways.ts";
 
 const ORIGIN = "app://ade";
@@ -41,6 +42,8 @@ protocol.registerSchemesAsPrivileged([
 ]);
 
 let daemon: Daemon | undefined;
+/** What this computer does. Undefined when someone else started the server. */
+let setup: SetupFile | undefined;
 let endpoint: () => Promise<Endpoint>;
 const given = givenEndpoint(process.env);
 if (given) {
@@ -49,9 +52,12 @@ if (given) {
   const built = ["release", "debug"].map((kind) => join(ROOT, "target", kind, "ade-daemon")).find(existsSync);
   const program = process.env.ADE_DAEMON ?? built ?? join(ROOT, "target/release/ade-daemon");
   const servers = process.env.ADE_SERVERS ? resolve(process.env.ADE_SERVERS) : join(dirname(program), "servers");
+  const data = process.env.ADE_DATA ?? join(app.getPath("userData"), "server");
+  setup = new SetupFile(join(app.getPath("userData"), "computer.json"), data);
   daemon = new Daemon({
     program,
-    data: process.env.ADE_DATA ?? join(app.getPath("userData"), "server"),
+    data,
+    client: setup.now().role !== "server",
     agents: process.env.ADE_AGENTS ? resolve(process.env.ADE_AGENTS) : undefined,
     worktrees: resolve(process.env.ADE_WORKTREES || join(homedir(), "ade/worktrees")),
     phones: phoneDoor(process.env, join(ROOT, "packages/ui/phone/dist")),
@@ -70,6 +76,23 @@ function checkSender({ senderFrame }: IpcMainInvokeEvent): void {
 ipcMain.handle("ade:connection", (event) => {
   checkSender(event);
   return endpoint();
+});
+
+/** The first screen depends on this, so the page waits for it. It is in memory here. */
+ipcMain.on("ade:setup", (event) => {
+  event.returnValue = (setup ? { ...setup.now(), fixed: false } : { role: "server", step: "done", fixed: true }) satisfies Setup & { fixed: boolean };
+});
+/** Answers when the server runs in its new role. */
+ipcMain.handle("ade:set-role", async (event, role: unknown): Promise<void> => {
+  checkSender(event);
+  if (!setup || !daemon || !isRole(role)) throw new Error("refused");
+  setup.setRole(role);
+  await daemon.setClient(role === "client");
+});
+ipcMain.handle("ade:set-step", (event, step: unknown): void => {
+  checkSender(event);
+  if (!setup || !isStep(step)) throw new Error("refused");
+  setup.setStep(step);
 });
 
 const ways = new Ways(() => endpoint());

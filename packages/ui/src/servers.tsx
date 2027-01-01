@@ -2,19 +2,21 @@ import type { About, Machine, Server, Session, Shared } from "@ade/client";
 import { serverOf } from "@ade/client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { AgentIcon, useAgent } from "./agent-icon.tsx";
-import { closeServers, newSessionOn, openServers, openSession, openSignIn, type ServersPage } from "./app.ts";
+import { closeServers, newSessionOn, openAdd, openServers, openSession, openSignIn, type ServersPage } from "./app.ts";
+import { few, nameWithKey } from "./backup-names.ts";
 import { getNow, subscribeNow } from "./clock.ts";
-import { client, useServers } from "./core.ts";
+import { client, useSelf, useServers } from "./core.ts";
+import { LeaveQuestion } from "./leave-group.tsx";
 import { Dialog } from "./dialog.tsx";
 import { EnvironmentPage } from "./environment.tsx";
 import { Icon } from "./icons.tsx";
 import { Menu } from "./menu.tsx";
 import { moveFocus, PageView, SectionView, shown, words, type Row } from "./page.tsx";
-import { AddServer } from "./add-server.tsx";
 import { CarryHelp } from "./carry-help.tsx";
 import { InstallServer, type Wanted } from "./install.tsx";
 import { isOlder } from "./install-words.ts";
-import { addressProblem, addressWords, awayWords, behindWords, countSessions, countWords, cpuWords, facts, keyWords, memoryWords, seenWords, serverName, span, STATES } from "./server-words.ts";
+import { runsHere } from "./role.ts";
+import { addressProblem, addressWords, awayWords, behindWords, clientsOf, countSessions, countWords, cpuWords, facts, isClient, keyWords, memoryWords, seenWords, serverName, span, STATES } from "./server-words.ts";
 import { SharedPage } from "./shared-page.tsx";
 import { groupSessions } from "./session-list.ts";
 import { useAllVariables } from "./use-variables.ts";
@@ -73,12 +75,13 @@ function useOwnVersion(): string {
 
 export default function Servers({ page }: { page: ServersPage }) {
   const servers = useServers();
+  const self = useSelf();
   const sessions = useSessions();
-  const [adding, setAdding] = useState(false);
   const [removing, setRemoving] = useState<Server>();
   const [installing, setInstalling] = useState<Wanted>();
   const nav = useRef<HTMLElement>(null);
   const on = typeof page === "object" ? servers.find(({ key }) => key === page.server) : undefined;
+  const isSelf = typeof page === "object" && page.server === "" && !runsHere();
 
   useLayoutEffect(() => nav.current!.querySelector<HTMLElement>("[aria-current]")?.focus(), []);
   useEffect(() => {
@@ -111,13 +114,14 @@ export default function Servers({ page }: { page: ServersPage }) {
           {item("Shared settings", "sync", "shared", page === "shared", "servers-shared", behindWords(servers))}
           {item("Environment", "key", "environment", page === "environment", "servers-environment", "")}
           {servers.map((server) => item(serverName(server), server.key === "" ? "laptop" : "server", { server: server.key }, on === server, "servers-one", side(server)))}
+          {!runsHere() && item(serverName(self), "laptop", { server: "" }, isSelf, "servers-self", "")}
         </div>
       </nav>
       {page === "environment" ? <EnvironmentPage servers={servers} />
-        : page === "shared" ? <SharedPage servers={servers} />
+        : page === "shared" ? <SharedPage servers={servers} remove={setRemoving} />
+        : isSelf ? <ThisClient self={self} />
         : on ? <OneServer key={on.key} server={on} sessions={sessions} remove={() => setRemoving(on)} install={(task) => setInstalling({ task, server: on })} />
-        : <AllServers servers={servers} sessions={sessions} add={() => setAdding(true)} remove={setRemoving} />}
-      {adding && <AddServer close={() => setAdding(false)} />}
+        : <AllServers servers={servers} sessions={sessions} add={() => openAdd("choose")} remove={setRemoving} />}
       {installing && <InstallServer wanted={installing} close={() => setInstalling(undefined)} />}
       {removing && <RemoveServer server={removing} servers={servers} close={() => setRemoving(undefined)} />}
     </div>
@@ -133,6 +137,9 @@ function AllServers({ servers, sessions, add, remove }: { servers: Server[]; ses
   const looks = useLooks(servers);
   const waiting = groupSessions(sessions).needs_you.filter(({ id }) => servers.some((server) => server.key === serverOf(id) && server.state === "ready")).sort((a, b) => a.statusAt - b.statusAt);
   const removed = client.shared()?.removedBy;
+  const self = useSelf();
+  // A server can say at any time that it runs no agents, and is then not in the list.
+  const clients = clientsOf(servers, client.shared()).filter(({ id }) => id !== self.id).map(({ id, name }, _, all) => shown(nameWithKey(id!, name, [...servers, ...all])));
   return (
     <PageView
       name="Servers" about="Computers that run your agents. Their sessions go on when this app is closed there or here." testId="servers-page"
@@ -142,6 +149,12 @@ function AllServers({ servers, sessions, add, remove }: { servers: Server[]; ses
       <ul className="server-rows">
         {servers.map((server) => <ServerRow key={server.key} server={server} sessions={sessions} look={looks.get(server.key)} now={now} remove={() => remove(server)} />)}
       </ul>
+      {clients.length > 0 && (
+        <div className="server-box" data-testid="server-clients">
+          <p>{list(few(clients))} {clients.length === 1 ? "is in the group, too, and only controls" : "are in the group, too, and only control"} other computers.</p>
+          <button type="button" className="secondary" onClick={() => openServers("shared")}>Shared settings</button>
+        </div>
+      )}
       {waiting.length > 0 && (
         <section>
           <h2>Waiting for you</h2>
@@ -269,6 +282,16 @@ function OneServer({ server, sessions, remove, install }: { server: Server; sess
   );
 }
 
+/** This computer, when it only controls others. */
+function ThisClient({ self }: { self: Server }) {
+  return (
+    <PageView name={serverName(self)} about="It only controls your other computers. You can change that in Settings." testId="server-page">
+      {self.machine && <Card key={self.machine.name} server={self} />}
+      <Leave />
+    </PageView>
+  );
+}
+
 function OwnSession({ session, away, now }: { session: Session; away: boolean; now: number }) {
   const agent = useAgent(session.agent, session.id);
   const name = agent?.name ?? session.agent;
@@ -287,6 +310,8 @@ function OwnSession({ session, away, now }: { session: Session; away: boolean; n
 function Card({ server: { key, machine } }: { server: Server }) {
   const { id, name, addresses } = machine!;
   const home = key === "";
+  /** Nobody connects to a computer that only controls others. */
+  const isReached = !home || runsHere();
   const form = useRef<HTMLFormElement>(null);
   const [problem, setProblem] = useState("");
   const [said, setSaid] = useState("");
@@ -295,7 +320,7 @@ function Card({ server: { key, machine } }: { server: Server }) {
     event.preventDefault();
     if (busy) return;
     const [nameField, addressField] = [...form.current!.querySelectorAll("input")];
-    const address = addressField!.value.trim();
+    const address = (addressField?.value ?? addresses[0] ?? "").trim();
     const wrong = nameField!.value.trim() === "" ? "It needs a name" : address === "" ? undefined : addressProblem(address);
     setSaid("");
     if (wrong) return setProblem(wrong);
@@ -306,17 +331,17 @@ function Card({ server: { key, machine } }: { server: Server }) {
   const door = client.shared()?.door;
   return (
     <section>
-      <h2>Name and address</h2>
+      <h2>{isReached ? "Name and address" : "Name"}</h2>
       <form ref={form} className="server-box server-card" onSubmit={save} onInput={() => { setProblem(""); setSaid(""); }}>
         <label>Name<input type="text" className="value-field" data-testid="machine-name" maxLength={60} autoComplete="off" spellCheck={false} defaultValue={name} /></label>
-        <label>Address<input type="text" className="value-field" data-testid="machine-address" maxLength={300} autoComplete="off" spellCheck={false} placeholder="http://mac-mini:41830" defaultValue={addresses[0] ?? ""} /></label>
+        {isReached && <label>Address<input type="text" className="value-field" data-testid="machine-address" maxLength={300} autoComplete="off" spellCheck={false} placeholder="http://mac-mini:41830" defaultValue={addresses[0] ?? ""} /></label>}
         <button type="submit" className="secondary" data-testid="machine-save" disabled={busy}>Save</button>
         {(problem || said) && <p className={problem ? "form-note error" : "form-note"} role={problem ? "alert" : "status"} data-testid="machine-said">{problem || said}</p>}
         <p className="form-note code-order">Key: {keyWords(id)}</p>
-        <p className="form-note">{home ? "Your other computers see this name, and reach this one at the address." : "The name changes on all your computers. The address is only where this computer looks for it."}</p>
+        <p className="form-note">{!isReached ? "Your other computers see this name." : home ? "Your other computers see this name, and reach this one at the address." : "The name changes on all your computers. The address is only where this computer looks for it."}</p>
         {machine!.problem && !home && <p className="form-note warning">Copying settings: {shown(machine!.problem)}</p>}
       </form>
-      {home && (door ? <CarryHelp port={door} /> : <p className="settings-note">Other computers can't connect, because the port for them is in use. Another ADE may run on this computer.</p>)}
+      {home && isReached && (door ? <CarryHelp port={door} /> : <p className="settings-note">Other computers can't connect, because the port for them is in use. Another ADE may run on this computer.</p>)}
     </section>
   );
 }
@@ -336,7 +361,7 @@ function Apps({ server }: { server: Server }) {
     return from.onShared(load);
   }, [ready, from, load]);
   const mine = client.shared()?.me;
-  const nameOf = ({ id, name }: Machine) => (id === mine ? serverName(client.servers()[0]) : shown(name));
+  const nameOf = ({ id, name }: Machine) => (id === mine ? serverName(client.self()) : shown(name));
   const aboutOf = (machine: Machine) => `${machine.id === mine ? "This app" : addressWords(machine.addresses[0])}, key ${keyWords(machine.id)}`;
   const others = shared?.machines.filter(({ id }) => id !== shared.me) ?? [];
   const change = (id: string, allowed: boolean) => {
@@ -394,31 +419,16 @@ function Apps({ server }: { server: Server }) {
 
 function Leave() {
   const [asked, setAsked] = useState(false);
-  const [problem, setProblem] = useState("");
-  const [busy, setBusy] = useState(false);
   const alone = (client.shared()?.machines.length ?? 1) < 2;
   if (alone) return null;
-  const leave = () => {
-    setBusy(true);
-    client.home.leaveGroup().then(() => setAsked(false), (error: unknown) => setProblem(words(error))).finally(() => setBusy(false));
-  };
   return (
     <section>
       <h2>Leave the group</h2>
       <div className="server-box">
         <p>This computer is then alone. Your other computers keep the shared settings, and so does this one.</p>
-        <button type="button" className="secondary error" data-testid="group-leave" onClick={() => { setProblem(""); setAsked(true); }}>Leave</button>
+        <button type="button" className="secondary error" data-testid="group-leave" onClick={() => setAsked(true)}>Leave</button>
       </div>
-      {asked && (
-        <Dialog name="leave-question" title="Leave the group?" about="All other servers go away from this app" close={() => setAsked(false)}>
-          <p>Nothing is deleted on the other computers. To come back, this one needs a new invitation.</p>
-          <p className="dialog-error" role="alert">{problem}</p>
-          <div className="dialog-actions">
-            <button type="button" className="secondary error" data-testid="group-leave-sure" disabled={busy} onClick={leave}>Leave</button>
-            <button type="button" className="primary" onClick={() => setAsked(false)}>Stay</button>
-          </div>
-        </Dialog>
-      )}
+      {asked && <LeaveQuestion close={() => setAsked(false)} />}
     </section>
   );
 }
@@ -441,7 +451,7 @@ function RemoveServer({ server, servers, close }: { server: Server; servers: Ser
     setBusy(true);
     client.home.removeMachine(server.id!).then(() => {
       close();
-      openServers("all");
+      openServers(isClient(server) ? "shared" : "all");
     }, (error: unknown) => {
       setBusy(false);
       setProblem(words(error));
@@ -450,8 +460,13 @@ function RemoveServer({ server, servers, close }: { server: Server; servers: Ser
   return (
     <Dialog name="remove-server" title={`Remove ${name}?`} about="From all your computers, not only from this one" close={close}>
       <ul className="facts">
-        <li><Icon name="server" /><span>Nothing is deleted on {name}. ADE's server goes on there, alone, and so do its agents.</span></li>
-        <li className="warn"><Icon name="alert" /><span>Its sessions and chats, and code that was not pushed, are only there. This app forgets what it saved of them.</span></li>
+        {isClient(server) ? <li><Icon name="laptop" /><span>Nothing is deleted on {name}. It can't use your other computers any more.</span></li> : (
+          <>
+            <li><Icon name="server" /><span>Nothing is deleted on {name}. ADE's server goes on there, alone, and so do its agents.</span></li>
+            <li className="warn"><Icon name="alert" /><span>Its sessions and chats, and code that was not pushed, are only there. This app forgets what it saved of them.</span></li>
+          </>
+        )}
+        <li><Icon name="key" /><span>Its key begins with <b className="code-order" data-testid="remove-server-key">{keyWords(server.id!)}</b>. Two computers can have the same name.</span></li>
         <li className="warn"><Icon name="alert" /><span>It can't come back with the same key. To add it again, it needs a new invitation.</span></li>
         {there.length + unnamed > 0 && <li className="warn" data-testid="remove-server-variables"><Icon name="lock" /><span>{there.length > 0 ? `It still knows ${someOf(there)}${unnamed > 0 ? `, and ${unnamed} more without a name here` : ""}` : `It still knows ${unnamed === 1 ? "1 variable" : `${unnamed} variables`}`}. Afterwards, the page Environment shows what to replace.</span></li>}
       </ul>

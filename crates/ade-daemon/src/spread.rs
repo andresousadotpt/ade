@@ -7,6 +7,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 
+use crate::shared::boxes::News;
 use crate::shared::saves::Wanted;
 use crate::{App, log};
 
@@ -73,7 +74,11 @@ async fn give_and_take(app: &App) -> Result<()> {
     let variables = &app.agents.variables;
     let mine = app.shared.my_variables(&variables.taken().await?).await?;
     // Opening them takes a while, and the user can save something in between.
-    let mut news = mine.news.into_iter().peekable();
+    // One that only controls others gets no variables, and still loses those that are taken away. What
+    // waits for it is taken when it runs agents again.
+    let is_wanted = |one: &News| !app.client || one.sealed.is_none();
+    let (news, later): (Vec<_>, Vec<_>) = mine.news.into_iter().partition(is_wanted);
+    let mut news = news.into_iter().peekable();
     while news.peek().is_some() {
         let some = news.by_ref().take(AT_ONCE).collect();
         variables.take(mine.place.clone(), some).await?;
@@ -83,7 +88,9 @@ async fn give_and_take(app: &App) -> Result<()> {
     }
     let key = variables.recipient().await?;
     let key = (mine.recipient.as_ref() != Some(&key)).then_some(key);
-    let unsaid = variables.unsaid(mine.place.clone()).await?;
+    let mut unsaid = variables.unsaid(mine.place.clone(), app.client).await?;
+    // Saying that it is gone would take away the new one that waits.
+    unsaid.keep(|id| !later.iter().any(|one| one.id == id));
     if key.is_none() && unsaid.boxes.is_empty() {
         return Ok(());
     }

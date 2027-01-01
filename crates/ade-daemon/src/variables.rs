@@ -866,6 +866,15 @@ pub struct Unsaid {
     revs: Vec<i64>,
 }
 
+impl Unsaid {
+    /// Leaves out what nobody has to know now.
+    pub fn keep(&mut self, is_wanted: impl Fn(&str) -> bool) {
+        let all = self.boxes.drain(..).zip(self.revs.drain(..));
+        let kept: Vec<_> = all.filter(|((id, _), _)| is_wanted(id)).collect();
+        (self.boxes, self.revs) = kept.into_iter().unzip();
+    }
+}
+
 fn taken(conn: &Connection) -> Result<BTreeMap<String, Taken>> {
     let mut statement = conn.prepare_cached("SELECT * FROM variable_boxes")?;
     let taken = statement.query_map([], |row| {
@@ -1027,8 +1036,9 @@ impl Variables {
         Ok(())
     }
 
-    /// What is here, and not in the shared settings of this group.
-    pub async fn unsaid(&self, place: String) -> Result<Unsaid> {
+    /// What is here, and not in the shared settings of this group. `lost`: also what others took
+    /// away, because they can't know otherwise that it is gone.
+    pub async fn unsaid(&self, place: String, lost: bool) -> Result<Unsaid> {
         let read = self.store.read(move |conn| {
             let (entries, taken) = (entries(conn)?, taken(conn)?);
             let in_group = |id: &String| taken.get(id).filter(|taken| taken.place == place);
@@ -1037,7 +1047,8 @@ impl Variables {
                 revs: Vec::new(),
             };
             let gone = taken.iter().filter(|(id, one)| {
-                one.place == place && !one.gone && !entries.iter().any(|entry| entry.id == **id)
+                let is_known = one.gone && !(lost && !place.ends_with(&one.told.machine));
+                one.place == place && !is_known && !entries.iter().any(|entry| entry.id == **id)
             });
             for (id, one) in gone {
                 unsaid.boxes.push((id.clone(), None));

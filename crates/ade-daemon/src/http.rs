@@ -114,16 +114,40 @@ pub fn router(app: &Arc<App>) -> Router {
             .route("/bench/drop", post(drop_sockets))
             .route("/bench/memory", get(memory_use));
     }
-    router
+    let router = router
         .merge(crate::install::routes())
         .merge(crate::backup::routes())
         // Written out, so that the guard also stands before unknown addresses after the merge.
         .fallback(async || StatusCode::NOT_FOUND)
+        .layer(from_fn_with_state(Arc::clone(app), only_controls))
         .layer(from_fn_with_state(Arc::clone(app), guard))
-        .with_state(Arc::clone(app))
+        .with_state(Arc::clone(app));
+    if app.client {
+        // Nothing of an agent or a terminal runs here.
+        return router;
+    }
+    router
         // Outside the guard: this has its own checks, and the app's token does not open it.
         .merge(mcp::router(app))
         .merge(terminal::router(app))
+}
+
+pub const ONLY_CONTROLS: &str = "This computer only controls other computers";
+
+async fn only_controls(State(app): State<Arc<App>>, request: Request, next: Next) -> Response {
+    let changes = request.method() != Method::GET && request.method() != Method::HEAD;
+    if app.client && changes && !may_change_on_client(request.uri().path()) {
+        return refuse(StatusCode::CONFLICT, ONLY_CONTROLS);
+    }
+    next.run(request).await
+}
+
+/// What can be changed on a computer that runs no agents.
+fn may_change_on_client(path: &str) -> bool {
+    path == "/copies/remove"
+        || ["/shared/", "/servers/", "/installs", "/backup/"]
+            .iter()
+            .any(|begin| path.starts_with(begin))
 }
 
 /// The same for the apps of other machines, on the port for machines. They show a pass.

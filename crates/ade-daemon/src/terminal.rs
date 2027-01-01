@@ -158,10 +158,17 @@ struct Values {
 
 impl Terminals {
     /// Writes down how to reach this server, and the program `ade` for the user's shell.
-    pub fn open(data: &Path, port: u16) -> Result<Self> {
+    /// Without a port, the program in the terminal finds no server.
+    pub fn open(data: &Path, port: Option<u16>) -> Result<Self> {
         let token = crate::random_hex::<32>()?;
-        let about = json!({ "port": port, "token": token }).to_string();
-        write(&data.join(FILE), about.as_bytes(), 0o600)?;
+        if let Some(port) = port {
+            let about = json!({ "port": port, "token": token }).to_string();
+            write(&data.join(FILE), about.as_bytes(), 0o600)?;
+        } else if let Err(error) = std::fs::remove_file(data.join(FILE))
+            && error.kind() != std::io::ErrorKind::NotFound
+        {
+            return Err(error).context("cannot take the server away from the terminal");
+        }
         let folder = data.join("bin");
         std::fs::create_dir_all(&folder)?;
         std::fs::set_permissions(&folder, Permissions::from_mode(0o700))?;

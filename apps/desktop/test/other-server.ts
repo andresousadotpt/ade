@@ -28,9 +28,10 @@ export class Other {
   constructor(name: string) {
     this.name = name;
   }
-  async start(): Promise<this> {
+  /** `client`: it runs no agents, and only controls others. */
+  async start(client = false): Promise<this> {
     const { ADE_TOKEN: _, ...env } = process.env;
-    const args = ["--port", "0", "--data", join(folder, this.name), "--worktrees", join(folder, `${this.name}-copies`), "--agents", agentsFile(this.name, `Agent of ${this.name}`), "--machine-port", String(this.#door)];
+    const args = ["--port", "0", "--data", join(folder, this.name), "--worktrees", join(folder, `${this.name}-copies`), ...(client ? ["--client"] : ["--agents", agentsFile(this.name, `Agent of ${this.name}`), "--machine-port", String(this.#door)])];
     const child = spawn(built("ade-daemon"), args, { env, stdio: ["ignore", "pipe", "inherit"] });
     this.#child = child;
     const ready = await new Promise<{ port: number; token: string; machinePort: number }>((done, failed) => {

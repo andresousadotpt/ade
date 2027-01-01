@@ -29,7 +29,7 @@ vi.mock("../src/core.ts", () => ({ client: { home: {} } }));
 vi.mock("../src/app.ts", () => ({ isMac: false }));
 vi.hoisted(() => {
   const none = new Proxy(() => {}, { get: (_, name) => (name === Symbol.toPrimitive ? () => "" : none), apply: () => none }) as never;
-  Object.assign(globalThis, { indexedDB: { open: () => ({}) }, window: { ade: { bench: false }, addEventListener() {}, matchMedia: () => none }, document: none, localStorage: { getItem: () => null, setItem() {} } });
+  Object.assign(globalThis, { indexedDB: { open: () => ({}) }, window: { ade: { bench: false, setup: () => ({ role: "server", step: "done", fixed: true }) }, addEventListener() {}, matchMedia: () => none }, document: none, localStorage: { getItem: () => null, setItem() {} } });
 });
 const { choicesOf, spread } = await import("../src/all-variables.ts");
 const { VariableDialogs } = await import("../src/variable-dialogs.tsx");

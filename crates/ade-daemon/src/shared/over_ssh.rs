@@ -90,7 +90,7 @@ impl Shared {
     /// The settings in a folder that no server uses now.
     pub fn offline(data: &Path) -> Result<Arc<Self>> {
         let (tasks, stop) = (TaskTracker::new(), CancellationToken::new());
-        Self::new(data, Store::open(data)?, None, tasks, stop)
+        Self::new(data, Store::open(data)?, None, false, tasks, stop)
     }
 
     /// `leave`: it starts again, alone and with a new key, when it isn't alone.
@@ -145,8 +145,8 @@ impl Shared {
                  first",
             ));
         }
-        self.add_machine(&mut state, &card.id, &name, &addresses)
-            .await?;
+        let about = about(&name, &addresses, false);
+        self.add_machine(&mut state, &card.id, &about).await?;
         let everything = (Offer::default(), BTreeSet::new(), usize::MAX);
         let (changes, _) = state
             .log
@@ -180,7 +180,7 @@ impl Shared {
         if from == state.me.id || !log.is_member(&from) || !log.is_member(&state.me.id) {
             bail!("these settings are not for this computer");
         }
-        let own = about(&name, &addresses);
+        let own = about(&name, &addresses, false);
         self.settle_in(&mut state, log, entries, &own, &from, true)
             .await
             .map_err(|Failure(_, problem)| anyhow!(problem))

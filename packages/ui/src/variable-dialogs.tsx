@@ -1,9 +1,10 @@
 import type { Environment, Server, Variable } from "@ade/client";
 import { VariablesExist } from "@ade/client";
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type ReactNode } from "react";
-import { choiceOf, idFor, thereAlready, whyNot, type Choice, type Spread } from "./all-variables.ts";
+import { choiceOf, clientsWith, idFor, thereAlready, unsureWith, whyNot, type Choice, type Spread } from "./all-variables.ts";
 import { isMac } from "./app.ts";
 import { client } from "./core.ts";
+import { nameWithKey } from "./backup-names.ts";
 import { Dialog } from "./dialog.tsx";
 import { Back, Doubts } from "./doubts.tsx";
 import { readEnv, startsPlain, type EnvEntry } from "./env-file.ts";
@@ -70,8 +71,8 @@ function KindSwitch({ name, kind, change, disabled }: { name: string; kind: Kind
 }
 
 /** The servers that can get something for this project, and why the others can't. */
-function ticksFor(book: Book, choice: Choice | null): Tick[] {
-  return book.servers.map((server) => {
+function ticksFor(book: Book, choice: Choice | null, servers = book.servers): Tick[] {
+  return servers.map((server) => {
     const off = whyNot(server, book.answers.get(server.key), recipientOf(book, server), choice);
     return { server, ...(off === undefined ? (server.state === "ready" ? {} : { about: `${awayWords(server)}. It gets this when it is back` }) : { off }) };
   });
@@ -113,6 +114,7 @@ function VariableDialog({ book, first, variable, close, finish }: DialogProps & 
     return { server, ...(off !== undefined ? { off } : claimed ? claims : {}) };
   })];
   const servers = usable(ticks, chosen);
+  const clients = variable ? clientsWith(variable) : [];
   const environment = variable ? variable.environment : place.environment;
   const typedName = () => variable?.name ?? nameField.current!.value.trim();
   const there = (name: string) => thereAlready(book.all, name, choice, environment, alone ? [""] : servers.map(({ key }) => key));
@@ -199,6 +201,7 @@ function VariableDialog({ book, first, variable, close, finish }: DialogProps & 
             </ServerTicks>
           </div>
         )}
+        {alone && clients.length > 0 && <p className="form-note" data-testid="variable-clients">{list(clients.map(serverName))} {clients.length === 1 ? "keeps the value that it has" : "keep the value that they have"}.</p>}
         <p className="dialog-error" role="alert" data-testid="variable-problem">{problem}</p>
         <div className="dialog-actions">
           <button type="button" className="refuse" onClick={close}>Cancel</button>
@@ -218,6 +221,14 @@ function VariableDialog({ book, first, variable, close, finish }: DialogProps & 
   );
 }
 
+/** "laptop loses it only when it lets this app in." Empty when all of them are sure to lose it. */
+function unsureWords(unsure: Server[], all: readonly Server[]): string {
+  if (unsure.length === 0) return "";
+  const one = unsure.length === 1;
+  return `${list(unsure.map((server) => nameIn(server, all)))} ${one ? "loses it only when it lets" : "lose it only when they let"} this app in. Until ${one ? "it says" : "they say"} so, this page counts it there.`;
+}
+const nameIn = (server: Server, all: readonly Server[]): string => shown(nameWithKey(server.id ?? "", server.name, all.map(({ id, name }) => ({ id, name }))));
+
 /** Gives a variable to more servers, or takes it away from some. */
 function ServersDialog({ book, variable, close, finish }: DialogProps & { variable: Spread }) {
   const before = useMemo(() => new Set([...variable.on, ...variable.sealedFor].map(({ server }) => server.key)), [variable]);
@@ -230,16 +241,19 @@ function ServersDialog({ book, variable, close, finish }: DialogProps & { variab
   const unsure = new Set([...variable.on, ...variable.sealedFor].filter(({ claimed }) => claimed).map(({ server }) => server.key));
   const choice = variable.project === null ? null : (choiceOf(book.choices, variable) ?? null);
   const isUnknown = variable.project !== null && !choice;
-  const ticks = ticksFor(book, choice).map((tick): Tick => {
+  // One that runs no agents can only lose it.
+  const everyone = [...book.servers, ...clientsWith(variable)];
+  const ticks = ticksFor(book, choice, everyone).map((tick): Tick => {
     const { server } = tick;
     if (before.has(server.key)) return chosen.has(server.key) ? { server, ...(unsure.has(server.key) ? claims : {}) } : { server, warning: true, about: variable.kind === "secret" ? `${serverName(server)} still knows the current value. Replace it where it came from, too` : "Its agents keep it until their next start" };
     if (isUnknown) return { server, off: UNKNOWN };
     if (!from) return { server, off: "No server that has the value is connected" };
-    return (variable.differs || from.server !== book.servers[0]) && !tick.off && !tick.about ? { server, about: `It gets the value of ${serverName(from.server)}` } : tick;
+    return (variable.differs || from.server.key !== "") && !tick.off && !tick.about ? { server, about: `It gets the value of ${serverName(from.server)}` } : tick;
   });
   const added = usable(ticks, chosen).filter(({ key }) => !before.has(key));
-  const taken = book.servers.filter(({ key }) => before.has(key) && !chosen.has(key));
-  const left = book.servers.filter(({ key }) => before.has(key) && chosen.has(key)).length + added.length;
+  const taken = everyone.filter(({ key }) => before.has(key) && !chosen.has(key));
+  const unsureLost = unsureWords(unsureWith(taken, book.shared), everyone);
+  const left = everyone.filter(({ key }) => before.has(key) && chosen.has(key)).length + added.length;
   const save = async () => {
     setBusy(true);
     setProblem("");
@@ -250,7 +264,7 @@ function ServersDialog({ book, variable, close, finish }: DialogProps & { variab
       setBusy(false);
       return setProblem(words(error));
     }
-    finish(`The servers of ${variable.name} are changed.${away(added)}`);
+    finish(`The servers of ${variable.name} are changed.${away(added)}${unsureLost && ` ${unsureLost}`}`);
   };
   return (
     <Dialog name="servers-dialog" title={`Servers with ${variable.name}`} about={`${variable.kind === "secret" ? "Secret" : "Plain variable"} for ${where(variable)}`} close={close}>
@@ -258,6 +272,7 @@ function ServersDialog({ book, variable, close, finish }: DialogProps & { variab
         <ServerTicks ticks={ticks} chosen={chosen} change={setChosen} busy={busy}>
           <p className="form-note" data-testid="variable-openers">{left === 0 ? "To take it away from all of them, delete it." : openWords(left, book.servers.filter(({ key }) => !before.has(key) && !added.some((one) => one.key === key)))}</p>
         </ServerTicks>
+        {unsureLost && <p className="form-note" data-testid="variable-unsure">{unsureLost}</p>}
         <p className="dialog-error" role="alert">{problem}</p>
         <div className="dialog-actions">
           <button type="button" className="refuse" onClick={close}>Cancel</button>
@@ -271,11 +286,15 @@ function ServersDialog({ book, variable, close, finish }: DialogProps & { variab
 function RemoveDialog({ book, variable, close, finish }: DialogProps & { variable: Spread }) {
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
-  const alone = isAlone(book);
+  // Others can have it from the time when they ran agents.
+  const alone = isAlone(book) && variable.sealedFor.length === 0;
   const servers = [...variable.on, ...variable.sealedFor].map(({ server }) => server);
+  const unsure = unsureWith(servers, book.shared);
+  const sure = servers.filter((server) => !unsure.includes(server));
+  const unsureLost = unsureWords(unsure, servers);
   const remove = () => {
     setBusy(true);
-    (alone ? client.home.removeVariable(variable.id) : takeAway(boxesOn(variable.id, servers))).then(() => finish(`${variable.name} is deleted.`), (error: unknown) => {
+    (alone ? client.home.removeVariable(variable.id) : takeAway(boxesOn(variable.id, servers))).then(() => finish(`${variable.name} is deleted.${unsureLost && ` ${unsureLost}`}`), (error: unknown) => {
       setBusy(false);
       setProblem(words(error));
     });
@@ -284,7 +303,7 @@ function RemoveDialog({ book, variable, close, finish }: DialogProps & { variabl
   return (
     <Dialog name="variable-question" title={`Delete ${variable.name}?`} about={`${secret ? "Secret" : "Plain variable"} for ${where(variable)}`} close={close}>
       <p>{secret ? "Commands can't use it any more, and ADE can't bring the value back." : "Agents that work now keep it until their next start."}</p>
-      {!alone && <p>It goes away on {list(servers.map(serverName))}.{secret && " The old value stays there in the locked history, so cancel it where it came from, too."}</p>}
+      {!alone && <p data-testid="variable-goes">It goes away on {list(sure.map((server) => nameIn(server, servers)))}.{unsureLost && ` ${unsureLost}`}{secret && " The old value stays there in the locked history, so cancel it where it came from, too."}</p>}
       <p className="dialog-error" role="alert">{problem}</p>
       <div className="dialog-actions">
         <button type="button" className="secondary error" data-testid="variable-remove-sure" disabled={busy} onClick={remove}>{busy ? "Deleting" : "Delete"}</button>

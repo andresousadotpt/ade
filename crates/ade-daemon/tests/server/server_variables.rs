@@ -360,3 +360,29 @@ async fn others_should_get_a_locked_copy_of_what_is_only_here() {
     assert_eq!(mac.shared()["removed"], json!([]));
     assert_eq!(names(&mac), ["SECOND"]);
 }
+
+#[tokio::test]
+async fn a_computer_that_only_controls_should_lose_variables_and_get_new_ones_later() {
+    let [mac, mut hetzner, _mini] = three().await;
+    let other = "ffeeddccbbaa0099";
+    let old = label(ID, NAME, "secret");
+    let new = label(other, "TOKEN", "secret");
+    let to = hetzner.id();
+    give(&mac, &[boxed(&mac, &to, &old, VALUE).await]);
+    until_names(&hetzner, &[NAME]).await;
+    hetzner.start_as_client();
+    give(&mac, &[boxed(&mac, &to, &new, VALUE).await]);
+    give(&mac, &[json!({ "id": ID, "machine": to, "sealed": null })]);
+    // Both come with the same copy, so the new one had its chance.
+    until_names(&hetzner, &[]).await;
+    let has_new = |now: &Value| {
+        let all = now["variables"].as_array().unwrap();
+        all.iter().any(|one| one["id"] == other)
+    };
+    hetzner.until("the box of the new one", has_new).await;
+    assert!(names(&hetzner).is_empty());
+    hetzner.stop();
+    hetzner.port = 0;
+    hetzner.start();
+    until_names(&hetzner, &["TOKEN"]).await;
+}

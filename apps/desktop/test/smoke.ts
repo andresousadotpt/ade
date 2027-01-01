@@ -1,7 +1,7 @@
 // Runs the built app against the real server and checks what the contract promises.
 // Usage: pnpm build && pnpm smoke [--target <cargo target folder>] [--shots <folder>]
 import { execFileSync } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 import { _electron, type ElectronApplication, type Page } from "playwright-core";
@@ -35,6 +35,10 @@ function check(name: string, ok: boolean, detail: unknown = ""): void {
   console.log(`${ok ? "ok  " : "FAIL"} ${name} ${typeof detail === "string" ? detail : JSON.stringify(detail)}`);
 }
 const sleep = (ms: number) => new Promise((done) => setTimeout(done, ms));
+
+/** The first run has a suite of its own. */
+mkdirSync(join(folder, "user"));
+writeFileSync(join(folder, "user/computer.json"), JSON.stringify({ role: "server", step: "done" }));
 
 async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
   const electron = (await import("electron")).default as unknown as string;
@@ -340,7 +344,7 @@ try {
     return { stayed: location.href === before, popup: popup === null, remote, node: typeof (window as any).require, keys: Object.keys(window.ade) };
   });
   check("no navigation, windows, remote requests or Node", safe.stayed && safe.popup && safe.remote === "blocked" && safe.node === "undefined", safe);
-  check("the page gets exactly these from the shell", safe.keys.sort().join() === "bench,connection,leaveServer,notify,onOpenSession,openLink,pickFolder,server,setTextSize,version", safe.keys);
+  check("the page gets exactly these from the shell", safe.keys.sort().join() === "bench,connection,leaveServer,notify,onOpenSession,openLink,pickFolder,server,setRole,setStep,setTextSize,setup,version", safe.keys);
 
   // Start again from the cache
   await sleep(2_200);

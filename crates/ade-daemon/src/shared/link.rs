@@ -77,6 +77,15 @@ pub struct Join {
     pub nonce: String,
     pub name: String,
     pub addresses: Vec<String>,
+    #[serde(default)]
+    pub client: bool,
+}
+
+/// What a machine says about itself.
+pub struct Card {
+    pub name: String,
+    pub addresses: Vec<String>,
+    pub client: bool,
 }
 
 /// Asks for a pass for the app.
@@ -305,7 +314,7 @@ pub async fn join(
     me: &Me,
     peer: &str,
     addresses: &[String],
-    (name, own_addresses): (String, Vec<String>),
+    card: Card,
     secret: &str,
 ) -> Result<(Log, Vec<Arc<Entry>>), Problem> {
     let mut last = Problem::Silent;
@@ -323,8 +332,9 @@ pub async fn join(
             from: me.id.clone(),
             challenge,
             nonce: nonce()?,
-            name,
-            addresses: own_addresses,
+            name: card.name,
+            addresses: card.addresses,
+            client: card.client,
         };
         let reply: Reply = line
             .ask(me, JOIN, &request.nonce, &request, Some(secret))
@@ -508,6 +518,18 @@ pub fn card(log: &Log, machine: &str) -> (String, Vec<String>) {
         name.unwrap_or_else(|| "A computer without a name".to_owned()),
         addresses.take(MAX_ADDRESSES).collect(),
     )
+}
+
+/// Whether it only controls other computers. Only the machine itself says so, like its addresses.
+pub fn is_client(log: &Log, machine: &str) -> bool {
+    #[derive(Deserialize)]
+    struct Role {
+        #[serde(default)]
+        client: bool,
+    }
+    let placed = log.about(machine).1;
+    let role = placed.and_then(|one| serde_json::from_str::<Role>(one.change.content.get()).ok());
+    role.is_some_and(|role| role.client)
 }
 
 pub const MAX_ADDRESSES: usize = 8;

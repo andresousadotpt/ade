@@ -14,7 +14,7 @@ vi.mock("../src/seal.ts", async (original) => ({ ...(await original<object>()), 
 vi.mock("../src/app.ts", () => ({ isMac: false }));
 vi.hoisted(() => {
   const none = new Proxy(() => {}, { get: (_, name) => (name === Symbol.toPrimitive ? () => "" : none), apply: () => none }) as never;
-  Object.assign(globalThis, { indexedDB: { open: () => ({}) }, window: { ade: { bench: false }, addEventListener() {}, matchMedia: () => none }, document: none, localStorage: { getItem: () => null, setItem() {} } });
+  Object.assign(globalThis, { indexedDB: { open: () => ({}) }, window: { ade: { bench: false, setup: () => ({ role: "server", step: "done", fixed: true }) }, addEventListener() {}, matchMedia: () => none }, document: none, localStorage: { getItem: () => null, setItem() {} } });
 });
 const { choiceOf, choicesOf, idFor, lostServers, spread, thereAlready } = await import("../src/all-variables.ts");
 const { passOn } = await import("../src/save-variables.ts");

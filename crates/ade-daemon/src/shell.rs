@@ -149,7 +149,9 @@ struct Server {
 
 fn server(data: &Path) -> Done<Server> {
     let about = std::fs::read(data.join(terminal::FILE));
-    let about = about.map_err(|_| "ADE has not run on this computer yet. Open it first")?;
+    let about = about.map_err(
+        |_| "ADE has not run on this computer yet, or runs no agents here. Open it first",
+    )?;
     serde_json::from_slice(&about).map_err(|_| "ADE cannot be found. Open it again".to_owned())
 }
 

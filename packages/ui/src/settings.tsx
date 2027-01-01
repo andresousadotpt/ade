@@ -18,6 +18,8 @@ import { shortPath } from "./links.ts";
 import { notificationsOn, setNotifications } from "./news.ts";
 import { moveFocus, PageView, SectionView, shown, words, type Row, type Section } from "./page.tsx";
 import Phones from "./phones.tsx";
+import { AGAIN, RoleSwitch } from "./role-dialog.tsx";
+import { runsHere, useSetup, type Setup } from "./role.ts";
 import "./settings.css";
 import { copyInUse, copyState, foundWords, removal, searchSettings, space, type PageId } from "./settings-pages.ts";
 import { savedTextSize, setTextSize, TEXT_SIZES, type TextSize } from "./text-size.ts";
@@ -34,6 +36,8 @@ const GROUPS: { title: string; pages: PageId[] }[] = [
   { title: "Agents and devices", pages: ["agents", "phones"] },
   { title: "", pages: ["about"] },
 ];
+/** A computer that only controls others has no agents, and no port for phones. */
+const OF_A_SERVER: ReadonlySet<PageId> = new Set<PageId>(["agents", "phones"]);
 
 export default function Settings({ page }: { page: PageId }) {
   const [query, setQuery] = useState("");
@@ -41,6 +45,8 @@ export default function Settings({ page }: { page: PageId }) {
   const nav = useRef<HTMLElement>(null);
   const [licence, setLicence] = useState<{ name: string; text: string }>();
   const copies = useComputer();
+  const setup = useSetup();
+  const isShown = (id: PageId) => runsHere(setup) || !OF_A_SERVER.has(id);
   const clear = () => {
     setQuery("");
     field.current!.value = "";
@@ -49,10 +55,10 @@ export default function Settings({ page }: { page: PageId }) {
     clear();
     openSettings(id);
   };
-  const pages: Page[] = [computerPage(copies), appearancePage(useTextSize()), shortcutsPage(), notificationsPage(useNotifications()), agentsPage(useAgents()), phonesPage(go), aboutPage(setLicence)];
+  const pages: Page[] = [computerPage(copies, setup), appearancePage(useTextSize()), shortcutsPage(), notificationsPage(useNotifications()), agentsPage(useAgents()), phonesPage(go), aboutPage(setLicence)].filter(({ id }) => isShown(id));
   const searching = query.trim() !== "";
   const found = searchSettings<Row, Page>(pages, query);
-  const open = pages.find(({ id }) => id === page)!;
+  const open = pages.find(({ id }) => id === page) ?? pages[0]!;
 
   useLayoutEffect(() => nav.current!.querySelector<HTMLElement>("[aria-current]")?.focus(), []);
   useEffect(() => {
@@ -76,14 +82,14 @@ export default function Settings({ page }: { page: PageId }) {
           <Icon name="search" />
           <input ref={field} type="text" placeholder="Search settings" aria-label="Search settings" data-testid="settings-search" spellCheck={false} autoComplete="off" onInput={(event) => setQuery(event.currentTarget.value)} />
         </label>
-        {GROUPS.map((group) => (
+        {GROUPS.map((group) => ({ ...group, pages: group.pages.filter(isShown) })).filter(({ pages }) => pages.length > 0).map((group) => (
           <div key={group.title} className="settings-group">
             {group.title && <h2>{group.title}</h2>}
             {group.pages.map((id) => {
               const { name, icon } = pages.find((p) => p.id === id)!;
               const count = found.find((f) => f.page.id === id)?.rows.length;
               return (
-                <button key={id} type="button" data-testid={`settings-${id}`} aria-current={(id === page && !searching) || undefined} onClick={() => go(id)}>
+                <button key={id} type="button" data-testid={`settings-${id}`} aria-current={(id === open.id && !searching) || undefined} onClick={() => go(id)}>
                   <Icon name={icon} />
                   {/* The tests know the way to the phones by this name. */}
                   <span data-testid={id === "phones" ? "open-phones" : undefined}>{name}</span>
@@ -141,14 +147,23 @@ const ENVIRONMENT: Row = {
   control: <button type="button" className="secondary" aria-label="Open Environment" onClick={() => openServers("environment")}>Open</button>,
 };
 
-function computerPage({ answer, problem, tryLoad, sessions, setRemoving, removed }: Copies): Page {
+const roleSection = (setup: Setup): Section => ({
+  title: "What it does",
+  rows: setup.fixed ? [] : [{
+    id: "role", name: "Run agents here", words: "server client role control other computers", icon: <Icon name="bot" />,
+    about: runsHere(setup) ? "Agents work on this computer while ADE is open" : `This computer only controls other computers. When it runs agents: ${AGAIN[0]!.toLowerCase()}${AGAIN.slice(1)}`, control: <RoleSwitch />,
+  }],
+});
+
+function computerPage({ answer, problem, tryLoad, sessions, setRemoving, removed }: Copies, setup: Setup): Page {
   const about = `These settings change only ${isMac ? thisComputer : "this computer"}.`;
   const note = problem ? <p className="settings-note">{problem} <button type="button" className="quiet-button" onClick={tryLoad}>Try again</button></p>
     : !answer ? <p className="settings-note">Counting, this can take a moment</p> : undefined;
-  if (!answer) return page("computer", "This computer", about, "laptop", [{ title: "What is kept here", rows: [ENVIRONMENT], note }]);
+  if (!answer) return page("computer", "This computer", about, "laptop", [roleSection(setup), { title: "What is kept here", rows: [ENVIRONMENT], note }]);
   const { copies, data, dataBytes, worktrees } = answer;
   const copiesBytes = copies.some(({ bytes }) => bytes === null) ? null : copies.reduce((sum, { bytes }) => sum + bytes!, 0);
   return page("computer", "This computer", about, "laptop", [
+    roleSection(setup),
     {
       title: "What is kept here", note,
       rows: [

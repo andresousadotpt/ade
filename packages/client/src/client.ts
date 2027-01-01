@@ -294,6 +294,17 @@ export class AdeClient {
     this.requestFrame();
   }
 
+  /** The server starts again, and can have other agents then. */
+  startAgain(): void {
+    this.#agents = undefined;
+    this.#agentsChanged = true;
+    this.restart();
+    // It can be back before the next frame, and then nobody would ask for its agents.
+    if (this.#linkShown === "connecting") return;
+    this.#linkShown = "connecting";
+    tell(this.#connectedListeners);
+  }
+
   /** Stops, and deletes everything that this device knows, in memory and on the disk. It can start again after that. */
   async forget(): Promise<void> {
     this.#connection.stop();

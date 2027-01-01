@@ -36,6 +36,8 @@ export type FleetOptions = Omit<ClientOptions, "scope" | "requestFrame" | "nextT
   known?: { get: () => KnownServer[]; set: (servers: KnownServer[]) => void };
   /** What the app calls this computer. Without it, home's own name. */
   homeName?: string;
+  /** False when this computer only controls others. Home then holds the group, and is no server for the user. */
+  homeRuns?: boolean;
 };
 
 /** After this long without a connection, a server is not only away for a moment. */
@@ -95,6 +97,8 @@ export class Fleet {
   /** The lists that it was made of. */
   #lists: Session[][] = [];
   #servers: Server[] = [];
+  #self: Server | undefined;
+  #homeRuns: boolean;
   #listeners = { sessions: new Listeners(), connected: new Listeners(), agents: new Listeners(), requests: new Listeners(), servers: new Listeners() };
   #newsListeners = new Set<Listener>();
   #runListeners = new Set<(server: string) => void>();
@@ -102,6 +106,7 @@ export class Fleet {
 
   constructor(options: FleetOptions) {
     this.#options = options;
+    this.#homeRuns = options.homeRuns ?? true;
     this.requestFrame = new FrameLoop(() => this.#frame(), options.frameHost).request;
     this.home = this.#active = this.#client(options);
     this.home.onShared(() => void this.loadServers());
@@ -188,8 +193,22 @@ export class Fleet {
 
   // The servers
 
-  /** Home first. A new list after each change. */
+  /** Those that run agents, and home first when it does. A new list after each change. */
   servers = (): Server[] => this.#servers;
+  /** This computer, also when it only controls others. */
+  self = (): Server => this.#self!;
+  homeRuns = (): boolean => this.#homeRuns;
+  /** The user changed what this computer does, and its server runs in the new role. */
+  setHomeRuns(runs: boolean): void {
+    if (this.#homeRuns === runs) return;
+    this.#homeRuns = runs;
+    this.home.startAgain();
+    // At once: whoever draws after this must not find the servers of the other role.
+    this.#merge();
+    if (this.#look()) this.#listeners.servers.note();
+    this.#listeners.sessions.note();
+    this.requestFrame();
+  }
   subscribeServers = this.#listeners.servers.subscribe;
   /** What home says about the group. Undefined until it has answered. */
   shared = (): Shared | undefined => this.#shared;
@@ -206,8 +225,10 @@ export class Fleet {
   of(sessionId: string): AdeClient {
     return this.at(serverOf(sessionId));
   }
-  /** Whether the server of this session is in the app. */
-  knows = (sessionId: string): boolean => this.server(serverOf(sessionId)) !== undefined;
+  /** Whether this server can be used in the app. */
+  has = (key: string): boolean => (key === "" ? this.#homeRuns : this.#others.has(key));
+  /** The same for the server of a session. */
+  knows = (sessionId: string): boolean => this.has(serverOf(sessionId));
 
   /** Asks home which servers there are. Without an answer, the last list stays. */
   async loadServers(): Promise<void> {
@@ -222,7 +243,7 @@ export class Fleet {
     }
     if (turn !== this.#asking) return;
     this.#shared = shared;
-    const others = shared.machines.filter(({ id }) => id !== shared.me);
+    const others = shared.machines.filter(({ id, client }) => id !== shared.me && client !== true);
     const keys = new Set(others.map(({ id }) => id));
     for (const key of this.#others.keys()) if (!keys.has(key)) this.#drop(key);
     for (const { id, name, lastSeen } of others) {
@@ -249,7 +270,7 @@ export class Fleet {
     const machines = new Map(this.#shared?.machines.map((machine) => [machine.id, machine]));
     const own = this.#shared && machines.get(this.#shared.me);
     const home: Server = { key: "", id: this.#shared?.me, name: this.#options.homeName ?? own?.name ?? "", state: this.#homeState(), lastSeen: null, machine: own };
-    const servers = [home];
+    const servers = this.#homeRuns ? [home] : [];
     for (const [key, other] of this.#others) {
       const { client, known } = other;
       if (client.connected) {
@@ -265,7 +286,9 @@ export class Fleet {
       const justLost = other.lostAt !== undefined && Date.now() - other.lostAt < AWAY;
       servers.push({ key, id: known.id, name: known.name, state: stateOf(client, other.everConnected, !justLost), lastSeen: other.known.lastSeen, machine: machines.get(known.id) });
     }
-    if (JSON.stringify(servers) === JSON.stringify(this.#servers)) return false;
+    const same = JSON.stringify([home, servers]) === JSON.stringify([this.#self, this.#servers]);
+    if (same) return false;
+    this.#self = home;
     this.#servers = servers;
     return true;
   }
@@ -292,7 +315,7 @@ export class Fleet {
   subscribeRequests = this.#listeners.requests.subscribe;
 
   #merge(): void {
-    const lists = this.#all().map((client) => client.sessions());
+    const lists = this.#all().filter((client) => this.#homeRuns || client !== this.home).map((client) => client.sessions());
     if (lists.length === this.#lists.length && lists.every((list, i) => list === this.#lists[i])) return;
     this.#lists = lists;
     // With one server, its own list, which changes only when something in it does.

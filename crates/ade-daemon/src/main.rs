@@ -1,5 +1,5 @@
 //! The server of ADE. `docs/speed-test.md`, `docs/real-agent.md`, `docs/phone.md`,
-//! `docs/sessions.md`, `docs/chat.md` and `docs/variables.md` are the contracts.
+//! `docs/sessions.md`, `docs/chat.md`, `docs/variables.md` and `docs/first-run.md` are the contracts.
 
 mod about;
 mod acp;
@@ -148,6 +148,9 @@ struct ServeArgs {
     /// agents.json in the data folder, if it is there
     #[arg(long, requires = "machine_port", conflicts_with = "bench")]
     service: bool,
+    /// This computer only controls others: no agents, no sessions and no terminals
+    #[arg(long, conflicts_with_all = ["agents", "bench", "service", "machine_port", "phone_port"])]
+    client: bool,
 }
 
 #[derive(Subcommand)]
@@ -220,6 +223,8 @@ pub struct App {
     phone_door: Option<Door>,
     token: String,
     bench: bool,
+    /// This computer only controls others. `docs/first-run.md` is the contract.
+    client: bool,
     load: tokio::sync::Mutex<Option<Load>>,
     /// Sockets, terminals and agents that must end before the server does.
     tasks: TaskTracker,
@@ -386,7 +391,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
     })?;
     copies::add_older(&agents).await?;
     let phones = Phones::open(Arc::clone(&store), args.phone_code_seconds).await?;
-    let terminals = Terminals::open(&args.data, port)?;
+    let terminals = Terminals::open(&args.data, (!args.client).then_some(port))?;
     let machine_listener = match args.machine_port {
         Some(port) => match TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await {
             Ok(listener) => Some(listener),
@@ -404,6 +409,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
         &args.data,
         Arc::clone(&store),
         machine_port,
+        args.client,
         tasks.clone(),
         stop.clone(),
     )?;
@@ -422,6 +428,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
         agents: Arc::new(agents),
         token,
         bench: args.bench,
+        client: args.client,
         load: tokio::sync::Mutex::default(),
         tasks,
         cut: Mutex::new(stop.child_token()),

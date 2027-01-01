@@ -9,7 +9,7 @@ Built on 1 January 2027, and tested on Linux with three servers on one computer.
 ## Words
 
 - **Home:** the server that the desktop app starts on its own computer.
-- **Group:** the computers that share settings. The servers in the app are the machines of the group of its home.
+- **Group:** the computers that share settings. The servers in the app are the machines of the group of its home, without those that [only control others](first-run.md).
 - **Pass:** a random text that lets an app in on another server for some hours.
 
 ## Included

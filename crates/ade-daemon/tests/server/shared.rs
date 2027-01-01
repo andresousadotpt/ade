@@ -71,6 +71,13 @@ impl Machine {
         self.server = Some(server);
     }
 
+    /// In the place of a server: a computer that only controls others.
+    pub fn start_as_client(&mut self) {
+        self.server = None;
+        let server = Server::start_with(self.folder.path(), &["--client"], Some(TOKEN));
+        self.server = Some(server);
+    }
+
     pub fn stop(&mut self) {
         self.server = None;
     }

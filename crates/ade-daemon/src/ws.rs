@@ -28,6 +28,7 @@ use tokio_util::task::TaskTracker;
 use crate::agents::{Command, Reply, lock};
 use crate::comments::{self, Comment};
 use crate::copies::Place;
+use crate::http;
 use crate::lines::Line;
 use crate::model::{Content, EventBody, Queue, Queued, Said, Session, Turn, When};
 use crate::phones::{self, Closing, Presence};
@@ -191,6 +192,17 @@ impl FromApp {
                 | Self::Answer { .. }
                 | Self::Reply { .. }
                 | Self::Stop { .. }
+                | Self::Ping { .. }
+        )
+    }
+
+    /// What works on a computer that only controls others: reading. The same rule for a new kind.
+    fn is_for_clients(&self) -> bool {
+        matches!(
+            self,
+            Self::Hello { .. }
+                | Self::Subscribe { .. }
+                | Self::Unsubscribe { .. }
                 | Self::Ping { .. }
         )
     }
@@ -628,6 +640,11 @@ async fn read_loop(
                 tasks.send(Task::Send(error)).await?;
                 continue;
             }
+            Ok(command) if app.client && !command.is_for_clients() => {
+                let error = ToApp::error(http::ONLY_CONTROLS);
+                tasks.send(Task::Send(error)).await?;
+                continue;
+            }
             Ok(command) => command,
             Err(error) => {
                 let error = ToApp::error(format!("cannot read this message: {error}"));
@@ -873,6 +890,9 @@ fn shell(
     mode: Mode,
     session_id: Option<String>,
 ) -> Result<(CommandBuilder, Option<Arc<Place>>), String> {
+    if app.client {
+        return Err(http::ONLY_CONTROLS.to_owned());
+    }
     let mut command = mode.command();
     let mut place = None;
     if let Some(id) = session_id {

@@ -7,8 +7,8 @@ import { serverName } from "./server-words.ts";
 /** What the dialogs know about all servers. */
 export type Book = { servers: Server[]; answers: Answers; shared: Shared | undefined; all: Spread[]; choices: Choice[] };
 
-/** With one server there is nobody to seal for, and the value never leaves this computer. */
-export const isAlone = ({ servers }: Book): boolean => servers.length < 2;
+/** With this computer as the only server there is nobody to seal for, and the value never leaves it. */
+export const isAlone = ({ servers }: Book): boolean => servers.every(({ key }) => key === "");
 
 export const recipientOf = ({ shared }: Book, server: Server): string | null | undefined => shared?.machines.find(({ id }) => id === server.id)?.recipient;
 

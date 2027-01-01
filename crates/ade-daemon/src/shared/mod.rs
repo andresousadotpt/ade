@@ -71,6 +71,8 @@ pub struct Shared {
     key_file: PathBuf,
     /// The port for other machines. Without it, this one can only ask.
     door: Option<u16>,
+    /// It only controls other computers.
+    client: bool,
     /// Read when something needs it. Everything that changes it waits here for its turn.
     state: Mutex<Option<State>>,
     changes: watch::Sender<u64>,
@@ -328,8 +330,13 @@ fn take(log: &mut Log, entries: &mut Vec<Arc<Entry>>, entry: Arc<Entry>) -> Resu
     Ok(())
 }
 
-fn about(name: &str, addresses: &[String]) -> Value {
-    json!({ "name": name, "addresses": addresses })
+/// `client`: it only controls other computers.
+fn about(name: &str, addresses: &[String], client: bool) -> Value {
+    let mut about = json!({ "name": name, "addresses": addresses });
+    if client {
+        about["client"] = true.into();
+    }
+    about
 }
 
 /// Checks what a user or another machine says about a machine.
@@ -362,6 +369,7 @@ impl Shared {
         data: &Path,
         store: Arc<Store>,
         door: Option<u16>,
+        client: bool,
         tasks: TaskTracker,
         stop: CancellationToken,
     ) -> Result<Arc<Self>> {
@@ -369,6 +377,7 @@ impl Shared {
             store,
             key_file: data.join(KEY_FILE),
             door,
+            client,
             state: Mutex::default(),
             changes: watch::Sender::new(0),
             wake: Notify::new(),
@@ -476,7 +485,7 @@ impl Shared {
         self.passes.end(|_| true);
         state.lost = true;
         *state = self
-            .begin(about(&name, &addresses), settings, removed_by)
+            .begin(about(&name, &addresses, self.client), settings, removed_by)
             .await?;
         self.changed();
         Ok(())
@@ -515,10 +524,10 @@ impl Shared {
         }
         let (_, shared) = link::card(&state.log, id);
         if id == state.me.id {
-            let content = about(&name, &card.addresses);
+            let content = about(&name, &card.addresses, self.client);
             return self.change(state, &machine_item(id), &content).await;
         }
-        let content = about(&name, &shared);
+        let content = about(&name, &shared, link::is_client(&state.log, id));
         self.change(state, &machine_item(id), &content).await?;
         let here = (card.addresses != shared).then_some(card.addresses);
         let peer = state.peers.entry(id.to_owned()).or_default();
@@ -530,6 +539,19 @@ impl Shared {
             self.wake.notify_one();
         }
         Ok(())
+    }
+
+    /// Tells the others whether this computer runs agents, when they think something else.
+    async fn say_role(&self) -> Result<()> {
+        let mut state = self.state().await?;
+        let id = state.me.id.clone();
+        if link::is_client(&state.log, &id) == self.client {
+            return Ok(());
+        }
+        let (name, addresses) = link::card(&state.log, &id);
+        let card = about(&name, &addresses, self.client);
+        let said = self.change(&mut state, &machine_item(&id), &card).await;
+        said.map_err(|Failure(_, problem)| anyhow!(problem))
     }
 
     async fn change(&self, state: &mut State, item: &str, content: &Value) -> Result<(), Failure> {
@@ -597,7 +619,8 @@ impl Shared {
             .into_iter()
             .map(|other| {
                 let (name, addresses) = link::card(&state.log, &other);
-                let mut add = about(&name, &addresses);
+                let client = link::is_client(&state.log, &other);
+                let mut add = about(&name, &addresses, client);
                 add["again"] = true.into();
                 (machine_item(&other), add)
             });
@@ -697,6 +720,7 @@ impl Shared {
                 "id": id,
                 "name": name,
                 "addresses": addresses,
+                "client": link::is_client(&state.log, id),
                 "lastSeen": peer.and_then(|peer| peer.last_seen),
                 "lastChange": state.log.entries(id).last().map(|entry| entry.change.at),
                 "control": peer.is_some_and(|peer| peer.control),
@@ -841,20 +865,14 @@ impl Shared {
         }
         self.is_for(me, &request.to, &request.challenge)?;
         let name = check_card(&request.name, &request.addresses).map_err(bad)?;
-        self.add_machine(&mut state, from, &name, &request.addresses)
-            .await?;
+        let card = about(&name, &request.addresses, request.client);
+        self.add_machine(&mut state, from, &card).await?;
         state.invitation = None;
         state.seen(from);
         Ok(state.reply(&Offer::default(), &BTreeSet::new(), Batch::default()))
     }
 
-    async fn add_machine(
-        &self,
-        state: &mut State,
-        id: &str,
-        name: &str,
-        addresses: &[String],
-    ) -> Result<(), Failure> {
+    async fn add_machine(&self, state: &mut State, id: &str, card: &Value) -> Result<(), Failure> {
         if state.log.knows(id) && !state.is_member(id) {
             return Err(bad("This key was removed from the group"));
         }
@@ -863,8 +881,7 @@ impl Shared {
                 "The group is full. Computers that were removed count, too",
             ));
         }
-        self.change(state, &machine_item(id), &about(name, addresses))
-            .await
+        self.change(state, &machine_item(id), card).await
     }
 
     /// Joins the group of an invitation, with the settings of this machine that it doesn't have.
@@ -893,7 +910,12 @@ impl Shared {
             return Err(bad("This invitation is from this computer"));
         }
         let card = (name, addresses);
-        let own = about(&card.0, &card.1);
+        let own = about(&card.0, &card.1, self.client);
+        let card = link::Card {
+            name: card.0,
+            addresses: card.1,
+            client: self.client,
+        };
         let joined = link::join(&me, &ticket.machine, &ticket.addresses, card, &secret).await;
         let (log, entries) = joined.map_err(|problem| {
             bad(match problem {
@@ -979,6 +1001,11 @@ impl State {
 impl Shared {
     /// Copies with every other machine now, after each change, and every 30 seconds.
     pub async fn run(self: Arc<Self>) {
+        if let Err(error) = self.say_role().await {
+            note(format_args!(
+                "cannot tell the others what this computer does: {error:#}"
+            ));
+        }
         self.tasks.spawn(Arc::clone(&self).save_noes());
         loop {
             match self.to_copy().await {
@@ -1301,7 +1328,8 @@ impl Shared {
             .read(move |conn| Ok((read_key(&file)?, read_saved(conn)?)));
         let (key, saved) = read.await?;
         let Some(saved) = saved else {
-            return self.begin(about(&own_name(), &[]), Vec::new(), None).await;
+            let about = about(&own_name(), &[], self.client);
+            return self.begin(about, Vec::new(), None).await;
         };
         let mut log = Log::of(saved.group);
         let count = saved.changes.len();

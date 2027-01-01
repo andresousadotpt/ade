@@ -3,6 +3,7 @@ import { useSyncExternalStore } from "react";
 import { flushSync } from "react-dom";
 import { markPainted } from "./bench.ts";
 import { ChatList } from "./chat-list.ts";
+import { runsHere, subscribeSetup } from "./role.ts";
 
 // What the desktop app and the phone app share: one client, and the chat of the session that is open.
 
@@ -40,6 +41,7 @@ function knownServers(): KnownServer[] {
 export const client = new Fleet({
   endpoint: (again) => entry.endpoint(again),
   homeName: computerName(),
+  homeRuns: runsHere(),
   ...(window.ade ? {
     other: (machine: string) => entry.other(machine),
     dropped: (machine: string) => void window.ade!.leaveServer(machine),
@@ -56,6 +58,8 @@ export const client = new Fleet({
     markRows();
   },
 });
+
+subscribeSetup(() => client.setHomeRuns(runsHere()));
 
 export const list = new ChatList(
   (view, start, end, runs) => client.need(view, start, end, runs),
@@ -144,6 +148,8 @@ export function frameStore(): { subscribe: (listener: () => void) => () => void;
 const keyIn = (sessionId: string | undefined) => (sessionId === undefined ? "" : serverOf(sessionId));
 export const serverByKey = (key: string): Server | undefined => client.servers().find((server) => server.key === key);
 export const useServers = (): Server[] => useSyncExternalStore(client.subscribeServers, client.servers);
+/** This computer, also when it is no server. */
+export const useSelf = (): Server => useSyncExternalStore(client.subscribeServers, client.self);
 /** The server of a session, with its name and its state. */
 export const useServer = (sessionId?: string): Server | undefined => useSyncExternalStore(client.subscribeServers, () => serverByKey(keyIn(sessionId)));
 export const useConnected = (sessionId?: string): boolean => useSyncExternalStore(client.subscribeConnected, () => client.isConnected(sessionId));

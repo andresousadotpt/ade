@@ -10,6 +10,11 @@ electron.contextBridge.exposeInMainWorld("ade", {
   bench: process.argv.includes("--ade-bench"),
   version: argument("--ade-version="),
   connection: (): Promise<{ url: string; token: string }> => electron.ipcRenderer.invoke("ade:connection"),
+  /** What this computer does, and how far the first run is. At once, because the first screen depends on it. */
+  setup: (): unknown => electron.ipcRenderer.sendSync("ade:setup"),
+  /** Answers when the server runs in its new role. */
+  setRole: (role: string): Promise<void> => electron.ipcRenderer.invoke("ade:set-role", String(role)),
+  setStep: (step: string): Promise<void> => electron.ipcRenderer.invoke("ade:set-step", String(step)),
   /** A way to another server of the group, and a pass for it. */
   server: (machine: string): Promise<{ url: string; token: string; until: number } | { refused: true }> => electron.ipcRenderer.invoke("ade:server", String(machine)),
   /** That server is not in the app any more, so the way to it closes. */

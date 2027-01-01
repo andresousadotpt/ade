@@ -1,6 +1,6 @@
 import type { Invitation } from "@ade/client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { openServers } from "./app.ts";
+import { openServers, type AddStep } from "./app.ts";
 import { copyText } from "./copy.ts";
 import { client, useServers } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
@@ -8,18 +8,19 @@ import { Icon } from "./icons.tsx";
 import { InstallServer } from "./install.tsx";
 import { words } from "./page.tsx";
 import { CarryHelp } from "./carry-help.tsx";
+import { runsHere } from "./role.ts";
 import { addressProblem, serverName, timeLeft } from "./server-words.ts";
 import { PRIVATE } from "./value-field.tsx";
 
 // Two computers get to know each other. One of them makes an invitation, and the user carries it to the other one.
 
-type Step = "choose" | "install" | "address" | "invite" | "join";
+type Step = AddStep | "address" | "invite";
 
-export function AddServer({ close }: { close: () => void }) {
+export function AddServer({ first, close }: { first: AddStep; close: () => void }) {
   const servers = useServers();
   const home = client.shared();
   const address = home?.machines.find(({ id }) => id === home.me)?.addresses[0];
-  const [step, setStep] = useState<Step>("choose");
+  const [step, setStep] = useState<Step>(first);
   /** The servers from before, so that a new one is known when it is here. */
   const [before] = useState(() => new Set(servers.map(({ key }) => key)));
   const added = servers.find(({ key }) => !before.has(key));
@@ -35,7 +36,8 @@ export function AddServer({ close }: { close: () => void }) {
     <Dialog name="add-server" title="Add a server" about="Another computer that runs your agents" close={close}>
       <div className="server-ways">
         {choice("install", "add-install", "download", "Install over SSH", "Puts ADE's server on a computer that you reach with ssh")}
-        {choice(address ? "invite" : "address", "add-invite", "plus", "Invite another computer", "ADE runs there already. Makes a line of text that you use there")}
+        {/* Others can't reach a computer that only controls them, so the invitation comes from the other one. */}
+        {runsHere() && choice(address ? "invite" : "address", "add-invite", "plus", "Invite another computer", "ADE runs there already. Makes a line of text that you use there")}
         {choice("join", "add-join", "link", "Use an invitation", "You have a line of text from the other computer")}
       </div>
     </Dialog>
@@ -166,7 +168,7 @@ function Join({ close }: { close: () => void }) {
       <form className="variable-form" onSubmit={join}>
         <label>The line of text<input {...PRIVATE} ref={line} type="password" className="value-field" data-testid="join-line" readOnly={busy} onInput={() => setProblem("")} /></label>
         <label>Name of this computer<input ref={name} type="text" className="value-field" data-testid="join-name" maxLength={60} autoComplete="off" spellCheck={false} defaultValue={own} readOnly={busy} onInput={() => setProblem("")} /></label>
-        <label className="tick"><input type="checkbox" data-testid="join-control" checked={control} disabled={busy} onChange={() => setControl(!control)} /><span>Let the app on the other computer use this one<small>It can then do everything here: start agents, open terminals, answer requests and change variables. Agents on that computer could use this, too. You can turn it off again.</small></span></label>
+        {runsHere() && <label className="tick"><input type="checkbox" data-testid="join-control" checked={control} disabled={busy} onChange={() => setControl(!control)} /><span>Let the app on the other computer use this one<small>It can then do everything here: start agents, open terminals, answer requests and change variables. Agents on that computer could use this, too. You can turn it off again.</small></span></label>}
         <p className="form-note">Both computers then share their settings. Sessions, secrets and sign-ins stay where they are.</p>
         <p className="dialog-error" role="alert" data-testid="add-problem">{problem}</p>
         <div className="dialog-actions">

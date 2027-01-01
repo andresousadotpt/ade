@@ -1,4 +1,4 @@
-import type { About, Server, ServerState, Session } from "@ade/client";
+import type { About, Server, ServerState, Session, Shared } from "@ade/client";
 import { showHidden } from "./hidden-characters.ts";
 import { age } from "./session-list.ts";
 import { space } from "./settings-pages.ts";
@@ -16,6 +16,13 @@ export function awayStatus(server: Server | undefined, now: number): string | un
   if (server.state === "refused") return "No access";
   return server.lastSeen === null ? "Offline" : `Last seen ${age(server.lastSeen, now) || "now"}`;
 }
+
+/** The computers of the group that run no agents. They have a copy of the settings, and maybe variables from before. */
+export const clientsOf = (servers: readonly Server[], shared: Shared | undefined): Server[] =>
+  (shared?.machines ?? []).filter((machine) => machine.client === true && !servers.some(({ id }) => id === machine.id))
+    .map((machine): Server => ({ key: machine.id, id: machine.id, name: machine.name, state: "offline", lastSeen: machine.lastSeen, machine }));
+export const isClient = ({ machine }: Server): boolean => machine?.client === true;
+export const ONLY_CONTROLS = "It only controls other computers";
 
 /** Why a message can't go to this server now. */
 export function awayWords(server: Server | undefined): string {

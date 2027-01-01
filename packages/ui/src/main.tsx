@@ -3,13 +3,15 @@ import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { AboveComposer } from "./above-composer.tsx";
-import { getScreen, loadPanels, panels, start, subscribeScreen } from "./app.ts";
+import { closeAdd, firstScreen, getScreen, loadPanels, panels, start, subscribeScreen } from "./app.ts";
 import { ChatHeader } from "./chat-header.tsx";
 import { Composer } from "./composer.tsx";
+import { useServers } from "./core.ts";
 import { Guard } from "./guard.tsx";
 import { KeyWarning } from "./key-warning.tsx";
 import { NewSession } from "./new-session.tsx";
 import { OpenCard } from "./open-card.tsx";
+import { useSetup } from "./role.ts";
 import { LeftRail, RightRail } from "./rails.tsx";
 import { Sessions } from "./sessions.tsx";
 import { Side } from "./side.tsx";
@@ -17,12 +19,15 @@ import { TerminalRuns } from "./terminal-run.tsx";
 import { Transcript } from "./transcript.tsx";
 
 function App() {
-  const { sessionId, creating, signIn, list, tool, find, settings, servers, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
-  const { SignIn, Settings, Servers, FindBar } = panels;
+  const { sessionId, creating, signIn, list, tool, find, settings, servers, adding, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
+  const { SignIn, Settings, Servers, FindBar, FirstRun, AddServer } = panels;
+  useSetup();
+  useServers();
+  const first = firstScreen();
   const covered = creating || settings !== undefined || servers !== undefined;
   return (
     <>
-      <main className="app">
+      {first ? <main className="app first-run"><div className="window">{FirstRun && <Guard><FirstRun screen={first} /></Guard>}</div></main> : <main className="app">
         <LeftRail />
         <div className="window">
           {list && !settings && !servers && <Guard key="list"><Sessions openId={sessionId} creating={creating} /></Guard>}
@@ -42,7 +47,8 @@ function App() {
           <Guard key="side" shows={`${sessionId} ${tool}`}><Side tool={covered ? undefined : tool} sessionId={sessionId} terminals={terminals.length > 0} loaded={tool === "files" ? panels.Files !== undefined : panels.Diff !== undefined} /></Guard>
         </div>
         <RightRail />
-      </main>
+      </main>}
+      {adding && AddServer && <Guard instead={null}><AddServer first={adding} close={closeAdd} /></Guard>}
       {signIn && SignIn && <Guard key={`${signIn.server} ${signIn.agent}`}><SignIn {...signIn} /></Guard>}
       <Guard instead={null}><TerminalRuns /></Guard>
       <KeyWarning />

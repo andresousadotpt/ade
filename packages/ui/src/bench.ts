@@ -6,6 +6,9 @@ export type Shell = {
   bench: boolean;
   version: string;
   connection: () => Promise<Endpoint>;
+  setup: () => { /** Null while the user has not chosen. */ role: "server" | "client" | null; step: "role" | "start" | "done"; /** Someone else started the server, so the role can't be changed here. */ fixed: boolean };
+  setRole: (role: "server" | "client") => Promise<void>;
+  setStep: (step: "role" | "start" | "done") => Promise<void>;
   /** A way to another server of the group, and a pass for it. `refused` when its user has not let this app in. */
   server: (machine: string) => Promise<Endpoint | { refused: true }>;
   leaveServer: (machine: string) => Promise<void>;

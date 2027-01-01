@@ -41,6 +41,8 @@ export function machinePort({ ADE_MACHINE_PORT: port }: NodeJS.ProcessEnv): stri
 }
 
 export type DaemonOptions = {
+  /** This computer only controls others. Most of the rest is then left out. */
+  client: boolean;
   program: string;
   data: string;
   /** The file that says how to start each agent. */
@@ -56,11 +58,12 @@ export type DaemonOptions = {
 };
 
 /** The server refuses --agents together with --bench, so real agents win. */
-export function daemonArgs({ data, agents, worktrees, phones, servers, machinePort, bench }: DaemonOptions): string[] {
+export function daemonArgs({ client, data, agents, worktrees, phones, servers, machinePort, bench }: DaemonOptions): string[] {
+  const always = ["--port", "0", "--data", data, "--worktrees", worktrees, ...(servers ? ["--servers", servers] : [])];
+  if (client) return [...always, "--client"];
   return [
-    "--port", "0", "--data", data, "--worktrees", worktrees, "--machine-port", machinePort,
+    ...always, "--machine-port", machinePort,
     ...(agents ? ["--agents", agents] : bench ? ["--bench"] : []),
-    ...(servers ? ["--servers", servers] : []),
     ...(phones ? ["--phone-port", phones.port, "--phone-origin", phones.origin, "--phone-files", phones.files] : []),
   ];
 }
@@ -71,6 +74,11 @@ export class Daemon {
   #child: ChildProcess | undefined;
   #endpoint: Promise<Endpoint>;
   #stopping = false;
+  #ending: Promise<void> = Promise.resolve();
+  /** One change of the role after the other. */
+  #changing: Promise<unknown> = Promise.resolve();
+  /** Goes up with each of them, so that a restart from before starts nothing beside it. */
+  #turn = 0;
 
   constructor(options: DaemonOptions) {
     this.#options = options;
@@ -106,12 +114,15 @@ export class Daemon {
       });
       child.once("error", reject);
       child.once("exit", (code, signal) => {
-        this.#child = undefined;
         reject(new Error(`the server stopped (${signal ?? code})`));
+        // Another one is in its place already, or nobody wants one any more.
+        if (this.#child !== child) return;
+        this.#child = undefined;
         if (this.#stopping) return;
         console.error(`ade-daemon stopped (${signal ?? code}), starting it again`);
         // The page asks for the endpoint before each attempt, so it finds the new port and token.
-        this.#endpoint = new Promise((go) => setTimeout(go, 1_000)).then(() => this.#start());
+        const turn = this.#turn;
+        this.#endpoint = new Promise((go) => setTimeout(go, 1_000)).then(() => (turn === this.#turn ? this.#start() : this.#endpoint));
         this.#endpoint.catch(() => {});
       });
     });
@@ -119,10 +130,40 @@ export class Daemon {
     return started;
   }
 
+  /** Ends the server and starts it in the other role. Answers when it runs. */
+  setClient(client: boolean): Promise<void> {
+    const change = this.#changing.then(async () => {
+      if (this.#stopping) throw new Error("ADE is closing");
+      // It may not run, although it was asked to.
+      if (this.#options.client === client) return void (await this.#endpoint);
+      this.#options = { ...this.#options, client };
+      this.#turn++;
+      // Whoever asks from now on waits for the new one.
+      this.#endpoint = this.#end().then(() => {
+        if (this.#stopping) throw new Error("ADE is closing");
+        return this.#start();
+      });
+      this.#endpoint.catch(() => {});
+      await this.#endpoint;
+    });
+    this.#changing = change.catch(() => {});
+    return change;
+  }
+
   async stop(): Promise<void> {
     this.#stopping = true;
+    await this.#end();
+  }
+
+  /** Ends when none runs any more, also when another call ends it. */
+  #end(): Promise<void> {
     const child = this.#child;
-    if (!child) return;
+    this.#child = undefined;
+    if (child) this.#ending = this.#kill(child);
+    return this.#ending;
+  }
+
+  async #kill(child: ChildProcess): Promise<void> {
     const gone = new Promise((resolve) => child.once("exit", resolve));
     child.kill("SIGTERM");
     const force = setTimeout(() => child.kill("SIGKILL"), STOP_TIMEOUT);

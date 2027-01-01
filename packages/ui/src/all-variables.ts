@@ -1,7 +1,7 @@
 import type { Environment, Server, Shared, Variable, Variables } from "@ade/client";
 import { showHidden } from "./hidden-characters.ts";
 import { newId } from "./seal.ts";
-import { awayWords, serverName } from "./server-words.ts";
+import { awayWords, clientsOf, isClient, ONLY_CONTROLS, serverName } from "./server-words.ts";
 import { allProjects, list, projectNames } from "./variables.ts";
 
 // The variables of all servers as one list. Nothing here keeps a value.
@@ -31,7 +31,7 @@ export type Spread = {
   usedAt: number | null;
   /** The servers that say that they have it. */
   on: Holder[];
-  /** Servers that it was sealed for, and that don't say that they have it: they are off, or couldn't take it. */
+  /** Servers that it was sealed for, and that don't say that they have it: they are off, or couldn't take it. Also computers that run no agents and have it from before. */
   sealedFor: { server: Server; at: number; claimed: boolean; since: number }[];
 };
 
@@ -62,7 +62,7 @@ export function spread(servers: readonly Server[], answers: Answers, shared: Sha
   const holders = servers.flatMap((server) => (answers.get(server.key)?.variables ?? []).map((variable): Holder => {
     const own = boxes.get(variable.id)?.find(({ machine }) => machine === server.id);
     // What this computer says about itself is right. Another one with no box that counts only answers that it has this.
-    const isHome = server === servers[0];
+    const isHome = server.key === "";
     const claimed = !isHome && own?.claimed !== false;
     const since = isHome ? (variable.valueAt ?? 0) : own ? (own.since ?? own.at) : 0;
     return { server, variable, broken: answers.get(server.key)!.broken.includes(variable.id), claimed, since };
@@ -87,8 +87,9 @@ export function spread(servers: readonly Server[], answers: Answers, shared: Sha
   }
   const first = new Map<string, Spread>();
   for (const one of all.values()) if (!first.has(one.id)) first.set(one.id, one);
-  for (const { id, machine, at, since, claimed } of servers.length > 1 ? [...boxes.values()].flat() : []) {
-    const server = servers.find((one) => one.id === machine);
+  const everyone = [...servers, ...clientsOf(servers, shared)];
+  for (const { id, machine, at, since, claimed } of everyone.length > 1 ? [...boxes.values()].flat() : []) {
+    const server = everyone.find((one) => one.id === machine);
     if (server && !holders.some((one) => one.variable.id === id && one.server === server)) first.get(id)?.sealedFor.push({ server, at, claimed: claimed === true, since: since ?? at });
   }
   return [...all.values()].sort((a, b) => (a.name < b.name ? -1 : a.name > b.name ? 1 : 0));
@@ -99,20 +100,31 @@ const SOON = 10_000;
 /** Connected, and it still doesn't say that it has it. */
 export const missingOn = ({ sealedFor }: Spread, now: number): Server[] => sealedFor.filter(({ server, at, claimed }) => server.state === "ready" && !claimed && now - at > SOON).map(({ server }) => server);
 
+/** The computers that have it and run no agents. They can get no new value, and it can be taken away from them. */
+export const clientsWith = ({ sealedFor }: Pick<Spread, "sealedFor">): Server[] => sealedFor.map(({ server }) => server).filter(isClient);
+
+/** Those of them that lose it only when they let this app in. This computer takes what it says itself. */
+export const unsureWith = (servers: readonly Server[], shared: Shared | undefined): Server[] => servers.filter((server) => isClient(server) && server.id !== shared?.me);
+
 /** "on every server", "on hetzner-1 and mac-mini". */
 export function onWords({ on, sealedFor }: Spread, servers: readonly Server[]): string {
   const names = servers.filter((server) => [...on, ...sealedFor].some((one) => one.server.key === server.key)).map(serverName);
-  return names.length === servers.length && servers.length > 2 ? "on every server" : `on ${list(names)}`;
+  const clients = clientsWith({ sealedFor }).map(serverName);
+  return `on ${list([...(names.length === servers.length && servers.length > 2 ? ["every server"] : names), ...clients])}`;
 }
 
 /** Servers that are away, and how many variables are only there. Nobody else can say their names. */
 export function onlyAway(servers: readonly Server[], all: Spread[], shared: Shared | undefined): { server: Server; count: number }[] {
   const named = new Set(all.map(({ id }) => id));
-  return servers.filter(({ state }) => state !== "ready").map((server) => ({ server, count: (shared?.variables ?? []).filter(({ id, machine }) => machine === server.id && !named.has(id)).length }));
+  return [...servers, ...clientsOf(servers, shared)].filter(({ state }) => state !== "ready")
+    .map((server) => ({ server, count: (shared?.variables ?? []).filter(({ id, machine }) => machine === server.id && !named.has(id)).length }))
+    // What a computer without agents has is never in the list, so it is only worth a line when there is something.
+    .filter(({ server, count }) => count > 0 || !isClient(server));
 }
 
 /** Why this server can't get a variable for this project. */
 export function whyNot(server: Server, answer: Variables | undefined, recipient: string | null | undefined, choice: Choice | null): string | undefined {
+  if (isClient(server)) return ONLY_CONTROLS;
   if (server.state === "refused") return awayWords(server);
   if (!recipient) return server.state === "ready" ? "Update ADE there first" : `${awayWords(server)}, and it has no key for variables yet`;
   if (choice === null || choice.at.has(server.key)) return undefined;
@@ -162,7 +174,8 @@ export function lostServers(all: Spread[], shared: Shared | undefined, names: Na
     const known = all.filter((variable) => ids.includes(variable.id));
     const others = ids.filter((one) => !known.some((variable) => variable.id === one));
     // A server that got the old value later doesn't make it a new one.
-    const isReplaced = ({ on, sealedFor }: Spread) => on.every(({ since }) => since > at) && sealedFor.every(({ since }) => since > at);
+    // One that runs no agents can't get a new value, and nothing there uses the old one.
+    const isReplaced = ({ on, sealedFor }: Spread) => on.every(({ since }) => since > at) && sealedFor.every(({ server, since }) => since > at || isClient(server));
     return {
       id, name, ids,
       secrets: known.filter(({ kind }) => kind === "secret").map((variable) => ({ variable, replaced: isReplaced(variable) })),

@@ -466,9 +466,14 @@ try {
   let drops = 0;
   while ((await status(page)) !== "Done" && drops < 60) {
     await sleep(60 + (drops * 37) % 200);
+    const before = await page.evaluate(() => window.__adeBench.stats().reconnects);
     network.cut();
     drops++;
-    await page.waitForFunction(() => window.__adeBench.stats().connected, null, { timeout: 10_000 });
+    // Right after the cut, the page still says that it is connected.
+    await page.waitForFunction((before) => {
+      const now = window.__adeBench.stats();
+      return now.connected && now.reconnects > before;
+    }, before, { timeout: 10_000 });
   }
   const numbers = Array.from({ length: 3_000 }, (_, i) => i + 1).join(" ");
   await until("all the text arrives", async () => (await page.locator(".row.text").allTextContents()).join("").trim() === numbers);

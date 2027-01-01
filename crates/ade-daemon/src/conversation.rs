@@ -11,7 +11,7 @@ mod requests;
 pub use requests::{Approval, Ended, NotTaken, SecretAnswer, Taken};
 
 use std::collections::VecDeque;
-use std::path::Path;
+use std::path::{Path, PathBuf};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -25,7 +25,10 @@ use crate::acp::{self, Broken, Message, Settings, Steered, ToolContent, Update};
 use crate::agents::{Agents, Command, FULL, lock};
 use crate::describe::visible_line;
 use crate::mcp::{self, Access};
-use crate::model::{Action, Author, Environment, Image, Level, OptionKind, Queue, Queued, When};
+use crate::mentions::{self, Part};
+use crate::model::{
+    Action, AgentCommand, Environment, Level, OptionKind, Queue, Queued, Said, When,
+};
 use crate::options::{self, Category, Chosen, Offer};
 use crate::process::{Errors, Process};
 use crate::questions;
@@ -50,24 +53,6 @@ const MAX_WAITING: usize = 20;
 
 const BUSY: &str = "The agent is still working. Wait until it is done, or stop it";
 const NOT_WAITING: &str = "This message does not wait any more";
-
-/// What the user says to the agent, or ADE itself.
-#[derive(Debug, Clone)]
-pub struct Said {
-    pub text: String,
-    pub images: Vec<Image>,
-    pub from: Option<Author>,
-}
-
-impl From<Queued> for Said {
-    fn from(message: Queued) -> Self {
-        Self {
-            text: message.text,
-            images: message.images,
-            from: message.from,
-        }
-    }
-}
 
 /// A message on its way into the turn that runs.
 struct Steering {
@@ -189,6 +174,8 @@ pub struct Conversation {
     requests: Requests,
     /// What the user chose, such as the model.
     chosen: Chosen,
+    /// The commands that the agent announced last, since this started.
+    announced: Option<Vec<AgentCommand>>,
     /// Says that it is time to look at the files again.
     look: Arc<Notify>,
 }
@@ -207,6 +194,7 @@ impl Conversation {
             commands,
             idle,
             agent: None,
+            announced: None,
             transcript: Transcript::default(),
             unsaved: VecDeque::new(),
             remember: None,
@@ -386,7 +374,7 @@ impl Conversation {
         if self.agents.program(&agent).is_none() {
             return Err(format!("this server has no agent \"{agent}\""));
         }
-        if said.text.trim().is_empty() && said.images.is_empty() {
+        if said.text.trim().is_empty() && said.images.is_empty() && said.files.is_empty() {
             return Err("write a message first".to_owned());
         }
         Ok(())
@@ -409,11 +397,11 @@ impl Conversation {
             .read(move |conn| store::read_refused_message(conn, num))
             .await
             .map_err(|_| "ADE cannot read this session")?;
-        let (text, images, from) = refused.ok_or("no message waits for a sign-in")?;
+        let said = refused.ok_or("no message waits for a sign-in")?;
         self.resume();
         self.transcript.begin();
         self.save_now().await?;
-        Ok(Said { text, images, from })
+        Ok(said)
     }
 
     // ---- Messages that wait ----
@@ -448,6 +436,7 @@ impl Conversation {
             id: crate::random_id(),
             text: said.text,
             images: said.images,
+            files: said.files,
             when,
             from: said.from,
         };
@@ -568,8 +557,15 @@ impl Conversation {
     async fn blocks(&mut self, said: &Said) -> Result<Value, End> {
         let sees_images = self.agent()?.sees_images;
         let mut blocks = Vec::new();
-        if !said.text.trim().is_empty() {
-            blocks.push(json!({ "type": "text", "text": said.text }));
+        let folder = self.agents.session(&self.id).and_then(|s| s.folder);
+        let folder = PathBuf::from(folder.unwrap_or_default());
+        for part in mentions::parts(&said.text, &said.files) {
+            match part {
+                // Some agents refuse a text without words.
+                Part::Text(text) if text.trim().is_empty() => {}
+                Part::Text(text) => blocks.push(json!({ "type": "text", "text": text })),
+                Part::File(path) => blocks.push(mentions::link(&folder, path)),
+            }
         }
         for image in &said.images {
             blocks.push(if sees_images {
@@ -1027,6 +1023,17 @@ impl Conversation {
         Ok(())
     }
 
+    /// Takes over the commands of the agent. They are complete each time.
+    fn take_commands(&mut self, commands: Vec<AgentCommand>) {
+        if self.announced.as_ref() != Some(&commands) {
+            self.announced = Some(commands.clone());
+            self.queue_work(Work {
+                commands: Some(commands),
+                ..Work::default()
+            });
+        }
+    }
+
     fn save_options(&mut self, offers: Vec<Offer>, for_new_sessions: bool) {
         self.queue_work(Work {
             options: Some(Options {
@@ -1202,11 +1209,12 @@ impl Conversation {
                 Next::Message(Message::Elicitation { id, .. }, _) if self.connecting => {
                     self.answer(&id, &no_reply())?;
                 }
-                Next::Message(Message::Update { update, .. }, _) if self.connecting => {
-                    if let Update::Mode(mode) = update {
-                        self.agent()?.mode = Some(mode);
-                    }
-                }
+                Next::Message(Message::Update { update, .. }, _) if self.connecting => match update
+                {
+                    Update::Mode(mode) => self.agent()?.mode = Some(mode),
+                    Update::Commands(commands) => self.take_commands(commands),
+                    _ => {}
+                },
                 Next::Message(message, bytes) => self.follow(message, bytes).await?,
                 Next::Command(
                     command @ (Command::Retry { .. }
@@ -1299,6 +1307,7 @@ impl Conversation {
                     }
                     Update::Mode(mode) => self.agent()?.mode = Some(mode),
                     Update::Settings(settings) => self.take_settings(&settings, false)?,
+                    Update::Commands(commands) => self.take_commands(commands),
                     Update::Other => {}
                 }
             }

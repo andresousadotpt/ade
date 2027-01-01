@@ -160,3 +160,36 @@ async fn a_refused_choice_should_stop_the_message() {
         assert_eq!(text(&chat.say("mode").await), "ask");
     }
 }
+
+#[tokio::test]
+async fn commands_of_the_agent_should_be_there_also_after_a_restart() {
+    let mut home = Home::new(&[]);
+    let mut chat = home.start("hello").await;
+    chat.done().await;
+    let path = format!("/sessions/{}/commands", chat.id);
+    let first = json!({ "commands": [
+        {
+            "name": "review",
+            "description": "Look at the changes and say what is wrong",
+            "hint": "what to look at",
+        },
+        { "name": "blocks", "description": "Say the parts of this message", "hint": null },
+        {
+            "name": "long:name",
+            "description": "A command with a colon in its name",
+            "hint": null,
+        },
+    ] });
+    assert_eq!(home.server.get(&path).json(), first);
+    chat.command(json!({ "type": "prompt", "text": "own-commands" }))
+        .await;
+    let message = chat.socket.next_of("commands").await;
+    assert_eq!(message["sessionId"], chat.id);
+    let later = json!({ "commands": [{ "name": "later", "description": "New", "hint": null }] });
+    assert_eq!(home.server.get(&path).json(), later);
+    assert_eq!(home.server.get("/sessions/nobody/commands").status, 404);
+    drop(chat);
+
+    home.restart();
+    assert_eq!(home.server.get(&path).json(), later);
+}

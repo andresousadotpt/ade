@@ -7,7 +7,7 @@ use std::time::Duration;
 
 use serde_json::{Value, json};
 
-use crate::agents::{Chat, Home, agents_of, notices};
+use crate::agents::{Chat, Home, agents_of, notices, text};
 use crate::changes::{commit_all, git, repository};
 
 fn get(chat: &Chat<'_>, what: &str) -> (u16, Value) {
@@ -146,13 +146,102 @@ async fn find_should_leave_out_what_git_ignores() {
         json!(["src/orders.ts", "new orders.ts", "src/orders/list.ts"])
     );
     assert_eq!(find("ignored")["paths"], json!([]));
-    assert_eq!(find("")["paths"], json!([]));
+    // The files that changed last, when nobody says what to look for.
+    let mut hour = 0;
+    for file in [
+        "new orders.ts",
+        "src/orders/list.ts",
+        "ignored",
+        ".gitignore",
+        "src/orders.ts",
+    ] {
+        hour += 1;
+        let at = std::time::SystemTime::UNIX_EPOCH + Duration::from_secs(3600 * hour);
+        let file = std::fs::File::options()
+            .write(true)
+            .open(project.join(file));
+        file.unwrap().set_modified(at).unwrap();
+    }
+    let recent = [
+        "src/orders.ts",
+        ".gitignore",
+        "src/orders/list.ts",
+        "new orders.ts",
+    ];
+    assert_eq!(find(""), json!({ "paths": recent, "more": false }));
     for number in 0..101 {
         std::fs::write(project.join(format!("many-{number}")), "x").unwrap();
     }
     let many = find("many");
     assert_eq!(many["paths"].as_array().unwrap().len(), 100);
     assert_eq!(many["more"], true);
+}
+
+#[tokio::test]
+async fn files_of_a_message_should_reach_the_agent_as_links() {
+    let home = Home::new(&[]);
+    let project = home.project();
+    std::fs::create_dir(project.join("src")).unwrap();
+    std::fs::write(project.join("src/a.ts"), "x").unwrap();
+    std::fs::write(project.join("my notes.md"), "x").unwrap();
+    std::fs::write(home.folder.path().join("outside.txt"), "x").unwrap();
+    symlink("src/a.ts", project.join("link")).unwrap();
+    let mut chat = home.start("hello").await;
+    chat.done().await;
+    let prompt =
+        |text: &str, files: &[&str]| json!({ "type": "prompt", "text": text, "files": files });
+
+    let words = "blocks @src/a.ts, @\"my notes.md\" and @src/a.tsx";
+    chat.command(prompt(words, &["src/a.ts", "my notes.md"]))
+        .await;
+    let events = chat.done().await;
+    let folder = project.canonicalize().unwrap();
+    let folder = folder.to_str().unwrap();
+    assert_eq!(
+        text(&events),
+        format!(
+            "blocks  [a.ts](file://{folder}/src/a.ts) ,  \
+             [my notes.md](file://{folder}/my%20notes.md)  and @src/a.tsx"
+        )
+    );
+    let rows = chat.page()["rows"].clone();
+    let rows = rows.as_array().unwrap();
+    let said = rows.iter().rfind(|row| row["type"] == "user").unwrap();
+    assert_eq!(said["text"], words);
+    assert_eq!(said["files"], json!(["src/a.ts", "my notes.md"]));
+    assert!(rows[0].get("files").is_none());
+
+    // Nothing is sent when one of them is not a file of this session.
+    let count = rows.len();
+    for bad in [
+        "../outside.txt",
+        "/etc/passwd",
+        "link",
+        "src",
+        "missing",
+        "",
+        ".git/config",
+    ] {
+        chat.command(prompt("blocks", &["src/a.ts", bad])).await;
+        let error = chat.socket.next_of("error").await;
+        let message = error["message"].as_str().unwrap();
+        assert!(message.starts_with("ADE cannot open the file"), "{message}");
+    }
+    chat.command(prompt("blocks", &["src/a.ts"; 21])).await;
+    let error = chat.socket.next_of("error").await;
+    assert_eq!(error["message"], "choose at most 20 files for one message");
+    assert_eq!(chat.page()["rows"].as_array().unwrap().len(), count);
+
+    // A message that waits keeps its files.
+    let mut chat = home.watch(&chat.id).await;
+    chat.command(json!({ "type": "prompt", "text": "slow 300" }))
+        .await;
+    chat.command(prompt("blocks", &["src/a.ts"])).await;
+    let wanted = format!("blocks  [a.ts](file://{folder}/src/a.ts)");
+    let mut said = String::new();
+    while !said.contains(&wanted) {
+        said += &text(&chat.until(|event| event["kind"] == "text_end").await);
+    }
 }
 
 // ---- Copies ----

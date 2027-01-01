@@ -90,6 +90,7 @@ On the **phone's** port:
 | `GET /me` | `{name}` with a valid cookie, otherwise `401` |
 | `POST /leave` | Removes this phone and its cookie. Its WebSockets close with `4401` |
 | `GET /agents`, `GET /sessions`, `GET /sessions/:id/rows`, `GET /sessions/:id/rows/:rowId/output` | As on the desktop |
+| `GET /sessions/:id/find`, `GET /sessions/:id/commands` | As on the desktop, for `@` and `/` in the composer. Added because a phone may write to the agent anyway, and the agent can read all of these files. The answers hold only paths, and names of commands. The content of a file is still not for phones |
 | `/ws` | The cookie is checked before the connection opens. The first message is `hello` without a token |
 
 Messages that a phone may send: `hello`, `subscribe`, `unsubscribe`, `prompt`, `answer`, `stop`, `ping`. Any other known message gets an `error`, and the connection stays open. All messages from the server are the same as on the desktop.

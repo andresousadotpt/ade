@@ -15,18 +15,18 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::changes::{self, Looks};
-use crate::conversation::{Approval, Conversation, Ended, Said, SecretAnswer, Taken};
+use crate::conversation::{Approval, Conversation, Ended, SecretAnswer, Taken};
 use crate::copies::InUse;
 use crate::git::{self, Git, Place};
 use crate::images::Images;
 use crate::mcp::{self, Told, ToolCall, Tools};
-use crate::model::{Content, Image, Session, When};
+use crate::model::{AgentCommand, Content, Image, Said, Session, When};
 use crate::options::{self, Chosen, Offer};
 use crate::process::Program;
 use crate::store::{self, NewSession, Store, Work};
 use crate::transcript::Transcript;
 use crate::variables::Variables;
-use crate::{environment, log, project, worktrees};
+use crate::{environment, files, log, project, worktrees};
 
 /// How many agents may run at the same time.
 const MAX_PROCESSES: usize = 4;
@@ -319,7 +319,7 @@ impl Agents {
         let said = Said {
             text: task.text,
             images: task.images,
-            from: None,
+            ..Said::default()
         };
         if self.program(&agent).is_none() {
             return Ok(Err(format!("this server has no agent \"{agent}\"")));
@@ -432,6 +432,31 @@ impl Agents {
             }
         };
         Ok(options::with_choices(offers, &live.chosen))
+    }
+
+    /// Checks the files that the user chose for a message. An error is for the user to read.
+    pub async fn check_files(&self, id: &str, paths: &[String]) -> Result<(), String> {
+        if paths.is_empty() {
+            return Ok(());
+        }
+        let folder = self.session(id).and_then(|session| session.folder);
+        let folder = folder.ok_or("this session has no folder")?;
+        let paths = paths.to_vec();
+        let checking =
+            tokio::task::spawn_blocking(move || files::check_chosen(Path::new(&folder), &paths));
+        checking
+            .await
+            .unwrap_or_else(|_| Err("ADE cannot look at these files".to_owned()))
+    }
+
+    /// The commands that the agent of a session announced last.
+    pub async fn session_commands(&self, id: &str) -> Result<Vec<AgentCommand>> {
+        let Some(num) = self.store.session_num(id) else {
+            return Ok(Vec::new());
+        };
+        self.store
+            .read(move |conn| store::read_commands(conn, num))
+            .await
     }
 
     pub fn session(&self, id: &str) -> Option<Session> {
@@ -664,8 +689,7 @@ mod tests {
         let title = |text: &str| {
             title(&Said {
                 text: text.to_owned(),
-                images: Vec::new(),
-                from: None,
+                ..Said::default()
             })
         };
         assert_eq!(title("\n  Fix it \nnow").as_deref(), Some("Fix it"));

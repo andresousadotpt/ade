@@ -779,6 +779,17 @@ async function chat(): Promise<void> {
     await until("a message waits on the phone too", async () => (await page.locator(id("waiting")).count()) === 1);
     check("the words and buttons of a message that waits fit", (await fits(page)) && (await small(page, 44, ".waiting-messages")).length === 0, await small(page, 44, ".waiting-messages"));
     await shot(page, "6-phone-waiting");
+    server.files = ["src/reports/orders.ts", "test/reports/orders.test.ts", "src/middleware/auth.ts", "db/migrations/0042_session_index.sql", "src/db/client.ts", "README.md", "docs/my notes.md"];
+    await page.fill(id("composer"), "");
+    await tap(page, id("composer"));
+    await page.keyboard.type("Look at @");
+    await until("the phone lists files too", async () => (await page.locator(id("suggestion")).count()) === 7);
+    check("its rows are large enough for a thumb", (await fits(page)) && (await page.locator(id("suggestion")).first().evaluate((e) => e.clientHeight)) >= 44);
+    await shot(page, "8-phone-files");
+    await tap(page, page.locator(id("suggestion"), { hasText: "auth.ts" }));
+    await until("a touch takes a file", async () => (await page.inputValue(id("composer"))) === "Look at @src/middleware/auth.ts " && (await page.locator(".chips mark").count()) === 1);
+    await shot(page, "9-phone-chip");
+    await page.fill(id("composer"), "");
 
     // Values and commands with secrets are answered on the computer
     server.add("limits", { kind: "command", rowId: "c0", command: "pnpm db:check", names: ["DATABASE_URL"], environment: "development", folder: "", changedFiles: 0, state: "running" },

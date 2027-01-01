@@ -875,6 +875,7 @@ impl Conversation {
             id: crate::random_id(),
             text: news,
             images: Vec::new(),
+            files: Vec::new(),
             when: When::NextStep,
             from: Some(Author::Ade),
         });

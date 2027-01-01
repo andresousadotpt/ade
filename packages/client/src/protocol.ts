@@ -45,10 +45,13 @@ export type Image = {
   name: string;
 };
 
+/** What an agent does when a message starts with `/` and this name. All three are its own text. */
+export type AgentCommand = { name: string; description: string; hint: string | null };
+
 /** When the agent reads a message that waits. */
 export type When = "next_step" | "after_turn";
 /** `from` is there when ADE wrote it, to tell the agent that something has an answer. */
-export type Waiting = { id: string; text: string; images: Image[]; when: When; from?: "ade" };
+export type Waiting = { id: string; text: string; images: Image[]; files?: string[]; when: When; from?: "ade" };
 export type PlanEntry = { text: string; status: "pending" | "in_progress" | "completed" };
 
 /** An image of a session, and the index of its row. */
@@ -99,7 +102,7 @@ export type NoticeLevel = "info" | "error";
 export type NoticeAction = "sign_in";
 
 export type AdeEvent = { seq: number; ts: number } & (
-  | { kind: "user"; rowId: string; text: string; images?: Image[]; from?: "ade" }
+  | { kind: "user"; rowId: string; text: string; images?: Image[]; files?: string[]; from?: "ade" }
   | { kind: "text_start"; rowId: string }
   | { kind: "text_delta"; rowId: string; text: string }
   | { kind: "text_end"; rowId: string }
@@ -123,7 +126,7 @@ export type AdeEvent = { seq: number; ts: number } & (
 );
 
 export type Row = { id: string; index: number; firstSeq: number; lastSeq: number; ts: number } & (
-  | { type: "user"; text: string; images?: Image[]; from?: "ade" }
+  | { type: "user"; text: string; images?: Image[]; files?: string[]; from?: "ade" }
   | { type: "text"; text: string; done: boolean }
   | {
       type: "tool";
@@ -267,7 +270,7 @@ export type ClientMessage =
   | { type: "hello"; token?: string }
   | { type: "subscribe"; sessionId: string; afterSeq: number }
   | { type: "unsubscribe"; sessionId: string }
-  | { type: "prompt"; sessionId: string; text: string; images?: string[]; when?: When }
+  | { type: "prompt"; sessionId: string; text: string; images?: string[]; files?: string[]; when?: When }
   | { type: "waiting_remove"; sessionId: string; id: string }
   | { type: "waiting_now"; sessionId: string; id: string }
   | { type: "waiting_resume"; sessionId: string }
@@ -301,6 +304,8 @@ export type ServerMessage =
   | { type: "variables" }
   /** The choices of its agent changed, so ask for them again. */
   | { type: "options"; sessionId: string }
+  /** The same for the commands of its agent. */
+  | { type: "commands"; sessionId: string }
   | { type: "sign_in"; agent: string; state: SignInState }
   | { type: "term_exit"; termId: number; code: number | null }
   /** `agent` means that it is about a sign-in. With `termId`, it is about its terminal. */

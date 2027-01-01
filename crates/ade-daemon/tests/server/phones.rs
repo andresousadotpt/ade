@@ -547,6 +547,7 @@ async fn a_phone_should_have_only_the_listed_requests() {
         "/sessions/s1/rows?start=3&limit=2",
         "/sessions/s1/turns",
         "/sessions/s1/images",
+        "/sessions/s1/commands",
     ] {
         for nobody in [&stranger, &made_up] {
             let refused = nobody.get(path);
@@ -559,6 +560,12 @@ async fn a_phone_should_have_only_the_listed_requests() {
             assert_eq!(given.body, place.server.get(path).body);
         }
     }
+    // This session has no folder, which also the desktop is told.
+    let path = "/sessions/s1/find?q=a";
+    assert_eq!(stranger.get(path).status, 401);
+    assert_eq!(made_up.get(path).status, 401);
+    assert_eq!(phone.get(path).body, place.server.get(path).body);
+    assert_eq!(phone.get(path).status, 400);
     let rows = place.server.get("/sessions/s1/rows?limit=200").json()["rows"].clone();
     let tool = rows
         .as_array()
@@ -603,7 +610,6 @@ async fn a_phone_should_have_only_the_listed_requests() {
             "/sessions/s1/changes",
             "/sessions/s1/files",
             "/sessions/s1/file?path=a",
-            "/sessions/s1/find?q=a",
             "/computer",
             "/variables",
             "/mcp",

@@ -29,8 +29,9 @@ Tried once with each real agent on 1 January 2027, with small tasks in a tempora
 4. Folding the work of a finished turn.
 5. A panel with the files of a session.
 6. Settings with search, the list of separate copies, and notifications.
+7. `@` for files and `/` for commands in the composer.
 
-**Later:** comments on images, comparing images, `@` and `/` in the composer, find in a session, checks in the result card, pull requests.
+**Later:** comments on images, comparing images, find in a session, checks in the result card, pull requests.
 
 **Only show what works**, as in sessions.md.
 
@@ -133,6 +134,36 @@ type Turn = { start: number; end: number | null     // indexes of the first and 
 
 **App.** The third tool in the right rail (`Option+F`), from mockup 12: "Changed" and "All files", search, and a file view with line numbers that draws only what is visible. No editing. A click on a path in the chat opens the file when it is inside the session's folder.
 
+## `@` and `/` in the composer
+
+Mockup 10. `@` for models, agents and servers comes with the steps about several servers. `$` for skills comes with the marketplace.
+
+```ts
+type AgentCommand = { name: string; description: string; hint: string | null }   // all three are the agent's own text
+// From the app. `files` are paths in the session's folder, at most 20
+| { type: "prompt"; sessionId; text; images?; files?: string[]; when? }
+// To subscribed apps, when the commands changed. They ask again, as with options
+| { type: "commands"; sessionId: string }
+```
+
+| Request | Answer |
+| --- | --- |
+| `GET /sessions/:id/find?q=` | With an empty `q`: the files that changed last, newest first. At most 20,000 files are looked at |
+| `GET /sessions/:id/commands` | `{commands: AgentCommand[]}`: what the agent announced last, also after a restart. Empty for a made-up session |
+
+- **Files.** The text keeps `@src/a.ts`, or `@"my notes.md"` when the path has a space. `files` says which of these the user chose from the list. The agent gets a `resource_link` in that place, and the text around it. A path in `files` that isn't in the text comes at the end. An `@` that nobody chose stays plain text.
+- A path that leads out of the folder, goes through a link, or isn't a regular file is an error, and nothing is sent. ADE sends only the address, never the content.
+- `Waiting`, the `user` row and the `user` event get `files?: string[]`.
+- **Commands** come from `available_commands_update`. There is no list in ADE. At most 200, with names up to 100 characters without spaces, and descriptions up to 300. They count only at the start of a message, and go to the agent as plain text.
+
+**App.** The field stays a plain text field, so that typing, accents and undo work as always. Chips are drawn behind its text, in the same place. One Backspace after a chip removes all of it.
+
+- The list stands above the composer, with 6 rows in view. `@` counts at the start or after a space or a bracket, and `/` only at the start of the message.
+- Up and Down choose, Enter and Tab take it, Escape closes the list for this word. When a whole command is there, Enter sends it. Without a match, the list goes away and Enter sends.
+- While an answer is on its way, the last list stays, without what doesn't fit any more. Each key starts at most one request, and a late answer is thrown away.
+- In the chat, a file of a message is a chip with its name. A click opens it.
+- The phone has the same lists.
+
 ## Settings
 
 Mockups 40 and 41: a gear at the bottom of the left rail, pages at the left, and one search over all of them that finds names and descriptions. Phones moves into it.
@@ -170,11 +201,11 @@ type Copy = { path: string; project: string; branch: string | null; bytes: numbe
 
 ## The phone's door
 
-A phone also gets `POST /images`, `GET /images/:id`, `GET /sessions/:id/images`, `GET /sessions/:id/turns`, and the messages `waiting_remove`, `waiting_now` and `waiting_resume`. Nothing else from this page. Its policy allows `blob:` for images.
+A phone also gets `POST /images`, `GET /images/:id`, `GET /sessions/:id/images`, `GET /sessions/:id/turns`, `GET /sessions/:id/find`, `GET /sessions/:id/commands`, and the messages `waiting_remove`, `waiting_now` and `waiting_resume`. Nothing else from this page. Its policy allows `blob:` for images.
 
 ## New test ids
 
-`attach`, `image`, `viewer`, `waiting`, `waiting-remove`, `waiting-edit`, `waiting-now`, `plan`, `fold`, `result`, `open-files`, `files-search`, `file`, `rail-settings`, `settings-search`, `settings-<page>`, `copy-remove`. `rail-phones` goes away, and `open-phones` opens Settings at Phones.
+`attach`, `suggest`, `suggestion`, `chip`, `image`, `viewer`, `waiting`, `waiting-remove`, `waiting-edit`, `waiting-now`, `plan`, `fold`, `result`, `open-files`, `files-search`, `file`, `rail-settings`, `settings-search`, `settings-<page>`, `copy-remove`. `rail-phones` goes away, and `open-phones` opens Settings at Phones.
 
 ## Checks
 

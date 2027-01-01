@@ -127,7 +127,7 @@ export class PhoneDoor {
       this.remove(phone.id);
       return json(200, { ok: true }, { "set-cookie": "ade=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0" });
     }
-    const open = req.method === "POST" ? path === "/images" : req.method === "GET" && (path === "/agents" || /^\/images\/\w+$/.test(path) || /^\/sessions\/[^/]+\/(rows|turns$|images$)/.test(path));
+    const open = req.method === "POST" ? path === "/images" : req.method === "GET" && (path === "/agents" || /^\/images\/\w+$/.test(path) || /^\/sessions\/[^/]+\/(rows|turns$|images$|find$|commands$)/.test(path));
     if (!open) return json(404, { error: "Not here" });
     await this.#server.handle(req, res, new URL(req.url!, this.address));
   }

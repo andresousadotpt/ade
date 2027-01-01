@@ -9,11 +9,10 @@ use serde_json::{Value, json};
 
 use crate::acp::{Permission, ToolPatch};
 use crate::content::preview;
-use crate::conversation::Said;
 use crate::describe::{Tool, shorten, start_of, visible_line};
 use crate::mcp::{self, Call};
 use crate::model::{
-    Action, Choice, Content, EventBody, Field, Image, Level, Reply, Status, Step, Waiting,
+    Action, Choice, Content, EventBody, Field, Image, Level, Reply, Said, Status, Step, Waiting,
 };
 use crate::questions::{self, Question};
 use crate::store::Work;
@@ -155,6 +154,7 @@ impl Transcript {
             row_id,
             text: said.text.clone(),
             images: said.images.clone(),
+            files: said.files.clone(),
             from: said.from,
         });
     }

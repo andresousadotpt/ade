@@ -29,8 +29,8 @@ use tokio_util::sync::CancellationToken;
 
 use crate::agents::lock;
 use crate::http::{
-    Failure, MAX_MESSAGE, add_image, agents, image, output, refuse, rows, session_images,
-    session_turns, sessions,
+    Failure, MAX_MESSAGE, add_image, agents, find_files, image, output, refuse, rows,
+    session_commands, session_images, session_turns, sessions,
 };
 use crate::phone_files::AppFiles;
 use crate::phones::{Known, clean_name};
@@ -150,6 +150,8 @@ fn router(app: &Arc<App>) -> Router {
         .route("/sessions/{id}/rows/{row_id}/output", get(output))
         .route("/sessions/{id}/turns", get(session_turns))
         .route("/sessions/{id}/images", get(session_images))
+        .route("/sessions/{id}/find", get(find_files))
+        .route("/sessions/{id}/commands", get(session_commands))
         .route("/images/{id}", get(image))
         .route(
             "/images",

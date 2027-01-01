@@ -14,9 +14,10 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
+use crate::describe::{self, visible_line};
 use crate::mcp::Call;
 use crate::methods::{self, SignedIn};
-use crate::model::{Image, Step, StepStatus};
+use crate::model::{AgentCommand, Image, Step, StepStatus};
 
 /// The longest message that an agent may send.
 const MAX_MESSAGE: usize = 32 * 1024 * 1024;
@@ -103,6 +104,11 @@ pub struct RpcError {
     pub message: String,
 }
 
+/// How many commands an agent may have, and how long their names and texts may be.
+const MAX_COMMANDS: usize = 200;
+const MAX_COMMAND_NAME: usize = 100;
+const MAX_COMMAND_TEXT: usize = 300;
+
 #[derive(Debug)]
 pub enum Update {
     Text {
@@ -122,6 +128,8 @@ pub enum Update {
         new: bool,
     },
     Mode(String),
+    /// The complete commands that the agent knows.
+    Commands(Vec<AgentCommand>),
     /// The complete options of the session.
     Settings(Settings),
     Other,
@@ -347,6 +355,7 @@ fn update(params: &str) -> serde_json::Result<Message> {
         "current_mode_update" => {
             Update::Mode(serde_json::from_str::<Mode>(update)?.current_mode_id)
         }
+        "available_commands_update" => Update::Commands(commands(update)?),
         "config_option_update" => Update::Settings(serde_json::from_str(update)?),
         _ => Update::Other,
     };
@@ -354,6 +363,51 @@ fn update(params: &str) -> serde_json::Result<Message> {
         session: session_id,
         update,
     })
+}
+
+/// A name that does not fit is left out: the app could not send it as the agent wrote it.
+fn commands(update: &str) -> serde_json::Result<Vec<AgentCommand>> {
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Commands {
+        #[serde(default)]
+        available_commands: Vec<Value>,
+    }
+    #[derive(Deserialize)]
+    struct Known {
+        name: String,
+        #[serde(default)]
+        description: Option<String>,
+        #[serde(default)]
+        input: Option<Value>,
+    }
+
+    let Commands { available_commands } = serde_json::from_str(update)?;
+    let line = |text: &str| {
+        let words: Vec<_> = text.split_whitespace().collect();
+        describe::shorten(
+            visible_line(&words.join(" ")).into_owned(),
+            MAX_COMMAND_TEXT,
+        )
+    };
+    let known = available_commands.into_iter().filter_map(|command| {
+        let command: Known = serde_json::from_value(command).ok()?;
+        let name = command.name;
+        let fits = !name.is_empty()
+            && name.chars().count() <= MAX_COMMAND_NAME
+            && !name.contains(char::is_whitespace)
+            && visible_line(&name) == name;
+        let hint = command
+            .input
+            .as_ref()
+            .and_then(|input| input["hint"].as_str());
+        fits.then(|| AgentCommand {
+            name,
+            description: line(&command.description.unwrap_or_default()),
+            hint: hint.map(line).filter(|hint| !hint.is_empty()),
+        })
+    });
+    Ok(known.take(MAX_COMMANDS).collect())
 }
 
 fn plan(update: &str) -> serde_json::Result<Vec<Step>> {

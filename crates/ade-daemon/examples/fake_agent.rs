@@ -72,6 +72,7 @@
 //! | `session` | Answers `new`, `resume` or `load`: how this process got its session |
 //! | `mode` | Answers with the mode that it is in |
 //! | `model` | Answers with its model and its effort |
+//! | `own-commands` | Announces only the command `/later` during the turn |
 //! | `own-model` | Changes its own model to `large` during the turn |
 //! | `write FILE TEXT` | Writes the text and a newline to a file in its folder, and reports it as an edit |
 //! | `question` | Asks for a text, a choice and several choices with own answers, a number, and yes or no |
@@ -84,6 +85,9 @@
 //! | `client` | Answers with the `clientCapabilities` that it got, as JSON |
 //! | `error` | Refuses the prompt with error -32603 |
 //! | anything else | Answers `You said: ` and the prompt |
+//!
+//! Right after `session/new`, `session/resume` and `session/load` it announces the commands `/review`,
+//! `/blocks` and `/long:name`. A prompt that starts with `/blocks` does the same as `blocks`.
 //!
 //! A prompt that starts with an image does the same as `blocks`.
 //!
@@ -344,6 +348,10 @@ fn blocks(prompt: &Value) -> String {
                 let data = BASE64_STANDARD.decode(part["data"].as_str().unwrap());
                 let bytes = data.unwrap().len();
                 format!("[{}, {bytes} bytes]", part["mimeType"].as_str().unwrap())
+            }
+            "resource_link" => {
+                let text = |name: &str| part[name].as_str().unwrap();
+                format!("[{}]({})", text("name"), text("uri"))
             }
             other => panic!("unknown part {other}"),
         })
@@ -637,11 +645,13 @@ impl Agent {
                 let mut result = self.settings();
                 result["sessionId"] = self.session.clone().into();
                 answer(id, result);
+                self.announce();
             }
             Some("session/resume") => {
                 self.session = params["sessionId"].as_str().unwrap().to_owned();
                 self.start(params, "resume");
                 answer(id, self.settings());
+                self.announce();
             }
             Some("session/load") => {
                 self.session = params["sessionId"].as_str().unwrap().to_owned();
@@ -652,6 +662,7 @@ impl Agent {
                 let call = self.start_tool("read", "Read old.rs", json!({}));
                 self.end_tool(&call, true, json!([]));
                 answer(id, self.settings());
+                self.announce();
             }
             Some("session/set_mode") => {
                 self.set_mode(&params["modeId"]);
@@ -686,7 +697,9 @@ impl Agent {
                 let prompt = &params["prompt"];
                 assert!(!prompt.as_array().unwrap().is_empty());
                 let text = match prompt[0]["text"].as_str() {
-                    Some(text) if !text.starts_with("blocks") => text.to_owned(),
+                    Some(text) if !text.trim_start_matches('/').starts_with("blocks") => {
+                        text.to_owned()
+                    }
                     _ => format!("blocks {}", blocks(prompt)),
                 };
                 let reason = self.turn(id, &text);
@@ -816,6 +829,27 @@ impl Agent {
         }
         self.started = how;
         self.folder = params["cwd"].as_str().unwrap().to_owned();
+    }
+
+    fn announce(&self) {
+        self.update(json!({
+            "sessionUpdate": "available_commands_update",
+            "availableCommands": [{
+                "name": "review",
+                "description": "Look at the changes\nand say what is wrong",
+                "input": { "hint": "what to look at" },
+            }, {
+                "name": "blocks",
+                "description": "Say the parts of this message",
+                "input": null,
+            }, {
+                "name": "long:name",
+                "description": "A command with a colon in its name",
+            }, {
+                "name": "not a name",
+                "description": "ADE leaves this out",
+            }],
+        }));
     }
 
     /// The modes in both forms, as most agents offer them.
@@ -1377,6 +1411,12 @@ impl Agent {
                 }));
             }
             "model" => self.text(&format!("{} {}", self.model, self.effort)),
+            "own-commands" => {
+                self.update(json!({
+                    "sessionUpdate": "available_commands_update",
+                    "availableCommands": [{ "name": "later", "description": "New" }],
+                }));
+            }
             "own-model" => {
                 self.set_model("large");
                 let options = self.settings()["configOptions"].clone();

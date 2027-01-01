@@ -1,11 +1,12 @@
-import type { QuestionRow, Row, SessionView } from "@ade/client";
-import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type MouseEvent } from "react";
+import { mentionsIn, type QuestionRow, type Row, type SessionView } from "@ade/client";
+import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type MouseEvent } from "react";
 import { answerWords } from "./answers.ts";
 import { Ask } from "./ask.tsx";
 import { probe } from "./bench.ts";
 import { getNow, subscribeNow } from "./clock.ts";
 import { client, entry, list } from "./core.ts";
 import { filePath } from "./file-path.ts";
+import { splitPath } from "./file-tree.ts";
 import type { Fold } from "./folds.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon, type IconName } from "./icons.tsx";
@@ -94,7 +95,26 @@ function UserMessage({ sessionId, row }: { sessionId: string; row: Extract<Row, 
   return (
     <>
       {row.images && <SmallImages sessionId={sessionId} row={row.index} images={row.images} />}
-      {(row.text !== "" || !row.images) && <div className="bubble">{row.text}</div>}
+      {(row.text !== "" || !row.images) && <div className="bubble">{row.files ? <WithFiles sessionId={sessionId} text={row.text} files={row.files} /> : row.text}</div>}
+    </>
+  );
+}
+
+/** The files that the user chose stand in the text as chips. */
+function WithFiles({ sessionId, text, files }: { sessionId: string; text: string; files: string[] }) {
+  const mentions = mentionsIn(text, files);
+  const chip = (path: string, key: string) => {
+    const content = <><Icon name="file" size={13} /><span className="cut">{showHidden(splitPath(path).name).text}</span></>;
+    const title = showHidden(path).text;
+    return entry.openFile
+      ? <button key={key} type="button" className="chip" data-testid="chip" title={title} onClick={() => entry.openFile!(sessionId, path)}>{content}</button>
+      : <span key={key} className="chip" data-testid="chip" title={title}>{content}</span>;
+  };
+  return (
+    <>
+      {mentions.map(({ start, end, path }, i) => <Fragment key={start}>{text.slice(mentions[i - 1]?.end ?? 0, start)}{chip(path, `${end}`)}</Fragment>)}
+      {text.slice(mentions.at(-1)?.end ?? 0)}
+      {files.filter((file) => !mentions.some(({ path }) => path === file)).map((path) => <Fragment key={path}> {chip(path, path)}</Fragment>)}
     </>
   );
 }

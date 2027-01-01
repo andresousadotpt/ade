@@ -36,6 +36,11 @@ const server = await new FakeServer().start();
 server.agents = [{ id: "claude", name: "Claude" }];
 story(server);
 for (const session of ["pay", "limits", "invoices"]) server.add(session, { kind: "notice", rowId: "n0", level: "info", text: "Started" });
+server.files = ["src/reports/orders.ts", "test/reports/orders.test.ts", "src/middleware/auth.ts", "db/migrations/0042_session_index.sql", "src/db/client.ts", "README.md", "docs/my notes.md", "docs/rate-limits.md"];
+server.commands = [
+  { name: "review", description: "Look for bugs before a pull request", hint: "what to look at" }, { name: "init", description: "Write a file with rules for agents", hint: null },
+  { name: "compact", description: "Shorten the conversation so far", hint: null }, { name: "pr-comments", description: "Read the comments of a pull request", hint: null },
+];
 let app: ElectronApplication | undefined;
 try {
   let page: Page;
@@ -257,6 +262,88 @@ try {
   const before = sentNow();
   await page.press(composer, "ControlOrMeta+Enter");
   await until("Cmd+Enter stops the agent and sends", async () => sentNow() === before + 1);
+
+  // The lists for files and commands
+  const list = page.locator(id("suggestion"));
+  const names = () => list.locator("span").allTextContents();
+  const marked = () => page.locator(`${id("suggestion")}[aria-selected="true"]`).textContent();
+  const field = () => page.inputValue(composer);
+  const chips = () => page.locator(".chips mark").allTextContents();
+  await page.fill(composer, "");
+  await page.click(composer);
+  await page.keyboard.type("Make the report faster, see @");
+  await until("@ alone lists files", async () => (await list.count()) === server.files.length);
+  check("a name comes before its folder", (await marked()) === "orders.tssrc/reports", await marked());
+  const area = await page.evaluate(() => ({ list: document.querySelector('[data-testid="suggestions"]')!.getBoundingClientRect(), composer: document.querySelector(".composer")!.getBoundingClientRect(), row: document.querySelector('[data-testid="suggestion"]')!.clientHeight }));
+  check("six rows are in view, right above the composer", Math.abs(area.list.height - 6 * area.row) <= 8 && Math.abs(area.list.bottom - area.composer.top) <= 1.5, area);
+  await shot(page, "4-files");
+  await page.keyboard.press("ArrowDown");
+  await page.keyboard.press("ArrowDown");
+  check("the arrows move, and the cursor stays in the text", (await marked()) === "auth.tssrc/middleware" && (await page.evaluate(() => document.activeElement!.getAttribute("aria-activedescendant") === document.querySelector('[aria-selected="true"]')!.id)));
+  await page.keyboard.type("ord");
+  await until("typing makes the list shorter", async () => (await names()).join() === "orders.ts,orders.test.ts");
+  await page.keyboard.press("Enter");
+  check("Enter takes the file, and sends nothing", (await field()) === "Make the report faster, see @src/reports/orders.ts " && (await list.count()) === 0, await field());
+  await page.keyboard.type("and @notes");
+  await until("a name with a space is found", async () => (await names()).join() === "my notes.md");
+  await page.keyboard.press("Tab");
+  await page.keyboard.type("too");
+  check("both are chips", (await chips()).join() === '@src/reports/orders.ts,@"docs/my notes.md"', await chips());
+  const places = await page.evaluate(() => {
+    const field = document.querySelector<HTMLTextAreaElement>('[data-testid="composer"]')!;
+    const layer = document.querySelector<HTMLElement>(".chips")!;
+    const [a, b] = [field, layer].map((e) => { const s = getComputedStyle(e); return [s.font, s.lineHeight, s.letterSpacing, s.whiteSpace, s.overflowWrap, s.wordBreak, e.clientWidth, e.scrollHeight].join(); });
+    return [a, b];
+  });
+  check("the chips have the same lines as the text", places[0] === places[1], places);
+  await shot(page, "5-chips");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  check("behind a chip, no list opens", (await list.count()) === 0 && (await chips()).length === 2);
+  await page.keyboard.press("Backspace");
+  await until("one Backspace takes a whole chip", async () => (await field()) === "Make the report faster, see @src/reports/orders.ts and ");
+  await page.keyboard.press("ControlOrMeta+z");
+  await until("undo brings it back", async () => (await field()).startsWith('Make the report faster, see @src/reports/orders.ts and @"docs/my notes.md"') && (await chips()).length === 2);
+  await page.keyboard.press("End");
+  await page.keyboard.type(" @auth");
+  await until("another file is found", async () => (await names()).join() === "auth.ts");
+  await page.keyboard.press("Escape");
+  check("Escape closes the list and keeps the text", (await list.count()) === 0 && (await field()).endsWith("@auth"));
+  await page.keyboard.type(".ts");
+  await sleep(200);
+  check("it stays closed for this word", (await list.count()) === 0);
+  await page.click(id("session-pay"));
+  await until("the field of another session is empty", async () => (await field()) === "");
+  await open(page, "limits");
+  check("a draft keeps its chips", (await chips()).length === 2 && (await list.count()) === 0);
+  server.busy.delete("limits");
+  await page.press(composer, "Enter");
+  await until("the field is empty", async () => (await field()) === "" && (await chips()).length === 0);
+  const sent = server.received.findLast((m) => m.type === "prompt");
+  check("the server gets the files that were chosen", sent?.type === "prompt" && sent.files?.join() === "src/reports/orders.ts,docs/my notes.md" && sent.text.endsWith("@auth.ts"), sent);
+  const bubble = page.locator(".row.user").last();
+  await until("they are chips in the chat", async () => (await bubble.locator(id("chip")).allTextContents()).join() === "orders.ts,my notes.md");
+  await shot(page, "6-chips-in-the-chat");
+  await page.keyboard.type("/");
+  await until("/ lists the commands", async () => (await names()).join() === "/review,/init,/compact,/pr-comments");
+  await shot(page, "7-commands");
+  await page.keyboard.type("co");
+  check("names that start with the word are first", (await names()).join() === "/compact,/pr-comments");
+  await list.last().click();
+  check("a click takes a command, and the cursor stays", (await field()) === "/pr-comments " && (await page.evaluate(() => document.activeElement?.matches('[data-testid="composer"]'))) === true, await field());
+  await page.fill(composer, "");
+  await page.keyboard.type("/compact");
+  await until("the whole name is in the list", async () => (await names()).join() === "/compact");
+  await page.keyboard.press("Enter");
+  await until("Enter sends a command that is there already", async () => (await bubble.textContent()) === "/compact");
+  const asked = server.requests.filter((r) => r.includes("/find")).length;
+  await page.keyboard.type("@zzz");
+  await until("nothing fits", async () => server.requests.filter((r) => r.includes("/find")).length > asked && (await list.count()) === 0);
+  await page.keyboard.press("Enter");
+  await until("Enter sends when nothing fits", async () => (await bubble.textContent()) === "@zzz");
+  check("text that nobody chose is not a file", server.received.findLast((m) => m.type === "prompt")?.type === "prompt" && !("files" in server.received.findLast((m) => m.type === "prompt")!));
 
   // Typing and new text
   const busy = await page.evaluate(() => window.__adeBench.stats());

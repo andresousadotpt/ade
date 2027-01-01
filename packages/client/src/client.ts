@@ -1,8 +1,9 @@
 import type { Cache } from "./cache.ts";
+import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { AdeEvent, Agent, Changes, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Folder, FolderInfo, FoundFiles, Image, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Row, RowsPage, SecretAnswer, ServerMessage, Session, Turn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { AdeEvent, Agent, AgentCommand, Changes, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Folder, FolderInfo, FoundFiles, Image, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Row, RowsPage, SecretAnswer, ServerMessage, Session, Turn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -59,7 +60,7 @@ type Sending = {
 };
 /** A message that the user takes back to change it. */
 type Taking = { message: Waiting; afterSeq: number; done: (message: Waiting | undefined) => void };
-export type PromptOptions = { images?: string[]; when?: When; /** Stops the agent, or lets it read this at the next step. */ now?: boolean };
+export type PromptOptions = { images?: string[]; /** Paths that the user chose, inside the folder of the session. */ files?: string[]; when?: When; /** Stops the agent, or lets it read this at the next step. */ now?: boolean };
 /** Messages that wait for the agent. Paused: nothing starts by itself. */
 export type WaitingList = { paused: boolean; messages: Waiting[] };
 const NOTHING_WAITS: WaitingList = { paused: false, messages: [] };
@@ -160,6 +161,7 @@ export class AdeClient {
   readonly terminals: Terminals;
   readonly signIns: SignIns;
   readonly options: Options;
+  readonly commands: Commands;
   readonly requestFrame: () => void;
 
   #options: ClientOptions;
@@ -209,6 +211,7 @@ export class AdeClient {
     this.terminals = new Terminals((message) => this.#connection.send(message));
     this.signIns = new SignIns((message) => this.#connection.send(message), () => this.#requestChange());
     this.options = new Options((message) => this.#connection.send(message), (path) => this.#json(path), () => this.#requestChange());
+    this.commands = new Commands(async (id) => (await this.#json<{ commands: AgentCommand[] }>(`/sessions/${encodeURIComponent(id)}/commands`)).commands, () => this.#requestChange());
     this.#loop = new FrameLoop(() => this.#frame(), options.frameHost);
     this.requestFrame = this.#loop.request;
   }
@@ -255,6 +258,7 @@ export class AdeClient {
     }
     this.#views.clear();
     this.options.forget();
+    this.commands.forget();
     this.#active = undefined;
     this.#sessions = [];
     this.#agents = undefined;
@@ -363,19 +367,20 @@ export class AdeClient {
     this.#store(view);
     this.ledger.forget(view.id);
     this.options.forget(view.id);
+    this.commands.forget(view.id);
   }
 
   // What the user asks. Nothing is kept to send later: by then it could mean something else.
 
   /** Ends when the message is in the session, or when it is certain or likely that it is not. */
-  prompt(sessionId: string, text: string, { images = [], when, now = false }: PromptOptions = {}): Promise<PromptResult> {
+  prompt(sessionId: string, text: string, { images = [], files = [], when, now = false }: PromptOptions = {}): Promise<PromptResult> {
     const view = this.#views.get(sessionId);
     if (!view) return Promise.resolve({ ok: false, message: "This session is not open" });
     if (view.sending) return Promise.resolve({ ok: false, message: "The last message is still on its way" });
     this.#setProblem(view, "");
     const known = this.#sessions.find((s) => s.id === sessionId);
     const afterSeq = view.state.loaded ? view.state.lastSeq : (known?.lastSeq ?? 0);
-    if (!this.#connection.send({ type: "prompt", sessionId, text, ...(images.length > 0 ? { images } : {}), ...(when ? { when } : {}) })) {
+    if (!this.#connection.send({ type: "prompt", sessionId, text, ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}), ...(when ? { when } : {}) })) {
       this.#setProblem(view, OFFLINE);
       return Promise.resolve({ ok: false, message: OFFLINE });
     }
@@ -857,6 +862,7 @@ export class AdeClient {
         for (const view of this.#views.values()) void this.#sync(view, false);
         this.terminals.connected();
         this.options.connected();
+        this.commands.connected();
         this.#news();
         break;
       case "reset": {
@@ -890,6 +896,9 @@ export class AdeClient {
         break;
       case "options":
         this.options.stale(message.sessionId);
+        break;
+      case "commands":
+        this.commands.stale(message.sessionId);
         break;
       case "term_exit":
         this.terminals.exited(message.termId, message.code);

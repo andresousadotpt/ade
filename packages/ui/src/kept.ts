@@ -9,11 +9,18 @@ export const fullTexts = new Map<string, FullText>();
 export const outputs = new Map<string, string | undefined>();
 /** Unsent text of each session. */
 export const drafts = new Map<string, string>();
+/** Files that the user chose from the list, for the text of each session. */
+export const chosenFiles = new Map<string, Set<string>>();
 /** Turns that the user opened, by session and then by their first row. */
 export const openTurns = new Map<string, Set<number>>();
 /** Answers that were not sent, by question. */
 export const questionDrafts = new Map<string, Draft>();
 
+export function keepFiles(sessionId: string, files: Iterable<string>): void {
+  const all = new Set([...(chosenFiles.get(sessionId) ?? []), ...files]);
+  if (all.size > 0) chosenFiles.set(sessionId, all);
+}
+
 export function forgetKept(): void {
-  for (const map of [fullTexts, outputs, drafts, openTurns, questionDrafts]) map.clear();
+  for (const map of [fullTexts, outputs, drafts, chosenFiles, openTurns, questionDrafts]) map.clear();
 }

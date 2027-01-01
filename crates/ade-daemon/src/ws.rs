@@ -26,9 +26,8 @@ use tokio_util::sync::DropGuard;
 use tokio_util::task::TaskTracker;
 
 use crate::agents::{Command, Reply, lock};
-use crate::conversation::Said;
 use crate::copies::Place;
-use crate::model::{Content, EventBody, Queue, Queued, Session, Turn, When};
+use crate::model::{Content, EventBody, Queue, Queued, Said, Session, Turn, When};
 use crate::phones::{self, Closing, Presence};
 use crate::signin::{self, SignIn};
 use crate::store::{self, Pull};
@@ -72,6 +71,9 @@ enum FromApp {
         text: String,
         #[serde(default)]
         images: Vec<String>,
+        /// Paths in the folder of the session.
+        #[serde(default)]
+        files: Vec<String>,
         when: Option<When>,
     },
     WaitingRemove {
@@ -207,6 +209,10 @@ pub enum ToApp {
     },
     /// The options of a session are not what they were.
     Options {
+        session_id: String,
+    },
+    /// The commands of the agent are not what they were.
+    Commands {
         session_id: String,
     },
     /// The messages that wait for the agent.
@@ -558,14 +564,20 @@ async fn read_loop(
                 session_id,
                 text,
                 images,
+                files,
                 when,
             } => {
                 let received = std::time::Instant::now();
-                match app.agents.images.find(images).await {
+                let found = match app.agents.check_files(&session_id, &files).await {
+                    Ok(()) => app.agents.images.find(images).await,
+                    Err(problem) => Err(problem),
+                };
+                match found {
                     Ok(images) => {
                         let said = Said {
                             text,
                             images,
+                            files,
                             from: None,
                         };
                         if app.agents.is_live(&session_id) {
@@ -840,6 +852,7 @@ fn prompt(
         row_id,
         text: said.text,
         images: said.images,
+        files: said.files,
         from: said.from,
     };
     let queued = app.store.append(&session_id, vec![message]);
@@ -896,6 +909,7 @@ struct Subscription {
     new: bool,
     /// The options that the app knows, or is about to ask for.
     options_rev: u64,
+    commands_rev: u64,
     /// What the app knows about the messages that wait, and about the last turn.
     queue: Option<Arc<Queue>>,
     turn: Option<Arc<LastTurn>>,
@@ -1014,6 +1028,7 @@ impl Sender<'_> {
                             sent: after,
                             new: true,
                             options_rev: entry.options_rev,
+                            commands_rev: entry.commands_rev,
                             queue: None,
                             turn: None,
                         };
@@ -1129,20 +1144,30 @@ impl Sender<'_> {
         Ok(())
     }
 
-    /// Tells the app when it must ask for the options of a session again.
+    /// Tells the app when it must ask for the options or the commands of a session again.
     async fn send_options(
         &mut self,
         commits: &tokio::sync::watch::Receiver<store::Sessions>,
     ) -> Result<()> {
         let mut changed = Vec::new();
         for (id, subscription) in &mut self.subscriptions {
-            let newest = commits.borrow().get(id).map_or(0, |e| e.options_rev);
-            if std::mem::replace(&mut subscription.options_rev, newest) != newest {
-                changed.push(id.clone());
+            let (options, commands) = commits
+                .borrow()
+                .get(id)
+                .map_or((0, 0), |e| (e.options_rev, e.commands_rev));
+            if std::mem::replace(&mut subscription.options_rev, options) != options {
+                changed.push(ToApp::Options {
+                    session_id: id.clone(),
+                });
+            }
+            if std::mem::replace(&mut subscription.commands_rev, commands) != commands {
+                changed.push(ToApp::Commands {
+                    session_id: id.clone(),
+                });
             }
         }
-        for session_id in changed {
-            send(self.sink, &ToApp::Options { session_id }).await?;
+        for message in changed {
+            send(self.sink, &message).await?;
         }
         Ok(())
     }

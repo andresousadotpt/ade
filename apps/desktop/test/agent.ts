@@ -15,6 +15,7 @@ const daemon = built("ade-daemon");
 const pretend = built("examples/fake_agent");
 const work = join(folder, "demo-project");
 mkdirSync(work);
+writeFileSync(join(work, "my notes.md"), "Notes\n");
 const icon = join(folder, "icon.svg");
 writeFileSync(icon, `<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16" onload="top.seen='icon'"><script>top.seen = "icon"</script><circle cx="8" cy="8" r="7" fill="#d97757"/></svg>`);
 const agents = join(folder, "agents.json");
@@ -139,6 +140,21 @@ try {
   await until("a folder without Git says so", async () => ((await page.locator('[data-testid="diff"]').textContent()) ?? "").includes("doesn't use Git"));
   await page.click('[data-testid="open-diff"]');
   check("no Stop button when nothing runs", (await page.locator('[data-testid="stop"]').count()) === 0);
+
+  // A command and a file from their lists
+  const list = page.locator('[data-testid="suggestion"]');
+  await page.click(composer);
+  await page.keyboard.type("/");
+  await until("the commands of the agent are listed", async () => (await list.locator("span").allTextContents()).join() === "/review,/blocks,/long:name");
+  await page.keyboard.type("bl");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("@not");
+  await until("the file is listed", async () => (await list.locator("span").allTextContents()).join() === "my notes.md");
+  await page.keyboard.press("Tab");
+  check("both are in the text", (await page.inputValue(composer)) === '/blocks @"my notes.md" ', await page.inputValue(composer));
+  await page.keyboard.press("Enter");
+  await until("the agent gets the command and a link to the file", async () => (await serverRows(page)).rows.at(-1)?.text === `/blocks  [my notes.md](file://${realpathSync(work)}/my%20notes.md)`);
+  await idle(page);
 
   // Allowing, and everything that must not count as an answer
   await page.evaluate(() => {

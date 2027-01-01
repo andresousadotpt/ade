@@ -1,6 +1,6 @@
 import type { Waiting } from "@ade/client";
 import { attachKept } from "./attachments.ts";
-import { drafts } from "./kept.ts";
+import { drafts, keepFiles } from "./kept.ts";
 
 // The text field of the open session belongs to the browser. This is how the rest of the app adds to it.
 
@@ -12,8 +12,9 @@ export function composerIs(next: Field): () => void {
 }
 
 /** Puts a message back to change it. What is there already stays, below it. */
-export function putBack(sessionId: string, { text, images }: Waiting): void {
+export function putBack(sessionId: string, { text, images, files = [] }: Waiting): void {
   attachKept(sessionId, images);
+  keepFiles(sessionId, files);
   const here = field?.sessionId === sessionId ? field : undefined;
   const there = here ? here.element.value : (drafts.get(sessionId) ?? "");
   const all = there.trim() === "" ? text : text === "" ? there : `${text}\n\n${there}`;

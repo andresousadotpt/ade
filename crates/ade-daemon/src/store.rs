@@ -25,9 +25,9 @@ use tokio::sync::{oneshot, watch};
 
 use crate::log;
 use crate::model::{
-    AskState, Author, ChangeCounts, CommandState, Environment, Event, EventBody, Image, Level,
-    QuestionState, Queue, Reply, Row, RowBody, SecretState, Session, Status, Step, ToolState, Turn,
-    Waiting,
+    AgentCommand, AskState, ChangeCounts, CommandState, Environment, Event, EventBody, Image,
+    Level, QuestionState, Queue, Reply, Row, RowBody, Said, SecretState, Session, Status, Step,
+    ToolState, Turn, Waiting,
 };
 use crate::options::{self, Chosen, Offer};
 use crate::transcript::row_id;
@@ -96,8 +96,8 @@ CREATE TABLE IF NOT EXISTS outputs (
 );
 -- Sessions with a real agent. agent_session is the agent's own id, needed to continue it.
 -- base is the commit that was current at the start, or empty when there was none. rev and digest
--- belong to the last look at the changes. offers, chosen and queue are JSON. project_key is the
--- real path of the main repository. tool_server is the name of ADE's tools in this session.
+-- belong to the last look at the changes. offers, chosen, commands and queue are JSON.
+-- project_key is the real path of the main repository. tool_server is the name of ADE's tools in this session.
 CREATE TABLE IF NOT EXISTS live (
     session       INTEGER PRIMARY KEY,
     folder        TEXT NOT NULL,
@@ -107,6 +107,7 @@ CREATE TABLE IF NOT EXISTS live (
     digest        TEXT,
     offers        TEXT,
     chosen        TEXT,
+    commands      TEXT,
     queue         TEXT,
     project_key   TEXT,
     tool_server   TEXT
@@ -202,6 +203,7 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("live", "queue", "TEXT"),
     ("live", "project_key", "TEXT"),
     ("live", "tool_server", "TEXT"),
+    ("live", "commands", "TEXT"),
 ];
 
 /// A session and its number in the database.
@@ -211,6 +213,8 @@ pub struct Entry {
     pub session: Session,
     /// Grows when its options change, so that apps ask for them again. Not saved.
     pub options_rev: u64,
+    /// The same for the commands of its agent.
+    pub commands_rev: u64,
     /// The messages that wait.
     pub queue: Arc<Queue>,
     /// The turn that runs, or the last one.
@@ -227,6 +231,7 @@ impl Entry {
             num,
             session,
             options_rev: 0,
+            commands_rev: 0,
             queue: Arc::default(),
             turn: None,
             project_key: None,
@@ -253,6 +258,8 @@ pub struct Work {
     pub waiting: Option<Waiting>,
     pub look: Option<Look>,
     pub options: Option<Options>,
+    /// What the agent announced. Complete each time.
+    pub commands: Option<Vec<AgentCommand>>,
     /// The user's decision. It counts only when the session is done and no message waits.
     pub settled: Option<bool>,
     /// New image files that the agent sent.
@@ -319,6 +326,7 @@ impl Work {
             && self.waiting.is_none()
             && self.look.is_none()
             && self.options.is_none()
+            && self.commands.is_none()
             && self.settled.is_none()
             && self.images.is_empty()
             && self.queue.is_none()
@@ -702,6 +710,11 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
             if let Some(options) = &job.work.options {
                 save_options(&tx, entry, options)?;
             }
+            if let Some(commands) = &job.work.commands {
+                tx.prepare_cached("UPDATE live SET commands = ?2 WHERE session = ?1")?
+                    .execute(params![entry.num, serde_json::to_string(commands)?])?;
+                entry.commands_rev += 1;
+            }
         }
     }
     for entry in changed.values() {
@@ -942,11 +955,13 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             row_id,
             text,
             images,
+            files,
             from,
         } => {
             let row = RowBody::User {
                 text: text.clone(),
                 images: images.clone(),
+                files: files.clone(),
                 from: *from,
             };
             session.settled = false;
@@ -1617,6 +1632,18 @@ pub fn read_live(conn: &Connection, num: i64) -> Result<Option<LiveSession>> {
         .optional()?)
 }
 
+/// What the agent of this session announced last. Empty for a made-up session.
+pub fn read_commands(conn: &Connection, num: i64) -> Result<Vec<AgentCommand>> {
+    let json: Option<Option<String>> = conn
+        .prepare_cached("SELECT commands FROM live WHERE session = ?1")?
+        .query_row([num], |row| row.get(0))
+        .optional()?;
+    Ok(json
+        .flatten()
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default())
+}
+
 /// What this agent offered for its last new session.
 pub fn read_offers(conn: &Connection, agent: &str) -> Result<Vec<Offer>> {
     let json: Option<String> = conn
@@ -1628,12 +1655,9 @@ pub fn read_offers(conn: &Connection, agent: &str) -> Result<Vec<Offer>> {
         .unwrap_or_default())
 }
 
-/// A message that can go to the agent again.
-pub type Message = (String, Vec<Image>, Option<Author>);
-
 /// The last message of the user or of ADE, if the agent refused it because nobody was signed in.
 /// This looks at how the last turn ended, so it also works after a restart, and only once.
-pub fn read_refused_message(conn: &Connection, num: i64) -> Result<Option<Message>> {
+pub fn read_refused_message(conn: &Connection, num: i64) -> Result<Option<Said>> {
     let refused: bool = conn.query_row(
         "SELECT EXISTS (
            SELECT 1
@@ -1660,7 +1684,17 @@ pub fn read_refused_message(conn: &Connection, num: i64) -> Result<Option<Messag
         .optional()?;
     Ok(
         match body.map(|body| serde_json::from_str(&body)).transpose()? {
-            Some(RowBody::User { text, images, from }) => Some((text, images, from)),
+            Some(RowBody::User {
+                text,
+                images,
+                files,
+                from,
+            }) => Some(Said {
+                text,
+                images,
+                files,
+                from,
+            }),
             _ => None,
         },
     )

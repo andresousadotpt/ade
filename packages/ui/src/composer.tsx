@@ -1,14 +1,18 @@
-import { memo, useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
+import { mentionsIn } from "@ade/client";
+import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 import { useAgent } from "./agent-icon.tsx";
 import { AttachButtons, Attached, useAttachments } from "./attach.tsx";
 import { attach, detach, readyToSend, sayAbout } from "./attachments.ts";
+import { drawChips } from "./chips.ts";
 import { composerIs } from "./composer-text.ts";
 import { client, entry, sendPrompt } from "./core.ts";
 import { withoutSent } from "./drafts.ts";
 import { grow } from "./grow.ts";
 import { imagesIn } from "./image-files.ts";
-import { drafts } from "./kept.ts";
+import { chosenFiles, drafts, keepFiles } from "./kept.ts";
 import { Model } from "./model.tsx";
+import { chipBefore, choose, Suggestions, type FieldText, type Item } from "./suggest.ts";
+import { SuggestionList } from "./suggestions.tsx";
 
 /** The agent may not answer a stop at once. After this time the button works again. */
 const STOP_AGAIN = 3_000;
@@ -36,23 +40,49 @@ const SEND = {
   working: { now: "Send after this turn", other: "Stop and send" },
 } as const;
 
+const sessionOf = (sessionId: string) => client.sessions().find((s) => s.id === sessionId);
+const filesOf = (sessionId: string): ReadonlySet<string> => chosenFiles.get(sessionId) ?? NO_FILES;
+const NO_FILES: ReadonlySet<string> = new Set();
+const textIn = ({ value, selectionStart, selectionEnd }: HTMLTextAreaElement): FieldText => ({ text: value, start: selectionStart, end: selectionEnd });
+const suggestionsOf = (sessionId: string) => new Suggestions({
+  commands: () => client.commands.get(sessionId),
+  find: (query, signal) => (sessionOf(sessionId)?.folder ? client.find(sessionId, query, signal) : Promise.resolve({ paths: [] })),
+});
+/** As if it was typed, so that the browser can undo it. */
+function typeOver(element: HTMLTextAreaElement, start: number, end: number, text: string): void {
+  element.focus();
+  element.setSelectionRange(start, end);
+  document.execCommand(text === "" ? "delete" : "insertText", false, text);
+}
+
 /**
  * The browser owns the text. React is not told about each key, so typing draws nothing else, and
  * accents and input methods work as in any text field.
  */
 export const Composer = memo(function Composer({ sessionId }: { sessionId: string }) {
   const field = useRef<HTMLTextAreaElement>(null);
+  const chips = useRef<HTMLDivElement>(null);
+  const suggestions = useMemo(() => suggestionsOf(sessionId), [sessionId]);
   const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
   const problem = useSyncExternalStore(client.subscribeRequests, () => client.problem(sessionId));
   const agent = useSyncExternalStore(client.onFrame, () => agentState(sessionId));
+  const project = useSyncExternalStore(client.subscribeSessions, () => sessionOf(sessionId)?.project ?? "");
   const attached = useAttachments(sessionId).all.length > 0;
   const [hasText, setHasText] = useState(false);
   const [dragged, setDragged] = useState(false);
 
   /** After each change of the text. React draws only when the field becomes empty or stops being so. */
   const changed = () => {
-    grow(field.current!);
-    setHasText(field.current!.value.trim() !== "");
+    const element = field.current!;
+    grow(element);
+    setHasText(element.value.trim() !== "");
+    drawChips(chips.current!, element, mentionsIn(element.value, filesOf(sessionId)));
+    suggest();
+  };
+  /** Also when only the cursor moved. */
+  const suggest = () => {
+    const element = field.current!;
+    if (document.activeElement === element) suggestions.update(textIn(element), mentionsIn(element.value, filesOf(sessionId)));
   };
   useEffect(() => {
     const element = field.current!;
@@ -62,6 +92,7 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
     const stop = composerIs({ sessionId, element, changed });
     return () => {
       stop();
+      suggestions.leave();
       if (element.value) drafts.set(sessionId, element.value);
       else drafts.delete(sessionId);
     };
@@ -69,10 +100,46 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
 
   useEffect(() => {
     // Another width gives the text other lines.
-    const again = () => grow(field.current!);
+    const again = () => {
+      const element = field.current!;
+      grow(element);
+      drawChips(chips.current!, element, mentionsIn(element.value, filesOf(sessionId)));
+    };
     window.addEventListener("resize", again);
     return () => window.removeEventListener("resize", again);
-  }, []);
+  }, [sessionId]);
+
+  useEffect(() => {
+    if (connected && !client.commands.get(sessionId)) void client.commands.load(sessionId);
+  }, [sessionId, connected]);
+  useEffect(() => {
+    let known = client.commands.get(sessionId);
+    return client.subscribeRequests(() => {
+      const now = client.commands.get(sessionId);
+      if (now !== known) suggestions.refresh();
+      known = now;
+    });
+  }, [sessionId, suggestions]);
+  useEffect(() => {
+    // One Backspace takes a whole chip. The keyboards of phones don't say which key it was.
+    const element = field.current!;
+    const before = (event: InputEvent) => {
+      const chip = event.inputType === "deleteContentBackward" && !event.isComposing ? chipBefore(textIn(element), filesOf(sessionId)) : undefined;
+      if (!chip || !event.cancelable) return;
+      event.preventDefault();
+      queueMicrotask(() => typeOver(element, chip.start, chip.end, ""));
+    };
+    element.addEventListener("beforeinput", before);
+    return () => element.removeEventListener("beforeinput", before);
+  }, [sessionId]);
+  const pick = (item: Item) => {
+    const shown = suggestions.get();
+    if (!shown) return;
+    if (item.kind === "file") keepFiles(sessionId, [item.path]);
+    const { start, end, text } = choose(textIn(field.current!), shown.trigger, item);
+    typeOver(field.current!, start, end, text);
+    suggestions.close();
+  };
 
   const works = agent === "working" || agent === "steers";
   const send = (other = false) => {
@@ -81,21 +148,43 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
     if (client.isSending(sessionId) || (!text && !attached)) return;
     if ("problem" in ready) return sayAbout(sessionId, ready.problem);
     const { images, keys } = ready;
+    const files = [...new Set(mentionsIn(text, filesOf(sessionId)).map(({ path }) => path))];
     const when = agent === "steers" && !other ? "next_step" : "after_turn";
     // The text stays until the server has it, so a refused message is never lost.
-    void sendPrompt(sessionId, text, { images, ...(works ? { when, now: agent === "working" && other } : {}) }, works).then(({ ok }) => {
+    void sendPrompt(sessionId, text, { images, files, ...(works ? { when, now: agent === "working" && other } : {}) }, works).then(({ ok }) => {
       if (!ok) return;
       detach(sessionId, keys);
-      const element = field.current;
-      if (element?.dataset.session === sessionId) {
-        element.value = withoutSent(element.value, text);
+      const element = field.current?.dataset.session === sessionId ? field.current : undefined;
+      const left = withoutSent(element?.value ?? drafts.get(sessionId) ?? "", text);
+      chosenFiles.set(sessionId, new Set(mentionsIn(left, filesOf(sessionId)).map(({ path }) => path)));
+      if (element) {
+        element.value = left;
         changed();
-      } else drafts.set(sessionId, withoutSent(drafts.get(sessionId) ?? "", text));
+      } else drafts.set(sessionId, left);
     });
   };
+  /** False when the list has nothing to do with this key. */
+  const keyInList = (key: string): boolean => {
+    const { trigger, items, active } = suggestions.get()!;
+    const item = items[active]!;
+    // The command is there already, so Enter sends it.
+    const isWhole = key === "Enter" && item.kind === "command" && item.command.name === trigger.query;
+    if (key === "ArrowDown" || key === "ArrowUp") suggestions.move(key === "ArrowDown" ? 1 : -1);
+    else if (key === "Escape" || isWhole) suggestions.close();
+    else if (key === "Enter" || key === "Tab") pick(item);
+    else return false;
+    return !isWhole;
+  };
   const keyDown = (event: KeyboardEvent) => {
-    // While an input method is composing, Enter accepts its suggestion. A phone's keyboard has no Shift+Enter.
-    if (entry.phone || event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
+    // While an input method is composing, the keys belong to it.
+    if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+    if (!event.altKey && !event.metaKey && !event.ctrlKey && !event.shiftKey && suggestions.get() && keyInList(event.key)) {
+      event.preventDefault();
+      event.stopPropagation();
+      return;
+    }
+    // A phone's keyboard has no Shift+Enter.
+    if (entry.phone || event.key !== "Enter" || event.shiftKey) return;
     event.preventDefault();
     send(mac ? event.metaKey : event.ctrlKey);
   };
@@ -118,10 +207,14 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
   return (
     <div className="composer" data-dragged={dragged || undefined} onDragOver={drag} onDragLeave={drag} onDrop={drag}>
       {live && <Blind sessionId={sessionId} />}
-      <textarea
-        ref={field} data-testid="composer" aria-label="Message" placeholder={PLACEHOLDER[agent]} rows={1} spellCheck={entry.phone} onKeyDown={keyDown} onPaste={paste}
-        onInput={changed}
-      />
+      <SuggestionList field={field} store={suggestions} project={project} pick={pick} />
+      <div className="composer-field">
+        <div ref={chips} className="chips" aria-hidden />
+        <textarea
+          ref={field} data-testid="composer" aria-label="Message" placeholder={PLACEHOLDER[agent]} rows={1} spellCheck={entry.phone} onKeyDown={keyDown} onPaste={paste}
+          onInput={changed} onSelect={suggest} onBlur={() => suggestions.leave()} onScroll={() => (chips.current!.scrollTop = field.current!.scrollTop)} aria-autocomplete="list"
+        />
+      </div>
       <div className="composer-bar">
         {!entry.phone && live && <Model sessionId={sessionId} />}
         <span role="status">{problem || (connected || entry.phone ? "" : "Reconnecting")}</span>

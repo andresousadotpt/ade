@@ -13,11 +13,13 @@ use std::path::{Component, Path, PathBuf};
 use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, openat, statat};
 use serde::Serialize;
 
-use crate::describe::start_of;
+use crate::describe::{shorten, start_of, visible_line};
 use crate::image_header;
 
 /// How many entries of a folder the app gets.
 pub const MAX_ENTRIES: usize = 2_000;
+/// How many files one message can name.
+const MAX_CHOSEN: usize = 20;
 const MAX_TEXT: u64 = 1024 * 1024;
 /// Git calls a file binary when there is a zero in this much of its start.
 const BINARY_START: usize = 8_000;
@@ -140,6 +142,26 @@ pub fn open_file(folder: &Path, path: &Path) -> Result<File> {
         return Err(Error::other("this is not a file"));
     }
     Ok(file)
+}
+
+/// Checks the files that the user chose for a message. An error is for the user to read.
+pub fn check_chosen(folder: &Path, paths: &[String]) -> std::result::Result<(), String> {
+    if paths.len() > MAX_CHOSEN {
+        return Err(format!("choose at most {MAX_CHOSEN} files for one message"));
+    }
+    for path in paths {
+        let opened = match relative(path) {
+            Some(path) if path.file_name().is_some() => open_file(folder, &path),
+            _ => Err(ErrorKind::InvalidInput.into()),
+        };
+        if opened.is_err() {
+            let path = shorten(visible_line(path).into_owned(), 200);
+            return Err(format!(
+                "ADE cannot open the file \"{path}\" in this session"
+            ));
+        }
+    }
+    Ok(())
 }
 
 /// The content of a file, if it is not larger than this.

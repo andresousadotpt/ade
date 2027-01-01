@@ -98,12 +98,44 @@ pub enum Author {
     Ade,
 }
 
+/// What the user says to the agent, or ADE itself.
+#[derive(Debug, Clone, Default)]
+pub struct Said {
+    pub text: String,
+    pub images: Vec<Image>,
+    /// The paths that the user chose from the list, inside the folder of the session.
+    pub files: Vec<String>,
+    pub from: Option<Author>,
+}
+
+impl From<Queued> for Said {
+    fn from(message: Queued) -> Self {
+        Self {
+            text: message.text,
+            images: message.images,
+            files: message.files,
+            from: message.from,
+        }
+    }
+}
+
+/// Something that an agent does when a message starts with `/` and this name. All three are its
+/// own text.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct AgentCommand {
+    pub name: String,
+    pub description: String,
+    pub hint: Option<String>,
+}
+
 /// A message that waits while the agent works. `Waiting` in the contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Queued {
     pub id: String,
     pub text: String,
     pub images: Vec<Image>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
     pub when: When,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<Author>,
@@ -331,6 +363,8 @@ pub enum EventBody {
         text: String,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         images: Vec<Image>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
         #[serde(skip_serializing_if = "Option::is_none")]
         from: Option<Author>,
     },
@@ -469,6 +503,8 @@ pub enum RowBody {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<Image>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        files: Vec<String>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<Author>,
     },

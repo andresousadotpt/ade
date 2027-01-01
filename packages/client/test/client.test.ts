@@ -601,6 +601,33 @@ describe("the choices of an agent", () => {
   });
 });
 
+describe("the composer's lists", () => {
+  it("asks for the commands again when the server says that they changed", async () => {
+    const names = (client: AdeClient) => client.commands.get("s1")?.map(({ name }) => name);
+    const named = (name: string) => [{ name, description: "", hint: null }];
+    server.commands = named("one");
+    const client = connect();
+    client.open("s1");
+    await caughtUp(client, "s1");
+    expect(names(client)).toBeUndefined();
+    await client.commands.load("s1");
+    expect(names(client)).toEqual(["one"]);
+    server.commands = named("two");
+    server.send({ type: "commands", sessionId: "s1" });
+    await until(() => names(client)?.[0] === "two");
+  });
+
+  it("sends the files of a message, and shows them in the chat", async () => {
+    const client = connect();
+    const view = client.open("s1");
+    await caughtUp(client, "s1");
+    expect(await client.prompt("s1", "see @a.ts", { files: ["a.ts"] })).toEqual({ ok: true });
+    expect(view.state.row(view.state.rowCount - 1)).toMatchObject({ type: "user", text: "see @a.ts", files: ["a.ts"] });
+    expect(await client.prompt("s1", "none")).toEqual({ ok: true });
+    expect(view.state.row(view.state.rowCount - 1)).not.toHaveProperty("files");
+  });
+});
+
 describe("signing in", () => {
   const terminalMethod: SignInMethod = { id: "cli", name: "Terminal", description: "", type: "terminal", command: ["agent", "login"], env: {}, refused: null };
   const agentMethod: SignInMethod = { ...terminalMethod, id: "web", type: "agent", command: [] };

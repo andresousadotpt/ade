@@ -1,6 +1,6 @@
 //! Finds files of a session by a part of their path.
 
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 use std::collections::VecDeque;
 use std::ffi::OsString;
 use std::os::unix::ffi::OsStringExt;
@@ -19,8 +19,11 @@ const MAX_WALKED: usize = 50_000;
 const WALK_TIME: Duration = Duration::from_secs(5);
 /// More matches than this are thinned out while the search goes on.
 const MAX_KEPT: usize = 10_000;
+/// How many files are looked at to find the ones that changed last.
+const MAX_RECENT: usize = 20_000;
 
-/// The best matches, with the best one first.
+/// The best matches, with the best one first. Without a word to look for, the files that changed
+/// last.
 pub struct Found {
     pub paths: Vec<String>,
     /// There are others, or not every file was looked at.
@@ -29,12 +32,6 @@ pub struct Found {
 
 pub async fn find(folder: &Path, wanted: &str) -> Result<Found, Problem> {
     let mut search = Search::new(wanted);
-    if search.wanted.is_empty() {
-        return Ok(Found {
-            paths: Vec::new(),
-            more: false,
-        });
-    }
     if !ask_git(folder, &mut search).await? {
         let folder = folder.to_owned();
         let walked = tokio::task::spawn_blocking(move || {
@@ -156,6 +153,14 @@ impl Search {
         let Ok(path) = path.into_os_string().into_string() else {
             return;
         };
+        if self.wanted.is_empty() {
+            if self.matches.len() < MAX_RECENT {
+                self.matches.push(Match { distance: 0, path });
+            } else {
+                self.more = true;
+            }
+            return;
+        }
         if let Some(distance) = distance(&path.to_lowercase(), &self.wanted) {
             self.matches.push(Match { distance, path });
             if self.matches.len() > MAX_KEPT {
@@ -168,7 +173,15 @@ impl Search {
 
     /// Leaves out what is not there any more, and what the app cannot open.
     fn end(mut self, folder: &Path) -> Found {
-        self.matches.sort_unstable();
+        if self.wanted.is_empty() {
+            self.matches.sort_by_cached_key(|Match { path, .. }| {
+                let about = folder.join(path).symlink_metadata();
+                let changed = about.and_then(|about| about.modified()).ok();
+                (Reverse(changed), path.len(), path.clone())
+            });
+        } else {
+            self.matches.sort_unstable();
+        }
         let mut paths = Vec::new();
         for Match { path, .. } in self.matches {
             let about = folder.join(&path).symlink_metadata();

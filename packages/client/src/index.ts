@@ -4,6 +4,7 @@ export { SignedOut } from "./connection.ts";
 export { IndexedDbCache, type Cache, type CachedRows } from "./cache.ts";
 export { PAGE_SIZE, type CardRow, type CommandRow, type QuestionRow, type Runs, type SecretRow } from "./session-state.ts";
 export { Options } from "./options.ts";
+export { mentionOf, mentionsIn, type Mention } from "./mentions.ts";
 export type { Upload } from "./upload.ts";
 export { FrameLoop } from "./frame.ts";
 export { SignIns, type SignIn } from "./sign-ins.ts";

@@ -56,6 +56,7 @@ pub fn router(app: &Arc<App>) -> Router {
         .route("/folder", get(folder))
         .route("/sessions/{id}/changes", get(session_changes))
         .route("/sessions/{id}/options", get(session_options))
+        .route("/sessions/{id}/commands", get(session_commands))
         .route("/sessions/{id}/settle", post(settle))
         .route("/sessions/{id}/rows", get(rows))
         .route("/sessions/{id}/rows/{row_id}/output", get(output))
@@ -302,6 +303,17 @@ async fn session_options(
     ))
 }
 
+pub async fn session_commands(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Failure> {
+    if app.store.session_num(&id).is_none() {
+        return Err(not_found("session"));
+    }
+    let commands = app.agents.session_commands(&id).await?;
+    Ok(Json(json!({ "commands": commands })))
+}
+
 #[derive(Deserialize)]
 struct Settle {
     settled: bool,
@@ -528,11 +540,11 @@ async fn read_file(
 }
 
 #[derive(Deserialize)]
-struct Wanted {
+pub struct Wanted {
     q: String,
 }
 
-async fn find_files(
+pub async fn find_files(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
     Query(wanted): Query<Wanted>,

@@ -19,6 +19,7 @@ mod images;
 mod load;
 mod mcp;
 mod memory;
+mod mentions;
 mod methods;
 mod model;
 mod options;

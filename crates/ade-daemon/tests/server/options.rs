@@ -183,10 +183,19 @@ async fn commands_of_the_agent_should_be_there_also_after_a_restart() {
     assert_eq!(home.server.get(&path).json(), first);
     chat.command(json!({ "type": "prompt", "text": "own-commands" }))
         .await;
-    let message = chat.socket.next_of("commands").await;
-    assert_eq!(message["sessionId"], chat.id);
     let later = json!({ "commands": [{ "name": "later", "description": "New", "hint": null }] });
-    assert_eq!(home.server.get(&path).json(), later);
+    while home.server.get(&path).json() != later {
+        let message = chat.socket.next_of("commands").await;
+        assert_eq!(message["sessionId"], chat.id);
+    }
+
+    // An app can ask before the agent says something, and subscribe after it. It hears of it once.
+    let mut late = home.server.connect().await;
+    let after = json!({ "type": "subscribe", "sessionId": chat.id, "afterSeq": 0 });
+    late.send(after).await;
+    for kind in ["options", "commands"] {
+        assert_eq!(late.next_of(kind).await["sessionId"], chat.id);
+    }
     assert_eq!(home.server.get("/sessions/nobody/commands").status, 404);
     drop(chat);
 

@@ -131,7 +131,7 @@ type AgentOption = { id: string; name: string; category: "model" | "thought_leve
 
 - These come from the agent's own session options in ACP. Options of any other category, such as the mode, are not offered, because they can turn approvals off.
 - `GET /sessions/:id/options` and `GET /agents/:id/options` answer `{options: AgentOption[]}`. The second gives the choices that this agent offered last time, or an empty list. The server never starts an agent to find out.
-- `{type:"options", sessionId}` tells subscribed apps to ask again.
+- `{type:"options", sessionId}` tells subscribed apps to ask again. It also comes once after `subscribe`, when the agent has offered something since the server started: the app may have asked before that.
 - `{type:"set_option", sessionId, optionId, value}` saves the choice. When the agent rests, it is applied at once. Without a process, or while the agent works, it is applied before the next message. Only offered values count. Choosing a model drops the other choices, because they belonged to the model before.
 - `POST /sessions` takes `options: Record<string, string>` for the first message.
 - **Order before every message:** first the options, then `askMode` and its check. A model can bring its own modes.

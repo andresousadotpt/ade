@@ -1037,8 +1037,10 @@ impl Sender<'_> {
                             num: entry.num,
                             sent: after,
                             new: true,
-                            options_rev: entry.options_rev,
-                            commands_rev: entry.commands_rev,
+                            // The app may have asked before the agent said anything, so it
+                            // hears once about what was said before this.
+                            options_rev: 0,
+                            commands_rev: 0,
                             queue: None,
                             turn: None,
                         };

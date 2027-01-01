@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError};
+use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -22,7 +22,7 @@ use crate::describe::visible_line;
 use crate::git::{self, Git, Place};
 use crate::images::Images;
 use crate::mcp::{self, Told, ToolCall, Tools};
-use crate::model::{AgentCommand, Content, Image, ProposalState, Said, Session, When};
+use crate::model::{AgentCommand, Content, Image, ProposalState, Said, Session, Status, When};
 use crate::options::{self, Chosen, Offer};
 use crate::outside::Outside;
 use crate::process::Program;
@@ -38,7 +38,7 @@ const ROOM_TIME: Duration = Duration::from_secs(5);
 /// How long an idle agent may take to end.
 const END_TIME: Duration = Duration::from_secs(15);
 const MAX_TITLE: usize = 80;
-const MAX_ICON: u64 = 64 * 1024;
+pub const MAX_ICON: u64 = 64 * 1024;
 pub const FULL: &str = "4 agents are already working. Stop one, or wait until one is done";
 
 /// What an app asks of a session.
@@ -161,10 +161,18 @@ pub struct Task {
     pub outside: Option<(String, Outside)>,
 }
 
+/// An agent that this server can start.
+#[derive(Clone)]
+pub struct Known {
+    pub program: Arc<Program>,
+    /// Its picture, as an address.
+    pub icon: Option<String>,
+    /// It stands in the file of `--agents`, which comes before what ADE installed.
+    pub of_file: bool,
+}
+
 pub struct Agents {
-    programs: BTreeMap<String, Program>,
-    /// The pictures of the agents, as addresses.
-    icons: BTreeMap<String, String>,
+    known: RwLock<BTreeMap<String, Known>>,
     /// The folder for separate copies of projects.
     pub worktrees: PathBuf,
     pub in_use: InUse,
@@ -263,19 +271,23 @@ impl Agents {
             }
         }
         let folder = file.and_then(Path::parent).unwrap_or(Path::new(""));
-        let icons = programs
-            .iter()
-            .filter_map(|(id, program)| {
-                let icon = read_icon(&folder.join(program.icon.as_ref()?));
-                let icon = icon.map_err(|error| {
-                    log(format_args!("cannot use the icon of {id}: {error:#}"));
-                });
-                Some((id.clone(), icon.ok()?))
-            })
-            .collect();
+        let icon_of = |id: &str, program: &Program| {
+            let icon = read_icon(&folder.join(program.icon.as_ref()?));
+            let icon = icon.map_err(|error| {
+                log(format_args!("cannot use the icon of {id}: {error:#}"));
+            });
+            icon.ok()
+        };
+        let known = programs.into_iter().map(|(id, program)| {
+            let known = Known {
+                icon: icon_of(&id, &program),
+                program: Arc::new(program),
+                of_file: true,
+            };
+            (id, known)
+        });
         Ok(Self {
-            programs,
-            icons,
+            known: RwLock::new(known.collect()),
             worktrees: parts.worktrees,
             in_use: InUse::default(),
             images: parts.images,
@@ -293,12 +305,53 @@ impl Agents {
         })
     }
 
-    /// The id, the name and the icon of each agent.
-    pub fn list(&self) -> impl Iterator<Item = (&str, &str, Option<&str>)> {
-        self.programs.iter().map(|(id, program)| {
-            let icon = self.icons.get(id).map(String::as_str);
-            (id.as_str(), program.name.as_str(), icon)
-        })
+    /// Each agent with its id.
+    pub fn list(&self) -> Vec<(String, Known)> {
+        let known = self.known.read().unwrap_or_else(PoisonError::into_inner);
+        let all = known.iter();
+        all.map(|(id, known)| (id.clone(), known.clone())).collect()
+    }
+
+    pub fn known(&self, id: &str) -> Option<Known> {
+        let known = self.known.read().unwrap_or_else(PoisonError::into_inner);
+        known.get(id).cloned()
+    }
+
+    /// Adds or changes an agent that ADE installed. Sessions that run keep what they have.
+    pub fn put(&self, id: &str, program: Program, icon: Option<String>) {
+        let mut all = self.known.write().unwrap_or_else(PoisonError::into_inner);
+        if all.get(id).is_some_and(|known| known.of_file) {
+            return;
+        }
+        let known = Known {
+            program: Arc::new(program),
+            icon,
+            of_file: false,
+        };
+        all.insert(id.to_owned(), known);
+    }
+
+    /// Gives a picture to an agent that ADE installed.
+    pub fn draw(&self, id: &str, icon: &str) {
+        let mut all = self.known.write().unwrap_or_else(PoisonError::into_inner);
+        if let Some(known) = all.get_mut(id).filter(|known| !known.of_file) {
+            known.icon = Some(icon.to_owned());
+        }
+    }
+
+    /// Takes an agent away that ADE installed. Nothing new starts with it.
+    pub fn take(&self, id: &str) -> Option<Known> {
+        let mut all = self.known.write().unwrap_or_else(PoisonError::into_inner);
+        if all.get(id)?.of_file {
+            return None;
+        }
+        all.remove(id)
+    }
+
+    /// Puts back what `take` gave.
+    pub fn give_back(&self, id: &str, known: Known) {
+        let mut all = self.known.write().unwrap_or_else(PoisonError::into_inner);
+        all.entry(id.to_owned()).or_insert(known);
     }
 
     /// The project of a session, by its key.
@@ -308,13 +361,13 @@ impl Agents {
         sessions.get(session)?.project_key.clone()
     }
 
-    pub fn program(&self, id: &str) -> Option<&Program> {
-        self.programs.get(id)
+    pub fn program(&self, id: &str) -> Option<Arc<Program>> {
+        self.known(id).map(|known| known.program)
     }
 
     /// Whether an agent may get a text that other people wrote. An error is for the user to read.
     pub fn may_read(&self, agent: &str) -> Result<(), String> {
-        match self.program(agent) {
+        match self.program(agent).as_deref() {
             Some(Program {
                 ask_mode: None,
                 name,
@@ -528,6 +581,16 @@ impl Agents {
         sessions.get(id).map(|entry| entry.session.clone())
     }
 
+    /// Whether a session works with this agent now.
+    pub fn is_working(&self, agent: &str) -> bool {
+        let sessions = self.store.sessions();
+        let sessions = sessions.borrow();
+        sessions.values().any(|entry| {
+            let session = &entry.session;
+            session.live && session.agent == agent && session.status != Status::Done
+        })
+    }
+
     /// Whether a real agent answers in this session.
     pub fn is_live(&self, id: &str) -> bool {
         let sessions = self.store.sessions();
@@ -731,6 +794,10 @@ fn read_icon(file: &Path) -> Result<String> {
     std::fs::File::open(file)?
         .take(MAX_ICON + 1)
         .read_to_end(&mut svg)?;
+    icon_address(&svg)
+}
+
+pub fn icon_address(svg: &[u8]) -> Result<String> {
     if svg.len() as u64 > MAX_ICON {
         bail!("it is larger than 64 KiB");
     }
@@ -738,7 +805,7 @@ fn read_icon(file: &Path) -> Result<String> {
         bail!("it is not an SVG file");
     }
     let mut address = "data:image/svg+xml,".to_owned();
-    for byte in svg {
+    for &byte in svg {
         if byte.is_ascii_alphanumeric() || b"-_.~".contains(&byte) {
             address.push(char::from(byte));
         } else {

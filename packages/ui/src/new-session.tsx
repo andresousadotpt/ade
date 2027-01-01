@@ -161,9 +161,9 @@ function typed(text: string, drawn: string, change: (part: { text: string }) => 
   if ((text.trim() === "") !== (drawn.trim() === "")) change({ text });
 }
 
-export function ServerMenu({ servers, chosen, disabled, pick }: { servers: Server[]; chosen: Server; disabled: boolean; pick: (key: string) => void }) {
+export function ServerMenu({ testId = "new-session-server", servers, chosen, disabled, pick }: { testId?: string; servers: Server[]; chosen: Server; disabled: boolean; pick: (key: string) => void }) {
   return (
-    <Menu testId="new-session-server" className="pill strong" disabled={disabled} button={<><Icon name={chosen.key === "" ? "laptop" : "server"} /><span className="cut">{serverName(chosen)}</span></>}>
+    <Menu testId={testId} className="pill strong" disabled={disabled} button={<><Icon name={chosen.key === "" ? "laptop" : "server"} /><span className="cut">{serverName(chosen)}</span></>}>
       {(close) => (
         <div role="menu" aria-label="Server" className="menu-items">
           {servers.map((server) => (

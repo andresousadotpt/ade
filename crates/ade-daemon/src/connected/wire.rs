@@ -22,6 +22,8 @@ use crate::outgoing;
 /// The longest answer, also of one that comes in pieces.
 pub const MAX_ANSWER: usize = 8 * 1024 * 1024;
 const MAX_ADDRESS: usize = 1_000;
+/// Of one that a server sends to, for a download. They have a long signature in them.
+const MAX_SIGNED: usize = 8_000;
 /// For the first answer of the other side, when nothing else is said.
 pub const PATIENCE: Duration = Duration::from_secs(30);
 
@@ -41,10 +43,25 @@ pub struct Address(Uri);
 impl Address {
     /// The error is for the user.
     pub fn read(text: &str) -> Result<Self, String> {
+        Self::read_up_to(text, MAX_ADDRESS)
+    }
+
+    /// Where a redirect from here leads. Nothing when that is no address.
+    pub fn redirected(&self, to: &str) -> Option<Self> {
+        let to = match to.starts_with('/') && !to.starts_with("//") {
+            true => format!("{}{to}", self.origin()),
+            false => to.to_owned(),
+        };
+        // What follows a `#` is not for the server.
+        let to = to.split('#').next().unwrap_or_default();
+        Self::read_up_to(to, MAX_SIGNED).ok()
+    }
+
+    fn read_up_to(text: &str, max: usize) -> Result<Self, String> {
         let wrong = || "An address looks like https://mcp.example.com/mcp".to_owned();
         let text = text.trim();
         let plain = text.bytes().all(|byte| byte.is_ascii_graphic());
-        if text.len() > MAX_ADDRESS || !plain || text.contains(['#', '\\', '"', '<', '>']) {
+        if text.len() > max || !plain || text.contains(['#', '\\', '"', '<', '>']) {
             return Err(wrong());
         }
         let uri: Uri = text.parse().map_err(|_| wrong())?;
@@ -293,6 +310,24 @@ pub async fn send(out: Out<'_>) -> Result<Head, Problem> {
 impl Head {
     pub fn header(&self, name: &HeaderName) -> Option<&str> {
         self.headers.get(name)?.to_str().ok()
+    }
+
+    /// The next piece of the answer. Nothing at its end.
+    pub async fn piece(&mut self) -> Result<Option<Bytes>, Problem> {
+        loop {
+            let Some(frame) = self.body.frame().await else {
+                return Ok(None);
+            };
+            if let Ok(data) = frame.map_err(|_| Problem::Unsure)?.into_data() {
+                return Ok(Some(data));
+            }
+        }
+    }
+
+    /// The whole answer, when it isn't larger than this.
+    pub async fn bytes(self, max: usize) -> Result<Vec<u8>, Problem> {
+        let body = Limited::new(self.body, max).collect().await;
+        Ok(body.map_err(|_| Problem::Strange)?.to_bytes().to_vec())
     }
 
     fn is(&self, kind: &str) -> bool {

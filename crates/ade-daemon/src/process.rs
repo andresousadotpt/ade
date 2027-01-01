@@ -5,12 +5,14 @@
 //! collected, so the group is always ended before that. Otherwise a signal could reach a
 //! stranger that got the same number.
 
+use std::collections::BTreeMap;
 use std::ffi::OsString;
 use std::io;
 use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -20,6 +22,7 @@ use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, ChildStdout};
 use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
+use tokio_util::sync::CancellationToken;
 
 use crate::acp::{Broken, Lines};
 use crate::agents::lock;
@@ -51,6 +54,48 @@ pub struct Program {
     /// The names of variables of this server that the agent needs for its own sign-in.
     #[serde(default)]
     pub env: Vec<String>,
+    /// Variables with fixed values, for an agent from the registry.
+    #[serde(skip)]
+    pub set: BTreeMap<String, String>,
+    /// What ADE installed for it.
+    #[serde(skip)]
+    pub files: Option<Arc<Files>>,
+}
+
+/// The installed files of an agent. Everything that runs from them holds this, so that an update
+/// takes nothing away from a session.
+#[derive(Debug)]
+pub struct Files {
+    folder: Option<PathBuf>,
+    is_old: AtomicBool,
+}
+
+impl Files {
+    /// Without a folder, something else keeps the files, and ADE only sees whether it runs.
+    pub fn new(folder: Option<PathBuf>) -> Arc<Self> {
+        Arc::new(Self {
+            folder,
+            is_old: AtomicBool::new(false),
+        })
+    }
+
+    /// The folder goes with the last one who uses it.
+    pub fn retire(&self) {
+        self.is_old.store(true, Ordering::Relaxed);
+    }
+}
+
+impl Drop for Files {
+    fn drop(&mut self) {
+        if let Some(folder) = self.folder.take().filter(|_| *self.is_old.get_mut()) {
+            // There can be many files, and this can be a thread that others wait for.
+            std::thread::spawn(move || {
+                if let Err(error) = std::fs::remove_dir_all(&folder) {
+                    log(format_args!("cannot remove old files of an agent: {error}"));
+                }
+            });
+        }
+    }
 }
 
 /// The names of the variables that are only for ADE. No program that it starts may get them.
@@ -161,6 +206,7 @@ pub struct Process {
     group: Group,
     lines: Lines<ChildStdout>,
     input: mpsc::Sender<Vec<u8>>,
+    _files: Option<Arc<Files>>,
     /// Its place among the agents that may run at the same time.
     _slot: OwnedSemaphorePermit,
 }
@@ -181,6 +227,7 @@ impl Process {
             .env_clear()
             .envs(variables.iter().copied())
             .envs(environment::for_agent(&program.env))
+            .envs(&program.set)
             .env("PWD", folder)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
@@ -212,6 +259,7 @@ impl Process {
             group,
             lines: Lines::new(stdout),
             input,
+            _files: program.files.clone(),
             _slot: slot,
         })
     }
@@ -265,6 +313,31 @@ pub fn end_group_after(leader: Pid) {
     if ended.is_ok() {
         let _ = kill_process_group(leader, Signal::KILL);
     }
+}
+
+/// Runs a program to its end, and keeps the end of its errors. Gives its exit code. Nothing when a
+/// signal ended it, or when `stop` did.
+pub async fn run_to_end(
+    command: std::process::Command,
+    errors: Tail,
+    stop: &CancellationToken,
+) -> io::Result<Option<i32>> {
+    let mut group = Group::start(command, None)?;
+    let reading = group
+        .child
+        .stderr
+        .take()
+        .map(|stderr| tokio::spawn(keep_errors(errors, stderr)));
+    let ended = group.ended();
+    tokio::select! {
+        () = ended => {}
+        () = stop.cancelled() => {}
+    }
+    let code = group.end().await;
+    if let Some(reading) = reading {
+        let _ = tokio::time::timeout(LAST_OUTPUT, reading).await;
+    }
+    Ok(code.filter(|_| !stop.is_cancelled()))
 }
 
 /// Starts it without the terminal of this server, so that it can ask the user nothing there.

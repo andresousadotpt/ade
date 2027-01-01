@@ -64,6 +64,7 @@ if (given) {
     servers: existsSync(servers) ? servers : undefined,
     machinePort: machinePort(process.env),
     codeTest: process.env.ADE_CODE_TEST,
+    marketTest: process.env.ADE_MARKET_TEST,
     bench,
   });
   endpoint = () => daemon!.endpoint();

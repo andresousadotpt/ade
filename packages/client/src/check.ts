@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { About, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, BroughtBack, MadeAccount, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
+import type { About, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -68,7 +68,8 @@ const sessions = distinct(session);
 export const readSession = checked<Session>("a session", session);
 export const readSessions = checked<Session[]>("a list of sessions", sessions);
 const event = shape({ seq: number, ts: number, kind: text });
-export const readAgents = checked<Agent[]>("a list of agents", distinct(shape({ id: text, name: text, icon: maybe(text), seesImages: maybe(flag) })));
+const agents = distinct(shape({ id: text, name: text, icon: maybe(text), seesImages: maybe(flag) }));
+export const readAgents = checked<Agent[]>("a list of agents", agents);
 const run = shape({ id: text, at: number, command: text, folder: text, project: text, environment: text, names: listOf(text), cautions: optional(shape({ unseen: listOf(text), short: listOf(text) })) });
 export const readRuns = checked<TerminalRun[]>("a list of commands", distinct(run));
 export const readAbout = checked<About>("facts", shape({ system: text, version: text, upSince: number, cpu: shape({ used: number, cores: number }), memory: part, disk: shape({ free: number, total: number }), tookMs: number }));
@@ -198,6 +199,35 @@ export function readStarted(answer: unknown): StartedSignIn {
 }
 export const readBrought = checked<BroughtBack>("a sign-in", (value) => shape({ error: oneOf("denied", "failed", "over") })(value) || shape({ code: text, iss: nullOr(text) })(value));
 
+/** A page that the user can open. */
+const openable = nullOr((value) => typeof value === "string" && URL.parse(value)?.protocol === "https:");
+const marketProblem = nullOr(oneOf("unreachable", "busy", "strange", "fewer"));
+const marketField = shape({ name: text, about: text, required: flag, secret: flag, value: nullOr(text), before: text, after: text });
+const marketApp = shape({
+  id: text, name: text, version: text, about: text, publisher: text, looksLike: nullOr(text), elsewhere: nullOr(text), website: openable, repository: openable,
+  ways: listOf(shape({ place: toolPlace, fields: named(marketField) })), left: listOf(text), hidden: flag, pick: flag,
+});
+export const readMarketApps = checked<MarketApps>("the apps of the marketplace", shape({ apps: distinct(marketApp), readAt: nullOr(number), problem: marketProblem }));
+const values: Check = (value) => typeof value === "object" && value !== null && !Array.isArray(value) && Object.values(value).every(text);
+const agentWay: Check = (value) => shape({ kind: oneOf("npm", "uv"), package: text, version: text, args: listOf(text), env: values })(value)
+  || shape({ kind: oneOf("program"), url: text, sha256: nullOr(text), command: text, args: listOf(text), env: values })(value);
+const marketAgent = shape({
+  id: text, name: text, version: text, about: text, authors: listOf(text), license: text, website: openable, repository: openable, looksLike: nullOr(text), hidden: flag,
+  icon: nullOr(text), way: nullOr(agentWay), needs: nullOr(oneOf("node", "uv")), print: nullOr(text), asks: flag, ofFile: flag, gone: flag, update: flag,
+  installed: nullOr(shape({ version: text, way: agentWay, at: number, sha256: nullOr(text), skippedScripts: flag })),
+  job: nullOr(shape({ stage: oneOf("waits", "downloads", "unpacks", "npm", "removes"), done: number, total: nullOr(number) })),
+  failed: nullOr(shape({ code: text, words: text, expected: optional(text), got: optional(text), printed: optional(text) })),
+});
+const pictures: Check = (value) => values(value) && Object.values(value as Record<string, string>).every((icon) => icon.startsWith("data:image/svg+xml,"));
+const marketAgents = checked<MarketAgents & { icons: Record<string, string> }>("the agents of the marketplace", shape({ agents: distinct(marketAgent), icons: pictures, others: agents, readAt: nullOr(number), problem: marketProblem, leftOut: number, canInstall: flag }));
+/** Each picture comes once, and the agents have its address. */
+export function readMarketAgents(answer: unknown): MarketAgents {
+  const { icons, ...list } = marketAgents(answer);
+  const all = new Map(Object.entries(icons));
+  return { ...list, agents: list.agents.map((agent) => (agent.icon === null ? agent : { ...agent, icon: all.get(agent.icon) ?? null })) };
+}
+export const readFoundApps = checked<{ names: string[] }>("what it found", shape({ names: listOf(text) }));
+
 const isMessage = shape({ type: text });
 /** What is in each message that ADE reads. The rest of an event is for one session only, and so an error there is, too. */
 const MESSAGES = new Map<string, Check>(Object.entries({
@@ -210,6 +240,7 @@ const MESSAGES = new Map<string, Check>(Object.entries({
   options: shape({ sessionId: text }),
   commands: shape({ sessionId: text }),
   sign_in: shape({ agent: text, state: signIn }),
+  market: shape({ agents: flag }),
   term_exit: shape({ termId: number, code: nullOr(number) }),
   error: shape({ message: text, sessionId: optional(text), agent: optional(text), termId: optional(number) }),
 } satisfies Partial<Record<ServerMessage["type"], Check>>));

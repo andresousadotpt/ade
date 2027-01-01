@@ -981,7 +981,7 @@ impl Conversation {
             .filter_map(|(name, usable)| Some((name.as_str(), usable.value.as_ref()?.reveal())))
             .collect();
         let folder = Path::new(&live.folder);
-        let process = Process::start(program, folder, &plain, place, Errors::Log)
+        let process = Process::start(&program, folder, &plain, place, Errors::Log)
             .map_err(|error| End::Failed(format!("{} cannot start: {error}", program.name)))?;
         self.agent = Some(Agent {
             process,
@@ -1236,12 +1236,12 @@ impl Conversation {
         let agents = Arc::clone(&self.agents);
         let Some(wanted) = agents
             .program(&agent_id)
-            .and_then(|program| program.ask_mode.as_deref())
+            .and_then(|program| program.ask_mode.clone())
         else {
             return Ok(());
         };
         let agent = self.agent()?;
-        if agent.mode.as_deref() == Some(wanted) {
+        if agent.mode.as_ref() == Some(&wanted) {
             agent.asks = true;
             return Ok(());
         }
@@ -1259,10 +1259,10 @@ impl Conversation {
             // before the answer.
             agent.mode = None;
             self.call::<Value>("session/set_mode", params).await?;
-            self.agent()?.mode.get_or_insert_with(|| wanted.to_owned());
+            self.agent()?.mode.get_or_insert_with(|| wanted.clone());
         }
         let agent = self.agent()?;
-        if agent.mode.as_deref() == Some(wanted) {
+        if agent.mode.as_ref() == Some(&wanted) {
             agent.asks = true;
             return Ok(());
         }

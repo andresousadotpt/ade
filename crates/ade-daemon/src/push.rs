@@ -603,7 +603,9 @@ async fn watch_here(app: &Arc<App>) {
         for (session, news) in watch.take() {
             let server = own_name(app).await;
             let agent = app.agents.program(&news.agent);
-            let agent = agent.map_or(news.agent.as_str(), |program| &program.name);
+            let agent = agent
+                .as_ref()
+                .map_or(news.agent.as_str(), |program| &program.name);
             say(app, "", &server, agent, &session, &news);
         }
     }

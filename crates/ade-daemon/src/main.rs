@@ -28,6 +28,7 @@ mod images;
 mod install;
 mod lines;
 mod load;
+mod market;
 mod mcp;
 mod memory;
 mod mentions;
@@ -87,6 +88,7 @@ use crate::far::Far;
 use crate::images::Images;
 use crate::install::Installs;
 use crate::load::Load;
+use crate::market::Market;
 use crate::mcp::Tools;
 use crate::phone_http::Door;
 use crate::phones::Phones;
@@ -160,6 +162,9 @@ struct ServeArgs {
     /// computer too. Only for tests
     #[arg(long, hide = true)]
     code_test: Option<String>,
+    /// The address of pretend registries, as http://localhost:<port>. Only for tests
+    #[arg(long, hide = true)]
+    market_test: Option<String>,
     /// Port on 127.0.0.1 for other machines with ADE. 0 picks a free one
     #[arg(long)]
     machine_port: Option<u16>,
@@ -244,6 +249,7 @@ pub struct App {
     installs: Arc<Installs>,
     backup: Backup,
     code_hosts: CodeHosts,
+    market: Arc<Market>,
     meter: Meter,
     /// None without a port for phones.
     phone_door: Option<Door>,
@@ -353,12 +359,17 @@ fn server() -> Result<()> {
                 .context("this is not what another machine gives")?;
             small_runtime()?.block_on(async { Shared::offline(&data)?.enter(welcome).await })
         }
-        (None, Some(args)) => tokio::runtime::Builder::new_multi_thread()
-            .worker_threads(4)
-            .max_blocking_threads(8)
-            .enable_all()
-            .build()?
-            .block_on(serve(args)),
+        (None, Some(args)) => {
+            let runtime = tokio::runtime::Builder::new_multi_thread()
+                .worker_threads(4)
+                .max_blocking_threads(8)
+                .enable_all()
+                .build()?;
+            let done = runtime.block_on(serve(args));
+            // Work on files that hangs doesn't keep the folder from the next server.
+            runtime.shutdown_timeout(Duration::from_secs(5));
+            done
+        }
         (None, None) => bail!("--port and --data are needed. See --help"),
     }
 }
@@ -417,6 +428,15 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
         connected: Connected::new(&args.data, Arc::clone(&store), tasks.clone(), stop.clone()),
     })?;
     copies::add_older(&agents).await?;
+    let agents = Arc::new(agents);
+    let market = Market::open(market::Parts {
+        data: &args.data,
+        agents: Arc::clone(&agents),
+        test: args.market_test,
+        // Somebody who gave the token could not keep it from an agent.
+        installs: !args.client && made.is_some(),
+    })
+    .await?;
     let phones = Phones::open(Arc::clone(&store), args.phone_code_seconds).await?;
     let terminals = Terminals::open(&args.data, (!args.client).then_some(port))?;
     let machine_listener = match args.machine_port {
@@ -445,6 +465,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
     let app = Arc::new(App {
         backup: Backup::new(&args.data, Arc::clone(&store), every),
         code_hosts: CodeHosts::new(&args.data, Arc::clone(&store), args.code_test)?,
+        market,
         installs,
         far: Far::default(),
         push: Push::open(
@@ -459,7 +480,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
         phone_door,
         data: args.data,
         store,
-        agents: Arc::new(agents),
+        agents,
         token,
         bench: args.bench,
         client: args.client,

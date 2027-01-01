@@ -19,7 +19,7 @@ pub struct Home {
 }
 
 /// The pretend agent. Cargo builds examples together with the tests.
-fn fake_agent() -> PathBuf {
+pub fn fake_agent() -> PathBuf {
     let program = Path::new(env!("CARGO_BIN_EXE_ade-daemon"))
         .with_file_name("examples")
         .join("fake_agent");

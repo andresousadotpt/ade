@@ -32,8 +32,8 @@ entry.seeChanges = () => withPanels(() => showTool("changes"));
 export type SignInScreen = { agent: string; sessionId: string | undefined; /** By its key. */ server: string };
 /** A page of Servers: all of them, what they share, their variables, or one server by its key. */
 export type ServersPage = "all" | "shared" | "environment" | { server: string };
-/** A page of Marketplace: all apps, one that ADE has itself, or a connected one on a server, by its key. */
-export type MarketPage = "apps" | App["id"] | { server: string; app: string };
+/** A page of Marketplace: all apps, all agents, an app that ADE has itself, a connected one on a server, by its key, or one of the registry. */
+export type MarketPage = "apps" | "agents" | App["id"] | { server: string; app: string } | { entry: string };
 /** A list of Issues and reviews, and the item that is open in it. */
 export type IssuesPage = { view: View; open: Item | undefined };
 /** The dialog that makes a pull request of a session. `proposal`: the row with the words of the agent. */

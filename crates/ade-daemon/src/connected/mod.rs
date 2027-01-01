@@ -38,7 +38,8 @@ use crate::variables::{key_for_sealing, read_key, seal_text, unseal};
 use program::{Running, Start};
 use signin::{Brought, Client, Started, Tokens, Wanted};
 use talk::{About, Era, Fail, Talk, Tool};
-use wire::Address;
+
+pub use wire::{Address, Head, Out, PATIENCE, Reach, send, within};
 
 pub use gateway::{AppCall, Asked, Entry, Verdict};
 pub use http::{SIGNED_IN, at_home, routes};
@@ -584,6 +585,8 @@ impl Connected {
                 ask_mode: None,
                 icon: None,
                 env: Vec::new(),
+                set: BTreeMap::new(),
+                files: None,
             },
             folder: &folder,
             variables: { hidden.fields.iter() }

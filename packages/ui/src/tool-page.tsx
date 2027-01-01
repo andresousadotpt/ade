@@ -71,7 +71,7 @@ export function ToolPage({ server, several, app, projects, now, trouble, done, s
             {several && <><dt>Server</dt><dd>{serverName(server)}</dd></>}
             {"url" in place ? <><dt>Address</dt><dd className="code-order">{shown(place.url)}</dd></> : <><dt>Command</dt><dd className="code-order tool-fact">{shown(commandText(place.command, place.args))}</dd></>}
             <dt>It says that it is</dt><dd className="code-order">{shown(`${app.says || "Nothing"}${app.version ? ` ${app.version}` : ""}`)}</dd>
-            <dt>Checked by</dt><dd>Nobody. You added it yourself</dd>
+            <dt>Checked by</dt><dd>Nobody. Only you decided that you trust it</dd>
             <dt>Sign-ins are kept</dt><dd>Encrypted on {where}. ADE gives them to no agent and to no other server</dd>
           </dl>
         </div>

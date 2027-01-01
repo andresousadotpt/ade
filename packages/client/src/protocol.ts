@@ -387,6 +387,8 @@ export type ServerMessage =
   | { type: "code" }
   /** A connected app changed, or its tools, so ask for them again. */
   | { type: "tools" }
+  /** Something in the marketplace changed, so ask for it again. `agents`: the ones that can be used are not what they were. */
+  | { type: "market"; agents: boolean }
   /** The choices of its agent changed, so ask for them again. */
   | { type: "options"; sessionId: string }
   /** The same for the commands of its agent. */
@@ -560,6 +562,72 @@ export type StartedSignIn = { id: string; url: string; state: string; opens: str
 /** What the browser brought. */
 export type BroughtBack = { code: string; iss: string | null } | { error: "denied" | "failed" | "over" };
 export type MadeAccount = { app: string; account: string };
+/** Why a list of the marketplace is not new. */
+export type MarketProblem = "unreachable" | "busy" | "strange" | "fewer";
+/** What an app asks for. `value`: what the entry puts in. */
+export type MarketField = { name: string; about: string; required: boolean; secret: boolean; value: string | null; before: string; after: string };
+/** An app of the registry, as `docs/marketplace.md` says. */
+export type MarketApp = {
+  /** Its name in the registry. */
+  id: string;
+  name: string;
+  version: string;
+  about: string;
+  /** The domain or the account that the registry has checked. */
+  publisher: string;
+  /** Who really has this name. */
+  looksLike: string | null;
+  /** Where its address is, when that isn't at the domain of its publisher. */
+  elsewhere: string | null;
+  website: string | null;
+  repository: string | null;
+  ways: { place: ToolPlace; fields: MarketField[] }[];
+  /** Ways that ADE can't use. */
+  left: string[];
+  /** Something in its texts was hidden. */
+  hidden: boolean;
+  /** ADE has chosen it. */
+  pick: boolean;
+};
+/** `readAt`: nothing for the list that came with ADE. */
+export type MarketApps = { apps: MarketApp[]; readAt: number | null; problem: MarketProblem | null };
+export type AgentWay =
+  | { kind: "program"; url: string; sha256: string | null; command: string; args: string[]; env: Record<string, string> }
+  | { kind: "npm" | "uv"; package: string; version: string; args: string[]; env: Record<string, string> };
+/** An agent of the registry, and what this server has of it. */
+export type MarketAgent = {
+  id: string;
+  name: string;
+  version: string;
+  about: string;
+  authors: string[];
+  license: string;
+  website: string | null;
+  repository: string | null;
+  /** The agent that really has this name. */
+  looksLike: string | null;
+  hidden: boolean;
+  /** A `data:` address. */
+  icon: string | null;
+  /** Nothing when there is none for this system. */
+  way: AgentWay | null;
+  /** What is missing on the server for it. */
+  needs: "node" | "uv" | null;
+  /** Of everything here that an installation uses. */
+  print: string | null;
+  /** ADE knows how to tell it that it must ask first. */
+  asks: boolean;
+  /** `agents.json` of the server has it. */
+  ofFile: boolean;
+  /** The registry has it no more. */
+  gone: boolean;
+  update: boolean;
+  installed: { version: string; way: AgentWay; at: number; /** Of the download. */ sha256: string | null; skippedScripts: boolean } | null;
+  job: { stage: "waits" | "downloads" | "unpacks" | "npm" | "removes"; done: number; total: number | null } | null;
+  failed: { code: string; words: string; expected?: string; got?: string; printed?: string } | null;
+};
+/** `others`: agents that only `agents.json` has. */
+export type MarketAgents = { agents: MarketAgent[]; others: Agent[]; readAt: number | null; problem: MarketProblem | null; leftOut: number; canInstall: boolean };
 export type Trust = "inside" | "outside" | "unknown";
 /** `trust`: whether this person belongs to the project. */
 export type CodePerson = { login: string; trust: Trust };

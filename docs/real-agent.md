@@ -52,8 +52,8 @@ Start a session in a folder, send a task, read the answer as it arrives, see too
 
 ## Agents
 
-- `ade-daemon --agents <file>` turns agents on. Without it, no agent can start. It can't be used together with `--bench`.
-- The file says how to start each agent. The app can't change it, or send a command of its own.
+- `ade-daemon --agents <file>` gives agents to the server. Without it, only agents from the marketplace can start. It can't be used together with `--bench`.
+- The file says how to start each agent. The app can't change it, or send a command of its own. Agents from the [marketplace](marketplace.md#agents) are installed apart from this file, and the file comes first.
 
 ```json
 {

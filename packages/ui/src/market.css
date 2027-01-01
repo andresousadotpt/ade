@@ -74,3 +74,44 @@
 .tool-projects legend { margin-bottom: 4px; padding: 0; }
 .tool-projects > ul { width: 100%; max-height: 30vh; }
 .tool-projects .form-note { margin: 0; }
+
+/* The lists of the registries, from the mockups 01 and 02. */
+.market-search { display: grid; gap: 14px; margin-bottom: 22px; }
+.market-search > label { display: flex; align-items: center; gap: 12px; height: 36px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); background: var(--surface); }
+.market-search > label:focus-within { border-color: var(--text); }
+.market-search > label > input { flex: 1; min-width: 0; padding: 4px 0; border: 0; outline: 0; font: inherit; color: var(--text); background: none; }
+.market-filters { display: flex; flex-wrap: wrap; gap: 4px; }
+.market-filters label { padding: 3px 10px; border-radius: 6px; color: var(--dim); cursor: pointer; }
+.market-filters label:hover { color: var(--text); }
+.market-filters label:has(:checked) { color: var(--text); background: var(--control); }
+.market-filters label:has(:focus-visible) { outline: 2px solid var(--info); outline-offset: 1px; }
+.market-filters input { position: absolute; opacity: 0; pointer-events: none; }
+.settings-page h2 > small { margin-inline-start: 6px; font-size: 13px; font-weight: 400; color: var(--dim); }
+.market-age { margin-top: 28px; }
+.market-agents { display: grid; margin: 0; padding: 0; list-style: none; }
+.market-agents > li { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 60px; content-visibility: auto; contain-intrinsic-size: auto 60px; }
+.market-agents .status { flex: none; max-width: 45%; }
+.market-agents .status > span { color: var(--dim); }
+.market-agents button:not(.app-name) { flex: none; }
+.app-name code { margin-inline-start: 6px; font: 12px/18px var(--mono); color: var(--dim); }
+.agent-picture { font-size: 17px; line-height: 1; font-weight: 600; color: var(--text); background: var(--control); }
+.agent-picture.drawn { color: #181717; background: #fff; }
+.market-warning { margin-bottom: 14px; }
+.market-facts { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 6px 16px; margin: 0; user-select: text; }
+.market-facts dt { color: var(--dim); }
+.market-facts dd { margin: 0; overflow-wrap: anywhere; }
+.market-facts code { display: block; font: 12px/20px var(--mono); overflow-wrap: anywhere; }
+.market-failed { display: grid; gap: 8px; }
+.market-failed p { margin: 0; }
+.market-pages { display: flex; flex-wrap: wrap; gap: 4px 12px; }
+.market-pages button { padding: 0; }
+.market-asks { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }
+.market-asks code { font: 12.5px/20px var(--mono); }
+.market-asks small { color: var(--dim); }
+.market-asks p { margin: 0; color: var(--dim); overflow-wrap: anywhere; }
+.market-way p { overflow-wrap: anywhere; white-space: normal; }
+.tool-field-about { display: block; color: var(--dim); }
+[data-testid="market-found"] > .settings-note { margin-bottom: 12px; }
+[data-testid="market-entry"] header { justify-content: start; }
+[data-testid="market-entry"] header > div { flex: 1; min-width: 0; }
+[data-testid="market-entry"] header .app-icon { width: 48px; height: 48px; border-radius: 10px; font-size: 22px; }

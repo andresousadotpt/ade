@@ -59,6 +59,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .session:is(.running, .settled):not([aria-current]) :is(.title, .badge, .agent) { opacity: 0.65; }
 .agent { display: grid; flex: none; place-items: center; border-radius: 4px; }
 span.agent { color: #141414; background: var(--strong); font: 600 10px/1 system-ui, sans-serif; }
+span.agent.agent-mark { color: inherit; background: currentColor; border-radius: 0; mask: center / contain no-repeat; }
 .warning { color: var(--warning); }
 .error { color: var(--error); }
 /* Shows characters in the order they are stored. Text in a right-to-left script then can't move what is next to it. */

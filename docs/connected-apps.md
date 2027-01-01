@@ -143,4 +143,3 @@ The answer **Allow in this session** has the kind `allow_session`. Only ADE offe
 
 - Your own certificate for an app, the older transport with two addresses (HTTP+SSE of 2024-11-05), and a client described by a web page (CIMD), which needs a page of ADE on the internet.
 - Prompts, resources, and questions of an app to the user.
-- Apps in the lists of a registry. That comes next in the [build order](README.md#build-order).

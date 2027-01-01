@@ -4,7 +4,7 @@ import type { ToolPlace } from "@ade/client";
 // program. Nothing here runs or asks anything. See docs/connected-apps.md.
 
 /** Without a value, the user has to give it. What stands around it is kept, such as "Bearer ". */
-export type EntryField = { name: string; value: string | undefined; before: string; after: string };
+export type EntryField = { name: string; value: string | undefined; before: string; after: string; /** What the registry says about it. */ about?: string; /** The app also works without it. */ optional?: boolean };
 export type Entry = { name: string; place: ToolPlace; fields: EntryField[] };
 /** `left`: why others in the same configuration can't be used. */
 export type Read = { entries: Entry[]; left: string[] } | { problem: string };

@@ -56,12 +56,14 @@ export type DaemonOptions = {
   machinePort: string;
   /** A pretend GitHub on this computer, for the tests. */
   codeTest?: string | undefined;
+  /** The address of pretend registries, for tests. */
+  marketTest?: string | undefined;
   bench: boolean;
 };
 
 /** The server refuses --agents together with --bench, so real agents win. */
-export function daemonArgs({ client, data, agents, worktrees, phones, servers, machinePort, codeTest, bench }: DaemonOptions): string[] {
-  const always = ["--port", "0", "--data", data, "--worktrees", worktrees, ...(servers ? ["--servers", servers] : []), ...(codeTest ? ["--code-test", codeTest] : [])];
+export function daemonArgs({ client, data, agents, worktrees, phones, servers, machinePort, codeTest, marketTest, bench }: DaemonOptions): string[] {
+  const always = ["--port", "0", "--data", data, "--worktrees", worktrees, ...(servers ? ["--servers", servers] : []), ...(codeTest ? ["--code-test", codeTest] : []), ...(marketTest ? ["--market-test", marketTest] : [])];
   if (client) return [...always, "--client"];
   return [
     ...always, "--machine-port", machinePort,

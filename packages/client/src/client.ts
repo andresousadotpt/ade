@@ -1,10 +1,10 @@
 import type { Cache } from "./cache.ts";
-import { readAbout, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readMade, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
+import { readAbout, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, BroughtBack, MadeAccount, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -236,6 +236,7 @@ export class AdeClient {
   #sharedListeners = new Set<Listener>();
   #codeListeners = new Set<Listener>();
   #toolListeners = new Set<Listener>();
+  #marketListeners = new Set<Listener>();
 
   #requestsChanged = false;
   #requestListeners = new Set<Listener>();
@@ -1076,6 +1077,26 @@ export class AdeClient {
     return this.#look(`/code/accounts/${encodeURIComponent(id)}/${what}?${new URLSearchParams(given)}`);
   }
 
+  // The marketplace: what the registries have, saved on this server, and the agents that it installs.
+
+  marketApps = async (): Promise<MarketApps> => readMarketApps(await this.#look("/market/apps"));
+  marketAgents = async (): Promise<MarketAgents> => readMarketAgents(await this.#look("/market/agents"));
+  /** Runs when a list changed, or an agent that is being installed. */
+  onMarket = (listener: Listener) => subscribeTo(this.#marketListeners, listener);
+  /** Reads a list again when it is old, or always with `force`. */
+  lookAtMarket = (what: "agents" | "apps", force = false): Promise<unknown> => this.#post("/market/look", { what, force });
+  /** One app that a search found before. It can be gone. */
+  lookAtMarketApp = (app: string): Promise<unknown> => this.#post("/market/look", { app });
+  /** Sends these words to the registry. Gives the ids of what it found, which is saved. */
+  searchMarket = async (words: string): Promise<string[]> => readFoundApps(await this.#post("/market/search", { text: words })).names;
+  /** `print`: what the user saw. */
+  installAgent = (id: string, print: string): Promise<unknown> => this.#marketAgent(id, "install", { print });
+  stopAgentInstall = (id: string): Promise<unknown> => this.#marketAgent(id, "stop");
+  removeAgent = (id: string): Promise<unknown> => this.#marketAgent(id, "remove");
+  #marketAgent(id: string, what: string, content?: object): Promise<unknown> {
+    return this.#post(`/market/agents/${encodeURIComponent(id)}/${what}`, content);
+  }
+
   // Connected apps, whose tools the agents of this server can use. A value goes out here, and never comes back.
 
   toolApps = async (): Promise<ToolApps> => readToolApps(await this.#look("/tools"));
@@ -1214,6 +1235,10 @@ export class AdeClient {
         break;
       case "tools":
         tell(this.#toolListeners);
+        break;
+      case "market":
+        tell(this.#marketListeners);
+        if (message.agents) void this.loadAgents();
         break;
       case "options":
         this.options.stale(message.sessionId);

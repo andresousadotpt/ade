@@ -222,6 +222,26 @@ CREATE TABLE IF NOT EXISTS tool_projects (
     project TEXT NOT NULL,
     PRIMARY KEY (account, project)
 );
+-- The marketplace: what the registries said, as they said it. body is JSON. See docs/marketplace.md.
+CREATE TABLE IF NOT EXISTS market_lists (
+    kind    TEXT PRIMARY KEY,
+    read_at INTEGER NOT NULL,
+    body    TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS market_apps (
+    name     TEXT PRIMARY KEY,
+    found_at INTEGER NOT NULL,
+    body     TEXT NOT NULL
+);
+CREATE TABLE IF NOT EXISTS market_icons (
+    url  TEXT PRIMARY KEY,
+    icon TEXT NOT NULL
+);
+-- The agents that ADE installed here, each with everything that starts it.
+CREATE TABLE IF NOT EXISTS market_agents (
+    id   TEXT PRIMARY KEY,
+    body TEXT NOT NULL
+);
 -- Variables. sealed holds the value and everything that says what it is for, encrypted.
 CREATE TABLE IF NOT EXISTS variables (
     id          TEXT PRIMARY KEY,

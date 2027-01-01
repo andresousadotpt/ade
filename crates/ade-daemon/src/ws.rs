@@ -304,6 +304,11 @@ pub enum ToApp {
     Code,
     /// The connected apps of this server, or what they may do. Apps ask again.
     Tools,
+    /// The marketplace: a list, or an agent that is being installed. Apps ask again. `agents`: the
+    /// ones that can be used here are not what they were.
+    Market {
+        agents: bool,
+    },
     TermExit {
         term_id: u32,
         code: u32,
@@ -1133,6 +1138,8 @@ async fn send_loop(
     let is_home = !is_phone && !kind.is_far;
     let mut code = app.code_hosts.changes();
     let mut tools = app.agents.connected.changes();
+    let mut market = app.market.changes();
+    let mut agents = market.borrow().agents;
     let mut variables = app.agents.variables.changes();
     let mut runs = app.terminals.changes();
     let mut shared = app.shared.changes();
@@ -1182,6 +1189,12 @@ async fn send_loop(
             changed = tools.changed(), if !is_phone => {
                 changed?;
                 send(sender.sink, &ToApp::Tools).await?;
+            }
+            changed = market.changed(), if !is_phone => {
+                changed?;
+                let last = std::mem::replace(&mut agents, market.borrow_and_update().agents);
+                let message = ToApp::Market { agents: agents != last };
+                send(sender.sink, &message).await?;
             }
             changed = code.changed(), if is_home => {
                 changed?;

@@ -110,6 +110,7 @@ fn routes() -> Router<Arc<App>> {
         .route("/about", get(about))
         .merge(shared::app::routes())
         .merge(connected::routes())
+        .merge(crate::market::routes())
 }
 
 pub fn router(app: &Arc<App>) -> Router {
@@ -158,6 +159,8 @@ async fn only_controls(State(app): State<Arc<App>>, request: Request, next: Next
 fn may_change_on_client(path: &str) -> bool {
     path == "/copies/remove"
         || path == "/tools/await"
+        || path == "/market/look"
+        || path == "/market/search"
         || ["/shared/", "/servers/", "/installs", "/backup/", "/code/"]
             .iter()
             .any(|begin| path.starts_with(begin))
@@ -325,8 +328,10 @@ pub async fn agents(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure>
     let agents: Vec<_> = app
         .agents
         .list()
-        .map(|(id, name, icon)| {
-            let sees_images = abilities.get(id).map(|abilities| abilities.sees_images);
+        .into_iter()
+        .map(|(id, known)| {
+            let sees_images = abilities.get(&id).map(|abilities| abilities.sees_images);
+            let (name, icon) = (&known.program.name, known.icon);
             json!({ "id": id, "name": name, "icon": icon, "seesImages": sees_images })
         })
         .collect();

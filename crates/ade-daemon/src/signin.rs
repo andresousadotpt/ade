@@ -22,7 +22,7 @@ use crate::acp::{self, Broken, Elicitation, Message, RpcError};
 use crate::agents::{Agents, Claim, FULL};
 use crate::environment;
 use crate::methods::{Kind, Method, SignedIn, Status, check_link, label, paragraph, read_methods};
-use crate::process::{Errors, Process};
+use crate::process::{Errors, Process, Program};
 use crate::term::{self, Ended, Screen};
 use crate::ws::{Task, Terminals, ToApp};
 
@@ -104,6 +104,8 @@ struct Running {
     term_id: u32,
     screen: Arc<Screen>,
     ended: watch::Receiver<Ended>,
+    /// An update leaves the files of this one while it runs.
+    _program: Option<Arc<Program>>,
 }
 
 /// Why an answer of the agent did not come.
@@ -257,7 +259,7 @@ impl SignIn {
             .ok_or_else(|| failed("This server does not have this agent".to_owned()))?;
         let room = agents.room().await.ok_or_else(|| failed(FULL.to_owned()))?;
         // Its errors can have links and names in them, so nobody sees them.
-        let process = Process::start(program, &folder.0, &[], room, Errors::Hide)
+        let process = Process::start(&program, &folder.0, &[], room, Errors::Hide)
             .map_err(|error| failed(format!("{} cannot start: {error}", program.name)))?;
         self.process = Some(process);
 
@@ -278,7 +280,7 @@ impl SignIn {
         self.can_sign_out = auth.logout.is_some();
         self.methods = started
             .auth_methods
-            .map(|methods| read_methods(methods.get(), program))
+            .map(|methods| read_methods(methods.get(), &program))
             .unwrap_or_default();
         Ok(())
     }
@@ -527,8 +529,8 @@ impl SignIn {
         folder: &Folder,
     ) -> Result<Running, String> {
         let terminals = self.terminals.upgrade().ok_or("The connection has ended")?;
-        let passed = self.agents.program(&self.claim.agent);
-        let passed = passed.map_or(&[][..], |program| &program.env);
+        let program = self.agents.program(&self.claim.agent);
+        let passed = program.as_ref().map_or(&[][..], |program| &program.env);
         let clean = environment::for_agent(passed);
         let command = term::program(&method.command, clean, &method.env, &folder.0);
         let screen = terminals
@@ -544,6 +546,7 @@ impl SignIn {
             term_id: place.term_id,
             ended: screen.watch(),
             screen,
+            _program: program,
         })
     }
 
@@ -554,6 +557,7 @@ impl SignIn {
             term_id,
             screen,
             mut ended,
+            _program,
         }) = self.running.take()
         else {
             return;
@@ -752,9 +756,9 @@ impl SignIn {
         self.refuse(text.to_owned(), term_id).await;
     }
 
-    fn name(&self) -> &str {
+    fn name(&self) -> String {
         let program = self.agents.program(&self.claim.agent);
-        program.map_or("The agent", |program| &program.name)
+        program.map_or_else(|| "The agent".to_owned(), |program| program.name.clone())
     }
 
     fn reported(&self, problem: &RpcError) -> String {

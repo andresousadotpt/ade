@@ -152,7 +152,7 @@ type Check = { row: number                          // the row of the command
 
 ## `@` and `/` in the composer
 
-Mockup 10. `@` for models, agents and servers comes with the steps about several servers. `$` for skills comes with the marketplace.
+Mockup 10. `@` for models, agents and servers comes with the steps about several servers. `$` for skills is not built. The marketplace has no skills.
 
 ```ts
 type AgentCommand = { name: string; description: string; hint: string | null }   // all three are the agent's own text

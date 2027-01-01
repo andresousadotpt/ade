@@ -13,9 +13,12 @@ anyhow = "1.0.105"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 # Images in the protocol of agents. axum already uses it.
 base64 = "0.22.1"
+# Agents from the registry come in archives. The reader of bzip2 is written in Rust.
+bzip2 = "0.6.1"
 clap = { version = "4.6.10", features = ["derive", "env"] }
 # Signatures of machines.
 ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize"] }
+flate2 = "1.1.11"
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.4"
 # age already uses it.
@@ -40,6 +43,7 @@ sysinfo = { version = "0.40.5", default-features = false, features = ["system"] 
 ring = "0.17.14"
 rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 subtle = "2.6.1"
+tar = { version = "0.4.47", default-features = false }
 tokio = { version = "1.55.1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
 # axum already uses this version.
@@ -50,6 +54,7 @@ unicode-normalization = "0.1.26"
 webpki-roots = "1.0.12"
 # Wipes secrets from memory. age already uses it.
 zeroize = "1.9.2"
+zip = { version = "9.9.0", default-features = false, features = ["deflate-flate2"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.192"

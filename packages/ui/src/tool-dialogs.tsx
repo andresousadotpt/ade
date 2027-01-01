@@ -24,7 +24,7 @@ const at = (server: Server) => client.at(server.key);
 /** `name`: empty for one that the user names. */
 type FieldRow = Omit<EntryField, "value"> & { key: number; /** Its value came with a command or a configuration, so the user can look at it. */ given?: boolean };
 let lastKey = 0;
-const rowOf = ({ name, before, after }: Omit<EntryField, "value">): FieldRow => ({ key: ++lastKey, name, before, after });
+const rowOf = ({ name, before, after, about, optional }: Omit<EntryField, "value">): FieldRow => ({ key: ++lastKey, name, before, after, ...(about ? { about } : {}), ...(optional ? { optional } : {}) });
 const plain = (name: string): FieldRow => rowOf({ name, before: "", after: "" });
 /** By the key of the row. */
 type Values = Map<number, string>;
@@ -38,7 +38,7 @@ function Fields({ rows, change, values, onWeb, busy }: { rows: FieldRow[]; chang
   );
 }
 
-function FieldView({ row: { key, name, before, given }, values, onWeb, busy, remove }: { row: FieldRow; values: RefObject<Values>; onWeb: boolean; busy: boolean; remove: () => void }) {
+function FieldView({ row: { key, name, before, after, given, about, optional }, values, onWeb, busy, remove }: { row: FieldRow; values: RefObject<Values>; onWeb: boolean; busy: boolean; remove: () => void }) {
   const field = useRef<HTMLInputElement>(null);
   const [isShown, setShown] = useState(false);
   useEffect(() => {
@@ -52,7 +52,7 @@ function FieldView({ row: { key, name, before, given }, values, onWeb, busy, rem
   return (
     <div className="tool-field" data-testid="tool-field" data-name={name}>
       {name === "" ? <label>Name<input type="text" name="field-name" className="value-field" data-testid="tool-field-name" maxLength={100} readOnly={busy} {...PRIVATE} placeholder={onWeb ? "X-API-Key" : "API_KEY"} /></label> : <input type="hidden" name="field-name" value={name} />}
-      <label className="code-order">{name === "" ? "Value" : label}{before.trim() !== "" && before.trim() !== "Bearer" && <small> After “{shown(before.trim())}”</small>}<input ref={field} type={isShown ? "text" : "password"} name="field-value" className="value-field" data-testid="tool-field-value" maxLength={16_000} readOnly={busy} {...PRIVATE} /></label>
+      <label className="code-order">{name === "" ? "Value" : label}{before.trim() !== "" && before.trim() !== "Bearer" && <small> After “{shown(before.trim())}”</small>}{after.trim() !== "" && <small> Before “{shown(after.trim())}”</small>}{optional && <small className="tool-field-about">It also works without it</small>}{about && <small className="tool-field-about">{shown(about)}</small>}<input ref={field} type={isShown ? "text" : "password"} name="field-value" className="value-field" data-testid="tool-field-value" maxLength={16_000} readOnly={busy} {...PRIVATE} /></label>
       {given && <button type="button" className="quiet-button" data-testid="tool-field-show" aria-pressed={isShown} aria-label={`Show the value of ${shown(name)}`} onClick={() => setShown(!isShown)}>{isShown ? "Hide" : "Show"}</button>}
       <button type="button" className="quiet-button icon-button" aria-label={`Remove ${name || "this one"}`} data-testid="tool-field-remove" disabled={busy} onClick={remove}><Icon name="close" /></button>
     </div>
@@ -66,7 +66,7 @@ function collect(form: HTMLFormElement, rows: FieldRow[]): { fields: [string, st
   const fields: [string, string][] = [];
   for (const [i, row] of rows.entries()) {
     const [name, value] = [names[i]!.trim(), values[i]!];
-    if (name === "" && value === "") continue;
+    if (value.trim() === "" && (name === "" || row.optional)) continue;
     if (name === "") return { problem: "Write a name for each value" };
     if (value.trim() === "") return { problem: `Write a value for ${shown(name)}, or remove it` };
     fields.push([name, wholeValue({ ...row, name }, value)]);
@@ -106,17 +106,21 @@ const Problem = ({ of: { words: said, printed } }: { of: { words: string; printe
 
 type Step = { is: "where" } | { is: "choose"; entries: Entry[]; left: string[] } | { is: "fields" | "run" | "browser"; place: ToolPlace } | { is: "give"; made: MadeAccount };
 
+/** An app from the registry, which the user has seen. */
+export type FromMarket = { name: string; about: string; entries: Entry[]; warnings: string[] };
+const withoutValues = (entries: Entry[]) => entries.map((entry) => ({ ...entry, fields: [] }));
+
 /** `to`: an app that is there already, and gets another account. */
-export function AddToolDialog({ servers, to, close, finish }: { servers: Server[]; to?: { server: Server; app: ToolApp }; close: () => void; finish: (server: Server, made: MadeAccount, said: string) => void }) {
+export function AddToolDialog({ servers, to, from, close, finish }: { servers: Server[]; to?: { server: Server; app: ToolApp }; from?: FromMarket; close: () => void; finish: (server: Server, made: MadeAccount, said: string) => void }) {
   const [server, setServer] = useState(to?.server ?? servers[0]!);
-  const [step, setStep] = useState<Step>(to ? { is: "command" in to.app.place ? "run" : to.app.accounts.some(({ how }) => how === "fields") ? "fields" : "browser", place: to.app.place } : { is: "where" });
+  const [step, setStep] = useState<Step>(to ? { is: "command" in to.app.place ? "run" : to.app.accounts.some(({ how }) => how === "fields") ? "fields" : "browser", place: to.app.place } : from ? { is: "choose", entries: withoutValues(from.entries), left: [] } : { is: "where" });
   const values = useRef<Values>(new Map());
   const [rows, setRows] = useState<FieldRow[]>(() => (to?.app.accounts.find(({ how }) => how === "fields")?.fields ?? []).map(plain));
   const typed = useRef<HTMLTextAreaElement>(null);
   /** Kept for the way back. It can have a key in it. */
   const text = useRef("");
   /** With their values, while the user chooses one. */
-  const found = useRef<Entry[]>([]);
+  const found = useRef<Entry[]>(from?.entries ?? []);
   const work = useWork();
   const several = servers.length > 1;
   const where = whereText(server);
@@ -133,13 +137,13 @@ export function AddToolDialog({ servers, to, close, finish }: { servers: Server[
     work.forget();
     values.current.clear();
     setRows([]);
-    setStep({ is: "where" });
+    setStep(from ? { is: "choose", entries: withoutValues(from.entries), left: [] } : { is: "where" });
   };
   const made = (account: MadeAccount) => {
     values.current.clear();
     setStep({ is: "give", made: account });
   };
-  const add = (place: ToolPlace, fields: [string, string][]) => work.run(at(server).addTool({ place, fields }), made, (error) => {
+  const add = (place: ToolPlace, fields: [string, string][]) => work.run(at(server).addTool({ place, fields, ...(from ? { name: from.name } : {}) }), made, (error) => {
     if (!(error instanceof CodeError) || error.code !== "sign_in" || fields.length > 0) return false;
     if (error.browser) setStep({ is: "browser", place });
     else {
@@ -155,10 +159,12 @@ export function AddToolDialog({ servers, to, close, finish }: { servers: Server[
     if ("command" in entry.place) setStep({ is: "run", place: entry.place });
     else if (next.length > 0) setStep({ is: "fields", place: entry.place });
     else {
-      setStep({ is: "where" });
+      if (!from) setStep({ is: "where" });
       add(entry.place, []);
     }
   };
+  // With one way and one server there is nothing to choose.
+  useEffect(() => { if (from?.entries.length === 1 && !several) take(from.entries[0]!); }, []);
   const look = () => {
     text.current = typed.current!.value;
     const read = readEntry(text.current);
@@ -168,7 +174,7 @@ export function AddToolDialog({ servers, to, close, finish }: { servers: Server[
     // The values stay out of the state.
     else {
       found.current = read.entries;
-      setStep({ is: "choose", entries: read.entries.map((entry) => ({ ...entry, fields: [] })), left: read.left });
+      setStep({ is: "choose", entries: withoutValues(read.entries), left: read.left });
     }
   };
   const send = (place: ToolPlace) => (event: FormEvent<HTMLFormElement>) => {
@@ -176,12 +182,12 @@ export function AddToolDialog({ servers, to, close, finish }: { servers: Server[
     if (work.busy) return;
     const given = collect(event.currentTarget, rows);
     if ("problem" in given) return work.say(given.problem);
-    if ("url" in place && given.fields.length === 0) return work.say("Write a value first");
+    if ("url" in place && given.fields.length === 0 && !rows.some(({ optional }) => optional)) return work.say("Write a value first");
     add(place, given.fields);
   };
   const leave = to ? close : back;
-  const title = to ? `Add an account for ${shown(to.app.name)}` : step.is === "run" ? "Run this command?" : step.is === "give" ? "Choose its projects" : "Add an app";
-  const about = step.is === "where" || step.is === "choose" ? "By its address, as a program, or from a configuration" : step.is === "give" || !("place" in step) ? `On ${where}` : "url" in step.place ? `${shown(placeText(step.place))}${several ? `, for ${where}` : ""}` : `On ${where}`;
+  const title = to ? `Add an account for ${shown(to.app.name)}` : step.is === "run" ? "Run this command?" : step.is === "give" ? "Choose its projects" : from ? `Connect ${shown(from.name)}` : "Add an app";
+  const about = from && step.is === "choose" ? shown(from.about) : step.is === "where" || step.is === "choose" ? "By its address, as a program, or from a configuration" : step.is === "give" || !("place" in step) ? `On ${where}` : "url" in step.place ? `${shown(placeText(step.place))}${several ? `, for ${where}` : ""}` : `On ${where}`;
   return (
     <Dialog name="tool-add" title={title} about={about} close={() => { if (!(work.busy && step.is === "run")) close(); }}>
       {step.is === "where" && (
@@ -193,18 +199,7 @@ export function AddToolDialog({ servers, to, close, finish }: { servers: Server[
             />
             <span className="form-note">ADE asks an address what it offers. A program starts only after you said yes to the whole command.</span>
           </label>
-          {several && (
-            <div className="tool-servers">
-              <span>For the agents on</span>
-              <div className="server-ways" role="radiogroup" aria-label="Server">
-                {servers.map((one) => (
-                  <label key={one.key} className="server-way" data-testid="tool-server" data-name={one.name}>
-                    <input type="radio" name="tool-server" checked={one.key === server.key} disabled={work.busy} onChange={() => setServer(one)} /><span>{serverName(one)}</span>
-                  </label>
-                ))}
-              </div>
-            </div>
-          )}
+          {several && <ServerChoice servers={servers} chosen={server} busy={work.busy} choose={setServer} />}
           {work.busy && <p className="status running" data-testid="tool-busy"><span>Asking this address</span></p>}
           <Problem of={work.problem} />
           <div className="dialog-actions">
@@ -213,23 +208,27 @@ export function AddToolDialog({ servers, to, close, finish }: { servers: Server[
           </div>
         </form>
       )}
+      {from && step.is !== "give" && from.warnings.map((said) => <p key={said} className="key-note" data-testid="tool-warning"><Icon name="alert" /><span>{shown(said)}</span></p>)}
       {step.is === "choose" && (
         <>
-          <p>{step.entries.length === 1 ? "ADE can use one app of this configuration." : `There are ${step.entries.length} apps in it. Choose one. You can add the others after it.`}</p>
+          {from && several && <div className="variable-form"><ServerChoice servers={servers} chosen={server} busy={work.busy} choose={setServer} /></div>}
+          <p>{from ? (step.entries.length === 1 ? "ADE asks the app what it offers. Nothing starts without another question." : `There are ${step.entries.length} ways to connect it. Choose one.`) : step.entries.length === 1 ? "ADE can use one app of this configuration." : `There are ${step.entries.length} apps in it. Choose one. You can add the others after it.`}</p>
           <div className="server-ways tool-choices">
             {step.entries.map(({ name, place }, i) => (
-              <button key={i} type="button" className="server-way" data-testid="tool-choice" data-name={name} onClick={() => take(found.current[i]!)}>
-                <span className="code-order">{shown(name)}<small>{shown(placeText(place))}</small></span><Icon name="right" />
+              <button key={i} type="button" className="server-way" data-testid="tool-choice" data-name={name} disabled={work.busy} onClick={() => take(found.current[i]!)}>
+                <span className="code-order">{from ? ("url" in place ? "At its address" : `As a program on ${where}`) : shown(name)}<small>{shown(placeText(place))}</small></span><Icon name="right" />
               </button>
             ))}
           </div>
           {step.left.map((said, i) => <p key={i} className="form-note" data-testid="tool-left">{shown(said)}</p>)}
-          <div className="dialog-actions"><button type="button" className="refuse" onClick={back}>Back</button></div>
+          {work.busy && <p className="status running" data-testid="tool-busy"><span>Asking this address</span></p>}
+          <Problem of={work.problem} />
+          <div className="dialog-actions"><button type="button" className="refuse" onClick={from ? close : back}>{from ? "Cancel" : "Back"}</button></div>
         </>
       )}
       {step.is === "fields" && (
         <form className="variable-form" onSubmit={send(step.place)}>
-          <p>This app wants a sign-in. Make a token on its own page, and give it only the rights that agents need.</p>
+          <p>{from && rows.some(({ name, about }) => about || name.toLowerCase() !== "authorization") ? "Fill in what this app asks for." : "This app wants a sign-in."} Make a token on its own page, and give it only the rights that agents need.{rows.length > 0 && rows.every(({ optional }) => optional) && " Without one, ADE asks the app how to sign in."}</p>
           <Fields rows={rows} change={setRows} values={values} onWeb busy={work.busy} />
           <p className="form-note">Encrypted on {where}, and sent only to this address. ADE gives it to no agent.{"url" in step.place && step.place.url.startsWith("http:") && ` While this app doesn't run, another program on ${where} can take its place and get it.`}</p>
           <PlaceNote place={step.place} />
@@ -247,7 +246,7 @@ export function AddToolDialog({ servers, to, close, finish }: { servers: Server[
           <pre className="tool-command code-order" data-testid="tool-command" tabIndex={0}>{shown(commandText(step.place.command, step.place.args))}</pre>
           <PlaceNote place={step.place} />
           <Fields rows={rows} change={setRows} values={values} onWeb={false} busy={work.busy} />
-          {rows.some(({ given }) => given) && <p className="key-note" data-testid="tool-given"><Icon name="alert" /><span>These values came with what you pasted. Look at them before you go on: they can change what the program does.</span></p>}
+          {rows.some(({ given }) => given) && <p className="key-note" data-testid="tool-given"><Icon name="alert" /><span>These values came {from ? "from the registry" : "with what you pasted"}. Look at them before you go on: they can change what the program does.</span></p>}
           <p className="form-note">Its variables are encrypted on {where}. ADE gives them to this program and to no agent. It asks again for another command.</p>
           {work.busy && <p className="status running" data-testid="tool-busy"><span>Starting it on {where}. The first time can take a while</span></p>}
           <Problem of={work.problem} />
@@ -259,7 +258,7 @@ export function AddToolDialog({ servers, to, close, finish }: { servers: Server[
       )}
       {step.is === "browser" && (
         <BrowserStep
-          server={server} wanted={{ place: step.place }} finish={made} leave={leave} leaveWords={to ? "Cancel" : "Back"}
+          server={server} wanted={{ place: step.place, ...(from ? { name: from.name } : {}) }} finish={made} leave={leave} leaveWords={to ? "Cancel" : "Back"}
           token={() => { setRows([plain("Authorization")]); setStep({ is: "fields", place: step.place }); }}
         />
       )}
@@ -267,6 +266,19 @@ export function AddToolDialog({ servers, to, close, finish }: { servers: Server[
     </Dialog>
   );
 }
+
+const ServerChoice = ({ servers, chosen, busy, choose }: { servers: Server[]; chosen: Server; busy: boolean; choose: (server: Server) => void }) => (
+  <div className="tool-servers">
+    <span>For the agents on</span>
+    <div className="server-ways" role="radiogroup" aria-label="Server">
+      {servers.map((one) => (
+        <label key={one.key} className="server-way" data-testid="tool-server" data-name={one.name}>
+          <input type="radio" name="tool-server" checked={one.key === chosen.key} disabled={busy} onChange={() => choose(one)} /><span>{serverName(one)}</span>
+        </label>
+      ))}
+    </div>
+  </div>
+);
 
 /** What is in the address or the command is no secret: everybody sees it who sees the app. */
 function PlaceNote({ place }: { place: ToolPlace }) {
@@ -281,7 +293,7 @@ const ENDS = { denied: "You said no there, or the page did", failed: "The sign-i
 
 /** The address opens only after a click, and what comes back goes to the server that asked. */
 function BrowserStep({ server, wanted, finish, leave, leaveWords, token }: {
-  server: Server; wanted: { place: ToolPlace } | { account: string }; finish: (made: MadeAccount) => void; leave: () => void; leaveWords: string; /** Another way to sign in. */ token?: () => void;
+  server: Server; wanted: { place: ToolPlace; name?: string } | { account: string }; finish: (made: MadeAccount) => void; leave: () => void; leaveWords: string; /** Another way to sign in. */ token?: () => void;
 }) {
   const [phase, setPhase] = useState<"asks" | "client" | "waits" | "ends" | "failed">("asks");
   const [started, setStarted] = useState<StartedSignIn>();

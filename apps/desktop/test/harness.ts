@@ -24,6 +24,8 @@ if (shots) mkdirSync(shots, { recursive: true });
 /** Everything that a run writes. Remove it at the end. */
 export const folder = mkdtempSync(join(tmpdir(), "ade-agent-"));
 let failures = 0;
+/** No suite asks a real registry: nothing listens there. A suite can give another place. */
+process.env.ADE_MARKET_TEST = "http://127.0.0.1:1";
 export function check(name: string, ok: boolean, detail: unknown = ""): void {
   if (!ok) failures++;
   console.log(`${ok ? "ok  " : "FAIL"} ${name} ${ok ? "" : typeof detail === "string" ? detail : JSON.stringify(detail)}`);

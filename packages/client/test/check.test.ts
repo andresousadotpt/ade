@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readAbout, readAgents, readCodeAccount, readCodeChecks, readCodeComment, readCodeDetail, readCodeProject, readCommands, readFolder, readMessage, readOptions, readPage, readPushable, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readStarted, readToolApps, readTurn, readVariables } from "../src/check.ts";
+import { readAbout, readAgents, readCodeAccount, readCodeChecks, readCodeComment, readCodeDetail, readCodeProject, readCommands, readFolder, readMessage, readOptions, readPage, readPushable, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurn, readVariables } from "../src/check.ts";
 import { FakeServer } from "./fake-server.ts";
 
 const without = (value: object, name: string) => Object.fromEntries(Object.entries(value).filter(([key]) => key !== name));
@@ -53,6 +53,31 @@ describe("what a server sends", () => {
     expect(readBrought({ error: "denied" })).toBeTruthy();
     expect(readBrought({ code: "a", iss: null })).toBeTruthy();
     for (const wrong of [{ error: "other" }, { code: 1, iss: null }, {}]) expect(() => readBrought(wrong)).toThrow("can't read");
+  });
+  it("is checked for the marketplace", () => {
+    const field = { name: "KEY", about: "", required: true, secret: true, value: null, before: "", after: "" };
+    const app = { id: "com.example/mcp", name: "Example", version: "1", about: "", publisher: "example.com", looksLike: null, elsewhere: null, website: "https://example.com/", repository: null, ways: [{ place: { url: "https://mcp.example.com/" }, fields: [field] }], left: [], hidden: false, pick: true };
+    const readApp = (value: unknown) => readMarketApps({ apps: [value], readAt: null, problem: null }).apps[0];
+    strict(readApp, app);
+    strict((value) => readApp({ ...app, ways: [{ place: app.ways[0]!.place, fields: [value] }] })!.ways[0]!.fields[0], field);
+    const way = { kind: "program", url: "https://example.com/a.zip", sha256: null, command: "a", args: [], env: { A: "1" } };
+    const installed = { version: "1", way, at: 1, sha256: null, skippedScripts: false };
+    const job = { stage: "downloads", done: 1, total: null };
+    const agent = { id: "a", name: "A", version: "1", about: "", authors: [], license: "", website: null, repository: null, looksLike: null, hidden: false, icon: null, way, needs: null, print: "a", asks: true, ofFile: false, gone: false, update: false, installed, job, failed: { code: "hash", words: "No" } };
+    const read = (value: unknown) => readMarketAgents({ agents: [value], icons: { a: "data:image/svg+xml,a" }, others: [], readAt: 1, problem: "fewer", leftOut: 0, canInstall: true }).agents[0];
+    strict(read, agent);
+    // Each of these can also be nothing.
+    const there = (one: object | null) => { if (!one) throw new Error("can't read"); return one; };
+    strict((value) => there(read({ ...agent, way: value })!.way), way, ["env"]);
+    strict((value) => there(read({ ...agent, installed: value })!.installed), installed);
+    strict((value) => there(read({ ...agent, job: value })!.job), job);
+    expect(read({ ...agent, way: { kind: "npm", package: "a", version: "1", args: [], env: {} } })).toBeTruthy();
+    for (const website of ["javascript:alert(1)", "http://example.com/", "file:///etc/hosts", "x"]) expect(() => readApp({ ...app, website }), website).toThrow("can't read");
+    // Each picture comes once. An agent has only its address, which the app never opens.
+    expect(read({ ...agent, icon: "a" })!.icon).toBe("data:image/svg+xml,a");
+    for (const icon of ["https://evil.example/a.svg", "data:image/svg+xml,x", "toString"]) expect(read({ ...agent, icon })!.icon, icon).toBeNull();
+    for (const icon of ["https://evil.example/a.svg", "data:text/html,x"]) expect(() => readMarketAgents({ agents: [agent], icons: { a: icon }, others: [], readAt: 1, problem: null, leftOut: 0, canInstall: true }), icon).toThrow("can't read");
+    expect(() => read({ ...agent, way: { ...way, env: { A: 1 } } })).toThrow("can't read");
   });
   it("takes the name of a sign-in page from its address", () => {
     const given = { id: "a", url: "https://evil.example/login?x=1", state: "b", server: "github.com" };

@@ -1,0 +1,23 @@
+[
+  {"id": "app.linear/linear", "name": "Linear", "about": "Issues, projects and documents"},
+  {"id": "com.notion/mcp", "name": "Notion", "about": "Pages and databases of a workspace"},
+  {"id": "net.todoist/mcp", "name": "Todoist", "about": "Tasks and projects"},
+  {"id": "com.atlassian/atlassian-mcp-server", "name": "Atlassian", "about": "Jira, Confluence and Loom"},
+  {"id": "com.airtable/mcp", "name": "Airtable", "about": "Tables and their records"},
+  {"id": "io.github.miroapp/mcp-server", "name": "Miro", "about": "Boards with diagrams and notes"},
+  {"id": "com.canva.mcp/mcp", "name": "Canva", "about": "Designs and pictures"},
+  {"id": "com.webflow/mcp", "name": "Webflow", "about": "Websites and their content"},
+  {"id": "io.github.getsentry/sentry-mcp", "name": "Sentry", "about": "Errors of your apps"},
+  {"id": "com.posthog/mcp", "name": "PostHog", "about": "Numbers about how your product is used"},
+  {"id": "com.supabase/mcp", "name": "Supabase", "about": "Databases, sign-in and files of a project"},
+  {"id": "com.neon/mcp", "name": "Neon", "about": "Postgres databases"},
+  {"id": "com.vercel/vercel-mcp", "name": "Vercel", "about": "Projects and their deployments"},
+  {"id": "com.cloudflare.mcp/mcp", "name": "Cloudflare", "about": "Workers, logs and documentation"},
+  {"id": "com.stripe/mcp", "name": "Stripe", "about": "Customers, products and payments"},
+  {"id": "com.paypal.mcp/mcp", "name": "PayPal", "about": "Payments and invoices"},
+  {"id": "com.resend/mcp", "name": "Resend", "about": "Emails and contacts"},
+  {"id": "ai.exa/exa", "name": "Exa", "about": "Search on the web"},
+  {"id": "io.github.upstash/context7", "name": "Context7", "about": "Documentation of libraries"},
+  {"id": "com.microsoft/microsoft-learn-mcp", "name": "Microsoft Learn", "about": "Documentation of Microsoft"},
+  {"id": "co.huggingface/hf-mcp-server", "name": "Hugging Face", "about": "Models, datasets and papers"}
+]

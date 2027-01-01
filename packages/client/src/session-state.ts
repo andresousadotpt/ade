@@ -169,7 +169,7 @@ export class SessionState {
     else if (event.kind === "tool_end" && row.type === "tool") {
       next = {
         ...row, state: event.ok ? "ok" : "failed", result: event.result,
-        preview: event.preview, outputBytes: event.outputBytes, lastSeq: seq, ...(event.images?.length ? { images: event.images } : {}),
+        preview: event.preview, outputBytes: event.outputBytes, lastSeq: seq, ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }), ...(event.images?.length ? { images: event.images } : {}),
       };
     } else if (event.kind === "plan" && row.type === "plan") next = { ...row, entries: event.entries, lastSeq: seq };
     else if (event.kind === "image" && row.type === "images") next = { ...row, images: [...row.images, event.image], lastSeq: seq };

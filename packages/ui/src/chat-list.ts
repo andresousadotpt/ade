@@ -97,9 +97,9 @@ export function estimateHeight(row: Row | undefined, width: number): number {
   return (row.text === "" ? 16 : wrappedLines(row.text, perLine) * line + 44) + pictures + comments;
 }
 
-/** The last visible row of the latest turn, if that turn is over and changed files. */
+/** The last visible row of the latest turn, if that turn is over and there is a result to show. */
 function resultRow({ turns: { last } }: SessionView, folds: Folds): number | undefined {
-  if (!last?.changed || last.end === null || last.end < last.start) return undefined;
+  if ((!last?.changed && !last?.checks) || last.end === null || last.end < last.start) return undefined;
   for (let row = last.end; row > last.start; row--) if (!folds.isHidden(row)) return row;
   return last.start;
 }
@@ -139,6 +139,8 @@ export class ChatList {
   #pulse: ScrollPulse | undefined;
 
   #height = 800;
+  /** The row that the user wants to go to, until it is in the page. */
+  #goal: number | undefined;
   /** The empty space before the first row. */
   #above = PADDING;
   #width = 700;
@@ -249,6 +251,12 @@ export class ChatList {
     const top = heights.offset(index) + this.#above - this.#wanted(place);
     if (top < CLEAR || top + Math.min(heights.get(index), metrics.tool) > this.#height) this.#put(place, index, 0);
     this.#requestFrame();
+  }
+
+  /** The same, and then puts the focus on what can be opened in it. */
+  goTo(index: number): void {
+    this.reveal(index);
+    this.#goal = index;
   }
 
   /** The same for a part of a row that is in the page. */
@@ -437,6 +445,15 @@ export class ChatList {
       if (this.#end(place) <= place.heights.offset(anchor.index) + this.#above) place.anchor = { kind: "end" };
     }
     for (const listener of this.#moveListeners) listener();
+    this.#arrive();
+  }
+
+  #arrive(): void {
+    const row = this.#goal === undefined ? null : this.#block!.querySelector(`.row[data-index="${this.#goal}"]:not([aria-busy])`);
+    if (!row) return;
+    this.#goal = undefined;
+    row.querySelector<HTMLElement>("button:not(.fold-line)")?.focus({ preventScroll: true });
+    row.animate([{ background: "#2a2a2a" }, { background: "transparent" }], 1_200);
   }
 
   #publish(range: ListRange): void {

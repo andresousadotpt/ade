@@ -68,6 +68,33 @@ fn messages(waiting: &Value) -> Vec<&str> {
     messages.map(|m| m["text"].as_str().unwrap()).collect()
 }
 
+#[tokio::test]
+async fn checks_should_come_from_exit_codes() {
+    let home = Home::new(&[]);
+    let mut chat = home.start("All my tests passed").await;
+    chat.done().await;
+    chat.say("runs\n1 pnpm test\n2 pnpm typecheck\n- pnpm lint\nedit x\n0 pnpm test\n0 ls\n0 pnpm build | tail")
+        .await;
+    let turns = chat.turns();
+    // The agent only wrote so.
+    assert!(turns[0].get("checks").is_none());
+    let start = turns[1]["start"].as_i64().unwrap();
+    let check = |at: i64, kind: &str, command: &str, state: &str, code: Value, since: bool| json!({ "row": start + at, "kinds": [kind], "command": command, "state": state, "exitCode": code, "changedSince": since });
+    assert_eq!(
+        turns[1]["checks"],
+        json!([
+            check(2, "types", "pnpm typecheck", "failed", json!(2), true),
+            check(3, "lint", "pnpm lint", "unknown", json!(null), true),
+            check(5, "tests", "pnpm test", "passed", json!(0), false),
+            check(7, "build", "pnpm build | tail", "unknown", json!(0), false),
+        ])
+    );
+    let rows = chat.closed_rows();
+    let tools: Vec<_> = rows.iter().filter(|row| row["type"] == "tool").collect();
+    assert_eq!(tools[0]["exitCode"], 1);
+    assert!(tools[2].get("exitCode").is_none());
+}
+
 // ---- Images ----
 
 #[tokio::test]

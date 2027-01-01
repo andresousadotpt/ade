@@ -101,6 +101,7 @@ impl Filler<'_> {
             row_id,
             ok: tool.ok,
             result: tool.result,
+            exit_code: None,
             preview: content::preview(&tool.output),
             output_bytes: tool.output.len() as i64,
             images: Vec::new(),

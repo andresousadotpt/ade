@@ -81,7 +81,7 @@ const RowView = memo(function RowView({ view, index, fold, bare, result }: { vie
         : row.type === "secret" ? <SecretLine row={row} />
         : row.type === "command" ? <CommandLine key={row.id} sessionId={view.id} row={row} />
         : <Notice view={view} row={row} />}
-      {result && <Result sessionId={view.id} />}
+      {result && <Result view={view} />}
     </>
   );
   return (

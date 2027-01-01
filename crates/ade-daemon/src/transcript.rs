@@ -461,6 +461,7 @@ impl Transcript {
             row_id: open.row_id.clone(),
             ok,
             result,
+            exit_code: open.tool.exit_code(),
             preview: preview(&output),
             output_bytes: output.len() as i64,
             images: open.tool.images(),

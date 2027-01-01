@@ -68,6 +68,16 @@ export type Found = { row: number; count: number; /** Its output has it, too. */
 /** With `more`, the search ended before the start of the session. */
 export type Finds = { finds: Found[]; more: boolean };
 
+/**
+ * A command of a turn that was a test, a build or the like. `passed` and `failed` come from an exit code that is certainly
+ * the one of the check. The same command again replaces the one before.
+ */
+export type Check = {
+  row: number; kinds: ("tests" | "types" | "lint" | "build" | "check")[]; command: string; state: "passed" | "failed" | "unknown"; exitCode: number | null;
+  /** The agent changed a file after it. */
+  changedSince: boolean;
+};
+
 /** One turn of a live session, in row indexes. `end` is the last row, and null while it runs. */
 export type Turn = {
   start: number;
@@ -80,6 +90,7 @@ export type Turn = {
   keep: number[];
   /** The changes of the session grew while it ran. */
   changed?: boolean;
+  checks?: Check[];
 };
 
 export type Environment = "development" | "staging";
@@ -119,7 +130,7 @@ export type AdeEvent = { seq: number; ts: number } & (
   | { kind: "text_end"; rowId: string }
   | { kind: "tool_start"; rowId: string; verb: string; target: string }
   | { kind: "tool_update"; rowId: string; verb: string; target: string }
-  | { kind: "tool_end"; rowId: string; ok: boolean; result: string; preview: string; outputBytes: number; images?: Image[] }
+  | { kind: "tool_end"; rowId: string; ok: boolean; result: string; /** When the agent said it. */ exitCode?: number; preview: string; outputBytes: number; images?: Image[] }
   /** These two make a row or change one. Without `index`, nobody could tell which while the row is not in memory. */
   | { kind: "image"; rowId: string; index?: number; image: Image }
   | { kind: "plan"; rowId: string; index?: number; entries: PlanEntry[] }
@@ -142,6 +153,7 @@ export type Row = { id: string; index: number; firstSeq: number; lastSeq: number
   | {
       type: "tool";
       verb: string;
+      exitCode?: number;
       target: string;
       state: "running" | "ok" | "failed";
       result: string;

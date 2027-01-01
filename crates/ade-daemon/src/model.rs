@@ -3,6 +3,7 @@
 
 use std::collections::BTreeMap;
 
+use crate::checks::Check;
 use crate::comments::Comment;
 use serde::{Deserialize, Serialize};
 
@@ -179,6 +180,9 @@ pub struct Turn {
     pub ended_at: Option<i64>,
     pub steps: usize,
     pub images: usize,
+    /// The commands that were tests, a build or the like.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub checks: Vec<Check>,
     /// The rows that stay visible when the turn is folded.
     pub keep: Vec<i64>,
     /// The changes of the session grew during it.
@@ -408,6 +412,8 @@ pub enum EventBody {
         row_id: String,
         ok: bool,
         result: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i64>,
         preview: String,
         output_bytes: i64,
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -531,6 +537,9 @@ pub enum RowBody {
         target: String,
         state: ToolState,
         result: String,
+        /// The one of the command, when the program of the agent said it.
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        exit_code: Option<i64>,
         preview: String,
         output_bytes: i64,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]

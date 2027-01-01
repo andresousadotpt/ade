@@ -7,7 +7,9 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
-use crate::model::{AskState, Level, OptionKind, RowBody, Turn};
+use crate::checks::Checks;
+use crate::describe::MAX_TARGET;
+use crate::model::{AskState, CommandState, Level, OptionKind, RowBody, ToolState, Turn};
 use crate::store::Entry;
 
 /// The look at the files that belongs to a turn is over by this long after its end. Later changes
@@ -37,6 +39,7 @@ pub fn start(entry: &mut Entry, now: i64) {
             ended_at: None,
             steps: 0,
             images: 0,
+            checks: Vec::new(),
             keep: Vec::new(),
             changed: false,
         },
@@ -124,6 +127,7 @@ fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
     let mut rows = statement.query([session, turn.start])?;
     (turn.steps, turn.images) = (0, 0);
     turn.keep.clear();
+    let mut checks = Checks::default();
     let mut last_text = None;
     let mut last_row = None;
     while let Some(row) = rows.next()? {
@@ -163,10 +167,33 @@ fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
             RowBody::Tool { .. } | RowBody::Plan { .. } => false,
         };
         match &body {
-            RowBody::Tool { images, .. } => {
+            RowBody::Tool {
+                verb,
+                target,
+                state,
+                exit_code,
+                images,
+                ..
+            } => {
                 turn.steps += 1;
                 turn.images += images.len();
+                match verb.as_str() {
+                    "Run" => {
+                        // The end of a long command is not there, and it can change what the
+                        // code means.
+                        let whole = target.chars().count() <= MAX_TARGET;
+                        checks.ran(index, target, exit_code.filter(|_| whole));
+                    }
+                    "Edit" | "Delete" | "Move" if *state == ToolState::Ok => checks.file_changed(),
+                    _ => {}
+                }
             }
+            RowBody::Command {
+                command,
+                state: CommandState::Done,
+                exit_code,
+                ..
+            } => checks.ran(index, command, exit_code.map(i64::from)),
             RowBody::Images { images } => turn.images += images.len(),
             _ => {}
         }
@@ -175,6 +202,7 @@ fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
         }
         last_row = Some((index, body));
     }
+    turn.checks = checks.into_list();
     turn.keep.extend(last_text);
     // The last row can say how the turn ended, such as "Stopped".
     if let Some((index, RowBody::Notice { .. })) = last_row

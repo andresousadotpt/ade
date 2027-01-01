@@ -2,6 +2,7 @@
 // Usage: node test/chat.ts [--app <folder with a built app>] [--shots <folder>]
 import { rmSync } from "node:fs";
 import type { ElectronApplication, Page } from "playwright-core";
+import type { Check } from "../../../packages/client/src/protocol.ts";
 import { FakeServer } from "../../../packages/client/test/fake-server.ts";
 import { addTurn, MINUTE, pictures, story } from "./chat-story.ts";
 import { check, finish, folder, launch, shot, sleep, until } from "./harness.ts";
@@ -126,7 +127,12 @@ try {
     ask: "Fix storefront #94. Show me how checkout looks on a small phone when you're done.", work: 71, question: true, changed: true, images: [[images.before, images.after], [images.orders]],
     answer: "The Pay button is visible again on all six phone sizes that I tried. The banner had a fixed height of 280 px. It is now 120 px, with both buttons side by side.",
   });
-  server.turns.set("pay", server.turns.get("pay")!.map((turn) => ({ ...turn, images: 8 })));
+  const work = server.rows("pay").filter((row) => row.type === "tool").map(({ index }) => index);
+  const commands = [
+    { row: work[3]!, kinds: ["tests"], command: "pnpm test checkout", state: "passed", exitCode: 0, changedSince: false }, { row: work[4]!, kinds: ["lint"], command: "pnpm lint", state: "passed", exitCode: 0, changedSince: true },
+    { row: work[5]!, kinds: ["build"], command: "pnpm build | tail -5", state: "unknown", exitCode: 0, changedSince: false }, { row: work[6]!, kinds: ["types"], command: "pnpm typecheck", state: "failed", exitCode: 2, changedSince: false },
+  ] satisfies Check[];
+  server.turn("pay", { ...server.turns.get("pay")!.at(-1)!, images: 8, checks: commands });
   await open(page, "pay");
   const tiles = page.locator(id("image"));
   await until("the images are shown", async () => (await page.locator(`${id("image")} img`).count()) === 2);
@@ -136,7 +142,22 @@ try {
   check("they are called before and after", (await page.locator(".tile-label").allTextContents()).join() === "Before,After");
   await shot(page, "1-finished-run");
 
+  // The checks of the turn
+  const checks = page.locator(id("check"));
+  const said = await checks.evaluateAll((all) => all.map((e) => [".check-title", "code", ".since"].map((part) => e.querySelector(part)!.textContent).join("|")));
+  check("the checks say what their exit codes say, and what failed comes first", said.join("\n") === [
+    "Type check failed|pnpm typecheck|exit 2", "Build: result unknown|pnpm build | tail -5|", "Tests passed|pnpm test checkout|", "Lint passed|pnpm lint|files changed since",
+  ].join("\n"), said);
+  await checks.first().click();
+  await until("a click goes to the command", () => page.evaluate((row) => document.activeElement?.closest<HTMLElement>(".row")?.dataset.index === String(row), work[6]!));
+  check("it is on screen", await page.evaluate(() => { const { top, bottom } = document.activeElement!.getBoundingClientRect(); const chat = document.querySelector(".transcript")!.getBoundingClientRect(); return top >= chat.top && bottom <= chat.bottom; }));
+  await lines.last().click();
+  await page.evaluate(() => window.__adeBench.scrollToIndex(1e9));
+  await until("the turn is folded again", async () => (await tiles.count()) === 2);
+
   // The viewer
+  const addresses = () => page.evaluate(() => (window as any).urls.size as number);
+  const beforeViewer = await addresses();
   await tiles.last().click();
   const viewer = page.locator(id("viewer"));
   await viewer.waitFor();
@@ -177,7 +198,8 @@ try {
   await page.keyboard.press("Escape");
   await until("Escape closes the viewer", async () => (await viewer.count()) === 0);
   await until("the focus is on the image again", async () => await tiles.last().evaluate((e) => document.activeElement === e), 1_000);
-  check("whole images are let go", (await page.evaluate(() => [...(window as any).urls].length)) <= 2 + 3, await page.evaluate(() => (window as any).urls.size));
+  // Only the small ones of its strip can stay.
+  check("whole images are let go", (await addresses()) <= beforeViewer + 3, [beforeViewer, await addresses()]);
 
   await page.click(id("see-changes"));
   await page.locator(id("diff")).waitFor();
@@ -231,7 +253,10 @@ try {
     await isShown("checkout-after.png");
     await page.keyboard.press("c");
     await page.locator(id("comments")).waitFor();
-    await until("the image has made room for the comments", async () => (await stage.evaluate((e) => e.clientWidth)) < 1200);
+    await until("the image has made room for the comments", () => stage.evaluate((e) => {
+      const middle = ({ left, right }: DOMRect) => (left + right) / 2;
+      return e.clientWidth < 1200 && Math.abs(middle(e.getBoundingClientRect()) - middle(e.querySelector("img")!.getBoundingClientRect())) < 1;
+    }));
     await drag(await at(0.9, 0.97), await at(0.1, 0.8));
     await field.waitFor();
     check("dragging chooses an area in any direction", near((await marks())[0]!, [100, 800, 800, 170]), await marks());

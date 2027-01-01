@@ -14,9 +14,22 @@
 .chosen { display: flex; align-items: center; gap: 8px; height: 24px; color: var(--dim); }
 .chosen .cut { flex: 1; }
 
-.rows .card.result { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 58px; margin: 16px 0 8px; padding: 10px 14px 10px 16px; font: 14px/22px system-ui, sans-serif; }
+.rows .card.result { margin: 16px 0 8px; padding: 10px 14px 10px 16px; font: 14px/22px system-ui, sans-serif; }
 .result strong { font-weight: 600; }
+.result-changes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 36px; }
 .result .secondary { margin-left: auto; padding: 3px 12px; }
+.checks { margin: 0 -8px; padding: 0; list-style: none; }
+.checks button, .no-checks { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 30px; padding: 4px 8px; border-radius: 8px; }
+.checks button:hover { background: var(--control); }
+.checks .i { color: var(--warning); }
+.checks [data-state="passed"]:not([data-since]) .i { color: var(--ok); }
+.checks [data-state="failed"] .i { color: var(--error); }
+.check-title { flex: none; }
+.checks code { flex: 1 1 60px; font: 12px/20px var(--mono); color: var(--dim); }
+.checks .since { flex: none; }
+.no-checks { color: var(--dim); }
+.more-checks { padding: 4px 0; font-size: 13px; color: var(--dim); }
+.more-checks:hover { color: var(--text); }
 
 .tile { position: relative; display: grid; place-items: center; min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--background); }
 .tile:focus-visible { outline-offset: 2px; }

@@ -33,6 +33,7 @@
 //! | `ask` | Asks before it runs `cargo test --workspace`. Options: `allow-once`, `allow-always`, `reject` |
 //! | `ask-edit` | Asks before it changes `src/main.rs`, with a diff |
 //! | `ask-later` | Like `ask-edit`, but the diffs are only in the earlier tool call: two for one file, and a second file without any |
+//! | `runs` | Each further line is a command that it runs: `0 pnpm test` with its exit code, `-` without one, or `edit x` for a change |
 //! | `meta-output` | Runs a command whose output comes only in `_meta`, in pieces, with exit code 3 |
 //! | `whole-file` | Edits one line, and sends the whole file of 2,000 lines as the diff at the end |
 //! | `surprise` | A tool that it first mentions when it is done, and then once more |
@@ -1365,6 +1366,30 @@ impl Agent {
                 let answers = self.ask(&[(call.clone(), request)], None);
                 self.finish_tool(&call);
                 self.text(&format!("Answer: {}", answers[0]));
+            }
+            "runs" => {
+                for line in text.lines().skip(1) {
+                    let (code, command) = line.split_once(' ').expect("CODE COMMAND");
+                    if code == "edit" {
+                        let call = self.start_tool("edit", "Edit", self.edit());
+                        self.finish_tool(&call);
+                        continue;
+                    }
+                    let details = json!({ "rawInput": { "command": command } });
+                    let call = self.start_tool("execute", command, details);
+                    let mut end = json!({
+                        "sessionUpdate": "tool_call_update",
+                        "toolCallId": call,
+                        "status": if matches!(code, "0" | "-") { "completed" } else { "failed" },
+                    });
+                    if let Ok(code) = code.parse::<i64>() {
+                        end["_meta"] =
+                            json!({ "terminal_exit": { "exit_code": code, "terminal_id": "t" } });
+                    }
+                    self.update(end);
+                }
+                // What an agent says about its checks must not count.
+                self.text("All tests pass.");
             }
             "meta-output" => {
                 let details = json!({

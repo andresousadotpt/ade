@@ -16,7 +16,7 @@ use crate::mcp::Call;
 use crate::model::Image;
 
 /// The longest `target` or heading, in characters. The detail of an approval has no such limit.
-const MAX_TARGET: usize = 1_000;
+pub const MAX_TARGET: usize = 1_000;
 /// After this, a comparison gives a longer but still correct diff.
 const DIFF_TIME: Duration = Duration::from_millis(200);
 
@@ -84,6 +84,11 @@ impl Tool {
             input: self.input.as_deref(),
             changes_files: self.diffs().next().is_some(),
         }
+    }
+
+    /// The one of a command. Agents don't always say it.
+    pub fn exit_code(&self) -> Option<i64> {
+        self.exit_code
     }
 
     /// The size of the output that came in pieces.

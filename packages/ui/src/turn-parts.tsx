@@ -1,6 +1,7 @@
-import type { QuestionRow } from "@ade/client";
-import { memo, useSyncExternalStore } from "react";
+import type { QuestionRow, SessionView } from "@ade/client";
+import { memo, useState, useSyncExternalStore } from "react";
 import { answerWords } from "./answers.ts";
+import { checkWords, sortChecks } from "./checks.ts";
 import { client, entry, list } from "./core.ts";
 import { duration, workWords, type Fold } from "./folds.ts";
 import { showHidden } from "./hidden-characters.ts";
@@ -18,16 +19,47 @@ export const FoldLine = memo(function FoldLine({ fold: { turn, open } }: { fold:
   );
 });
 
-/** What the turn changed, from Git and not from the words of the agent. */
-export const Result = memo(function Result({ sessionId }: { sessionId: string }) {
-  const changes = useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === sessionId)?.changes);
-  if (!changes || changes.files === 0) return null;
+/** Lines before "2 more". */
+const SHOWN = 5;
+const ICONS = { passed: "check", failed: "close", unknown: "alert" } as const;
+
+/** What the turn changed, from Git, and its checks, from their exit codes. Nothing here comes from the words of the agent. */
+export const Result = memo(function Result({ view }: { view: SessionView }) {
+  const changes = useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === view.id)?.changes);
+  const turn = useSyncExternalStore(client.onFrame, () => view.turns.last);
+  const [all, setAll] = useState(false);
+  const checks = sortChecks(turn?.checks ?? []);
+  const changed = turn?.changed === true && changes != null && changes.files > 0;
+  if (!changed && checks.length === 0) return null;
   const { seeChanges } = entry;
+  const more = checks.length - SHOWN;
   return (
     <div className="card result" data-testid="result">
-      <strong>{changes.files === 1 ? "1 file changed" : `${changes.files.toLocaleString("en")} files changed`}</strong>
-      <span className="counts">{counts(changes)}</span>
-      {seeChanges && <button type="button" className="secondary" data-testid="see-changes" onClick={seeChanges}>See changes</button>}
+      {changed && (
+        <div className="result-changes">
+          <strong>{changes.files === 1 ? "1 file changed" : `${changes.files.toLocaleString("en")} files changed`}</strong>
+          <span className="counts">{counts(changes)}</span>
+          {seeChanges && <button type="button" className="secondary" data-testid="see-changes" onClick={seeChanges}>See changes</button>}
+        </div>
+      )}
+      <ul className="checks" aria-label="Checks">
+        {(all ? checks : checks.slice(0, SHOWN)).map((check) => {
+          const { title, note } = checkWords(check);
+          const command = showHidden(check.command.replace(/\s+/g, " ")).text;
+          return (
+            <li key={check.row}>
+              <button type="button" data-testid="check" data-state={check.state} data-since={check.changedSince || undefined} title={`${command}\n${check.state === "unknown" ? "The exit code is missing, or it can belong to another command in the same line" : "Go to the command"}`} onClick={() => list.goTo(check.row)}>
+                <Icon name={check.state === "passed" && check.changedSince ? "alert" : ICONS[check.state]} />
+                <span className="check-title">{title}</span>
+                <code className="cut">{command}</code>
+                <span className="since">{note}</span>
+              </button>
+            </li>
+          );
+        })}
+        {checks.length === 0 && <li className="no-checks" data-testid="no-checks"><Icon name="alert" /><span>ADE saw no tests or other checks</span></li>}
+      </ul>
+      {more > 0 && <button type="button" className="more-checks" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Show less" : `${more} more`}</button>}
     </div>
   );
 });

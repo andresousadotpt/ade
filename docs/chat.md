@@ -31,7 +31,7 @@ Tried once with each real agent on 1 January 2027, with small tasks in a tempora
 6. Settings with search, the list of separate copies, and notifications.
 7. `@` for files and `/` for commands in the composer.
 
-**Later:** checks in the result card, pull requests. Since then, [finding text](find.md), and [comments on images and comparing two](image-comments.md) were added.
+**Later:** pull requests. Since then, [finding text](find.md), and [comments on images and comparing two](image-comments.md) were added.
 
 **Only show what works**, as in sessions.md.
 
@@ -117,7 +117,23 @@ type Turn = { start: number; end: number | null     // indexes of the first and 
 - A finished turn with more than 3 hidden rows is folded into one line: "Worked for 21 min", and at the right "64 steps, 8 images". A click opens it, and each session remembers what is open.
 - A turn that the user watches folds only when they come back to the session or send the next message, so that nothing moves while they read.
 - The virtual list gives hidden rows no height and never draws them. Opening or closing a fold keeps the clicked line in its place. Made-up sessions have no turns, so the speed test doesn't change.
-- After the last text of a turn that changed files: a card with "4 files changed +31 −58" and **See changes**, for the latest turn only.
+- After the last text of the latest turn, when it changed files or ran checks: a card with "4 files changed +31 −58", **See changes**, and the checks.
+
+### Checks
+
+```ts
+type Check = { row: number                          // the row of the command
+               kinds: ("tests" | "types" | "lint" | "build" | "check")[]   // "check" for a script with such a name
+               command: string; state: "passed" | "failed" | "unknown"
+               exitCode: number | null; changedSince: boolean }            // the agent changed a file after it
+// `Turn` gets `checks?: Check[]`, the last 20. `tool_end` and the `tool` row get `exitCode?: number`
+```
+
+- The server knows checks by their command: the usual test, type, lint and build programs, scripts of a package, targets of `make` and the like, and files such as `scripts/check.sh`. It looks at no output and at no words of the agent. A command that it doesn't know isn't in the list.
+- **Only an exit code counts, and only when it is certainly the one of the check.** `pnpm test | tail`, `pnpm test; echo done` and `pnpm test || true` end with the code of another command, so their result is unknown. `cd web && pnpm test` is fine. After `pnpm install && pnpm test`, only 0 says something. Without an exit code from the agent, the result is unknown, also when the agent calls the command failed.
+- The same command again replaces the one before, also when its result is then unknown. Commands with other words are other checks.
+- `changedSince`: the agent edited, moved or deleted a file with a tool after the check. A command that changes files isn't noticed.
+- **App.** What failed comes first, then what is unknown. Five lines, and a button for more. A click opens the turn and goes to the command. Without any check: "ADE saw no tests or other checks".
 
 ## Files
 

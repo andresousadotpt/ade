@@ -884,7 +884,7 @@ describe("a phone", () => {
 
   it("says when the server can't be reached, and then asks why", async () => {
     const { client, endpoint } = await phone();
-    expect(client.link()).toBe("connected");
+    await until(() => client.link() === "connected");
     endpoint.mockImplementation(async (again) => { if (again) throw new Error("no answer"); return { url: "http://127.0.0.1:1", token: "" }; });
     server.drop();
     await until(() => client.link() === "unreachable");

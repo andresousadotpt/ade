@@ -42,8 +42,21 @@ async function pick(button: Locator): Promise<void> {
   await button.click();
 }
 const status = (page: Page) => page.locator(".session[aria-current] .status").textContent();
-const lastText = async (page: Page) => (await page.locator(".row.text").last().textContent()) ?? "";
-const idle = (page: Page) => until("the turn ends", async () => (await status(page)) === "Done");
+/** Without the card with the result of the turn. */
+const lastText = (page: Page) => page.locator(".row.text").last().evaluate((row) => {
+  const copy = row.cloneNode(true) as Element;
+  copy.querySelector(".result")?.remove();
+  return copy.textContent ?? "";
+});
+/** The list can say Done a moment before the chat shows the last rows, so this waits for both. */
+async function idle(page: Page): Promise<void> {
+  await until("the turn ends", async () => {
+    if ((await status(page)) !== "Done") return false;
+    const { sessions, open } = await serverRows(page);
+    return (await page.evaluate((id) => window.__adeBench!.stats().lastSeq[id], open)) === sessions.find((s) => s.id === open).lastSeq;
+  });
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+}
 async function say(page: Page, text: string): Promise<void> {
   await page.fill(composer, text);
   await page.press(composer, "Enter");
@@ -56,7 +69,7 @@ const serverRows = (page: Page) => page.evaluate(async () => {
   const { sessions } = await (await fetch(`${url}/sessions`, { headers })).json();
   const id = localStorage.getItem("ade:last-session");
   const { rows } = await (await fetch(`${url}/sessions/${id}/rows?limit=200`, { headers })).json();
-  return { sessions, rows } as { sessions: any[]; rows: any[] };
+  return { sessions, rows, open: id } as { sessions: any[]; rows: any[]; open: string };
 });
 
 /** Compares the drawn approvals with the heights that the list guesses. A wrong guess makes the chat jump. */

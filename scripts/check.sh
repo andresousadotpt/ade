@@ -80,7 +80,8 @@ if [ "${1:-}" = --one ]; then
   printf '%s %-12s %4ss  %s\n' "$word" "$suite" "$took" "$count"
   if [ "$code" != 0 ]; then
     echo "$suite" >>"$CHECK_LOGS/failed"
-    grep -E '^FAIL |^test .* FAILED$|panicked at|^error' "$log" | head -20 | sed 's/^/       /' || true
+    # The server of GitHub keeps no files, so what failed must be in these lines.
+    sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '^FAIL |^test .* FAILED$|panicked at|^error|^ FAIL |^[A-Za-z]*Error: |^ +. [^ ]+\.test\.ts:[0-9]+' | head -20 | sed 's/^/       /' || true
   fi
   exit 0
 fi

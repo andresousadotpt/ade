@@ -5,7 +5,8 @@ import "./settings.css";
 // What the pages of Settings and of Servers are made of.
 
 export const shown = (text: string): string => showHidden(text).text;
-export const words = (error: unknown): string => (error instanceof TypeError ? "The server did not answer" : (error as Error).message);
+/** An error can hold what a server said. */
+export const words = (error: unknown): string => (error instanceof TypeError ? "The server did not answer" : shown((error as Error).message));
 
 /** One setting. The search finds its name and its description, and shows the same row. */
 export type Row = {

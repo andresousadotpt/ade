@@ -102,6 +102,7 @@ On the **phone's** port:
 | `POST /sessions/setup` | As `POST /sessions` here, with the choices of a setup. With the permission to edit, files in the separate copy change without a yes |
 | `POST /sessions/:id/ask-again` | As on the desktop. It only takes a permission away |
 | `POST /sessions/:id/bring-in` | As on the desktop, see [helpers.md](helpers.md#for-the-app). It changes files in the folder of the session, only to what a helper of this session did, and only when they still fit. Added because the card of a helper is in the chat |
+| `GET /copies/space` | As on the desktop: how many separate copies there are, and the space that they use. Added for the [card about a full disk](problems.md). No names and no paths, and a phone can't delete one |
 | `GET /sessions/:id/changes` | As on the desktop. Added to check the work. It shows the lines of changed files |
 | `GET /shared` | `{me, machines: {id, name, lastSeen, client}[]}`. Added to choose a server. No addresses, settings or variables |
 | `/far/:machine/…`, `/far/:machine/ws` | The same requests on another server of the group, see below |

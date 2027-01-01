@@ -1,10 +1,10 @@
 import type { Cache } from "./cache.ts";
-import { readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
+import { knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { CopiesSpace, Problem, Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -235,6 +235,8 @@ export class AdeClient {
   #runListeners = new Set<Listener>();
   #sharedListeners = new Set<Listener>();
   #codeListeners = new Set<Listener>();
+  #problems: Problem[] = [];
+  #problemListeners = new Set<Listener>();
   #toolListeners = new Set<Listener>();
   #marketListeners = new Set<Listener>();
 
@@ -355,6 +357,7 @@ export class AdeClient {
     this.#views.clear();
     this.options.forget();
     this.commands.forget();
+    this.#setProblems([]);
     this.#active = undefined;
     this.#sessions = [];
     this.#agents = undefined;
@@ -406,6 +409,10 @@ export class AdeClient {
   link = (): Link => this.#linkShown;
   /** For the two functions above. */
   subscribeConnected = (listener: Listener) => subscribeTo(this.#connectedListeners, listener);
+
+  /** What is wrong with the server, as it last said. */
+  problems = (): Problem[] => this.#problems;
+  subscribeProblems = (listener: Listener) => subscribeTo(this.#problemListeners, listener);
 
   /** Undefined until loadAgents() has an answer. */
   agents = (): Agent[] | undefined => this.#agents;
@@ -1012,9 +1019,10 @@ export class AdeClient {
 
   /** Where sessions and copies are kept. */
   computer = async (): Promise<Computer> => {
-    const computer = await this.#look<Computer>("/computer");
+    const computer = readComputer(await this.#look("/computer"));
     return { ...computer, copies: computer.copies.map((copy) => ({ ...copy, sessionId: copy.sessionId === null ? null : this.#in(copy.sessionId) })) };
   };
+  copiesSpace = async (): Promise<CopiesSpace> => readSpace(await this.#look("/copies/space"));
   /** Deletes a separate copy. With `lose`, also when that loses changes. */
   removeCopy = (path: string, lose: boolean): Promise<unknown> => this.#post("/copies/remove", { path, lose });
 
@@ -1235,6 +1243,11 @@ export class AdeClient {
     return body;
   }
 
+  #setProblems(problems: Problem[]): void {
+    this.#problems = knownProblems(problems);
+    tell(this.#problemListeners);
+  }
+
   // Socket
 
   #received(message: ServerMessage): void {
@@ -1248,6 +1261,7 @@ export class AdeClient {
       }
       case "ready":
         this.#setSessions(message.sessions);
+        this.#setProblems(message.problems ?? []);
         if (this.#watching !== undefined) this.#send({ type: "watching", on: this.#watching });
         for (const view of this.#views.values()) void this.#sync(view, false);
         this.terminals.connected();
@@ -1293,6 +1307,9 @@ export class AdeClient {
         break;
       case "code":
         tell(this.#codeListeners);
+        break;
+      case "problems":
+        this.#setProblems(message.problems);
         break;
       case "tools":
         tell(this.#toolListeners);

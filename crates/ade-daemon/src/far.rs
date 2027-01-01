@@ -144,7 +144,9 @@ fn kind_of(method: &Method, path: &str) -> Option<Kind> {
         return None;
     }
     match (method, &*parts) {
-        (&Method::GET, ["agents" | "sessions" | "projects"]) => Some(Kind::Read),
+        (&Method::GET, ["agents" | "sessions" | "projects"] | ["copies", "space"]) => {
+            Some(Kind::Read)
+        }
         (&Method::GET, ["agents", _, "options"]) => Some(Kind::Read),
         (
             &Method::GET,
@@ -644,6 +646,7 @@ mod tests {
         let get = |path| kind_of(&Method::GET, path);
         assert_eq!(get("sessions"), Some(Kind::Read));
         assert_eq!(get("sessions/live-1/rows/r-2/output"), Some(Kind::Read));
+        assert_eq!(get("copies/space"), Some(Kind::Read));
         assert_eq!(get("images/a1"), Some(Kind::Image));
         assert_eq!(get("folder"), Some(Kind::Folder));
         assert_eq!(kind_of(&Method::POST, "sessions"), Some(Kind::Start));
@@ -663,6 +666,9 @@ mod tests {
             "shared",
             "phones",
             "about",
+            "computer",
+            "copies",
+            "copies/remove",
             "runs",
             "health",
             "ws",
@@ -686,6 +692,8 @@ mod tests {
             "variables",
             "sessions/live-1/settle",
             "phones/code",
+            "copies/remove",
+            "copies/space",
             "images/a1",
         ] {
             assert_eq!(kind_of(&Method::POST, bad), None, "{bad}");

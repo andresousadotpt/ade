@@ -138,6 +138,7 @@ Four rules do most of the work:
 8. Computer use on Ubuntu, then on a Mac with iPhone simulators.
 9. Saved setups, then schedules together with their limits. Built: the [setups](setups.md#status) and the [schedules](schedules.md#status).
 10. How much the agents worked: time, turns, tokens and cost, and a year in review. [Built](usage.md#status).
+11. A [warning](problems.md#status) when a server is almost out of disk space, in the app and on the phone.
 
 ## Still open
 

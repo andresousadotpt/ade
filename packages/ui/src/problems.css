@@ -1,0 +1,27 @@
+/* The sign and the card about the problems of servers. The phone app has them, too. */
+.rail > .problem-sign { color: var(--warning); }
+.rail > .problem-sign.is-urgent { color: var(--error); }
+.rail > .problem-sign:is(:hover, [aria-expanded="true"]) { background: var(--control); color: var(--warning); }
+.rail > .problem-sign.is-urgent:is(:hover, [aria-expanded="true"]) { color: var(--error); }
+.rail > .problem-sign[aria-expanded="true"]::after { visibility: hidden; }
+/* Seen without the colour, too. */
+.problem-sign.is-urgent::before { content: ""; position: absolute; top: 4px; right: 4px; width: 8px; height: 8px; border: 2px solid var(--background); border-radius: 50%; background: var(--error); }
+.popover:has(> .problems) { width: 372px; max-width: calc(100vw - 72px); max-height: calc(100vh - 32px); padding: 0; }
+.problems { display: grid; }
+.server-problem { display: grid; gap: 14px; padding: 18px; }
+.server-problem + .server-problem { border-top: 1px solid var(--border); }
+.popover > .problems > .server-problem.is-urgent:only-child { border: 1px solid var(--error); border-radius: 11px; }
+.problem-head { display: grid; grid-template-columns: auto 1fr; gap: 10px; }
+.problem-head > :first-child { margin-top: 2px; color: var(--warning); }
+.server-problem.is-urgent .problem-head > :first-child { color: var(--error); }
+.server-problem h3 { margin: 0; font-size: 15px; font-weight: 600; line-height: 20px; overflow-wrap: anywhere; }
+.server-problem p { margin: 0; }
+.problem-head p, .problem-note, .problem-ways > p { font-size: 13px; line-height: 18px; color: var(--dim); }
+.problem-head p { margin-top: 3px; }
+.problem-space { display: flex; align-items: center; gap: 10px; padding: 10px 12px; border-radius: 8px; font-size: 13px; line-height: 18px; background: var(--background); }
+.problem-space > .i { color: var(--dim); }
+.problem-space > span { flex: 1; }
+.problem-space small { font-size: inherit; color: var(--dim); }
+.problem-actions { display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.problem-ways { display: grid; gap: 8px; }
+.problem-ways button { justify-content: center; text-align: center; }

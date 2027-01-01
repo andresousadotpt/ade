@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readAbout, readAgents, readCodeAccount, readCodeChecks, readCodeComment, readCodeDetail, readCodeProject, readCommands, readFolder, readLinks, readMessage, readOptions, readPage, readPushable, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurn, readVariables } from "../src/check.ts";
+import { readAbout, readAgents, readCodeAccount, readCodeChecks, readCodeComment, readCodeDetail, readCodeProject, readCommands, readComputer, readSpace, knownProblems, readFolder, readLinks, readMessage, readOptions, readPage, readPushable, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurn, readVariables } from "../src/check.ts";
 import { FakeServer } from "./fake-server.ts";
 
 const without = (value: object, name: string) => Object.fromEntries(Object.entries(value).filter(([key]) => key !== name));
@@ -37,6 +37,24 @@ describe("what a server sends", () => {
     const machine = { id: "a", name: "A", addresses: [], lastSeen: null, lastChange: null, missing: null, problem: null, control: false };
     strict(readShared, { me: "a", machines: [machine], door: null, removedBy: null });
     strict((value) => (readAgents([value]) as unknown[])[0], { id: "a", name: "A" });
+  });
+
+  it("is checked for problems and separate copies", () => {
+    const problem = { id: "disk:data", kind: "disk", level: "warning", since: 1, free: 3, total: 80, holds: ["data", "copies"] };
+    // What the app can't read is left out, and the server stays. A newer one can know more.
+    for (const name of Object.keys(problem)) expect(knownProblems([without(problem, name), problem]), name).toEqual([problem]);
+    for (const wrong of [{ level: "notice" }, { holds: ["data", "logs"] }, { holds: "data" }, { free: "3" }, { id: 1 }, { kind: "battery" }]) expect(knownProblems([{ ...problem, ...wrong }])).toEqual([]);
+    expect(knownProblems([null, 1, problem, { ...problem, free: 9 }])).toEqual([problem]);
+    expect(knownProblems(Array.from({ length: 1_000 }, (_, i) => ({ ...problem, id: `disk:${i}` })))).toHaveLength(10);
+    expect(() => readMessage({ type: "problems", problems: "none" })).toThrow("can't read");
+    expect(readMessage({ type: "ready", sessions: [], problems: [{ level: "notice" }] })).toMatchObject({ type: "ready" });
+    expect(readMessage({ type: "ready", sessions: [] })).toEqual({ type: "ready", sessions: [] });
+    expect(() => readMessage({ type: "ready", sessions: [], problems: {} })).toThrow("can't read");
+
+    strict(readSpace, { count: 2, bytes: null });
+    const copy = { path: "/copies/1", project: "acme-api", branch: null, bytes: 5, sessionId: null, dirty: false, lost: { files: 1, names: [".env"] } };
+    strict(readComputer, { data: "/data", dataBytes: 3, worktrees: "/copies", copies: [copy] });
+    for (const name of Object.keys(copy)) expect(() => readComputer({ data: "/data", dataBytes: 3, worktrees: "/copies", copies: [without(copy, name)] }), name).toThrow("can't read");
   });
 
   it("is checked for links", () => {

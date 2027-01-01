@@ -106,6 +106,7 @@ fn routes() -> Router<Arc<App>> {
         .route("/runs/{id}", post(answer_run))
         .route("/runs/{id}/forget", post(forget_run))
         .route("/computer", get(computer))
+        .route("/copies/space", get(copies_space))
         .route("/copies/remove", post(remove_copy))
         .route("/phones", get(phones))
         .route("/phones/code", post(phone_code))
@@ -1288,6 +1289,19 @@ async fn computer(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
     Ok(Json(json!(copies::computer(&app.agents, &app.data).await?)))
 }
 
+/// Also for phones.
+pub async fn copies_space(State(app): State<Arc<App>>) -> Result<Json<copies::Space>, Failure> {
+    // Goes on when the one who asked is gone, so that there is never more than one count.
+    let all = Arc::clone(&app);
+    let counting = app.tasks.spawn(async move {
+        tokio::select! {
+            () = all.stop.cancelled() => Err(anyhow!("ADE is stopping")),
+            space = all.copies_space.get(&all.agents) => space,
+        }
+    });
+    Ok(Json(counting.await.map_err(|error| anyhow!(error))??))
+}
+
 #[derive(Deserialize)]
 struct RemoveCopy {
     path: String,
@@ -1301,10 +1315,12 @@ async fn remove_copy(
     let request = request.map_err(|error| Failure(StatusCode::BAD_REQUEST, error.body_text()))?;
     let Json(RemoveCopy { path, lose }) = request;
     // Goes on when the app is gone, so that no half of a copy stays behind.
-    let agents = Arc::clone(&app.agents);
-    let removing = app
-        .tasks
-        .spawn(async move { copies::remove(&agents, &path, lose).await });
+    let all = Arc::clone(&app);
+    let removing = app.tasks.spawn(async move {
+        let removed = copies::remove(&all.agents, &path, lose).await;
+        all.copies_space.forget();
+        removed
+    });
     match removing.await.map_err(|error| anyhow!(error))?? {
         Ok(()) => Ok(Json(json!({ "ok": true }))),
         Err(copies::Refusal::Unknown) => Err(not_found("copy")),

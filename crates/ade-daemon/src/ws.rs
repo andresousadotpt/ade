@@ -33,6 +33,7 @@ use crate::lines::Line;
 use crate::model::{Content, EventBody, Queue, Queued, Said, Session, Turn, When};
 use crate::outside::Outside;
 use crate::phones::{self, Closing, Presence};
+use crate::problems::Problem;
 use crate::signin::{self, SignIn};
 use crate::store::{self, Pull};
 use crate::term::{Mode, Output, Screen, Terminal};
@@ -211,7 +212,7 @@ pub fn is_for_phones(text: &str) -> bool {
     serde_json::from_str::<Kind<'_>>(text).is_ok_and(|one| {
         [
             "ready", "events", "reset", "session", "waiting", "turn", "options", "commands",
-            "error", "pong",
+            "error", "pong", "problems",
         ]
         .contains(&&*one.kind)
     })
@@ -268,6 +269,11 @@ impl FromApp {
 pub enum ToApp {
     Ready {
         sessions: Vec<Session>,
+        problems: Vec<Problem>,
+    },
+    /// What is wrong with this computer, all of it again.
+    Problems {
+        problems: Vec<Problem>,
     },
     Reset {
         session_id: String,
@@ -1143,6 +1149,7 @@ async fn send_loop(
     let mut variables = app.agents.variables.changes();
     let mut runs = app.terminals.changes();
     let mut shared = app.shared.changes();
+    let mut problems = app.problems.changes();
     let mut commits = app.store.sessions();
     let mut sender = Sender {
         sink,
@@ -1156,7 +1163,12 @@ async fn send_loop(
         let id = session.id.clone();
         sender.announced.insert(id, (session.clone(), None));
     }
-    send(sender.sink, &ToApp::Ready { sessions }).await?;
+    let now = problems.borrow_and_update().clone();
+    let ready = ToApp::Ready {
+        sessions,
+        problems: now,
+    };
+    send(sender.sink, &ready).await?;
 
     let mut next = Next::WhenWoken;
     loop {
@@ -1199,6 +1211,11 @@ async fn send_loop(
             changed = code.changed(), if is_home => {
                 changed?;
                 send(sender.sink, &ToApp::Code).await?;
+            }
+            changed = problems.changed() => {
+                changed?;
+                let now = problems.borrow_and_update().clone();
+                send(sender.sink, &ToApp::Problems { problems: now }).await?;
             }
             // A phone asks for the servers again. It gets less in the answer.
             changed = shared.changed() => {

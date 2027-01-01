@@ -511,7 +511,7 @@ async fn clean(app: &Arc<App>, session: &str) {
     };
     let project = app.agents.project_of(&session.id);
     match copies::remove(&app.agents, &copy, false).await {
-        Ok(Ok(())) => {}
+        Ok(Ok(())) => app.copies_space.forget(),
         // It stays in the list of copies.
         Ok(Err(_)) => return,
         Err(error) => {

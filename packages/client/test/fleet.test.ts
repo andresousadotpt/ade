@@ -1,6 +1,6 @@
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
-import { Fleet, IndexedDbCache, NotLetIn, serverOf, type Endpoint, type FleetOptions, type KnownServer, type Machine, type Shared } from "../src/index.ts";
+import { Fleet, IndexedDbCache, NotLetIn, serverOf, type Problem, type Endpoint, type FleetOptions, type KnownServer, type Machine, type Shared } from "../src/index.ts";
 import { FakeServer } from "./fake-server.ts";
 
 const HOME = "a".repeat(64);
@@ -208,6 +208,48 @@ describe("several servers", () => {
     expect(fleet.servers()[1]!.lastSeen).toBeLessThanOrEqual(lost);
     expect(stateOf(fleet, "")).toBe("ready");
     other = await new FakeServer().start();
+  });
+
+  it("keeps the problems of each server apart", async () => {
+    const disk = (level: Problem["level"], free: number): Problem => ({ id: "disk:data", kind: "disk", level, since: 7, free, total: 80_000_000_000, holds: ["data", "copies"] });
+    other.problems = [disk("warning", 3_200_000_000)];
+    const fleet = connect();
+    let told = 0;
+    fleet.subscribeProblems(() => told++);
+    const levels = () => fleet.servers().map(({ key }) => fleet.server(key)!.problems().map(({ level }) => level).join());
+    await until(() => stateOf(fleet) === "ready" && stateOf(fleet, "") === "ready");
+    // The one at home has an older version, and sends nothing.
+    await until(() => levels().join("|") === "|warning");
+    await until(() => told > 0);
+
+    other.send({ type: "problems", problems: [disk("urgent", 600_000_000), { id: "power", kind: "battery" } as unknown as Problem] });
+    await until(() => levels().join("|") === "|urgent");
+    other.send({ type: "problems", problems: [] });
+    await until(() => levels().join("|") === "|");
+    home.send({ type: "problems", problems: [disk("warning", 4_000_000_000)] });
+    await until(() => levels().join("|") === "warning|");
+
+    // It comes back with the older version.
+    home.problems = undefined;
+    home.drop();
+    await until(() => levels().join("|") === "|");
+
+    // After a while away, nobody knows how full it is. At home, too, which never counts as offline.
+    for (const server of [home, other]) server.send({ type: "problems", problems: [disk("urgent", 600_000_000)] });
+    const known = () => ["", FAR].map((key) => fleet.problems(key).length).join();
+    await until(() => known() === "1,1");
+    vi.useFakeTimers({ toFake: ["Date"] });
+    await home.stop();
+    await until(() => stateOf(fleet, "") === "reconnecting");
+    expect(known()).toBe("1,1");
+    vi.setSystemTime(Date.now() + 61_000);
+    expect(known()).toBe("0,1");
+    vi.useRealTimers();
+    home = await new FakeServer().start();
+
+    other.space = { count: 4, bytes: 18_400_000_000 };
+    await expect(fleet.at(FAR).copiesSpace()).resolves.toEqual({ count: 4, bytes: 18_400_000_000 });
+    expect(home.requests.filter((request) => request.includes("/copies/"))).toEqual([]);
   });
 
   it("asks for a new pass before the old one ends, and keeps the connection", async () => {

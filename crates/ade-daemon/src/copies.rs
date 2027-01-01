@@ -8,6 +8,7 @@ use std::collections::HashSet;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex, OnceLock};
 use std::time::{Duration, Instant};
 
@@ -287,6 +288,65 @@ pub async fn computer(agents: &Agents, data: &Path) -> Result<Computer> {
             })
             .collect(),
     })
+}
+
+/// The space of the separate copies, for the card about a full disk. `docs/problems.md`.
+#[derive(Clone, Copy, Serialize)]
+pub struct Space {
+    count: usize,
+    /// Nothing when counting took too long.
+    bytes: Option<u64>,
+}
+
+/// The last answer. Whoever asks meanwhile waits for it, so that many questions are one count.
+#[derive(Default)]
+pub struct Counted {
+    last: tokio::sync::Mutex<Option<(Instant, Space)>>,
+    /// A copy was deleted since the last count began.
+    old: AtomicBool,
+}
+
+/// How long an answer is good enough.
+const SPACE_TIME: Duration = Duration::from_secs(10);
+/// How long others wait for a count, which has an end unless the disk never answers.
+const SPACE_WAIT: Duration = Duration::from_secs(20);
+
+impl Counted {
+    /// Whoever deletes a copy wants to see that it helped.
+    pub fn forget(&self) {
+        self.old.store(true, Ordering::Relaxed);
+    }
+
+    pub async fn get(&self, agents: &Agents) -> Result<Space> {
+        let Ok(mut last) = tokio::time::timeout(SPACE_WAIT, self.last.lock()).await else {
+            return Err(anyhow!("the disk with the copies does not answer"));
+        };
+        if self.old.swap(false, Ordering::Relaxed) {
+            *last = None;
+        }
+        if let Some((at, space)) = *last
+            && at.elapsed() < SPACE_TIME
+        {
+            return Ok(space);
+        }
+        let mut tops: Vec<_> = listed(agents)
+            .await?
+            .into_iter()
+            .map(|copy| copy.top)
+            .collect();
+        let counting = tokio::task::spawn_blocking(move || {
+            let until = Instant::now() + SIZE_TIME;
+            tops.retain(|top| top.symlink_metadata().is_ok_and(|about| about.is_dir()));
+            let sizes = tops.iter().map(|top| size(top, Path::new(""), until));
+            Space {
+                count: tops.len(),
+                bytes: sizes.sum(),
+            }
+        });
+        let space = counting.await?;
+        *last = Some((Instant::now(), space));
+        Ok(space)
+    }
 }
 
 /// The place that a folder takes on the disk. Nothing when the time is over.

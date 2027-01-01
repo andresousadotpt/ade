@@ -1,7 +1,7 @@
 import type { Cache } from "./cache.ts";
 import { AdeClient, serverOf, type ClientOptions, type Link, type PromptOptions, type PromptResult, type SessionView, type WaitingList } from "./client.ts";
 import { FrameLoop, tell } from "./frame.ts";
-import type { CodeRef, Push, SeenPush, Agent, AgentCommand, AgentOption, Changes, CommandAnswer, Content, Endpoint, FileContent, Finds, Folder, FoundFiles, Image, Machine, PlacedImage, PlanEntry, SecretAnswer, Session, Shared, Waiting } from "./protocol.ts";
+import type { CodeRef, Push, SeenPush, Agent, AgentCommand, AgentOption, Changes, CommandAnswer, Content, Endpoint, FileContent, Finds, Folder, FoundFiles, Image, Machine, PlacedImage, PlanEntry, SecretAnswer, Session, Shared, Waiting, Problem } from "./protocol.ts";
 import type { CardRow, Runs } from "./session-state.ts";
 
 // Several servers in one app. `docs/servers.md` is the contract. Each server has a client of its own, and this looks
@@ -94,6 +94,8 @@ export class Fleet {
   #nextTerminal = 1;
   #started = false;
   #homeWasThere = false;
+  #homeLostAt: number | undefined;
+  #homeTimer: ReturnType<typeof setTimeout> | undefined;
 
   #sessions: Session[] = [];
   /** The lists that it was made of. */
@@ -101,7 +103,7 @@ export class Fleet {
   #servers: Server[] = [];
   #self: Server | undefined;
   #homeRuns: boolean;
-  #listeners = { sessions: new Listeners(), connected: new Listeners(), agents: new Listeners(), requests: new Listeners(), servers: new Listeners() };
+  #listeners = { sessions: new Listeners(), connected: new Listeners(), agents: new Listeners(), requests: new Listeners(), servers: new Listeners(), problems: new Listeners() };
   #newsListeners = new Set<Listener>();
   #runListeners = new Set<(server: string) => void>();
   #frameListeners = new Set<(changed: Changed) => void>();
@@ -125,6 +127,7 @@ export class Fleet {
       if (client.isConnected()) void client.loadAgents();
     });
     client.subscribeAgents(this.#listeners.agents.note);
+    client.subscribeProblems(this.#listeners.problems.note);
     client.subscribeRequests(this.#listeners.requests.note);
     client.onSessionNews(() => {
       // Also while nothing is drawn.
@@ -168,6 +171,7 @@ export class Fleet {
 
   stop(): void {
     this.#started = false;
+    clearTimeout(this.#homeTimer);
     for (const client of this.#all()) client.stop();
   }
 
@@ -224,6 +228,12 @@ export class Fleet {
   server(key: string): AdeClient | undefined {
     return key === "" ? this.home : this.#others.get(key)?.client;
   }
+  /** What is wrong with a server, as it last said. Nothing when it has been away for a while, because nobody knows. */
+  problems(key: string): Problem[] {
+    const lostAt = key === "" ? this.#homeLostAt : this.#others.get(key)?.lostAt;
+    const isKnown = lostAt === undefined || Date.now() - lostAt < AWAY;
+    return isKnown ? this.server(key)?.problems() ?? [] : [];
+  }
   /** The same, for something that goes to this server and to no other one. When it is gone, every request fails. */
   at(key: string): AdeClient {
     return this.server(key) ?? this.#gone;
@@ -268,7 +278,17 @@ export class Fleet {
 
   /** It is on this computer, so it is never far away: it starts, or starts again. */
   #homeState(): ServerState {
-    if (this.home.connected) this.#homeWasThere = true;
+    if (this.home.connected) {
+      this.#homeWasThere = true;
+      this.#homeLostAt = undefined;
+    } else if (this.#homeWasThere && this.#homeLostAt === undefined) {
+      this.#homeLostAt = Date.now();
+      clearTimeout(this.#homeTimer);
+      this.#homeTimer = setTimeout(() => {
+        this.#listeners.problems.note();
+        this.requestFrame();
+      }, AWAY + 10);
+    }
     return this.home.connected ? "ready" : this.#homeWasThere || this.home.failed > 0 ? "reconnecting" : "connecting";
   }
 
@@ -319,6 +339,7 @@ export class Fleet {
   };
   subscribeConnected = this.#listeners.connected.subscribe;
   subscribeAgents = this.#listeners.agents.subscribe;
+  subscribeProblems = this.#listeners.problems.subscribe;
   subscribeRequests = this.#listeners.requests.subscribe;
 
   #merge(): void {

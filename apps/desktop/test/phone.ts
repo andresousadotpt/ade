@@ -7,7 +7,7 @@ import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "nod
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { _electron, type CDPSession, type ElectronApplication, type Locator, type Page } from "playwright-core";
-import type { AgentOption, ChangedFile, Changes, Option, Row, Shared } from "../../../packages/client/src/protocol.ts";
+import type { AgentOption, ChangedFile, Changes, Option, Problem, Row, Shared } from "../../../packages/client/src/protocol.ts";
 import { PhoneDoor } from "../../../packages/client/test/fake-phone-door.ts";
 import { FakeServer } from "../../../packages/client/test/fake-server.ts";
 import { Wire } from "../../../packages/client/test/wire.ts";
@@ -993,6 +993,34 @@ async function more(): Promise<void> {
     await visibility(page, "visible");
     await until("it comes back by itself", async () => (await page.locator(id("freshness")).count()) === 0, 30_000);
     await tap(page, id("back"));
+
+    // A disk that is almost full
+    const disk = (level: "warning" | "urgent", free: number): Problem => ({ id: "disk:data", kind: "disk", level, since: 5, free, total: 80e9, holds: ["data", "copies"] });
+    const sign = () => page.locator(id("problems-open")).getAttribute("aria-label", { timeout: 2_000 }).catch(() => "");
+    check("without a problem there is no sign", (await page.locator(id("problems-open")).count()) === 0);
+    other.space = { count: 4, bytes: 18.4e9 };
+    other.send({ type: "problems", problems: [disk("warning", 3.2e9)] });
+    await until("the sign names the other server", async () => (await sign()) === "hetzner-1 is almost out of disk space");
+    const counted = () => home.requests.filter((request) => request.includes("/copies/space")).join();
+    check("the copies are not counted for that", counted() === "", counted());
+    await shot(page, "36-phone-problem-sign");
+    await tap(page, id("problems-open"));
+    await until("the card says how much space its copies use", async () => (await text("problem-space")) === "18 GB");
+    const cardText = await text("problem");
+    check("only that server counted them", counted() === "phone GET /far/h1/copies/space", counted());
+    check("it has the words of the computer, and says where copies can be deleted", ["3.2 GB left. Agents fail once it is full.", "You can delete copies in ADE on a computer, in Servers."].every((words) => cardText.includes(words)) && (await page.locator(id("problem-copies")).count()) === 0, cardText);
+    check("the card fits and can be touched", (await fits(page)) && (await small(page, 44, id("problems-dialog"))).length === 0, await small(page, 44, id("problems-dialog")));
+    await shot(page, "37-phone-problem");
+    await tap(page, id("problem-dismiss"));
+    check("the ways to dismiss can be touched, too", (await page.locator(id("problem-way")).count()) === 3 && (await small(page, 44, id("problems-dialog"))).length === 0, await small(page, 44, id("problems-dialog")));
+    await shot(page, "38-phone-problem-dismiss");
+    await tap(page, `${id("problem-way")}[data-value="clears"]`);
+    await until("a dismissed one is gone", async () => (await page.locator(id("problems-open")).count()) === 0 && (await page.locator(id("problems-dialog")).count()) === 0);
+    other.send({ type: "problems", problems: [disk("urgent", 0.6e9)] });
+    await until("when it gets worse, it is back", async () => (await sign()) === "hetzner-1 has almost no disk space left");
+    check("but nothing opens by itself", (await page.locator(id("problems-dialog")).count()) === 0);
+    other.send({ type: "problems", problems: [] });
+    await until("with enough space it goes by itself", async () => (await page.locator(id("problems-open")).count()) === 0);
 
     // Changes
     await tap(page, id("session-s1"));

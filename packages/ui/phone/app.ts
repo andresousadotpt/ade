@@ -6,6 +6,7 @@ import { forgetForm } from "../src/drafts.ts";
 import { forgetKept } from "../src/kept.ts";
 import { setMetrics } from "../src/metrics.ts";
 import { forgetPictures } from "../src/pictures.ts";
+import { forgetDismissed } from "../src/use-problems.ts";
 import { closeAll, forgetPush, mayOffer, renewPush } from "./notifications.ts";
 import { startWorker, whileHidden, whileVisible } from "./worker.ts";
 
@@ -126,6 +127,7 @@ async function signedOut(): Promise<void> {
   forgetKept();
   forgetAttachments();
   forgetPictures();
+  forgetDismissed();
   forgetForm();
   forgetSession();
   void forgetPush();

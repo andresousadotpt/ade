@@ -36,7 +36,7 @@ entry.seeChanges = () => withPanels(() => showTool("changes"));
 /** A sign-in dialog. The session is the one that waits for it, if there is one. */
 export type SignInScreen = { agent: string; sessionId: string | undefined; /** By its key. */ server: string };
 /** A page of Servers: all of them, what they share, their variables, the map, a link on it, or one server by its key. */
-export type ServersPage = "all" | "map" | "shared" | "environment" | { server: string } | { link: string };
+export type ServersPage = "all" | "map" | "shared" | "environment" | { server: string; /** Shows its separate copies. Another number for each time the user asks. */ copies?: number } | { link: string };
 /** A page of Marketplace: all apps, all agents, an app that ADE has itself, a connected one on a server, by its key, one of the registry, or the apps of a category. */
 export type MarketPage = "apps" | "agents" | App["id"] | { server: string; app: string } | { entry: string } | { category: string };
 /** A list of Issues and reviews, and the item that is open in it. */
@@ -146,6 +146,9 @@ function keyDown(event: KeyboardEvent): void {
 export const isMac = navigator.userAgent.includes("Mac");
 export const computer = isMac ? "This Mac" : "This computer";
 
+let askedCopies = 0;
+/** The page of a server, with its separate copies. */
+export const openCopies = (server: string): void => openServers({ server, copies: ++askedCopies });
 export const openServers = (page: ServersPage): void => withPart("Servers", () => change({ ...NO_PAGE, servers: page }));
 export const closeServers = (): void => change({ servers: undefined });
 export const toggleServers = (): void => (nextScreen.servers ? closeServers() : openServers("all"));

@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { PhoneDoor } from "./fake-phone-door.ts";
-import type { AdeEvent, Agent, AgentCommand, AgentOption, Changes, ClientMessage, FolderInfo, FoundSecrets, FoundSetup, Image, NewChosen, NewSession, NewVariable, PlanEntry, Project, Row, SecretAnswer, ServerMessage, SavedSetup, Session, Shared, TerminalRun, Turn, Use, Variable, Waiting } from "../src/protocol.ts";
+import type { AdeEvent, Agent, AgentCommand, AgentOption, Changes, ClientMessage, CopiesSpace, FolderInfo, FoundSecrets, FoundSetup, Image, NewChosen, NewSession, NewVariable, PlanEntry, Problem, Project, Row, SecretAnswer, ServerMessage, SavedSetup, Session, Shared, TerminalRun, Turn, Use, Variable, Waiting } from "../src/protocol.ts";
 
 type NewEvent = AdeEvent extends infer E ? (E extends unknown ? Omit<E, "seq" | "ts"> : never) : never;
 
@@ -33,6 +33,10 @@ export class FakeServer {
   files: string[] = [];
   /** Folders that exist. */
   readonly folders = new Map<string, FolderInfo>([["/work", { git: false, branch: null, dirty: false, project: "work" }]]);
+  /** What is wrong with it. An older server says nothing about that. */
+  problems: Problem[] | undefined;
+  /** The separate copies, all together. */
+  space: CopiesSpace = { count: 0, bytes: 0 };
   readonly created: (NewSession | NewChosen)[] = [];
   setups: SavedSetup[] = [];
   /** What this server says about every setup. */
@@ -201,6 +205,7 @@ export class FakeServer {
       this.add(id, { kind: "user", rowId: "u1", text, ...this.#imagesOf(wanted.images) });
       return json(200, { session: this.session(id) });
     }
+    if (url.pathname === "/copies/space") return json(200, this.space);
     if (url.pathname === "/projects") return json(200, { projects: [...this.folders].map(([path, { project }]) => ({ path, name: project })) });
     if (url.pathname === "/folder") {
       const info = this.folders.get(url.searchParams.get("path") ?? "");
@@ -416,7 +421,7 @@ export class FakeServer {
     if (message.type === "hello") {
       if (known ? message.token !== undefined : message.token !== this.token) return socket.terminate();
       this.#sockets.set(socket, new Set());
-      socket.send(JSON.stringify({ type: "ready", sessions: [...this.#events.keys()].map((id) => this.session(id)) }));
+      socket.send(JSON.stringify({ type: "ready", sessions: [...this.#events.keys()].map((id) => this.session(id)), problems: this.problems } satisfies ServerMessage));
     } else if (!subscribed) {
       socket.terminate();
     } else if (message.type === this.lose) {

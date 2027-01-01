@@ -1,6 +1,6 @@
 import { markPainted } from "../src/bench.ts";
 import type { Session } from "@ade/client";
-import { useState, useSyncExternalStore, type MouseEvent } from "react";
+import { useEffect, useState, useSyncExternalStore, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { AboveComposer } from "../src/above-composer.tsx";
@@ -10,6 +10,9 @@ import { Dialog } from "../src/dialog.tsx";
 import { foldHelpers } from "../src/helper-words.ts";
 import { showHidden } from "../src/hidden-characters.ts";
 import { Icon } from "../src/icons.tsx";
+import { ProblemCards } from "../src/problem-card.tsx";
+import { signWords } from "../src/problems.ts";
+import { useProblems } from "../src/use-problems.ts";
 import { awayWords, serverName } from "../src/server-words.ts";
 import { counts, groupSessions } from "../src/session-list.ts";
 import { SessionRow, Status } from "../src/session-row.tsx";
@@ -60,6 +63,7 @@ function Sessions({ offer, canInstall, covered }: { offer: boolean; canInstall: 
       <header>
         <h1>Sessions</h1>
         <p>{link === "connecting" && <Updating />}</p>
+        <Problems />
         <button type="button" className="icon" aria-label="This phone" data-testid="menu" onClick={() => change({ menu: true })}><Icon name="more" size={20} /></button>
       </header>
       <Unreachable />
@@ -78,6 +82,23 @@ function Sessions({ offer, canInstall, covered }: { offer: boolean; canInstall: 
       </div>
       <button type="button" className="fab" aria-label="New session" data-testid="new" onClick={openForm}><Icon name="plus" size={24} /></button>
     </section>
+  );
+}
+
+/** Only while a server has a problem that the user did not dismiss. */
+function Problems() {
+  const found = useProblems();
+  const [open, setOpen] = useState(false);
+  // A later one shows its sign first.
+  useEffect(() => {
+    if (found.length === 0) setOpen(false);
+  }, [found.length === 0]);
+  if (found.length === 0) return null;
+  return (
+    <>
+      <button type="button" className={`icon problem-sign is-${found[0]!.problem.level}`} aria-label={signWords(found)} data-testid="problems-open" onClick={() => setOpen(true)}><Icon name="alert" size={20} /></button>
+      {open && <Dialog name="problems-dialog" title={found.length === 1 ? "A server has a problem" : "Problems of your servers"} about="" close={() => setOpen(false)}><ProblemCards found={found} /></Dialog>}
+    </>
   );
 }
 

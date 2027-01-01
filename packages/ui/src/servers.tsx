@@ -5,6 +5,7 @@ import { AgentIcon, useAgent } from "./agent-icon.tsx";
 import { closeServers, newSessionOn, openAdd, openServers, openSession, openSignIn, type ServersPage } from "./app.ts";
 import { few, nameWithKey } from "./backup-names.ts";
 import { getNow, subscribeNow } from "./clock.ts";
+import { copiesSection, copiesSpace, RemoveCopy, useCopies } from "./copies.tsx";
 import { client, useSelf, useServers } from "./core.ts";
 import { LeaveQuestion } from "./leave-group.tsx";
 import { Dialog } from "./dialog.tsx";
@@ -23,6 +24,7 @@ import { MapPage } from "./server-map.tsx";
 import { useLinks } from "./use-links.ts";
 import { SharedPage } from "./shared-page.tsx";
 import { groupSessions } from "./session-list.ts";
+import { space } from "./settings-pages.ts";
 import { useAllVariables } from "./use-variables.ts";
 import { list } from "./variables.ts";
 import "./servers.css";
@@ -127,7 +129,7 @@ export default function Servers({ page }: { page: ServersPage }) {
         : page === "environment" ? <EnvironmentPage servers={servers} />
         : page === "shared" ? <SharedPage servers={servers} remove={setRemoving} />
         : isSelf ? <ThisClient self={self} />
-        : on ? <OneServer key={on.key} server={on} servers={servers} sessions={sessions} remove={() => setRemoving(on)} install={(task) => setInstalling({ task, server: on })} />
+        : on ? <OneServer key={on.key} server={on} copies={typeof page === "object" && "server" in page ? page.copies : undefined} servers={servers} sessions={sessions} remove={() => setRemoving(on)} install={(task) => setInstalling({ task, server: on })} />
         : <AllServers servers={servers} sessions={sessions} add={() => openAdd("choose")} remove={setRemoving} />}
       {installing && <InstallServer wanted={installing} close={() => setInstalling(undefined)} />}
       {removing && <RemoveServer server={removing} servers={servers} close={() => setRemoving(undefined)} />}
@@ -259,7 +261,7 @@ function SessionLine({ testId, session, title, about, icon, state, tone, button 
 
 // One server
 
-function OneServer({ server, servers, sessions, remove, install }: { server: Server; servers: Server[]; sessions: Session[]; remove: () => void; install: (task: "update" | "remove") => void }) {
+function OneServer({ server, copies, servers, sessions, remove, install }: { server: Server; /** The user asked for them, and how often. */ copies: number | undefined; servers: Server[]; sessions: Session[]; remove: () => void; install: (task: "update" | "remove") => void }) {
   const now = useNow();
   const look = useLooks([server]).get(server.key);
   const newest = useOwnVersion();
@@ -301,6 +303,7 @@ function OneServer({ server, servers, sessions, remove, install }: { server: Ser
         note: agents?.length ? undefined : <p className="settings-note">{agents ? "It has no agents yet. They come from the file agents.json there." : "ADE asks for them when it is connected."}</p>,
       }} />
       {server.machine && <Card key={JSON.stringify([server.machine.name, server.machine.addresses])} server={server} />}
+      <SeparateCopies key={`copies ${copies}`} server={server} asked={copies !== undefined} />
       {(ready || server.state === "connecting") && <Apps server={server} />}
       {servers.length > 1 && <Visitors server={server} servers={servers} />}
       {!home && (
@@ -318,6 +321,53 @@ function OneServer({ server, servers, sessions, remove, install }: { server: Ser
       )}
       {home && <Leave />}
     </PageView>
+  );
+}
+
+/** Git looks at each of them, so the server is asked only when the user wants to see them. */
+function SeparateCopies({ server, asked }: { server: Server; asked: boolean }) {
+  const [open, setOpen] = useState(asked);
+  const place = useRef<HTMLDivElement>(null);
+  const ready = server.state === "ready";
+  const name = serverName(server);
+  return (
+    <div ref={place} data-testid="server-copies">
+      {open ? <OpenCopies server={server} arrived={() => { if (asked) place.current!.scrollIntoView({ block: "start" }); }} /> : (
+        <section>
+          <h2>Separate copies</h2>
+          <div className="server-box">
+            <p>{ready ? `Copies of your projects that ADE made on ${name}, and the space that they use.` : `They can be seen when ${name} is connected.`}</p>
+            <button type="button" className="secondary" data-testid="server-copies-show" disabled={!ready} onClick={() => setOpen(true)}>Show</button>
+          </div>
+        </section>
+      )}
+    </div>
+  );
+}
+
+function OpenCopies({ server, arrived }: { server: Server; arrived: () => void }) {
+  const copies = useCopies(server.key);
+  const { answer, problem, tryLoad, removing } = copies;
+  // Not earlier: the place is there only after everything in it.
+  useEffect(() => {
+    arrived();
+  }, [answer === undefined]);
+  if (!answer) {
+    return (
+      <section>
+        <h2>Separate copies</h2>
+        <p className="settings-note" role="status">{problem ? <>{problem} <button type="button" className="quiet-button" onClick={tryLoad}>Try again</button></> : server.state === "ready" ? "Counting, this can take a moment" : `They can be seen when ${serverName(server)} is connected.`}</p>
+      </section>
+    );
+  }
+  const section = copiesSection(copies);
+  const count = answer.copies.length;
+  return (
+    <>
+      <SectionView section={{ ...section, title: count === 0 ? section.title : `${section.title}, ${space(copiesSpace(answer.copies))}` }} />
+      {problem && <p className="settings-note" role="alert">{problem}</p>}
+      {removing && <RemoveCopy copies={copies} path={removing} />}
+    </>
   );
 }
 

@@ -42,6 +42,7 @@ mod outside;
 mod phone_files;
 mod phone_http;
 mod phones;
+mod problems;
 mod process;
 mod project;
 mod projects;
@@ -98,6 +99,7 @@ use crate::market::Market;
 use crate::mcp::Tools;
 use crate::phone_http::Door;
 use crate::phones::Phones;
+use crate::problems::Problems;
 use crate::push::Push;
 use crate::schedules::Schedules;
 use crate::shared::{Shared, over_ssh};
@@ -147,6 +149,9 @@ struct ServeArgs {
     /// A file with the time for schedules, in milliseconds. Only for tests
     #[arg(long, hide = true)]
     schedule_clock: Option<PathBuf>,
+    /// A file with made-up disks. Only for tests
+    #[arg(long, hide = true)]
+    disk_test: Option<PathBuf>,
     /// How long a minute is for the limits of schedules. Only for tests
     #[arg(long, hide = true, default_value_t = 60_000, value_parser = clap::value_parser!(u64).range(1..))]
     schedule_minute_ms: u64,
@@ -266,6 +271,8 @@ pub struct App {
     code_hosts: CodeHosts,
     market: Arc<Market>,
     meter: Meter,
+    problems: Problems,
+    copies_space: copies::Counted,
     /// None without a port for phones.
     phone_door: Option<Door>,
     token: String,
@@ -507,6 +514,8 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
         shared,
         links,
         meter: Meter::default(),
+        problems: Problems::new(&args.data, &agents.worktrees, args.disk_test),
+        copies_space: copies::Counted::default(),
         phone_door,
         data: args.data,
         store,
@@ -547,6 +556,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
     branch::clear(&app.data);
     app.tasks.spawn(backup::run(Arc::clone(&app)));
     app.tasks.spawn(schedules::run(Arc::clone(&app)));
+    app.tasks.spawn(problems::run(Arc::clone(&app)));
     // Small messages must not wait for the previous one to be confirmed.
     let listener = listener.tap_io(|stream| {
         if let Err(error) = stream.set_nodelay(true) {

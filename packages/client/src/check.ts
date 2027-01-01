@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
+import type { Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -265,10 +265,23 @@ export function readMarketAgents(answer: unknown): MarketAgents {
 }
 export const readFoundApps = checked<{ names: string[] }>("what it found", shape({ names: listOf(text) }));
 
+const copy = shape({ path: text, project: text, branch: nullOr(text), bytes: nullOr(number), sessionId: nullOr(text), dirty: nullOr(flag), lost: nullOr(shape({ files: number, names: listOf(text) })) });
+const copies: Check = (value) => listOf(copy)(value) && new Set((value as { path: string }[]).map(({ path }) => path)).size === (value as unknown[]).length;
+export const readComputer = checked<Computer>("the separate copies", shape({ data: text, dataBytes: nullOr(number), worktrees: text, copies }));
+export const readSpace = checked<CopiesSpace>("the space of the copies", shape({ count: number, bytes: nullOr(number) }));
+
+/** A server has at most two now. */
+const MOST_PROBLEMS = 10;
+const diskProblem = shape({ id: text, kind: oneOf("disk"), level: oneOf("warning", "urgent"), since: number, free: number, total: number, holds: listOf(oneOf("data", "copies")) });
+/** What this app can't read is left out: a newer server can know more, and a warning is no reason to lose the server. */
+export const knownProblems = (all: readonly unknown[]): Problem[] =>
+  (all.filter(diskProblem) as Problem[]).filter(({ id }, at, known) => known.findIndex((one) => one.id === id) === at).slice(0, MOST_PROBLEMS);
+
 const isMessage = shape({ type: text });
 /** What is in each message that ADE reads. The rest of an event is for one session only, and so an error there is, too. */
 const MESSAGES = new Map<string, Check>(Object.entries({
-  ready: shape({ sessions }),
+  ready: shape({ sessions, problems: optional(Array.isArray) }),
+  problems: shape({ problems: Array.isArray }),
   session: shape({ session }),
   events: shape({ sessionId: text, events: listOf(event) }),
   reset: shape({ sessionId: text }),

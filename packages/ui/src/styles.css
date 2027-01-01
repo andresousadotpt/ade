@@ -7,13 +7,13 @@
 
 .rail { display: flex; flex: none; flex-direction: column; align-items: center; gap: 4px; width: 48px; padding: 8px 0; }
 .rail-space { flex: 1; }
-.rail button > span { display: grid; }
-.rail button { position: relative; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--dim); -webkit-app-region: no-drag; }
-.rail button:hover, .rail button[aria-pressed="true"] { color: var(--text); background: var(--control); }
-.rail button:disabled { opacity: 0.4; }
-.rail button::after { content: attr(data-tip); position: absolute; z-index: 20; top: 2px; left: 40px; padding: 2px 10px; border: 1px solid var(--border); border-radius: 8px; white-space: pre; color: var(--text); background: var(--raised); pointer-events: none; visibility: hidden; }
-.rail.right button::after { right: 40px; left: auto; }
-.rail button:is(:hover, :focus-visible)::after { visibility: visible; transition: visibility 0s 0.3s; }
+.rail > button > span { display: grid; }
+.rail > button { position: relative; display: grid; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--dim); -webkit-app-region: no-drag; }
+.rail > button:hover, .rail > button[aria-pressed="true"] { color: var(--text); background: var(--control); }
+.rail > button:disabled { opacity: 0.4; }
+.rail > button::after { content: attr(data-tip); position: absolute; z-index: 20; top: 2px; left: 40px; padding: 2px 10px; border: 1px solid var(--border); border-radius: 8px; white-space: pre; color: var(--text); background: var(--raised); pointer-events: none; visibility: hidden; }
+.rail.right > button::after { right: 40px; left: auto; }
+.rail > button:is(:hover, :focus-visible)::after { visibility: visible; transition: visibility 0s 0.3s; }
 
 .sessions { display: flex; flex: none; flex-direction: column; width: 264px; border-right: 1px solid var(--line); }
 .sessions-header { display: flex; flex: none; align-items: center; height: 54px; padding: 6px 16px 0 22px; }

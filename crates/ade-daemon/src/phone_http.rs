@@ -25,7 +25,7 @@ use tokio::net::TcpListener;
 use crate::agents::folder_state;
 use crate::http::{
     Failure, Folder, MAX_MESSAGE, NewChosen, NewSession, add_image, agent_options, agents,
-    ask_again, bring_in, find_files, folder, image, output, projects, refuse, rows,
+    ask_again, bring_in, copies_space, find_files, folder, image, output, projects, refuse, rows,
     session_changes, session_commands, session_images, session_turns, sessions, start_chosen,
     start_session,
 };
@@ -143,6 +143,7 @@ fn router(app: &Arc<App>) -> Router {
         .route("/agents", get(agents))
         .route("/agents/{id}/options", get(agent_options))
         .route("/projects", get(projects))
+        .route("/copies/space", get(copies_space))
         .route("/folder", get(known_folder))
         .route(
             "/sessions",

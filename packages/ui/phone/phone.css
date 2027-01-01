@@ -223,3 +223,21 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 .notify-row > div { flex: 1; min-width: 0; }
 .notify-row p { margin: 0; font-size: 0.85rem; line-height: 1.4; color: var(--dim); }
 .notify-row > .i { flex: none; color: var(--dim); }
+
+/* The sign and the card about a server with a problem. */
+.icon.problem-sign { position: relative; color: var(--warning); }
+.icon.problem-sign.is-urgent { color: var(--error); }
+.icon.problem-sign.is-urgent::before { top: 12px; right: 12px; }
+/* A sheet at the bottom. Its name is only read out, because the card says it better. */
+.dialog:has(> .problems) { width: 100%; max-width: 560px; margin-bottom: 0; padding-bottom: calc(20px + env(safe-area-inset-bottom)); border-width: 1px 0 0; border-radius: 20px 20px 0 0; }
+.dialog:has(> .problems) > header { position: absolute; top: 8px; right: 8px; }
+.dialog:has(> .problems) > header > div { position: absolute; width: 1px; height: 1px; overflow: hidden; clip-path: inset(50%); white-space: nowrap; }
+.dialog .server-problem:first-child .problem-head { padding-right: 36px; }
+.dialog .server-problem { gap: 12px; padding: 0; }
+.dialog .server-problem p:not(.problem-space) { padding: 0; }
+.dialog .server-problem .problem-space { padding: 10px 12px; color: var(--text); }
+.dialog .server-problem + .server-problem { margin-top: 18px; padding-top: 18px; }
+.dialog .server-problem h3 { font-size: 1.05rem; line-height: 1.35; }
+.dialog .server-problem :is(.problem-head p, .problem-note, .problem-ways > p, .problem-space) { font-size: 0.95rem; line-height: 1.4; }
+.dialog .server-problem button { min-height: 48px; border-radius: 12px; }
+.dialog .server-problem .problem-actions button { flex: 1; text-align: center; }

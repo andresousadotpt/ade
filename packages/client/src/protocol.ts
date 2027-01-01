@@ -399,6 +399,22 @@ export type Copy = {
 /** Where sessions and copies are kept, and how much space they take. */
 export type Computer = { data: string; dataBytes: number | null; worktrees: string; copies: Copy[] };
 
+/** The separate copies of a server. `bytes` is null when counting took too long. */
+export type CopiesSpace = { count: number; bytes: number | null };
+
+/** What is wrong with a server. Each kind has its own facts. See docs/problems.md. */
+export type Problem = {
+  id: string;
+  kind: "disk";
+  level: "warning" | "urgent";
+  /** When it began, on the clock of the server. The same until it is over. */
+  since: number;
+  free: number;
+  total: number;
+  /** What is on this disk. */
+  holds: ("data" | "copies")[];
+};
+
 /** A variable of the user. The value of a secret never comes back from the server. */
 export type Variable = {
   id: string;
@@ -473,7 +489,10 @@ export type ClientMessage =
   | { type: "ping"; id: number };
 
 export type ServerMessage =
-  | { type: "ready"; sessions: Session[] }
+  /** An older server sends no problems. */
+  | { type: "ready"; sessions: Session[]; problems?: Problem[] }
+  /** All of them again. */
+  | { type: "problems"; problems: Problem[] }
   | { type: "events"; sessionId: string; events: AdeEvent[] }
   | { type: "reset"; sessionId: string; seq: number }
   | { type: "session"; session: Session }

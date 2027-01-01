@@ -1,5 +1,4 @@
-import type { Computer, Copy } from "@ade/client";
-import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import adeLicence from "../../../LICENSE?raw";
 import gitleaksLicence from "../LICENSE-gitleaks?raw";
 import lucideLicence from "../LICENSE-lucide?raw";
@@ -10,18 +9,19 @@ import markedLicence from "../node_modules/marked/LICENSE?raw";
 import reactLicence from "../node_modules/react/LICENSE?raw";
 import { AgentIcon } from "./agent-icon.tsx";
 import { closeSettings, computer as thisComputer, isMac, openServers, openSettings, openSignIn } from "./app.ts";
+import { copiesSection, copiesSpace, RemoveCopy, useCopies, type Copies } from "./copies.tsx";
 import { copyText } from "./copy.ts";
-import { client, useConnected } from "./core.ts";
+import { client } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
 import { Icon, type IconName } from "./icons.tsx";
 import { shortPath } from "./links.ts";
 import { notificationsOn, setNotifications } from "./news.ts";
-import { moveFocus, PageView, SectionView, shown, words, type Row, type Section } from "./page.tsx";
+import { moveFocus, PageView, SectionView, shown, type Row, type Section } from "./page.tsx";
 import Phones from "./phones.tsx";
 import { AGAIN, RoleSwitch } from "./role-dialog.tsx";
 import { runsHere, useSetup, type Setup } from "./role.ts";
 import "./settings.css";
-import { copyInUse, copyState, foundWords, removal, searchSettings, space, type PageId } from "./settings-pages.ts";
+import { foundWords, searchSettings, space, type PageId } from "./settings-pages.ts";
 import { savedTextSize, setTextSize, TEXT_SIZES, type TextSize } from "./text-size.ts";
 
 export type Page = {
@@ -44,7 +44,7 @@ export default function Settings({ page }: { page: PageId }) {
   const field = useRef<HTMLInputElement>(null);
   const nav = useRef<HTMLElement>(null);
   const [licence, setLicence] = useState<{ name: string; text: string }>();
-  const copies = useComputer();
+  const copies = useCopies("");
   const setup = useSetup();
   const isShown = (id: PageId) => runsHere(setup) || !OF_A_SERVER.has(id);
   const clear = () => {
@@ -121,26 +121,6 @@ const page = (id: PageId, name: string, about: string, icon: IconName, sections:
 
 // This computer
 
-type Copies = ReturnType<typeof useComputer>;
-function useComputer() {
-  const connected = useConnected();
-  const sessions = useSyncExternalStore(client.subscribeSessions, client.sessions);
-  const [answer, setAnswer] = useState<Computer>();
-  const [problem, setProblem] = useState("");
-  const [removing, setRemoving] = useState<string>();
-  const [removed, setRemoved] = useState("");
-  const load = useCallback(() => client.home.computer().then((next) => {
-    setAnswer(next);
-    setProblem("");
-    return next;
-  }), []);
-  const tryLoad = useCallback(() => void load().catch((error: unknown) => setProblem(words(error))), [load]);
-  useEffect(() => {
-    if (connected) tryLoad();
-  }, [connected, tryLoad]);
-  return { answer, problem, load, tryLoad, sessions, removing, setRemoving, removed, setRemoved };
-}
-
 /** It is not on this page, but this is where people look for it first. */
 const ENVIRONMENT: Row = {
   id: "environment", name: "Environment variables", about: "In Servers, because each server has its own", words: "secret secrets key token password api .env env", icon: <Icon name="key" />, found: true,
@@ -155,13 +135,14 @@ const roleSection = (setup: Setup): Section => ({
   }],
 });
 
-function computerPage({ answer, problem, tryLoad, sessions, setRemoving, removed }: Copies, setup: Setup): Page {
+function computerPage(own: Copies, setup: Setup): Page {
+  const { answer, problem, tryLoad } = own;
   const about = `These settings change only ${isMac ? thisComputer : "this computer"}.`;
   const note = problem ? <p className="settings-note">{problem} <button type="button" className="quiet-button" onClick={tryLoad}>Try again</button></p>
     : !answer ? <p className="settings-note">Counting, this can take a moment</p> : undefined;
   if (!answer) return page("computer", "This computer", about, "laptop", [roleSection(setup), { title: "What is kept here", rows: [ENVIRONMENT], note }]);
   const { copies, data, dataBytes, worktrees } = answer;
-  const copiesBytes = copies.some(({ bytes }) => bytes === null) ? null : copies.reduce((sum, { bytes }) => sum + bytes!, 0);
+  const copiesBytes = copiesSpace(copies);
   return page("computer", "This computer", about, "laptop", [
     roleSection(setup),
     {
@@ -172,103 +153,13 @@ function computerPage({ answer, problem, tryLoad, sessions, setRemoving, removed
         { id: "worktrees", name: "Folder for separate copies", about: shortPath(worktrees), icon: <Icon name="folder" />, state: { words: space(copiesBytes), tone: "info" }, control: <CopyPath path={worktrees} what="separate copies" /> },
       ],
     },
-    {
-      title: "Separate copies",
-      rows: copies.map((copy) => {
-        const session = sessions.find(({ id }) => id === copy.sessionId);
-        const busy = copyInUse(session);
-        return {
-          id: copy.path, name: copy.project, words: "separate copies worktree", icon: <Icon name="branch" />,
-          about: [copy.branch ?? "No branch", space(copy.bytes), session?.title ?? "No session"].join(", "),
-          state: busy ? { words: "Its session is working", tone: "info" } : copyState(copy),
-          control: (
-            <button type="button" className="secondary" data-testid="copy-remove" data-path={copy.path} disabled={busy} aria-label={`Delete the copy ${shown(copy.branch ?? copy.project)}`} onClick={() => setRemoving(copy.path)}>Delete</button>
-          ),
-        };
-      }),
-      note: (
-        <>
-          <p className="settings-note" role="status" data-testid="copy-removed">{removed}</p>
-          {copies.length === 0 && <p className="settings-note">There are none. ADE makes one when you start a session with "New worktree".</p>}
-        </>
-      ),
-    },
+    copiesSection(own),
   ]);
 }
 
 function CopyPath({ path, what }: { path: string; what: string }) {
   const [copied, setCopied] = useState(false);
   return <button type="button" className="secondary" aria-label={`Copy the path of the ${what}`} onClick={() => setCopied(copyText(path))}>{copied ? "Copied" : "Copy path"}</button>;
-}
-
-/** Says what would be lost before it deletes anything, from what the server knows now and not from the list. */
-function RemoveCopy({ copies, path }: { copies: Copies; path: string }) {
-  const { load, sessions, setRemoving, setRemoved } = copies;
-  const [copy, setCopy] = useState<Copy>();
-  const [problem, setProblem] = useState("");
-  const [busy, setBusy] = useState(true);
-  const keep = useRef<HTMLButtonElement>(null);
-  const close = () => setRemoving(undefined);
-  const look = useCallback(async () => {
-    setBusy(true);
-    try {
-      const next = (await load()).copies.find((c) => c.path === path);
-      setCopy(next);
-      if (!next) setProblem("This copy is not there any more.");
-    } catch (error) {
-      setCopy(undefined);
-      setProblem(words(error));
-    }
-    setBusy(false);
-  }, [load, path]);
-  useEffect(() => {
-    // Enter must not delete anything by accident.
-    keep.current!.focus();
-    setRemoved("");
-    void look();
-  }, [look]);
-
-  const title = sessions.find(({ id }) => id === copy?.sessionId)?.title;
-  const facts = copy && removal({ ...copy, branch: copy.branch && shown(copy.branch) }, title && shown(title));
-  const remove = async () => {
-    setBusy(true);
-    setProblem("");
-    try {
-      await client.home.removeCopy(path, facts!.lose);
-    } catch (error) {
-      setProblem(words(error));
-      // Something may have changed since the question, and then it must be asked again.
-      return look();
-    }
-    setRemoved(copy!.branch ? `The copy is deleted. The branch ${shown(copy!.branch)} is still there.` : "The copy is deleted.");
-    close();
-    copies.tryLoad();
-  };
-  return (
-    <Dialog name="copy-question" title="Delete this separate copy?" about={copy ? shown([copy.project, copy.branch].filter(Boolean).join(", ")) : ""} close={close}>
-      <p className="copy-path code-order">{shortPath(path)}</p>
-      {!facts ? !problem && <p className="status running">Looking for changes that are not committed</p> : (
-        <>
-          <div className={facts.lose ? "copy-loss lose" : "copy-loss"} data-testid="copy-loss">
-            <p>{facts.loss}</p>
-            {facts.names.length > 0 && (
-              <ul>
-                {facts.names.map((name) => <li key={name} className="code-order">{shown(name)}</li>)}
-                {facts.more > 0 && <li className="more">and {facts.more} more</li>}
-              </ul>
-            )}
-          </div>
-          <p className="form-note">Files that Git ignores, such as .env, are deleted too.</p>
-          <p data-testid="copy-stays">{facts.stays}</p>
-        </>
-      )}
-      {problem && <p className="dialog-error" role="alert">{problem}</p>}
-      <div className="dialog-actions">
-        {facts && <button type="button" className="secondary error" data-testid="copy-remove-sure" disabled={busy} onClick={() => void remove()}>{facts.button}</button>}
-        <button ref={keep} type="button" className="primary" data-testid="copy-keep" onClick={close}>Keep copy</button>
-      </div>
-    </Dialog>
-  );
 }
 
 // Appearance

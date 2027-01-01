@@ -24,6 +24,7 @@ mod options;
 mod phone_attacks;
 mod phone_far;
 mod phones;
+mod problems;
 mod push;
 mod questions;
 mod role;

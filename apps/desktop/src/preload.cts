@@ -17,7 +17,7 @@ electron.contextBridge.exposeInMainWorld("ade", {
   /** Everything gets larger or smaller together, so sizes in pixels stay right. */
   setTextSize(size: unknown): void {
     const factor = TEXT_SIZES.get(size);
-    if (factor !== undefined && Math.abs(electron.webFrame.getZoomFactor() - factor) > 0.001) electron.webFrame.setZoomFactor(factor);
+    if (factor !== undefined) electron.webFrame.setZoomFactor(factor);
   },
   /** Only these three fields go on. The main process checks them again, and chooses the words. */
   notify(notice: unknown): void {

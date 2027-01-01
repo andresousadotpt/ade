@@ -46,7 +46,7 @@ git("init", "--initial-branch", "main");
 git("add", ".");
 git("commit", "--message", "Start");
 
-type Made = { id: string; folder: string; branch: string; status: string };
+type Made = { id: string; folder: string; branch: string; status: string; changes: { files: number } | null };
 /** Asks the server itself, with the page's own right to do so. */
 const ask = <T>(page: Page, method: string, path: string, body?: object) => page.evaluate(async ([method, path, body]) => {
   const { url, token } = await window.ade!.connection();
@@ -77,7 +77,8 @@ try {
   const second = await make(page, "hello clean copy");
   check("the first icon of the rail stays where it was", (await page.locator(id("rail-sessions")).boundingBox())?.y === 44, await page.locator(id("rail-sessions")).boundingBox());
 
-  // Files
+  // Files. The panel opens with Changed when a change is known by then.
+  await until("the change is counted", async () => (await sessionOf(page, first.id)).changes?.files === 1);
   await page.click(id(`session-${first.id}`));
   await page.evaluate(() => (document.activeElement as HTMLElement).blur());
   await page.keyboard.press("Alt+KeyF");

@@ -77,12 +77,20 @@ const ADDRESS = /\b([a-z][a-z0-9+.-]{1,30}):\/\/([^\s:@/'"`<>]{0,200}):([^\s@/'"
 const USUAL = new Set(["password", "pass", "postgres", "mysql", "root", "admin", "secret", "user", "test", "testing", "guest", "minio", "minioadmin", "docker", "dev", "development", "local", "localhost", "example", "redis", "mongo"]);
 const ADDRESSES: [RegExp, string][] = [[/^(?:postgres|mysql|maria|mongo|cockroach|sqlserver|mssql)/, "DATABASE_URL"], [/^redis|^valkey/, "REDIS_URL"], [/^amqp/, "AMQP_URL"], [/^smtp/, "SMTP_URL"]];
 
+/** So much of a value says how mixed it is. A text can have a long value at each of many places. */
+const LOOKED_AT = 256;
+const counts = new Uint16Array(65_536);
 /** How mixed the characters are, in bits for each one. Words and repeated letters have few. */
 export function mixedness(text: string): number {
-  const counts = new Map<string, number>();
-  for (const char of text) counts.set(char, (counts.get(char) ?? 0) + 1);
+  const length = Math.min(text.length, LOOKED_AT);
+  for (let i = 0; i < length; i++) counts[text.charCodeAt(i)]!++;
   let bits = 0;
-  for (const count of counts.values()) bits -= (count / text.length) * Math.log2(count / text.length);
+  for (let i = 0; i < length; i++) {
+    const count = counts[text.charCodeAt(i)]!;
+    // Each character once, and then the counts are empty again for the next text.
+    if (count > 0) bits -= (count / length) * Math.log2(count / length);
+    counts[text.charCodeAt(i)] = 0;
+  }
   return bits;
 }
 
@@ -95,7 +103,7 @@ function trimmed(value: string): string {
 }
 /** An own rule needs more than a word: a digit or a sign that no word has. */
 const looksSecret = (value: string, mixed: number) =>
-  /[\d!@#$%^&*+=/?]/.test(value) && !CODE.test(value) && !PATH.test(value) && !EXAMPLE.test(value) && !/^\d+$/.test(value) && mixedness(value) >= mixed;
+  /[\d!@#$%^&*+=/?]/.test(value) && mixedness(value) >= mixed && !CODE.test(value) && !PATH.test(value) && !EXAMPLE.test(value) && !/^\d+$/.test(value);
 
 /** The keys in some texts, each one once, in the order of the texts. */
 export function keysIn(texts: readonly string[]): FoundKey[] {

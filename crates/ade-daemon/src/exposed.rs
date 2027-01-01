@@ -365,7 +365,7 @@ mod tests {
     }
     impl Join for Vec<String> {
         fn join(&self) -> String {
-            self.as_slice().join(" ")
+            <[String]>::join(self, " ")
         }
     }
 

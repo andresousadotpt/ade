@@ -126,7 +126,7 @@ it("knows how mixed a text is", () => {
 });
 
 it("is fast, also for a big text that nearly matches", () => {
-  for (const part of ["eyJ", "-----BEGIN PRIVATE KEY-----", "token=", "a://b:c", "sk-ant-api03-", "password is ", "AAAA.", `${some(MIXED, 60)} `, "a", "a_KEY", "https://a:", "xoxb-1"]) {
+  for (const part of ["eyJ", "-----BEGIN PRIVATE KEY-----", "token=", "token=ab1", "token=Zq8!kV2x", "a://b:c", "sk-ant-api03-", "password is ", "AAAA.", `${some(MIXED, 60)} `, "a", "a_KEY", "https://a:", "xoxb-1"]) {
     const text = part.repeat(Math.ceil(200_000 / part.length));
     const before = performance.now();
     keysIn([text]);

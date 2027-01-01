@@ -28,6 +28,7 @@ use crate::store::{Store, now_ms};
 use crate::variables::{key_for_sealing, read_key, seal_text, unseal};
 
 pub use http::routes;
+pub use read::{ItemKind, check_project};
 use send::{Live, Problem, Sender};
 
 const MAX_ACCOUNTS: usize = 20;

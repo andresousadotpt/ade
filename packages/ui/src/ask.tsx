@@ -121,8 +121,11 @@ function Options({ sessionId, row, ready, complete }: { sessionId: string; row: 
     if (counts(event.nativeEvent)) client.answer(sessionId, row.id, option.id);
   };
   const primary = row.options.find((o) => o.kind === "allow_once");
+  // An approval can be older than the text that other people wrote. The server takes no answer then that counts more than once.
+  const guarded = useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === sessionId)?.guarded === true);
+  const offered = guarded ? row.options.filter(({ kind }) => kind !== "allow_always") : row.options;
   // A thumb covers a button, so on a phone the refusals come last, apart from the rest.
-  const options = entry.phone ? [...row.options].sort((a, b) => Number(!isAllow(a.kind)) - Number(!isAllow(b.kind))) : row.options;
+  const options = entry.phone ? [...offered].sort((a, b) => Number(!isAllow(a.kind)) - Number(!isAllow(b.kind))) : offered;
   return (
     <div ref={element} className="ask-options">
       {options.map((option, i) => (

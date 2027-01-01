@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { About, CodeAbout, CodeAccount, CodeProgram, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, SignInState, TerminalRun, Turn, Variables } from "./protocol.ts";
+import type { About, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, SignInState, TerminalRun, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -31,6 +31,10 @@ function checked<T>(what: string, check: Check): (value: unknown) => T {
   };
 }
 
+const codeKind = oneOf("issue", "change");
+const codeRef = shape({ app: oneOf("github", "gitlab"), address: text, project: text, kind: codeKind, number });
+const outside = shape({ item: codeRef, parts: listOf(shape({ id: maybe(text), title: text, text })) });
+
 const session = shape({
   id: text,
   title: text,
@@ -42,7 +46,9 @@ const session = shape({
   updatedAt: number,
   live: flag,
   statusAt: number,
-  waiting: nullOr(oneOf("approval", "question", "value", "command")),
+  waiting: nullOr(oneOf("approval", "question", "value", "command", "proposal")),
+  guarded: optional(flag),
+  items: optional(listOf(codeRef)),
   settled: flag,
   branch: nullOr(text),
   worktree: flag,
@@ -98,12 +104,12 @@ const signIn: Check = (value) => shape({ step: oneOf(...Object.keys(SIGN_IN)) })
 
 const image = shape({ id: text, type: text, width: number, height: number, bytes: number, name: text });
 const comment = shape({ image: text, x: number, y: number, width: number, height: number, text });
-const waiting = shape({ id: text, text, images: listOf(image), files: optional(listOf(text)), comments: optional(listOf(comment)), when: oneOf("next_step", "after_turn"), from: optional(text) });
+const waiting = shape({ id: text, text, images: listOf(image), files: optional(listOf(text)), comments: optional(listOf(comment)), when: oneOf("next_step", "after_turn"), from: optional(text), outside: maybe(outside) });
 
 const option = shape({ id: text, name: text, category: oneOf("model", "thought_level"), value: text, choices: listOf(shape({ value: text, name: text, description: text, group: nullOr(text) })) });
 export const readOptions = checked<AgentOption[]>("a list of choices", listOf(option));
 export const readCommands = checked<AgentCommand[]>("a list of commands", listOf(shape({ name: text, description: text, hint: nullOr(text) })));
-export const readFolder = checked<FolderInfo>("a folder", shape({ git: flag, branch: nullOr(text), dirty: flag, project: text }));
+export const readFolder = checked<FolderInfo>("a folder", shape({ git: flag, branch: nullOr(text), dirty: flag, project: text, origin: maybe(text) }));
 
 const project = shape({ key: text, name: text });
 const environment = oneOf("development", "staging");
@@ -146,6 +152,29 @@ export const readCodeAccounts = checked<CodeAccount[]>("its accounts", distinct(
 export const readCodeAccount = checked<CodeAccount>("its accounts", codeAccount);
 export const readCodeAbout = checked<CodeAbout>("an account", shape(codeAbout));
 export const readCodeProgram = checked<CodeProgram>("its programs", shape({ state: oneOf("missing", "signed_out", "ready"), login: nullOr(text) }));
+
+const person = shape({ login: text, trust: oneOf("inside", "outside", "unknown") });
+const codeProject = shape({ path: text, name: text, url: text, private: flag, archived: flag, branch: nullOr(text) });
+const codeItem = { kind: codeKind, project: text, number, url: text, title: text, state: oneOf("open", "closed", "merged"), draft: flag, author: person, updatedAt: number, labels: listOf(text), comments: nullOr(number) };
+const codeChange = shape({
+  from: text, to: text, commit: text, fork: flag, added: nullOr(number), removed: nullOr(number), files: nullOr(number), merge: oneOf("ready", "checking", "conflicts", "blocked", "no"),
+  reason: nullOr(text), approvals: shape({ by: listOf(text), wanted: nullOr(number), changes: listOf(text) }),
+});
+const codeComment = shape({ id: text, author: person, text, at: number, path: nullOr(text), line: nullOr(number), resolved: nullOr(flag), thread: text });
+const next = nullOr(text);
+export const readCodeProjects = checked<{ projects: CodeProject[]; next: string | null }>("a list of projects", shape({ projects: listOf(codeProject), next }));
+export const readCodeProject = checked<CodeProject>("a project", codeProject);
+export const readCodeItems = checked<{ items: CodeItem[]; next: string | null }>("a list of issues", shape({ items: listOf(shape(codeItem)), next }));
+export const readCodeItem = checked<CodeItem>("an issue", shape(codeItem));
+export const readCodeDetail = checked<CodeDetail>("an issue", shape({ ...codeItem, text, change: nullOr(codeChange) }));
+export const readCodeComments = checked<{ comments: CodeComment[]; next: string | null }>("a list of comments", shape({ comments: distinct(codeComment), next }));
+export const readCodeComment = checked<CodeComment>("a comment", codeComment);
+export const readCodeChecks = checked<CodeChecks>("a list of checks", shape({ checks: distinct(shape({ id: text, name: text, state: oneOf("waiting", "running", "passed", "failed", "warning", "skipped"), url: nullOr(text), group: nullOr(text) })), partly: flag }));
+const commits = distinct(shape({ id: text, title: text }));
+export const readMore = checked<Pick<Push, "commits" | "more">>("the commits", shape({ commits, more: number }));
+export const readPushable = checked<Push>("its branch", shape({
+  branch: nullOr(text), commit: nullOr(text), url: nullOr(text), place: nullOr(text), main: nullOr(text), commits, more: number, dirty: flag, problem: nullOr(text),
+}));
 
 const isMessage = shape({ type: text });
 /** What is in each message that ADE reads. The rest of an event is for one session only, and so an error there is, too. */

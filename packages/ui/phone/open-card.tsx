@@ -10,6 +10,17 @@ export function OpenCard({ sessionId }: { sessionId: string }) {
   const agent = useAgentName(sessionId);
   if (!row) return null;
   if (row.type === "question") return <QuestionCard key={`${sessionId}:${row.id}`} sessionId={sessionId} row={row} />;
+  if (row.type === "proposal") {
+    return (
+      <section className="question-card elsewhere" data-testid="proposal-card" role="status">
+        <Icon name="request" size={20} />
+        <div>
+          <h2>{agent} wrote {row.what === "request" ? "a pull request" : "an answer"} for you to send</h2>
+          <p>Look at it and send it on your computer</p>
+        </div>
+      </section>
+    );
+  }
   const value = row.type === "secret";
   return (
     <section className="question-card elsewhere" data-testid={value ? "secret-card" : "command-card"} role="status">

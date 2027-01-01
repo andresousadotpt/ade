@@ -195,7 +195,7 @@ function ServerRow({ server, sessions, look, now, remove }: { server: Server; se
   );
 }
 
-const WANTS = { approval: "wants your approval", question: "has a question", value: "needs a value", command: "wants to run a command with secrets" } as const;
+const WANTS = { approval: "wants your approval", question: "has a question", value: "needs a value", command: "wants to run a command with secrets", proposal: "wrote something for you to send" } as const;
 
 function WaitingRow({ session, server, now }: { session: Session; server: Server; now: number }) {
   const agent = useAgent(session.agent, session.id);

@@ -8,7 +8,7 @@ use std::process::Stdio;
 use std::sync::Arc;
 
 use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode};
-use tokio::io::{AsyncRead, AsyncReadExt};
+use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
 use tokio::process::Command;
 use tokio::sync::{Mutex, OwnedMutexGuard, oneshot};
 use tokio::time::timeout;
@@ -52,9 +52,11 @@ pub struct Programs {
 }
 
 /// Runs a program to its end, also when nobody waits for it any more. `kept` is free again then.
+/// It reads `input`.
 async fn run(
     program: &str,
     arguments: &[&str],
+    input: Option<&str>,
     most: usize,
     kept: OwnedMutexGuard<()>,
 ) -> Result<Said, Failed> {
@@ -71,7 +73,10 @@ async fn run(
         .env("NO_COLOR", "1")
         // Both read the repository of the folder that they start in.
         .current_dir("/")
-        .stdin(Stdio::null())
+        .stdin(match input {
+            Some(_) => Stdio::piped(),
+            None => Stdio::null(),
+        })
         .stdout(Stdio::piped())
         // It can repeat anything.
         .stderr(Stdio::null());
@@ -83,6 +88,13 @@ async fn run(
             _ => Failed::Other,
         })?;
     let out = child.stdout.take().ok_or(Failed::Other)?;
+    if let (Some(mut to), Some(input)) = (child.stdin.take(), input) {
+        let input = input.to_owned();
+        // It can end without reading all. Its answer tells what happened.
+        tokio::spawn(async move {
+            let _ = to.write_all(input.as_bytes()).await;
+        });
+    }
     let (done, answer) = oneshot::channel();
     tokio::spawn(async move {
         let _kept = kept;
@@ -128,32 +140,40 @@ impl Programs {
         let arguments = ["auth", "token", "--hostname", "github.com"];
         if let Some(login) = login {
             let arguments = [&arguments[..], &["--user", login]].concat();
-            let said = run("gh", &arguments, MAX_TOKEN_ANSWER, kept().await).await?;
+            let said = run("gh", &arguments, None, MAX_TOKEN_ANSWER, kept().await).await?;
             if let Some(token) = read_token(&said) {
                 return Ok(token);
             }
             // An older one knows no users. Whose token it is will be checked.
         }
-        let said = run("gh", &arguments, MAX_TOKEN_ANSWER, kept().await).await?;
+        let said = run("gh", &arguments, None, MAX_TOKEN_ANSWER, kept().await).await?;
         read_token(&said).ok_or(Problem::Ended)
     }
 
     /// Asks through `glab`, which prints the answer as it came.
-    pub async fn glab(&self, address: &str, path: &str) -> Result<Raw, Problem> {
+    /// With a `body`, it makes something new.
+    pub async fn glab(
+        &self,
+        address: &str,
+        path: &str,
+        body: Option<&str>,
+    ) -> Result<Raw, Problem> {
         let host = glab_host(address).ok_or(Problem::Strange)?;
         let path = path.trim_start_matches('/');
-        let arguments = [
-            "api",
-            "--hostname",
-            host,
-            "--include",
-            "--method",
-            "GET",
-            "--",
-            path,
-        ];
+        let mut arguments = vec!["api", "--hostname", host, "--include", "--method"];
+        match body {
+            None => arguments.push("GET"),
+            Some(_) => arguments.extend([
+                "POST",
+                "--header",
+                "Content-Type: application/json",
+                "--input",
+                "-",
+            ]),
+        }
+        arguments.extend(["--", path]);
         let kept = Arc::clone(&self.glab).lock_owned().await;
-        let said = run("glab", &arguments, MAX_ANSWER, kept).await?;
+        let said = run("glab", &arguments, body, MAX_ANSWER, kept).await?;
         // Without an answer it was not signed in, or there was no connection. It says so in words only.
         read_answer(&said.text).ok_or(if said.is_ok {
             Problem::Strange

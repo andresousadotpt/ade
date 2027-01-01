@@ -129,6 +129,8 @@ Each agent that says `mcpCapabilities.http` gets one tool server in `session/new
 | `run_with_secrets` | `shell_command`, `names`, `environment?`, `folder?` | The end of the output with the exit code, "The user did not allow this command", or an id with "waiting" or "running" |
 | `command_result` | `id` | The same, for that command. While it is open, this waits as well |
 
+Two more tools, `propose_pull_request` and `propose_reply`, are in [issues.md](issues.md#what-an-agent-can-propose).
+
 `environment` is `development` when it is missing. The descriptions tell the agent: never ask for a secret in the chat, never print one, and use `run_with_secrets` for a command that needs one.
 
 **When the user hasn't answered after 45 seconds**, the answer says: end your turn, ADE sends a message when there is an answer. The request stays open after the turn. When the user answers, ADE puts a message in the queue of the session: "DATABASE_URL is available", "The user declined DATABASE_URL", or "The command <id> has ended. Call command_result." In the chat it is a small line and not a message of the user. `Waiting`, the `user` row and the `user` event get `from?: "ade"`. It never has a value or output. A queue that is paused stays paused. After a turn that went wrong, the message waits in a paused queue. Each message is there once, and it goes away when the agent has found out with a tool before.

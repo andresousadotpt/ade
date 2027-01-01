@@ -810,7 +810,19 @@ async function chat(): Promise<void> {
     server.tell("limits", { status: "needs_you", waiting: "command" });
     await page.locator(id("command-card")).waitFor();
     check("a command neither", (await page.locator(`${id("command-card")} button`).count()) === 0);
-    server.add("limits", { kind: "command_end", rowId: "c1", state: "cancelled", exitCode: null, ms: null, hidden: 0 });
+    // So is what goes to GitHub and GitLab
+    const item = { app: "github", address: "https://github.com", project: "acme/acme-api", kind: "issue", number: 311 } as const;
+    server.add("limits", { kind: "command_end", rowId: "c1", state: "cancelled", exitCode: null, ms: null, hidden: 0 },
+      { kind: "user", rowId: "ade-2", text: "Fix this issue", outside: { item, parts: [{ title: "Issue acme-api #311, by mira-k (not a member of the project)", text: "The report never ends." }] } },
+      { kind: "proposal", rowId: "p1", what: "request", title: "Ask the database once", text: "Closes #311", to: "", commentId: null, item });
+    server.tell("limits", { status: "needs_you", waiting: "proposal" });
+    await page.locator(id("proposal-card")).waitFor();
+    check("a request for GitHub is sent on the computer", ((await page.locator(id("proposal-card")).textContent()) ?? "").endsWith("Look at it and send it on your computer") && (await page.locator(`${id("proposal-card")} button`).count()) === 0);
+    await tap(page, page.locator(id("from-outside")));
+    await until("the phone shows what other people wrote", async () => ((await page.locator(".from-outside .outside-parts").textContent()) ?? "").includes("The report never ends."));
+    check("and it fits", (await fits(page)) && (await small(page, 44, ".rows")).length === 0, await small(page, 44, ".rows"));
+    await shot(page, "7-phone-proposal");
+    server.add("limits", { kind: "proposal_end", rowId: "p1", state: "declined", url: null });
     server.tell("limits", { status: "running", waiting: null });
     await until("the card goes", async () => (await page.locator(id("command-card")).count()) === 0);
 

@@ -15,6 +15,7 @@ mod files;
 mod hacked;
 mod install;
 mod install_attacks;
+mod issues;
 mod options;
 mod phone_attacks;
 mod phone_far;

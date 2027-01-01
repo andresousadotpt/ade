@@ -1,10 +1,10 @@
 import type { Cache } from "./cache.ts";
-import { readAbout, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeProgram, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readTurns, readVariables } from "./check.ts";
+import { readAbout, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { CodeAbout, CodeAccount, CodeHostKind, CodeProgram, CodeWanted, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -74,10 +74,12 @@ type Sending = {
 };
 /** A message that the user takes back to change it. */
 type Taking = { message: Waiting; afterSeq: number; done: (message: Waiting | undefined) => void };
-export type PromptOptions = { images?: string[]; /** Paths that the user chose, inside the folder of the session. */ files?: string[]; /** On images of this message. */ comments?: ImageComment[]; when?: When; /** Stops the agent, or lets it read this at the next step. */ now?: boolean };
+type CodePlace = Pick<CodeItem, "project" | "kind" | "number">;
+export type PromptOptions = { images?: string[]; /** Paths that the user chose, inside the folder of the session. */ files?: string[]; /** On images of this message. */ comments?: ImageComment[]; when?: When; /** What other people wrote. It always waits for the end of the turn. */ outside?: Outside; /** Stops the agent, or lets it read this at the next step. */ now?: boolean };
 /** Messages that wait for the agent. Paused: nothing starts by itself. */
 export type WaitingList = { paused: boolean; messages: Waiting[] };
 const NOTHING_WAITS: WaitingList = { paused: false, messages: [] };
+const TOO_OLD = "ADE there is too old for text of other people. Update it first";
 const TAKE_TIMEOUT = 10_000;
 
 const sameMessage = (a: { text: string; images: string[] }, text: string, images: Image[] | undefined): boolean =>
@@ -92,6 +94,16 @@ export class VariablesExist extends Error {
   constructor(message: string, names: string[]) {
     super(message);
     this.names = names;
+  }
+}
+/** More commits would go along than the user saw, and nothing was pushed. */
+export class MoreCommits extends Error {
+  readonly commits: Push["commits"];
+  readonly more: number;
+  constructor(message: string, { commits, more }: Pick<Push, "commits" | "more">) {
+    super(message);
+    this.commits = commits;
+    this.more = more;
   }
 }
 /** An error with a word for the app, such as `certificate`. Its message can be shown. */
@@ -466,14 +478,16 @@ export class AdeClient {
   // What the user asks. Nothing is kept to send later: by then it could mean something else.
 
   /** Ends when the message is in the session, or when it is certain or likely that it is not. */
-  prompt(sessionId: string, text: string, { images = [], files = [], comments = [], when, now = false }: PromptOptions = {}): Promise<PromptResult> {
+  prompt(sessionId: string, text: string, { images = [], files = [], comments = [], when, outside, now = false }: PromptOptions = {}): Promise<PromptResult> {
     const view = this.#views.get(sessionId);
     if (!view) return Promise.resolve({ ok: false, message: "This session is not open" });
+    // It would leave the text out, and say nothing.
+    if (outside && this.#sessions.find((s) => s.id === sessionId)?.guarded === undefined) return Promise.resolve({ ok: false, message: TOO_OLD });
     if (view.sending) return Promise.resolve({ ok: false, message: "The last message is still on its way" });
     this.#setProblem(view, "");
     const known = this.#sessions.find((s) => s.id === sessionId);
     const afterSeq = view.state.loaded ? view.state.lastSeq : (known?.lastSeq ?? 0);
-    if (!this.#send({ type: "prompt", sessionId, text, ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}), ...(comments.length > 0 ? { comments } : {}), ...(when ? { when } : {}) })) {
+    if (!this.#send({ type: "prompt", sessionId, text, ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}), ...(comments.length > 0 ? { comments } : {}), ...(when ? { when } : {}), ...(outside ? { outside } : {}) })) {
       this.#setProblem(view, OFFLINE);
       return Promise.resolve({ ok: false, message: OFFLINE });
     }
@@ -594,7 +608,11 @@ export class AdeClient {
   answerCommand(sessionId: string, rowId: string, answer: CommandAnswer, changes: number | null): Promise<PromptResult> {
     return this.#answerCard(sessionId, rowId, answer, "commands", { answer, changes });
   }
-  async #answerCard(sessionId: string, rowId: string, picked: string, kind: "secrets" | "commands", body: object): Promise<PromptResult> {
+  /** It was sent, and this is where it is now. Or the user doesn't want to send it. */
+  answerProposal(sessionId: string, rowId: string, state: "sent" | "declined", url: string | null = null): Promise<PromptResult> {
+    return this.#answerCard(sessionId, rowId, state, "proposals", { state, url });
+  }
+  async #answerCard(sessionId: string, rowId: string, picked: string, kind: "secrets" | "commands" | "proposals", body: object): Promise<PromptResult> {
     const view = this.#views.get(sessionId);
     if (!view || !this.canAnswer(sessionId)) return { ok: false, message: OFFLINE };
     if (view.answering.has(rowId)) return { ok: false, message: "" };
@@ -861,13 +879,17 @@ export class AdeClient {
   }
 
   /** Makes a session and starts its agent. Throws an error whose message can be shown. */
-  async createSession(wanted: NewSession): Promise<Session> {
+  createSession = (wanted: NewSession): Promise<Session> => this.#createSession("/sessions", wanted);
+  /** The same with text that other people wrote, and with the rules for it. */
+  createGuarded = (wanted: NewGuarded): Promise<Session> => this.#createSession("/sessions/outside", wanted);
+  async #createSession(path: string, wanted: NewSession): Promise<Session> {
     let response: Response;
     try {
-      response = await this.#request("/sessions", { method: "POST", body: JSON.stringify(wanted) });
+      response = await this.#request(path, { method: "POST", body: JSON.stringify(wanted) });
     } catch {
       throw new Error(MAYBE_STARTED);
     }
+    if (path !== "/sessions" && (response.status === 404 || response.status === 405)) throw new Error(TOO_OLD);
     const body = (await response.json().catch(() => ({}))) as { session?: Session; error?: string };
     if (!response.ok || !body.session) throw new Error(body.error || `The server answered with an error (${response.status})`);
     const session = this.#own(readSession(body.session));
@@ -1030,6 +1052,35 @@ export class AdeClient {
   /** Nothing: it is called by its login again. */
   nameCode = (id: string, name: string): Promise<unknown> => this.#post(`/code/accounts/${encodeURIComponent(id)}/name`, { name });
   removeCode = (id: string): Promise<unknown> => this.#post(`/code/accounts/${encodeURIComponent(id)}/remove`, {});
+
+  codeProjects = async (id: string, page: string | null = null): Promise<{ projects: CodeProject[]; next: string | null }> => readCodeProjects(await this.#code(id, "projects", { page }));
+  codeItems = async (id: string, list: CodeList, page: string | null = null): Promise<{ items: CodeItem[]; next: string | null }> => readCodeItems(await this.#code(id, "items", { ...list, page }));
+  codeItem = async (id: string, { project, kind, number }: CodePlace): Promise<CodeDetail> => readCodeDetail((await this.#code<{ item: unknown }>(id, "item", { project, kind, number })).item);
+  codeComments = async (id: string, { project, kind, number }: CodePlace, page: string | null = null): Promise<{ comments: CodeComment[]; next: string | null }> => readCodeComments(await this.#code(id, "comments", { project, kind, number, page }));
+  codeChecks = async (id: string, { project, number }: CodePlace, commit: string): Promise<CodeChecks> => readCodeChecks(await this.#code(id, "checks", { project, number, commit }));
+  codeProject = async (id: string, project: string): Promise<CodeProject> => readCodeProject((await this.#code<{ project: unknown }>(id, "project", { project })).project);
+  /** These two send something there. Nothing is ever sent again by itself. */
+  createChange = async (id: string, change: NewChange): Promise<CodeItem> => readCodeItem((await this.#post<{ item: unknown }>(`/code/accounts/${encodeURIComponent(id)}/change`, change)).item);
+  writeComment = async (id: string, comment: NewComment): Promise<CodeComment> => readCodeComment((await this.#post<{ comment: unknown }>(`/code/accounts/${encodeURIComponent(id)}/comment`, comment)).comment);
+  #code<T>(id: string, what: string, asked: Record<string, string | number | null>): Promise<T> {
+    const given = Object.entries(asked).filter(([, value]) => value !== null).map(([name, value]) => [name, String(value)]);
+    return this.#look(`/code/accounts/${encodeURIComponent(id)}/${what}?${new URLSearchParams(given)}`);
+  }
+
+  // From a session to a request. Its own server pushes, with the sign-in of that computer.
+
+  pushable = async (sessionId: string): Promise<Push> => readPushable(await this.#look(`/sessions/${encodeURIComponent(sessionId)}/push`));
+  /** Only when the commit and the address are still those that the user saw. It throws MoreCommits when there are others. */
+  async pushBranch(sessionId: string, seen: SeenPush): Promise<void> {
+    const response = await this.#request(`/sessions/${encodeURIComponent(sessionId)}/push`, { method: "POST", body: JSON.stringify(seen) });
+    if (response.status === 409) {
+      const answer = (await response.clone().json().catch(() => ({}))) as { error?: string; commits?: unknown };
+      if (Array.isArray(answer.commits)) throw new MoreCommits(answer.error ?? "", readMore(answer));
+    }
+    await this.#answer(response);
+  }
+  /** The session belongs to this, and the lists show it there. */
+  addItem = (sessionId: string, item: CodeRef): Promise<unknown> => this.#post(`/sessions/${encodeURIComponent(sessionId)}/items`, { item });
 
   // Backups of this computer. Only its own app may ask. The words of the user never go to a server.
 
@@ -1220,7 +1271,8 @@ export class AdeClient {
       else if (event.kind === "question") view.asked = "question";
       else if (event.kind === "secret") view.asked = "value";
       else if (event.kind === "command" && event.state === "waiting") view.asked = "command";
-      else if ((event.kind === "ask_end" || event.kind === "question_end" || event.kind === "secret_end" || event.kind === "command_start" || event.kind === "command_end") && view.answering.delete(event.rowId)) this.#requestChange();
+      else if (event.kind === "proposal") view.asked = "proposal";
+      else if ((event.kind === "ask_end" || event.kind === "question_end" || event.kind === "secret_end" || event.kind === "proposal_end" || event.kind === "command_start" || event.kind === "command_end") && view.answering.delete(event.rowId)) this.#requestChange();
     }
     if (gap) this.#gap(view);
     else this.#caughtUp(view);

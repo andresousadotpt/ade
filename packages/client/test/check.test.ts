@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readAbout, readAgents, readCommands, readFolder, readMessage, readOptions, readPage, readRuns, readSaved, readSession, readSessions, readShared, readTurn, readVariables } from "../src/check.ts";
+import { readAbout, readAgents, readCodeAccount, readCodeChecks, readCodeComment, readCodeDetail, readCodeProject, readCommands, readFolder, readMessage, readOptions, readPage, readPushable, readRuns, readSaved, readSession, readSessions, readShared, readTurn, readVariables } from "../src/check.ts";
 import { FakeServer } from "./fake-server.ts";
 
 const without = (value: object, name: string) => Object.fromEntries(Object.entries(value).filter(([key]) => key !== name));
@@ -79,6 +79,19 @@ describe("what a server sends", () => {
     for (const wrong of [null, {}, { step: "constructor" }, { step: "closed" }, { step: "working", methodId: "a", link: {} }, { ...choose, methods: [{ ...method, env: null }] }, { ...choose, methods: [{ ...method, env: { A: 1 } }] }]) {
       expect(() => state(wrong), JSON.stringify(wrong)).toThrow("can't read");
     }
+  });
+
+  it("is what GitHub and GitLab said, with everything that the screens show", () => {
+    const author = { login: "octo-dev", trust: "inside" };
+    const change = { from: "fix", to: "main", commit: "1f", fork: false, added: null, removed: 2, files: 1, merge: "ready", reason: null, approvals: { by: ["lena-h"], wanted: null, changes: [] } };
+    strict(readCodeAccount, { login: "octo-dev", name: "Octo", rights: null, endsAt: null, id: "a", kind: "github", address: "https://github.com", givenName: null, how: "token", state: "ok", limitedUntil: null, certificate: false, addedAt: 1 });
+    strict(readCodeProject, { path: "acme/acme-api", name: "acme-api", url: "https://github.com/acme/acme-api", private: true, archived: false, branch: "main" });
+    strict(readCodeDetail, { kind: "change", project: "acme/acme-api", number: 318, url: "https://github.com", title: "Fix", state: "open", draft: false, author, updatedAt: 1, labels: ["bug"], comments: null, text: "", change });
+    strict(readCodeComment, { id: "c12", author, text: "Why?", at: 1, path: "src/a.ts", line: 4, resolved: null, thread: "c12" });
+    strict(readCodeChecks, { checks: [{ id: "1", name: "unit", state: "failed", url: null, group: null }], partly: false });
+    strict(readPushable, { branch: null, commit: null, url: null, place: null, main: null, commits: [{ id: "1f", title: "Fix" }], more: 0, dirty: false, problem: null });
+    // A member is someone whose comments an agent gets, so nothing else may pass as one.
+    expect(() => readCodeComment({ id: "c12", author: { ...author, trust: "owner" }, text: "", at: 1, path: null, line: null, resolved: null, thread: "c12" })).toThrow("can't read");
   });
 
   it("is a message, and what ADE doesn't know in it stays", () => {

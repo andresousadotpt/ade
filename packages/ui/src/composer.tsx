@@ -28,7 +28,11 @@ type AgentState = "no" | "idle" | "waits" | "working" | "steers";
 function agentState(sessionId: string): AgentState {
   const session = client.sessions().find((s) => s.id === sessionId);
   if (!session?.live) return "no";
-  if (session.status === "needs_you" && (session.waiting === "value" || session.waiting === "command") && client.turnEnded(sessionId)) return "waits";
+  if (session.status === "needs_you" && client.turnEnded(sessionId)) {
+    // Nobody waits for the answer to a proposal, so there is nothing to stop.
+    if (session.waiting === "proposal") return "idle";
+    if (session.waiting === "value" || session.waiting === "command") return "waits";
+  }
   return session.status === "done" ? "idle" : session.steers ? "steers" : "working";
 }
 

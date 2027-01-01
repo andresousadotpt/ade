@@ -101,5 +101,7 @@ export function newTokenPage(kind: CodeHostKind, address: string): string {
   if (kind === "github") return `${address}/settings/personal-access-tokens/new?name=ADE&expires_in=90&issues=read&pull_requests=read&actions=read&statuses=read`;
   return `${address}/-/user_settings/personal_access_tokens?name=ADE&scopes=read_api`;
 }
+/** What to change on that page for more than reading. */
+export const writeWords = (kind: CodeHostKind): string => `The page is filled in for reading. To create ${kind === "github" ? "pull requests and write comments from ADE too, give it Read and write for Issues and Pull requests there" : "merge requests and write comments from ADE too, choose api there. That is everything that you can do"}.`;
 /** The page where the user can delete one. */
 export const tokensPage = (kind: CodeHostKind, address: string): string => (kind === "github" ? `${address}/settings/tokens` : `${address}/-/user_settings/personal_access_tokens`);

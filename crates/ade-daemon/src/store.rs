@@ -27,10 +27,11 @@ use crate::backup;
 use crate::log;
 use crate::model::{
     AgentCommand, AskState, ChangeCounts, CommandState, Environment, Event, EventBody, Exposed,
-    Image, Level, QuestionState, Queue, Reply, Row, RowBody, Said, SecretState, Session, Status,
-    Step, ToolState, Turn, Waiting,
+    Image, Level, ProposalState, QuestionState, Queue, Reply, Row, RowBody, Said, SecretState,
+    Session, Status, Step, ToolState, Turn, Waiting,
 };
 use crate::options::{self, Chosen, Offer};
+use crate::outside::{CodeRef, MAX_ITEMS};
 use crate::shared;
 use crate::transcript::row_id;
 use crate::turns::{self, LastTurn};
@@ -70,7 +71,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     exposed    TEXT,
     model      TEXT,
     steers     INTEGER NOT NULL DEFAULT 0,
-    sees_images INTEGER
+    sees_images INTEGER,
+    guarded    INTEGER NOT NULL DEFAULT 0,
+    items      TEXT
 );
 -- json is the complete event, exactly as it is sent.
 CREATE TABLE IF NOT EXISTS events (
@@ -230,6 +233,8 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "model", "TEXT"),
     ("sessions", "steers", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "sees_images", "INTEGER"),
+    ("sessions", "guarded", "INTEGER NOT NULL DEFAULT 0"),
+    ("sessions", "items", "TEXT"),
     ("live", "base", "TEXT"),
     ("phones", "push", "TEXT"),
     ("variables", "unseen", "INTEGER NOT NULL DEFAULT 0"),
@@ -315,6 +320,10 @@ pub struct Work {
     pub abilities: Option<Abilities>,
     /// The project and the name of ADE's tools, for a session from before they were noted.
     pub place: Option<(Option<String>, String)>,
+    /// It gets text that other people wrote. This never ends.
+    pub guard: bool,
+    /// An issue or a request that the session belongs to from now on.
+    pub item: Option<CodeRef>,
 }
 
 /// What an agent said that it can do.
@@ -377,6 +386,8 @@ impl Work {
             && !self.turn_ends
             && self.abilities.is_none()
             && self.place.is_none()
+            && !self.guard
+            && self.item.is_none()
     }
 }
 
@@ -752,6 +763,15 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
                 save_look(&tx, entry, look)?;
                 turns::note_changes(&tx, entry, now)?;
             }
+            entry.session.guarded |= job.work.guard;
+            if let Some(item) = &job.work.item {
+                let items = &mut entry.session.items;
+                items.retain(|other| other != item);
+                items.push(item.clone());
+                // The oldest one goes.
+                let many = items.len().saturating_sub(MAX_ITEMS);
+                items.drain(..many);
+            }
             if let Some(exposed) = &job.work.exposed {
                 entry.session.exposed.clone_from(exposed);
             }
@@ -820,6 +840,8 @@ fn create_session(
             model: new.model.clone(),
             steers: abilities.is_some_and(|abilities| abilities.steers),
             sees_images: abilities.map(|abilities| abilities.sees_images),
+            guarded: false,
+            items: Vec::new(),
         },
     );
     entry.project_key.clone_from(&new.project_key);
@@ -950,6 +972,11 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions) -> Result<()>
                     state: SecretState::Cancelled,
                     saved_for: None,
                 },
+                "proposal" => EventBody::ProposalEnd {
+                    row_id,
+                    state: ProposalState::Cancelled,
+                    url: None,
+                },
                 "command" => EventBody::CommandEnd {
                     row_id,
                     state: CommandState::Cancelled,
@@ -1008,6 +1035,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             files,
             comments,
             from,
+            outside,
         } => {
             let row = RowBody::User {
                 text: text.clone(),
@@ -1015,6 +1043,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
                 files: files.clone(),
                 comments: comments.clone(),
                 from: *from,
+                outside: outside.clone(),
             };
             session.settled = false;
             save_uses(conn, num, session.row_count, images)?;
@@ -1285,6 +1314,39 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             };
             insert_row(conn, num, session, row_id, seq, ts, &row)?;
         }
+        EventBody::Proposal {
+            row_id,
+            what,
+            title,
+            text,
+            to,
+            comment_id,
+            item,
+        } => {
+            let row = RowBody::Proposal {
+                what: *what,
+                title: title.clone(),
+                text: text.clone(),
+                to: to.clone(),
+                comment_id: comment_id.clone(),
+                item: item.clone(),
+                state: ProposalState::Waiting,
+                url: None,
+            };
+            insert_row(conn, num, session, row_id, seq, ts, &row)?;
+        }
+        EventBody::ProposalEnd {
+            row_id,
+            state: new,
+            url: place,
+        } => {
+            let mut row = read_body(conn, num, row_id)?;
+            let RowBody::Proposal { state, url, .. } = &mut row else {
+                bail!("a proposal ended in a row that is not one");
+            };
+            (*state, *url) = (*new, place.clone());
+            finish_row(conn, num, row_id, seq, &row)?;
+        }
         EventBody::CommandStart { row_id } => {
             let mut row = read_body(conn, num, row_id)?;
             let RowBody::Command { state, .. } = &mut row else {
@@ -1398,13 +1460,14 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
     conn.prepare_cached(
         "INSERT INTO sessions
              (num, id, title, project, agent, worktree, status, last_seq, row_count, updated_at,
-              status_at, waiting, settled, branch, changes, model, steers, sees_images, exposed)
+              status_at, waiting, settled, branch, changes, model, steers, sees_images, exposed,
+              guarded, items)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19)
+             ?19, ?20, ?21)
          ON CONFLICT (num) DO UPDATE SET status = ?7, last_seq = ?8, row_count = ?9,
              updated_at = ?10, status_at = ?11, waiting = ?12, settled = ?13, branch = ?14,
              changes = ?15, model = ?16, steers = ?17, sees_images = ?18,
-             exposed = ?19",
+             exposed = ?19, guarded = ?20, items = ?21",
     )?
     .execute(params![
         entry.num,
@@ -1423,6 +1486,7 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
             Waiting::Question => "question",
             Waiting::Value => "value",
             Waiting::Command => "command",
+            Waiting::Proposal => "proposal",
         }),
         s.settled,
         s.branch,
@@ -1434,6 +1498,10 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
         s.sees_images,
         (s.exposed.as_ref())
             .map(serde_json::to_string)
+            .transpose()?,
+        s.guarded,
+        (!s.items.is_empty())
+            .then(|| serde_json::to_string(&s.items))
             .transpose()?,
     ])?;
     Ok(())
@@ -1469,7 +1537,8 @@ const SESSION_COLUMNS: &str =
      (SELECT queue FROM live WHERE live.session = sessions.num) AS queue,
      (SELECT project_key FROM live WHERE live.session = sessions.num) AS project_key,
      (SELECT tool_server FROM live WHERE live.session = sessions.num) AS tool_server,
-     status_at, waiting, settled, branch, worktree, changes, model, steers, sees_images, exposed";
+     status_at, waiting, settled, branch, worktree, changes, model, steers, sees_images, exposed,
+     guarded, items";
 
 fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let status: String = row.get("status")?;
@@ -1478,6 +1547,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let changes: Option<String> = row.get("changes")?;
     let exposed: Option<String> = row.get("exposed")?;
     let queue: Option<String> = row.get("queue")?;
+    let items: Option<String> = row.get("items")?;
     let mut queue: Queue = queue
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
@@ -1508,6 +1578,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
                     "question" => Waiting::Question,
                     "value" => Waiting::Value,
                     "command" => Waiting::Command,
+                    "proposal" => Waiting::Proposal,
                     _ => Waiting::Approval,
                 }),
                 settled: row.get("settled")?,
@@ -1519,6 +1590,10 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
                 model: row.get("model")?,
                 steers: row.get("steers")?,
                 sees_images: row.get("sees_images")?,
+                guarded: row.get("guarded")?,
+                items: items
+                    .and_then(|json| serde_json::from_str(&json).ok())
+                    .unwrap_or_default(),
             },
         )
     })
@@ -1655,6 +1730,7 @@ pub enum OwnRow {
     /// With the environment that the agent asked for.
     Secret(Environment),
     Command,
+    Proposal,
 }
 
 /// Nothing when the session has no such row.
@@ -1667,6 +1743,7 @@ pub fn read_own_row(conn: &Connection, num: i64, row_id: &str) -> Result<Option<
         match body.as_deref().map(serde_json::from_str).transpose()? {
             Some(RowBody::Secret { environment, .. }) => Some(OwnRow::Secret(environment)),
             Some(RowBody::Command { .. }) => Some(OwnRow::Command),
+            Some(RowBody::Proposal { .. }) => Some(OwnRow::Proposal),
             _ => None,
         },
     )
@@ -1758,16 +1835,42 @@ pub fn read_refused_message(conn: &Connection, num: i64) -> Result<Option<Said>>
                 files,
                 comments,
                 from,
+                outside,
             }) => Some(Said {
                 text,
                 images,
                 files,
                 comments,
                 from,
+                outside,
             }),
             _ => None,
         },
     )
+}
+
+/// The comment with this id, as this session got it last: its title, and where it belongs.
+pub fn read_comment(conn: &Connection, num: i64, id: &str) -> Result<Option<(String, CodeRef)>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT body FROM rows WHERE session = ?1 AND body ->> 'type' = 'user'
+            AND body ->> 'outside' IS NOT NULL ORDER BY idx DESC",
+    )?;
+    let mut rows = statement.query([num])?;
+    while let Some(row) = rows.next()? {
+        let body: RowBody = serde_json::from_str(row.get_ref(0)?.as_str()?)?;
+        let RowBody::User {
+            outside: Some(outside),
+            ..
+        } = body
+        else {
+            continue;
+        };
+        let mut parts = outside.parts.into_iter();
+        if let Some(part) = parts.find(|part| part.id.as_deref() == Some(id)) {
+            return Ok(Some((part.title, outside.item)));
+        }
+    }
+    Ok(None)
 }
 
 /// Reads the next events after `after`, or says that the reader is too far behind.

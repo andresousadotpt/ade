@@ -1,10 +1,11 @@
-import type { CommandRow, Row, SecretRow } from "@ade/client";
+import type { CommandRow, ProposalRow, Row, SecretRow } from "@ade/client";
 import { useEffect, useState, useSyncExternalStore } from "react";
 import { getNow, subscribeNow } from "./clock.ts";
 import { client } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { outputs } from "./kept.ts";
+import { proposalWords } from "./proposal-words.ts";
 import { age } from "./session-list.ts";
 import { readable, shorten } from "./tool-output.ts";
 import { useAgentName } from "./use-card.ts";
@@ -24,6 +25,18 @@ export function SecretLine({ row }: { row: SecretRow }) {
   return (
     <div className="tool-line variable-line" data-state={row.state} title={waits ? undefined : words}>
       <Icon name="key" />
+      <span className="cut">{words}</span>
+      <Since row={row} waits={waits} />
+    </div>
+  );
+}
+
+export function ProposalLine({ row }: { row: ProposalRow }) {
+  const waits = row.state === "waiting";
+  const words = showHidden(proposalWords(row)).text;
+  return (
+    <div className="tool-line variable-line" data-state={row.state} title={waits ? undefined : words}>
+      <Icon name={row.what === "request" ? "request" : "comment"} />
       <span className="cut">{words}</span>
       <Since row={row} waits={waits} />
     </div>

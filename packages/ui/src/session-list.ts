@@ -13,7 +13,7 @@ export function age(since: number, now: number): string {
   return minutes < 1_440 ? `${Math.floor(minutes / 60)}h` : `${Math.floor(minutes / 1_440)}d`;
 }
 
-const WAITING = { approval: "Approve", question: "Answer", value: "Needs value", command: "Approve" } as const;
+const WAITING = { approval: "Approve", question: "Answer", value: "Needs value", command: "Approve", proposal: "Look at it" } as const;
 const ICONS: Record<Session["status"], IconName> = { needs_you: "alert", running: "running", done: "check" };
 
 export function statusOf({ status, waiting, statusAt }: Session, now: number): { words: string; icon: IconName } {

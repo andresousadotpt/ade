@@ -525,6 +525,9 @@ fn words(seen: &Seen, agent: &str) -> String {
         (Status::NeedsYou, Some(Waiting::Command)) => {
             format!("{agent} wants to run a command with secrets. Answer on your computer")
         }
+        (Status::NeedsYou, Some(Waiting::Proposal)) => {
+            format!("{agent} wrote something to send. Look at it on your computer")
+        }
         (Status::NeedsYou, _) => format!("{agent} needs your approval"),
         (Status::Done | Status::Running, _) => format!("{agent} is done"),
     }

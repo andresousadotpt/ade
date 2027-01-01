@@ -76,6 +76,10 @@ impl Git {
             ("core.fsmonitor", "false"),
             ("core.hooksPath", "/dev/null"),
             ("submodule.recurse", "false"),
+            // It would start a program to check a signature.
+            ("log.showSignature", "false"),
+            // A file that says which commit follows which, without any proof.
+            ("core.commitGraph", "false"),
             // These only change how the answers look.
             ("core.quotePath", "false"),
             ("diff.suppressBlankEmpty", "false"),
@@ -250,6 +254,9 @@ impl Git {
             .env("LC_ALL", "C")
             .env("GIT_TERMINAL_PROMPT", "0")
             .env("GIT_NO_LAZY_FETCH", "1")
+            // Ways of a project to show another commit than the one with this id.
+            .env("GIT_NO_REPLACE_OBJECTS", "1")
+            .env("GIT_GRAFT_FILE", "/dev/null")
             // Older versions do not know the line before. No protocol has this name, so this also
             // keeps them from getting anything from elsewhere.
             .env("GIT_ALLOW_PROTOCOL", self.protocols.unwrap_or("none"))

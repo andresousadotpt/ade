@@ -8,7 +8,7 @@ const KEY = "ade:notifications";
 export const notificationsOn = (): boolean => localStorage.getItem(KEY) !== "off";
 export const setNotifications = (on: boolean): void => localStorage.setItem(KEY, on ? "on" : "off");
 
-type State = "approval" | "question" | "value" | "command" | "done";
+type State = "approval" | "question" | "value" | "command" | "proposal" | "done";
 
 /** What is new since the last look. Nothing for a session that was not known, such as all of them at the start. */
 export function newsOf(before: Session | undefined, after: Session): State | undefined {

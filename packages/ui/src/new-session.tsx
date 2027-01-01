@@ -161,7 +161,7 @@ function typed(text: string, drawn: string, change: (part: { text: string }) => 
   if ((text.trim() === "") !== (drawn.trim() === "")) change({ text });
 }
 
-function ServerMenu({ servers, chosen, disabled, pick }: { servers: Server[]; chosen: Server; disabled: boolean; pick: (key: string) => void }) {
+export function ServerMenu({ servers, chosen, disabled, pick }: { servers: Server[]; chosen: Server; disabled: boolean; pick: (key: string) => void }) {
   return (
     <Menu testId="new-session-server" className="pill strong" disabled={disabled} button={<><Icon name={chosen.key === "" ? "laptop" : "server"} /><span className="cut">{serverName(chosen)}</span></>}>
       {(close) => (
@@ -179,7 +179,7 @@ function ServerMenu({ servers, chosen, disabled, pick }: { servers: Server[]; ch
   );
 }
 
-function AgentMenu({ agents, chosen, disabled, connected, signIn, pick }: { agents: Agent[] | undefined; chosen: string; disabled: boolean; connected: boolean; signIn: (agent: string) => void; pick: (agent: string) => void }) {
+export function AgentMenu({ agents, chosen, disabled, connected, signIn, pick }: { agents: Agent[] | undefined; chosen: string; disabled: boolean; connected: boolean; signIn?: (agent: string) => void; pick: (agent: string) => void }) {
   const agent = agents?.find(({ id }) => id === chosen);
   const name = agent ? words(agent.name) : !agents ? "Loading" : agents.length === 0 ? "No agents" : "Choose an agent";
   return (
@@ -193,7 +193,7 @@ function AgentMenu({ agents, chosen, disabled, connected, signIn, pick }: { agen
               {id === chosen && <Icon name="check" />}
             </button>
           ))}
-          {agent && (
+          {agent && signIn && (
             <button type="button" role="menuitem" className="apart" data-testid="new-session-sign-in" disabled={!connected} onClick={() => { close(); signIn(agent.id); }}>
               <span>Sign in to {words(agent.name)}</span>
             </button>
@@ -204,7 +204,7 @@ function AgentMenu({ agents, chosen, disabled, connected, signIn, pick }: { agen
   );
 }
 
-function FolderMenu({ here, folder, disabled, change, failed }: { /** The server is on this computer, so its folders are in the dialog of the system. */ here: boolean; folder: string; disabled: boolean; change: (folder: string) => void; failed: (problem: string) => void }) {
+export function FolderMenu({ here, folder, disabled, change, failed }: { /** The server is on this computer, so its folders are in the dialog of the system. */ here: boolean; folder: string; disabled: boolean; change: (folder: string) => void; failed: (problem: string) => void }) {
   const name = words(folder.trim().replace(/\/+$/, "").split("/").at(-1) ?? "");
   return (
     <Menu testId="folder" panel disabled={disabled} button={<><Icon name="project" /><span className="cut">{name || "Choose a folder"}</span></>}>

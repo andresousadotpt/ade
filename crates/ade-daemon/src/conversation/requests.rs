@@ -21,14 +21,17 @@ use crate::describe::{shorten, visible_line, visible_text};
 use crate::environment::check_name;
 use crate::exposed::{Known, check_command};
 use crate::filter::{Filter, is_removed};
-use crate::mcp::{Answer, Later, RunCall, SecretCall, Told, ToolCall, What};
-use crate::model::{
-    Author, Cautions, CommandState, Environment, EventBody, Queued, RowBody, SavedFor, SecretState,
-    Waiting, When,
+use crate::mcp::{
+    Answer, Later, ReplyCall, RequestCall, RunCall, SecretCall, Told, ToolCall, What,
 };
+use crate::model::{
+    Author, Cautions, CommandState, Environment, EventBody, ProposalState, Proposed, Queued,
+    RowBody, SavedFor, SecretState, Waiting, When,
+};
+use crate::outside::CodeRef;
 use crate::run::{self, Done, Job};
 use crate::secret::Secret;
-use crate::store::{now_ms, read_body, read_output};
+use crate::store::{now_ms, read_body, read_comment, read_output};
 use crate::transcript::row_id;
 use crate::variables::{Kind, New, Refusal, Stamp, Usable, Use};
 use crate::{files, log, project};
@@ -42,6 +45,9 @@ const RUN_TIME: Duration = Duration::from_secs(30 * 60);
 const MAX_REASON: usize = 500;
 const MAX_COMMAND: usize = 4_000;
 const MAX_NAMES: usize = 20;
+/// Of what goes to GitHub or GitLab, in characters.
+pub const MAX_REQUEST_TITLE: usize = 255;
+pub const MAX_PROPOSED: usize = 60_000;
 /// How much of the output the agent gets, in characters.
 const MAX_OUTPUT: usize = 30_000;
 /// What comes before the id in the id of a row.
@@ -120,6 +126,8 @@ pub struct Ended {
 }
 
 pub struct Requests {
+    /// The rows of what the agent wrote to send.
+    proposals: Vec<String>,
     secrets: Vec<OpenSecret>,
     commands: Vec<OpenCommand>,
     /// Values only for this session. They win over every other one.
@@ -137,6 +145,7 @@ impl Default for Requests {
     fn default() -> Self {
         let (tell, ended) = mpsc::unbounded_channel();
         Self {
+            proposals: Vec::new(),
             secrets: Vec::new(),
             commands: Vec::new(),
             values: HashMap::new(),
@@ -150,9 +159,14 @@ impl Default for Requests {
 }
 
 impl Requests {
+    /// Every command needs a new yes.
+    pub fn forget_allowed(&mut self) {
+        self.allowed.clear();
+    }
+
     /// Counts a new request. An error is for the agent to read.
     fn count(&mut self) -> Result<(), Answer> {
-        if self.secrets.len() + self.commands.len() >= MAX_OPEN {
+        if self.proposals.len() + self.secrets.len() + self.commands.len() >= MAX_OPEN {
             return Err(Answer::error(format!(
                 "{MAX_OPEN} requests of this session are open already. Wait until one is done"
             )));
@@ -242,12 +256,19 @@ impl Conversation {
         let told = match call {
             ToolCall::List(environment) => now(self.names(environment).await),
             // The turn is on its way to its end, and nothing new may start in it.
-            ToolCall::Secret(_) | ToolCall::Run(_) if self.user_stops => {
+            ToolCall::Secret(_)
+            | ToolCall::Run(_)
+            | ToolCall::ProposeRequest(_)
+            | ToolCall::ProposeReply(_)
+                if self.user_stops =>
+            {
                 wrong("The user stopped the agent, so ADE does nothing. End your turn now")
             }
             ToolCall::Secret(call) => self.ask_for_secret(call).await,
             ToolCall::Run(call) => self.ask_to_run(call).await,
             ToolCall::Result(id) => self.result_of(&id).await?,
+            ToolCall::ProposeRequest(call) => now(self.propose_request(call)),
+            ToolCall::ProposeReply(call) => now(self.propose_reply(call).await),
         };
         // When the caller has gone, the answer of the user becomes a message.
         let _ = reply.send(told);
@@ -814,7 +835,7 @@ impl Conversation {
             }
             let allowed = (open.task.clone(), values.stamps.clone());
             self.start(open, values).await.map_err(NotTaken::Bad)?;
-            if answer == Approval::Session {
+            if answer == Approval::Session && !self.is_guarded() {
                 self.requests.allowed.retain(|(task, _)| *task != allowed.0);
                 self.requests.allowed.push(allowed);
             }
@@ -822,6 +843,110 @@ impl Conversation {
         }
         self.save();
         Ok(())
+    }
+
+    // ---- What the agent wants to send ----
+
+    fn propose_request(&mut self, call: RequestCall) -> Answer {
+        let title = visible_line(call.title.trim()).into_owned();
+        if title.is_empty() || title.chars().count() > MAX_REQUEST_TITLE {
+            return Answer::error(format!(
+                "Write a title with at most {MAX_REQUEST_TITLE} characters"
+            ));
+        }
+        self.propose(Proposed::Request, title, &call.text, None)
+    }
+
+    async fn propose_reply(&mut self, call: ReplyCall) -> Answer {
+        let about = match &call.comment_id {
+            Some(id) => {
+                let (num, wanted) = (self.agents.store.session_num(&self.id), id.clone());
+                let found = self
+                    .agents
+                    .store
+                    .read(move |conn| num.map_or(Ok(None), |num| read_comment(conn, num, &wanted)));
+                found.await.ok().flatten()
+            }
+            None => {
+                let session = self.agents.session(&self.id);
+                let last = session.and_then(|mut session| session.items.pop());
+                last.map(|item| (String::new(), item))
+            }
+        };
+        match about {
+            Some((to, item)) => {
+                let about = Some((to, call.comment_id, item));
+                self.propose(Proposed::Reply, String::new(), &call.text, about)
+            }
+            None if call.comment_id.is_some() => {
+                Answer::error("This session has no comment with this id")
+            }
+            None => Answer::error("This session belongs to no issue and no request"),
+        }
+    }
+
+    /// Opens a card. The agent doesn't hear what becomes of it: an answer from there would be text
+    /// that somebody else wrote.
+    fn propose(
+        &mut self,
+        what: Proposed,
+        title: String,
+        text: &str,
+        about: Option<(String, Option<String>, CodeRef)>,
+    ) -> Answer {
+        let text = visible_text(text.trim()).into_owned();
+        if text.chars().count() > MAX_PROPOSED || (what == Proposed::Reply && text.is_empty()) {
+            return Answer::error(format!(
+                "Write a text with at most {MAX_PROPOSED} characters"
+            ));
+        }
+        if let Err(answer) = self.requests.count() {
+            return answer;
+        }
+        let row_id = row_id("proposal");
+        let (to, comment_id, item) = match about {
+            Some((to, id, item)) => (to, id, Some(item)),
+            None => (String::new(), None, None),
+        };
+        let body = EventBody::Proposal {
+            row_id: row_id.clone(),
+            what,
+            title,
+            text,
+            to,
+            comment_id,
+            item,
+        };
+        self.transcript
+            .open_own(row_id.clone(), body, Some(Waiting::Proposal));
+        self.requests.proposals.push(row_id);
+        Answer::ok(
+            "ADE shows it to the user, who sends it or not. You will not hear which. Do not send \
+             it yourself",
+        )
+    }
+
+    pub(super) fn answer_proposal(
+        &mut self,
+        row_id: &str,
+        state: ProposalState,
+        url: Option<String>,
+    ) -> Result<(), NotTaken> {
+        let proposals = &mut self.requests.proposals;
+        let position = proposals.iter().position(|open| open == row_id);
+        proposals.remove(position.ok_or(NotTaken::Closed)?);
+        self.end_proposal(row_id, state, url);
+        self.save();
+        Ok(())
+    }
+
+    fn end_proposal(&mut self, row_id: &str, state: ProposalState, url: Option<String>) {
+        let body = EventBody::ProposalEnd {
+            row_id: row_id.to_owned(),
+            state,
+            url,
+        };
+        self.transcript.end_own(row_id, body);
     }
 
     fn end_command(&mut self, row_id: &str, state: CommandState, done: Option<&Done>) {
@@ -871,6 +996,9 @@ impl Conversation {
         // These came before the stop.
         while let Ok(Command::Tool { reply, .. }) = self.calls.try_recv() {
             let _ = reply.send(now(Answer::ok(STOPPED)));
+        }
+        for row_id in std::mem::take(&mut self.requests.proposals) {
+            self.end_proposal(&row_id, ProposalState::Cancelled, None);
         }
         for open in std::mem::take(&mut self.requests.secrets) {
             self.end_secret(&open.row_id, SecretState::Cancelled, None);
@@ -941,6 +1069,7 @@ impl Conversation {
             comments: Vec::new(),
             when: When::NextStep,
             from: Some(Author::Ade),
+            outside: None,
         });
         // Nothing starts by itself after a turn that went wrong.
         self.queue.paused |= self.halted;

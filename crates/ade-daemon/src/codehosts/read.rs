@@ -123,6 +123,19 @@ pub struct Check {
     pub group: Option<String>,
 }
 
+/// What a pull request or merge request is made of.
+#[derive(Deserialize)]
+pub struct NewChange {
+    pub project: String,
+    /// The branch with the work, and the one that it goes into.
+    pub from: String,
+    pub to: String,
+    pub title: String,
+    pub text: String,
+    #[serde(default)]
+    pub draft: bool,
+}
+
 pub struct Page<T> {
     pub all: Vec<T>,
     /// What to ask for to get more.

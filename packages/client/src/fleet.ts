@@ -1,7 +1,7 @@
 import type { Cache } from "./cache.ts";
 import { AdeClient, serverOf, type ClientOptions, type Link, type PromptOptions, type PromptResult, type SessionView, type WaitingList } from "./client.ts";
 import { FrameLoop, tell } from "./frame.ts";
-import type { Agent, AgentCommand, AgentOption, Changes, CommandAnswer, Content, Endpoint, FileContent, Finds, Folder, FoundFiles, Image, Machine, PlacedImage, PlanEntry, SecretAnswer, Session, Shared, Waiting } from "./protocol.ts";
+import type { CodeRef, Push, SeenPush, Agent, AgentCommand, AgentOption, Changes, CommandAnswer, Content, Endpoint, FileContent, Finds, Folder, FoundFiles, Image, Machine, PlacedImage, PlanEntry, SecretAnswer, Session, Shared, Waiting } from "./protocol.ts";
 import type { CardRow, Runs } from "./session-state.ts";
 
 // Several servers in one app. `docs/servers.md` is the contract. Each server has a client of its own, and this looks
@@ -398,6 +398,10 @@ export class Fleet {
   reply = (id: string, rowId: string, result: "answered" | "declined", content?: Content): boolean => this.of(id).reply(id, rowId, result, content);
   answerSecret = (id: string, rowId: string, answer: SecretAnswer): Promise<PromptResult> => this.of(id).answerSecret(id, rowId, answer);
   answerCommand = (id: string, rowId: string, answer: CommandAnswer, changes: number | null): Promise<PromptResult> => this.of(id).answerCommand(id, rowId, answer, changes);
+  answerProposal = (id: string, rowId: string, state: "sent" | "declined", url?: string | null): Promise<PromptResult> => this.of(id).answerProposal(id, rowId, state, url);
+  pushable = (id: string): Promise<Push> => this.of(id).pushable(id);
+  pushBranch = (id: string, seen: SeenPush): Promise<void> => this.of(id).pushBranch(id, seen);
+  addItem = (id: string, item: CodeRef): Promise<unknown> => this.of(id).addItem(id, item);
   settle = (id: string, settled: boolean): Promise<void> => this.of(id).settle(id, settled);
   stopTurn = (id: string): boolean => this.of(id).stopTurn(id);
   retry = (id: string): boolean => this.of(id).retry(id);

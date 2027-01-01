@@ -141,6 +141,7 @@ fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
             | RowBody::Question { .. }
             | RowBody::Images { .. }
             | RowBody::Secret { .. }
+            | RowBody::Proposal { .. }
             | RowBody::Command { .. } => true,
             RowBody::Notice { level, .. } => *level == Level::Error,
             RowBody::Ask {

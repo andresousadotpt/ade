@@ -1,13 +1,13 @@
 //! The API of GitHub. Only its REST part is used.
 
 use axum::http::{HeaderMap, HeaderName};
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::About;
 use super::read::{
-    Approvals, Change, Check, Comment, Detail, Item, ItemKind, MANY, Mine, PER_PAGE, Page, Person,
-    Place, Project, Trust, check_commit, flag, line, lines, link, list, need, next, page,
-    project_path, text, time, when,
+    Approvals, Change, Check, Comment, Detail, Item, ItemKind, MANY, Mine, NewChange, PER_PAGE,
+    Page, Person, Place, Project, Trust, check_commit, flag, line, lines, link, list, need, next,
+    page, project_path, text, time, when,
 };
 use super::send::{Host, Problem};
 
@@ -42,23 +42,60 @@ pub async fn projects(host: &Host<'_>, at: &str) -> Result<Page<Project>, Proble
     let at = page(at)?;
     let path = format!("/user/repos?sort=pushed&per_page={PER_PAGE}&page={at}");
     let answer = host.get(&path).await?;
-    let all = list(&answer.body, PER_PAGE)?
-        .iter()
-        .map(|one| -> Result<_, Problem> {
-            let path = project_path(one["full_name"].as_str())?;
-            Ok(Project {
-                name: need(line(&one["name"]))?,
-                url: format!("{WEB}/{path}"),
-                path,
-                private: flag(&one["private"]),
-                archived: flag(&one["archived"]),
-                branch: line(&one["default_branch"]),
-            })
-        });
+    let all = list(&answer.body, PER_PAGE)?.iter().map(project_of);
     Ok(Page {
         all: all.collect::<Result<_, _>>()?,
         next: next(&answer.headers, at),
     })
+}
+
+fn project_of(one: &Value) -> Result<Project, Problem> {
+    let path = project_path(one["full_name"].as_str())?;
+    Ok(Project {
+        name: need(line(&one["name"]))?,
+        url: format!("{WEB}/{path}"),
+        path,
+        private: flag(&one["private"]),
+        archived: flag(&one["archived"]),
+        branch: line(&one["default_branch"]),
+    })
+}
+
+pub async fn project(host: &Host<'_>, path: &str) -> Result<Project, Problem> {
+    project_of(&host.get(&format!("/repos/{path}")).await?.body)
+}
+
+/// Makes a pull request of a branch that is there already.
+pub async fn create(host: &Host<'_>, new: &NewChange) -> Result<Item, Problem> {
+    let NewChange { project, .. } = new;
+    let body = json!({
+        "title": new.title,
+        "body": new.text,
+        "head": new.from,
+        "base": new.to,
+        "draft": new.draft,
+    });
+    let made = host.post(&format!("/repos/{project}/pulls"), &body).await?;
+    item(&made.body, project)
+}
+
+/// Answers in the thread of a comment on a line. All others have no threads there.
+pub async fn write(
+    host: &Host<'_>,
+    place: &Place<'_>,
+    thread: Option<&str>,
+    text: &str,
+) -> Result<Comment, Problem> {
+    let Place {
+        project, number, ..
+    } = place;
+    let (which, path) = match thread.and_then(|thread| thread.strip_prefix('c')) {
+        Some(id) => (b'c', format!("pulls/{number}/comments/{id}/replies")),
+        None => (b'a', format!("issues/{number}/comments")),
+    };
+    let path = format!("/repos/{project}/{path}");
+    let made = host.post(&path, &json!({ "body": text })).await?;
+    comment(&made.body, which)
 }
 
 pub async fn mine(host: &Host<'_>, mine: Mine, at: &str) -> Result<Page<Item>, Problem> {
@@ -258,24 +295,7 @@ pub async fn comments(
         if which == b'b' && one["body"].as_str().unwrap_or_default().is_empty() {
             continue;
         }
-        let id = need(one["id"].as_u64())?;
-        let thread = one["in_reply_to_id"].as_u64().unwrap_or(id);
-        all.push(Comment {
-            id: format!("{}{id}", char::from(which)),
-            author: person(one),
-            text: text(&one["body"]),
-            at: when(if which == b'b' {
-                &one["submitted_at"]
-            } else {
-                &one["created_at"]
-            }),
-            path: line(&one["path"]),
-            line: one["line"]
-                .as_u64()
-                .or_else(|| one["original_line"].as_u64()),
-            resolved: None,
-            thread: format!("{}{thread}", char::from(which)),
-        });
+        all.push(comment(one, which)?);
     }
     let more = next(&answer.headers, at);
     let letter = if which == b'a' {
@@ -291,6 +311,28 @@ pub async fn comments(
         next: more
             .map(|at| format!("{letter}{at}"))
             .or(after.map(|letter| format!("{letter}1"))),
+    })
+}
+
+/// `which` is the letter of its list.
+fn comment(one: &Value, which: u8) -> Result<Comment, Problem> {
+    let id = need(one["id"].as_u64())?;
+    let thread = one["in_reply_to_id"].as_u64().unwrap_or(id);
+    Ok(Comment {
+        id: format!("{}{id}", char::from(which)),
+        author: person(one),
+        text: text(&one["body"]),
+        at: when(if which == b'b' {
+            &one["submitted_at"]
+        } else {
+            &one["created_at"]
+        }),
+        path: line(&one["path"]),
+        line: one["line"]
+            .as_u64()
+            .or_else(|| one["original_line"].as_u64()),
+        resolved: None,
+        thread: format!("{}{thread}", char::from(which)),
     })
 }
 

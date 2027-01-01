@@ -1,4 +1,4 @@
-import { mentionsIn, type Image, type ImageComment, type QuestionRow, type Row, type SessionView } from "@ade/client";
+import { mentionsIn, type Image, type ImageComment, type Outside, type QuestionRow, type Row, type SessionView } from "@ade/client";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type MouseEvent } from "react";
 import { answerWords } from "./answers.ts";
 import { Ask } from "./ask.tsx";
@@ -12,12 +12,13 @@ import { showHidden } from "./hidden-characters.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { outputs } from "./kept.ts";
 import { Markdown } from "./markdown.tsx";
+import { outsideWords } from "./outside-text.ts";
 import { ImageGroup, SmallImages } from "./picture.tsx";
 import { PlanList } from "./plan.tsx";
 import { age } from "./session-list.ts";
 import { shorten } from "./tool-output.ts";
 import { Chosen, FoldLine, Result } from "./turn-parts.tsx";
-import { CommandLine, FromAde, SecretLine } from "./variable-lines.tsx";
+import { CommandLine, FromAde, ProposalLine, SecretLine } from "./variable-lines.tsx";
 import { closeViewer, getShown, subscribeViewer, type Shown } from "./viewer-store.ts";
 
 export const Transcript = memo(function Transcript() {
@@ -79,6 +80,7 @@ const RowView = memo(function RowView({ view, index, fold, bare, result }: { vie
         : row.type === "ask" ? <Ask key={row.id} sessionId={view.id} row={row} />
         : row.type === "question" ? <Asked row={row} />
         : row.type === "secret" ? <SecretLine row={row} />
+        : row.type === "proposal" ? <ProposalLine row={row} />
         : row.type === "command" ? <CommandLine key={row.id} sessionId={view.id} row={row} />
         : <Notice view={view} row={row} />}
       {result && <Result view={view} />}
@@ -97,7 +99,24 @@ function UserMessage({ sessionId, row }: { sessionId: string; row: Extract<Row, 
       {row.images && <SmallImages sessionId={sessionId} row={row.index} images={row.images} />}
       {row.comments && <SaidComments comments={row.comments} images={row.images ?? []} />}
       {(row.text !== "" || !row.images) && <div className="bubble">{row.files ? <WithFiles sessionId={sessionId} text={row.text} files={row.files} /> : row.text}</div>}
+      {row.outside && <FromOutside rowKey={`${sessionId}:${row.id}`} outside={row.outside} />}
     </>
+  );
+}
+
+/** What other people wrote and the agent got with this message. Folded, because it is no text of the user. */
+function FromOutside({ rowKey, outside }: { rowKey: string; outside: Outside }) {
+  const [open, setOpen] = useState(() => outputs.has(rowKey));
+  const toggle = () => {
+    if (open) outputs.delete(rowKey);
+    else outputs.set(rowKey, undefined);
+    setOpen(!open);
+  };
+  return (
+    <div className="from-outside">
+      <button type="button" className="tool-line variable-line" data-testid="from-outside" aria-expanded={open} onClick={toggle}><Icon name="shield" /><span className="cut">With text of other people: {showHidden(outsideWords(outside)).text}</span></button>
+      {open && <ol className="outside-parts">{outside.parts.map(({ title, text }, i) => <li key={i}><h3>{showHidden(title).text}</h3><pre className="code-order">{showHidden(text).text}</pre></li>)}</ol>}
+    </div>
   );
 }
 

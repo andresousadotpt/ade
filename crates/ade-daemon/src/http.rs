@@ -32,8 +32,9 @@ use crate::conversation::{Approval, NotTaken, SecretAnswer, Taken};
 use crate::copies;
 use crate::lines::Line;
 use crate::load::Load;
-use crate::model::{Environment, Image};
+use crate::model::{Environment, Image, ProposalState};
 use crate::options::Chosen;
+use crate::outside::{CodeRef, Outside};
 use crate::search::{self, Finds};
 use crate::secret::Secret;
 use crate::shared;
@@ -43,7 +44,8 @@ use crate::store::Work;
 use crate::variables::{self, Kind, New, Refusal};
 use crate::ws::Visitor;
 use crate::{
-    App, changes, content, files, find, images, log, mcp, memory, store, terminal, turns, ws,
+    App, branch, changes, content, files, find, images, log, mcp, memory, store, terminal, turns,
+    ws,
 };
 
 const ORIGINS: [&str; 2] = ["app://ade", "http://localhost:5173"];
@@ -53,6 +55,7 @@ const FIRST_ANSWER: Duration = Duration::from_secs(10);
 const FAR_REQUEST: Duration = Duration::from_secs(10 * 60);
 /// Bounds a load to what the writer can surely save in time.
 const MAX_UPDATES_PER_SECOND: u32 = 20_000;
+const MAX_LINK: usize = 2_048;
 /// Larger WebSocket messages end the connection.
 pub const MAX_MESSAGE: usize = 1024 * 1024;
 /// How much of a file that is too large is read and thrown away.
@@ -66,6 +69,10 @@ fn routes() -> Router<Arc<App>> {
         .route("/health", get(async || Json(json!({ "ok": true }))))
         .route("/agents", get(agents))
         .route("/sessions", get(sessions).post(create_session))
+        .route("/sessions/outside", post(create_guarded))
+        .route("/sessions/{id}/items", post(add_item))
+        .route("/sessions/{id}/push", get(branch::show).post(branch::push))
+        .route("/sessions/{id}/proposals/{row_id}", post(answer_proposal))
         .route("/agents/{id}/options", get(agent_options))
         .route("/folder", get(folder))
         .route("/projects", get(projects))
@@ -342,7 +349,37 @@ async fn create_session(
     start_session(app, request.0).await
 }
 
+#[derive(Deserialize)]
+struct NewGuarded {
+    #[serde(flatten)]
+    session: NewSession,
+    title: String,
+    outside: Outside,
+}
+
+/// A path of its own, so that an older server, which has no rules for such a text, says no.
+async fn create_guarded(
+    State(app): State<Arc<App>>,
+    request: Result<Json<NewGuarded>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    let request = request.map_err(|error| Failure(StatusCode::BAD_REQUEST, error.body_text()))?;
+    let NewGuarded {
+        session,
+        title,
+        outside,
+    } = request.0;
+    start_with(app, session, Some((title, outside))).await
+}
+
 pub async fn start_session(app: Arc<App>, request: NewSession) -> Result<Json<Value>, Failure> {
+    start_with(app, request, None).await
+}
+
+async fn start_with(
+    app: Arc<App>,
+    request: NewSession,
+    outside: Option<(String, Outside)>,
+) -> Result<Json<Value>, Failure> {
     let bad = |message: String| Failure(StatusCode::BAD_REQUEST, message);
     let task = Task {
         agent: request.agent,
@@ -351,6 +388,7 @@ pub async fn start_session(app: Arc<App>, request: NewSession) -> Result<Json<Va
         images: app.agents.images.find(request.images).await.map_err(bad)?,
         worktree: request.worktree,
         options: request.options,
+        outside,
     };
     // Goes on when the app is gone, so that no half of a copy stays behind.
     let agents = Arc::clone(&app.agents);
@@ -381,6 +419,7 @@ pub async fn folder(Query(folder): Query<Folder>) -> Result<Json<Value>, Failure
         "branch": state.branch,
         "dirty": state.dirty,
         "project": state.project,
+        "origin": state.origin,
     })))
 }
 
@@ -471,6 +510,84 @@ async fn settle(
             "only a session that is done, and where no message waits, can be settled".to_owned(),
         )),
     }
+}
+
+#[derive(Deserialize)]
+struct Item {
+    item: CodeRef,
+}
+
+/// The session belongs to this issue or request from now on. This is only for the lists.
+async fn add_item(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Result<Json<Item>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    let bad = |message| Failure(StatusCode::BAD_REQUEST, message);
+    let Item { item } = request.map_err(|error| bad(error.body_text()))?.0;
+    item.check().map_err(bad)?;
+    if !app.agents.is_live(&id) {
+        return Err(not_found("session"));
+    }
+    let work = Work {
+        item: Some(item),
+        ..Work::default()
+    };
+    let saved = app.store.save(&id, work)?.await;
+    saved
+        .map_err(|error| anyhow!(error))?
+        .map_err(|error| anyhow!(error))?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum Sent {
+    Sent,
+    Declined,
+}
+
+#[derive(Deserialize)]
+struct AnswerProposal {
+    state: Sent,
+    /// Where it is now.
+    url: Option<String>,
+}
+
+async fn answer_proposal(
+    State(app): State<Arc<App>>,
+    Path((id, row_id)): Path<(String, String)>,
+    body: Body,
+) -> Result<Json<Value>, Failure> {
+    let AnswerProposal { state, url } = read_private(body).await?;
+    let is_link = |url: &String| {
+        let plain = url.len() <= MAX_LINK && url.bytes().all(|byte| byte.is_ascii_graphic());
+        plain
+            && ["https://", "http://"]
+                .iter()
+                .any(|web| url.starts_with(web))
+    };
+    if url.as_ref().is_some_and(|url| !is_link(url)) {
+        let message = "this is no address".to_owned();
+        return Err(Failure(StatusCode::BAD_REQUEST, message));
+    }
+    if !matches!(
+        open_row(&app, &id, &row_id).await?,
+        Some(store::OwnRow::Proposal)
+    ) {
+        return Err(not_found("request"));
+    }
+    let state = match state {
+        Sent::Sent => ProposalState::Sent,
+        Sent::Declined => ProposalState::Declined,
+    };
+    answer_row(&app, &id, |reply| Command::Propose {
+        row_id,
+        state,
+        url,
+        reply,
+    })
+    .await
 }
 
 #[derive(Deserialize)]

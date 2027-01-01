@@ -48,19 +48,24 @@ const LIST: &str = "list_variables";
 const SECRET: &str = "request_secret";
 const RUN: &str = "run_with_secrets";
 const RESULT: &str = "command_result";
+const REQUEST: &str = "propose_pull_request";
+const REPLY: &str = "propose_reply";
 /// Each tool with its arguments.
-const TOOLS: [(&str, &[&str]); 4] = [
+const TOOLS: [(&str, &[&str]); 6] = [
     (LIST, &["environment"]),
     (SECRET, &["name", "reason", "used_for", "environment"]),
     (RUN, &["shell_command", "names", "environment", "folder"]),
     (RESULT, &["id"]),
+    (REQUEST, &["title", "text"]),
+    (REPLY, &["comment_id", "text"]),
 ];
 
 const INSTRUCTIONS: &str = "ADE keeps the user's variables and secrets. Never ask for a secret in \
     the chat, and never print one. When you need one, call request_secret: the user types it in \
     ADE, and you learn only that it exists. Use run_with_secrets for each command that needs a \
     secret. ADE runs the command after the user has approved it, and removes the values from its \
-    output.";
+    output. Call propose_pull_request when your work is ready for a pull request or a merge \
+    request, and propose_reply to answer a comment. The user looks at both and sends them.";
 
 // ---- Who may call ----
 
@@ -208,6 +213,22 @@ pub enum ToolCall {
     Secret(SecretCall),
     Run(RunCall),
     Result(String),
+    ProposeRequest(RequestCall),
+    ProposeReply(ReplyCall),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RequestCall {
+    pub title: String,
+    pub text: String,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct ReplyCall {
+    pub comment_id: Option<String>,
+    pub text: String,
 }
 
 #[derive(Deserialize)]
@@ -436,6 +457,8 @@ fn read_call(params: &str) -> Result<Result<ToolCall, String>, &'static str> {
         SECRET => read(json).map(ToolCall::Secret),
         RUN => read(json).map(ToolCall::Run),
         RESULT => read(json).map(|Id { id }| ToolCall::Result(id)),
+        REQUEST => read(json).map(ToolCall::ProposeRequest),
+        REPLY => read(json).map(ToolCall::ProposeReply),
         _ => return Err("unknown tool"),
     })
 }
@@ -539,6 +562,30 @@ fn list() -> Value {
             "Gives the result of a command of run_with_secrets that was waiting or running.",
             json!({ "id": text("The id of the command") }),
             &["id"],
+        ),
+        tool(
+            REQUEST,
+            "Shows the user a pull request or merge request for the work of this session, with \
+             your title and text. Commit your work first. The user looks at it, and then ADE \
+             pushes the branch and creates the request. Never push or create it yourself.",
+            json!({
+                "title": text("The title, on one line"),
+                "text": text("The description, in Markdown. It can be empty"),
+            }),
+            &["title", "text"],
+        ),
+        tool(
+            REPLY,
+            "Shows the user your answer to a comment on GitHub or GitLab. The user sends it, or \
+             not. Never send an answer yourself.",
+            json!({
+                "comment_id": text(
+                    "The id of the comment, as this session got it. Without one, it is a new \
+                     comment on the issue or request"
+                ),
+                "text": text("Your answer, in Markdown"),
+            }),
+            &["text"],
         ),
     ])
 }

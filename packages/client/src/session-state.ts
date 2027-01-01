@@ -12,7 +12,8 @@ function finished(row: Row): boolean {
     case "tool": return row.state !== "running";
     case "ask":
     case "question": return row.state !== "open";
-    case "secret": return row.state !== "waiting";
+    case "secret":
+    case "proposal": return row.state !== "waiting";
     case "command": return row.state !== "waiting" && row.state !== "running";
     default: return true;
   }
@@ -20,7 +21,7 @@ function finished(row: Row): boolean {
 
 /** A card above the composer waits for the user because of this row. An approval is answered in the chat. */
 function needsCard(row: Row): row is CardRow {
-  return row.type === "question" ? row.state === "open" : (row.type === "secret" || row.type === "command") && row.state === "waiting";
+  return row.type === "question" ? row.state === "open" : (row.type === "secret" || row.type === "command" || row.type === "proposal") && row.state === "waiting";
 }
 
 /** Parts of a list of rows, each from a start up to an end that is not in it. */
@@ -28,7 +29,8 @@ export type Runs = [start: number, end: number][];
 export type QuestionRow = Extract<Row, { type: "question" }>;
 export type SecretRow = Extract<Row, { type: "secret" }>;
 export type CommandRow = Extract<Row, { type: "command" }>;
-export type CardRow = QuestionRow | SecretRow | CommandRow;
+export type ProposalRow = Extract<Row, { type: "proposal" }>;
+export type CardRow = QuestionRow | SecretRow | CommandRow | ProposalRow;
 export type ApplyResult = "applied" | "ignored" | "gap";
 
 /** A saved copy of the end of a session. Rows, number and count always belong together. */
@@ -100,7 +102,7 @@ export class SessionState {
     }
     const { seq, ts, rowId } = event;
     if (event.kind === "user") {
-      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "user", text: event.text, ...(event.images?.length ? { images: event.images } : {}), ...(event.files?.length ? { files: event.files } : {}), ...(event.comments?.length ? { comments: event.comments } : {}), ...(event.from ? { from: event.from } : {}) });
+      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "user", text: event.text, ...(event.images?.length ? { images: event.images } : {}), ...(event.files?.length ? { files: event.files } : {}), ...(event.comments?.length ? { comments: event.comments } : {}), ...(event.from ? { from: event.from } : {}), ...(event.outside ? { outside: event.outside } : {}) });
       return;
     }
     if (event.kind === "plan") this.plan = event.entries;
@@ -150,6 +152,12 @@ export class SessionState {
       return;
     }
 
+    if (event.kind === "proposal") {
+      const { what, title, text, to, commentId, item } = event;
+      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "proposal", what, title, text, to, commentId, item, state: "waiting", url: null });
+      return;
+    }
+
     const index = this.#indexById.get(rowId);
     const row = index === undefined ? undefined : this.#rows.get(index);
     if (index === undefined || !row) {
@@ -174,6 +182,7 @@ export class SessionState {
     } else if (event.kind === "plan" && row.type === "plan") next = { ...row, entries: event.entries, lastSeq: seq };
     else if (event.kind === "image" && row.type === "images") next = { ...row, images: [...row.images, event.image], lastSeq: seq };
     else if (event.kind === "secret_end" && row.type === "secret") next = { ...row, state: event.state, savedFor: event.savedFor, lastSeq: seq };
+    else if (event.kind === "proposal_end" && row.type === "proposal") next = { ...row, state: event.state, url: event.url, lastSeq: seq };
     else if (event.kind === "command_start" && row.type === "command") next = { ...row, state: "running", lastSeq: seq };
     else if (event.kind === "command_end" && row.type === "command") next = { ...row, state: event.state, exitCode: event.exitCode, ms: event.ms, hidden: event.hidden, lastSeq: seq };
     if (next) this.#put(next);

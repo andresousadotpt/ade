@@ -84,7 +84,7 @@ export class FakeServer {
       // Not for a phone.
       if (url.pathname === "/shared") return void res.writeHead(this.shared ? 200 : 404, { "content-type": "application/json" }).end(JSON.stringify(this.shared ?? {}));
       if (url.pathname === "/runs") return void res.writeHead(200, { "content-type": "application/json" }).end(JSON.stringify({ runs: this.runs, allowed: this.allowed }));
-      if (/^\/(variables|runs)/.test(url.pathname) || /^\/sessions\/[^/]+\/(secrets|commands)\//.test(url.pathname)) {
+      if (/^\/(variables|runs)/.test(url.pathname) || /^\/sessions\/[^/]+\/(secrets|commands|proposals)\//.test(url.pathname)) {
         const body = Buffer.concat(await req.toArray()).toString();
         const [status, answer] = req.method === "GET" ? [200, { variables: this.variables, projects: this.projects, broken: this.broken, uses: this.uses, programs: "/data/ade/bin" }] : this.#change(url.pathname, body === "" ? {} : JSON.parse(body));
         return void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(answer));
@@ -132,6 +132,11 @@ export class FakeServer {
       else this.#store(variable, { name: variable.name, kind: variable.kind, value: variable.value ?? "", ...body });
     } else {
       const row = this.rows(id!).find((r) => r.id === rowId);
+      if (row?.type === "proposal" && row.state === "waiting") {
+        this.add(id!, { kind: "proposal_end", rowId: row.id, state: body.state, url: body.url });
+        return [200, { ok: true }];
+      }
+      if (row?.type === "proposal") return [409, { error: "This is not open any more" }];
       if (row?.type !== "secret" && row?.type !== "command") return [404, { error: "This is not there any more" }];
       if (row.state !== "waiting") return [409, { error: "This is not open any more" }];
       const changes = this.about.get(id!)?.changes ?? null;
@@ -220,7 +225,7 @@ export class FakeServer {
     const all = this.rows(id);
     const limit = Math.min(200, Number(url.searchParams.get("limit") ?? 100));
     const start = url.searchParams.has("start") ? Number(url.searchParams.get("start")) : Math.max(0, all.length - limit);
-    const body = JSON.stringify({ session: this.session(id), rows: all.slice(start, start + limit), seq: this.lastSeq(id), plan: this.plans.get(id) ?? null, open: all.filter((row) => (row.type === "secret" || row.type === "command") && row.state === "waiting") });
+    const body = JSON.stringify({ session: this.session(id), rows: all.slice(start, start + limit), seq: this.lastSeq(id), plan: this.plans.get(id) ?? null, open: all.filter((row) => (row.type === "secret" || row.type === "command" || row.type === "proposal") && row.state === "waiting") });
     await this.beforeRows();
     res.writeHead(200, { "content-type": "application/json" }).end(body);
   }
@@ -337,7 +342,7 @@ export class FakeServer {
     for (const e of this.#events.get(id) ?? []) {
       if (e.kind === "status") continue;
       const base = { id: e.rowId, index: rows.length, firstSeq: e.seq, lastSeq: e.seq, ts: e.ts };
-      if (e.kind === "user") rows.push({ ...base, type: "user", text: e.text, ...(e.images ? { images: e.images } : {}), ...(e.files ? { files: e.files } : {}), ...(e.from ? { from: e.from } : {}) });
+      if (e.kind === "user") rows.push({ ...base, type: "user", text: e.text, ...(e.images ? { images: e.images } : {}), ...(e.files ? { files: e.files } : {}), ...(e.from ? { from: e.from } : {}), ...(e.outside ? { outside: e.outside } : {}) });
       else if (e.kind === "plan" && !find(e.rowId)) rows.push({ ...base, type: "plan", entries: e.entries });
       else if (e.kind === "image" && !find(e.rowId)) rows.push({ ...base, type: "images", images: [e.image] });
       else if (e.kind === "text_start") rows.push({ ...base, type: "text", text: "", done: false });
@@ -348,6 +353,7 @@ export class FakeServer {
       else if (e.kind === "question") rows.push({ ...base, type: "question", message: e.message, fields: e.fields, state: "open", content: null });
       else if (e.kind === "secret") rows.push({ ...base, type: "secret", name: e.name, reason: e.reason, usedFor: e.usedFor, environment: e.environment, project: e.project, state: "waiting", savedFor: null });
       else if (e.kind === "command") rows.push({ ...base, type: "command", command: e.command, names: e.names, environment: e.environment, folder: e.folder, state: e.state, exitCode: null, ms: null, hidden: 0 });
+      else if (e.kind === "proposal") rows.push({ ...base, type: "proposal", what: e.what, title: e.title, text: e.text, to: e.to, commentId: e.commentId, item: e.item, state: "waiting", url: null });
       else if (e.kind === "notice") rows.push({ ...base, type: "notice", level: e.level, text: e.text, ...(e.action ? { action: e.action } : {}) });
       else {
         const row = find(e.rowId);
@@ -358,6 +364,7 @@ export class FakeServer {
         if (e.kind === "ask_end" && row.type === "ask") Object.assign(row, { state: e.answer === null ? "cancelled" : "answered", answer: e.answer });
         if (e.kind === "question_end" && row.type === "question") Object.assign(row, { state: e.result, content: e.content });
         if (e.kind === "secret_end" && row.type === "secret") Object.assign(row, { state: e.state, savedFor: e.savedFor });
+        if (e.kind === "proposal_end" && row.type === "proposal") Object.assign(row, { state: e.state, url: e.url });
         if (e.kind === "command_start" && row.type === "command") row.state = "running";
         if (e.kind === "command_end" && row.type === "command") Object.assign(row, { state: e.state, exitCode: e.exitCode, ms: e.ms, hidden: e.hidden });
         if (e.kind === "tool_end" && row.type === "tool")

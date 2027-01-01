@@ -1,10 +1,11 @@
 //! The data types of the contracts in `docs/speed-test.md`, `docs/real-agent.md`,
-//! `docs/sessions.md`, `docs/chat.md` and `docs/variables.md`.
+//! `docs/sessions.md`, `docs/chat.md`, `docs/variables.md` and `docs/issues.md`.
 
 use std::collections::BTreeMap;
 
 use crate::checks::Check;
 use crate::comments::Comment;
+use crate::outside::{CodeRef, Outside};
 use serde::{Deserialize, Serialize};
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -49,6 +50,10 @@ pub struct Session {
     pub steers: bool,
     /// The agent can take images. Nothing until it has said so or not.
     pub sees_images: Option<bool>,
+    /// It got text that other people wrote. So every yes of the user counts only once.
+    pub guarded: bool,
+    /// The issues and requests that it belongs to.
+    pub items: Vec<CodeRef>,
 }
 
 /// The files that changed and have the value of a secret in them. Never the value.
@@ -126,6 +131,8 @@ pub struct Said {
     pub files: Vec<String>,
     pub comments: Vec<Comment>,
     pub from: Option<Author>,
+    /// What other people wrote, for this message.
+    pub outside: Option<Outside>,
 }
 
 impl From<Queued> for Said {
@@ -136,6 +143,7 @@ impl From<Queued> for Said {
             files: message.files,
             comments: message.comments,
             from: message.from,
+            outside: message.outside,
         }
     }
 }
@@ -162,6 +170,8 @@ pub struct Queued {
     pub when: When,
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub from: Option<Author>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub outside: Option<Outside>,
 }
 
 /// The messages that wait in one session. It is only paused when there is at least one.
@@ -215,6 +225,8 @@ pub enum Waiting {
     Value,
     /// For the approval of a command that uses secrets.
     Command,
+    /// For the user to send something that the agent wrote.
+    Proposal,
 }
 
 /// Where a variable is used. Without one, it is used in both.
@@ -233,6 +245,26 @@ pub enum SecretState {
     Saved,
     /// Only for this session, and only in memory.
     Session,
+    Declined,
+    Cancelled,
+}
+
+/// What an agent wants to send to GitHub or GitLab.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Proposed {
+    /// A new pull request or merge request.
+    Request,
+    /// An answer to a comment, or to an item.
+    Reply,
+}
+
+/// What became of it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ProposalState {
+    Waiting,
+    Sent,
     Declined,
     Cancelled,
 }
@@ -395,6 +427,8 @@ pub enum EventBody {
         comments: Vec<Comment>,
         #[serde(skip_serializing_if = "Option::is_none")]
         from: Option<Author>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        outside: Option<Outside>,
     },
     /// Adds an image to a row, which is new unless the event before it had the same one.
     Image {
@@ -499,6 +533,23 @@ pub enum EventBody {
         ms: Option<u64>,
         hidden: usize,
     },
+    /// The agent wrote something for GitHub or GitLab.
+    Proposal {
+        row_id: String,
+        what: Proposed,
+        title: String,
+        text: String,
+        /// Who gets the answer, in the words of the app.
+        to: String,
+        comment_id: Option<String>,
+        item: Option<CodeRef>,
+    },
+    ProposalEnd {
+        row_id: String,
+        state: ProposalState,
+        /// Where it is now.
+        url: Option<String>,
+    },
     Notice {
         row_id: String,
         level: Level,
@@ -540,6 +591,8 @@ pub enum RowBody {
         comments: Vec<Comment>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         from: Option<Author>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        outside: Option<Outside>,
     },
     Images {
         images: Vec<Image>,
@@ -598,6 +651,16 @@ pub enum RowBody {
         hidden: usize,
         #[serde(default, skip_serializing_if = "Cautions::is_empty")]
         cautions: Cautions,
+    },
+    Proposal {
+        what: Proposed,
+        title: String,
+        text: String,
+        to: String,
+        comment_id: Option<String>,
+        item: Option<CodeRef>,
+        state: ProposalState,
+        url: Option<String>,
     },
     Notice {
         level: Level,

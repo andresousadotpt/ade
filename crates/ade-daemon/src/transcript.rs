@@ -12,7 +12,8 @@ use crate::content::preview;
 use crate::describe::{Tool, shorten, start_of, visible_line};
 use crate::mcp::{self, Call};
 use crate::model::{
-    Action, Choice, Content, EventBody, Field, Image, Level, Reply, Said, Status, Step, Waiting,
+    Action, Choice, Content, EventBody, Field, Image, Level, OptionKind, Reply, Said, Status, Step,
+    Waiting,
 };
 use crate::questions::{self, Question};
 use crate::store::Work;
@@ -34,6 +35,11 @@ const MAX_STEP: usize = 1_000;
 const MAX_IMAGES: usize = 100;
 const MAX_IMAGE_BYTES: u64 = 200 * 1024 * 1024;
 
+const UNASKED: &str = "A command ran without a question, because the agent's own settings allow \
+                       it. This session has text that other people wrote, so look at what it did";
+const ONLY_ONCE: &str = "This session has text that other people wrote, so each answer counts only \
+                         once";
+
 /// The agent sent more than this server is willing to hold.
 #[derive(Debug)]
 pub struct TooMuch;
@@ -52,12 +58,14 @@ struct OpenTool {
     bytes: usize,
     /// It is a tool of ADE, whose own row says more.
     hidden: bool,
+    /// The agent asked the user for it.
+    asked: bool,
 }
 
 struct Ask {
     row_id: String,
     request: Box<RawValue>,
-    options: Vec<String>,
+    options: Vec<(String, OptionKind)>,
 }
 
 struct OpenQuestion {
@@ -84,6 +92,12 @@ pub struct Transcript {
     folder: String,
     /// The name of ADE's tools in this session.
     tool_server: Option<String>,
+    /// The session has text that other people wrote.
+    guarded: bool,
+    /// Calls that the agent asked for before it described them.
+    asked: HashSet<u64>,
+    /// The user knows that a command of this turn ran without a question.
+    told_unasked: bool,
     /// A turn runs.
     working: bool,
     text: Option<Text>,
@@ -140,6 +154,11 @@ impl Transcript {
         self.tool_server = Some(name);
     }
 
+    /// From now on, no answer counts more than once.
+    pub fn guard(&mut self) {
+        self.guarded = true;
+    }
+
     /// A message of the user, or of ADE, that starts a turn.
     pub fn user(&mut self, said: &Said) {
         self.say(said);
@@ -157,6 +176,7 @@ impl Transcript {
             files: said.files.clone(),
             comments: said.comments.clone(),
             from: said.from,
+            outside: said.outside.clone(),
         });
     }
 
@@ -254,6 +274,8 @@ impl Transcript {
         self.shown.clear();
         self.shown_bytes = 0;
         self.images_left_out = false;
+        self.asked.clear();
+        self.told_unasked = false;
         self.work.turn_starts = true;
         self.tell_status();
     }
@@ -416,7 +438,9 @@ impl Transcript {
                     tool: Tool::default(),
                     bytes,
                     hidden: false,
+                    asked: false,
                 };
+                open.asked = self.asked.remove(&short(&open.id));
                 open.tool.change(patch);
                 open.hidden = self.is_own(&open.tool);
                 if !open.hidden {
@@ -467,6 +491,11 @@ impl Transcript {
             images: open.tool.images(),
         });
         self.work.outputs.push((open.row_id.clone(), output));
+        let ran = open.tool.verb() == "Run" && (ok || open.tool.exit_code().is_some());
+        if self.guarded && ran && !open.asked && !self.told_unasked {
+            self.told_unasked = true;
+            self.notice(Level::Error, UNASKED);
+        }
     }
 
     fn check_held(&self) -> Result<(), TooMuch> {
@@ -493,7 +522,14 @@ impl Transcript {
         self.close_text();
         // Usually the agent has already described the tool, and this repeats or completes it.
         let id = tool.id.clone();
-        let known = self.tools.iter().any(|open| open.id == id);
+        let mut known = false;
+        for open in self.tools.iter_mut().filter(|open| open.id == id) {
+            open.asked = true;
+            known = true;
+        }
+        if !known && self.asked.len() < MAX_ENDED {
+            self.asked.insert(short(&id));
+        }
         let described;
         let tool = if known {
             self.tool(tool, false, bytes)?;
@@ -510,6 +546,7 @@ impl Transcript {
 
         let choices: Vec<Choice> = options
             .into_iter()
+            .filter(|option| !(self.guarded && option.kind == OptionKind::AllowAlways))
             .map(|option| Choice {
                 id: option.option_id,
                 name: visible_line(&option.name).into_owned(),
@@ -531,7 +568,9 @@ impl Transcript {
 
         let full = tool.detail(&self.folder);
         let row_id = row_id("ask");
-        let options = choices.iter().map(|choice| choice.id.clone()).collect();
+        let options = choices.iter();
+        let options = options.map(|choice| (choice.id.clone(), choice.kind));
+        let options = options.collect();
         let event = EventBody::Ask {
             row_id: row_id.clone(),
             title: tool.heading(&self.folder),
@@ -630,8 +669,12 @@ impl Transcript {
             .iter()
             .position(|ask| ask.row_id == row_id)
             .ok_or("This approval is no longer open")?;
-        if !self.asks[position].options.iter().any(|id| id == option) {
-            return Err("The agent did not offer this answer");
+        let mut options = self.asks[position].options.iter();
+        match options.find(|(id, _)| id == option) {
+            None => return Err("The agent did not offer this answer"),
+            // It was offered before there was such a text.
+            Some((_, OptionKind::AllowAlways)) if self.guarded => return Err(ONLY_ONCE),
+            Some(_) => {}
         }
         Ok(self.end_ask(position, Some(option.to_owned())))
     }

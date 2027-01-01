@@ -17,7 +17,14 @@ export type Session = {
   /** When the status last changed. */
   statusAt: number;
   /** What a session with `needs_you` waits for. */
-  waiting: "approval" | "question" | "value" | "command" | null;
+  waiting: "approval" | "question" | "value" | "command" | "proposal" | null;
+  /**
+   * It got text that other people wrote, so every yes counts once. It stays so. Missing: the server is older, and may not get
+   * such a text.
+   */
+  guarded?: boolean;
+  /** The issues and requests that it belongs to, the last one at the end. */
+  items?: CodeRef[];
   /** The user decided that it needs nothing more. */
   settled: boolean;
   branch: string | null;
@@ -62,7 +69,7 @@ export type When = "next_step" | "after_turn";
  */
 export type ImageComment = { image: string; x: number; y: number; width: number; height: number; text: string };
 
-export type Waiting = { id: string; text: string; images: Image[]; files?: string[]; comments?: ImageComment[]; when: When; from?: "ade" };
+export type Waiting = { id: string; text: string; images: Image[]; files?: string[]; comments?: ImageComment[]; when: When; from?: "ade"; outside?: Outside };
 export type PlanEntry = { text: string; status: "pending" | "in_progress" | "completed" };
 
 /** An image of a session, and the index of its row. */
@@ -105,6 +112,18 @@ export type SecretEnd = "saved" | "session" | "declined" | "cancelled";
 export type CommandEnd = "done" | "refused" | "cancelled";
 /** What the agent wants to run with secrets. */
 export type Command = { command: string; names: string[]; environment: Environment; /** In the session's folder, and "" for that folder itself. */ folder: string; cautions?: Cautions };
+export type ProposalEnd = "sent" | "declined" | "cancelled";
+/** What the agent wrote for GitHub or GitLab. Nothing of it was sent: the user changes it and sends it, or not. */
+export type Proposal = {
+  what: "request" | "reply";
+  /** Only of a request. */
+  title: string;
+  text: string;
+  /** The comment that a reply is for, in the words that the agent got. */
+  to: string;
+  commentId: string | null;
+  item: CodeRef | null;
+};
 /** What the agent wants a secret for. The reason and the use are its own words. */
 export type SecretRequest = { name: string; reason: string; usedFor: string | null; environment: Environment; /** The name of the session's project. */ project: string };
 
@@ -129,7 +148,7 @@ export type NoticeLevel = "info" | "error";
 export type NoticeAction = "sign_in";
 
 export type AdeEvent = { seq: number; ts: number } & (
-  | { kind: "user"; rowId: string; text: string; images?: Image[]; files?: string[]; comments?: ImageComment[]; from?: "ade" }
+  | { kind: "user"; rowId: string; text: string; images?: Image[]; files?: string[]; comments?: ImageComment[]; from?: "ade"; outside?: Outside }
   | { kind: "text_start"; rowId: string }
   | { kind: "text_delta"; rowId: string; text: string }
   | { kind: "text_end"; rowId: string }
@@ -149,11 +168,13 @@ export type AdeEvent = { seq: number; ts: number } & (
   | ({ kind: "command"; rowId: string; state: "waiting" | "running" } & Command)
   | { kind: "command_start"; rowId: string }
   | { kind: "command_end"; rowId: string; state: CommandEnd; exitCode: number | null; ms: number | null; hidden: number }
+  | ({ kind: "proposal"; rowId: string } & Proposal)
+  | { kind: "proposal_end"; rowId: string; state: ProposalEnd; url: string | null }
   | { kind: "status"; status: SessionStatus }
 );
 
 export type Row = { id: string; index: number; firstSeq: number; lastSeq: number; ts: number } & (
-  | { type: "user"; text: string; images?: Image[]; files?: string[]; comments?: ImageComment[]; from?: "ade" }
+  | { type: "user"; text: string; images?: Image[]; files?: string[]; comments?: ImageComment[]; from?: "ade"; outside?: Outside }
   | { type: "text"; text: string; done: boolean }
   | {
       type: "tool";
@@ -183,6 +204,7 @@ export type Row = { id: string; index: number; firstSeq: number; lastSeq: number
   | ({ type: "secret"; state: "waiting" | SecretEnd; savedFor: Place | null } & SecretRequest)
   /** `hidden` is how many times a value was taken out of the output. */
   | ({ type: "command"; state: "waiting" | "running" | CommandEnd; exitCode: number | null; ms: number | null; hidden: number } & Command)
+  | ({ type: "proposal"; state: "waiting" | ProposalEnd; /** Where it is now. */ url: string | null } & Proposal)
 );
 
 /** `plan` is the plan of the running turn. `open` has every secret and command that waits, also when it is older than the page. */
@@ -225,12 +247,14 @@ export type SignInState =
   | { step: "closed"; error: string | null };
 
 export type NewSession = { agent: string; folder: string; text: string; worktree?: boolean; options?: Record<string, string>; images?: string[] };
+/** A session with text that other people wrote. */
+export type NewGuarded = NewSession & { title: string; outside: Outside };
 /** A project that has a session on that server. */
 export type ProjectFolder = { path: string; name: string };
 /** The public key for notifications, and whether this phone gets them. */
 export type PushState = { key: string; on: boolean };
 /** What Git knows about a folder. */
-export type FolderInfo = { git: boolean; branch: string | null; dirty: boolean; /** The name of its project. */ project: string };
+export type FolderInfo = { git: boolean; branch: string | null; dirty: boolean; /** The name of its project. */ project: string; /** Where its branches are pushed, such as `github.com/acme/api`. */ origin?: string | null };
 export type DiffFile = { path: string; patch: string };
 export type ChangedFile = DiffFile & {
   oldPath: string | null;
@@ -320,7 +344,7 @@ export type ClientMessage =
   | { type: "hello"; token?: string }
   | { type: "subscribe"; sessionId: string; afterSeq: number }
   | { type: "unsubscribe"; sessionId: string }
-  | { type: "prompt"; sessionId: string; text: string; images?: string[]; files?: string[]; comments?: ImageComment[]; when?: When }
+  | { type: "prompt"; sessionId: string; text: string; images?: string[]; files?: string[]; comments?: ImageComment[]; when?: When; outside?: Outside }
   | { type: "waiting_remove"; sessionId: string; id: string }
   | { type: "waiting_now"; sessionId: string; id: string }
   | { type: "waiting_resume"; sessionId: string }
@@ -465,6 +489,75 @@ export type CodeAccount = CodeAbout & {
 export type CodeWanted = { kind: CodeHostKind; address: string; how: "token" | "program"; token?: string; certificate?: string; givenName?: string };
 /** Whether the user is signed in to gh or glab. */
 export type CodeProgram = { state: "missing" | "signed_out" | "ready"; login: string | null };
+export type CodeProject = { path: string; name: string; url: string; private: boolean; archived: boolean; branch: string | null };
+export type Trust = "inside" | "outside" | "unknown";
+/** `trust`: whether this person belongs to the project. */
+export type CodePerson = { login: string; trust: Trust };
+/** An issue, or a pull request or merge request. */
+export type CodeItem = {
+  kind: "issue" | "change";
+  project: string;
+  number: number;
+  url: string;
+  title: string;
+  state: "open" | "closed" | "merged";
+  draft: boolean;
+  author: CodePerson;
+  updatedAt: number;
+  labels: string[];
+  comments: number | null;
+};
+export type CodeChange = {
+  /** The branches, and the last commit. */
+  from: string;
+  to: string;
+  commit: string;
+  /** The branch is in another project. */
+  fork: boolean;
+  added: number | null;
+  removed: number | null;
+  files: number | null;
+  /** `no`: it is a draft, closed or merged. */
+  merge: "ready" | "checking" | "conflicts" | "blocked" | "no";
+  /** GitLab's own reason. */
+  reason: string | null;
+  approvals: { by: string[]; wanted: number | null; changes: string[] };
+};
+/** `text` is as it was written, with everything that a page would hide. */
+export type CodeDetail = CodeItem & { text: string; change: CodeChange | null };
+export type CodeComment = { id: string; author: CodePerson; text: string; at: number; path: string | null; line: number | null; resolved: boolean | null; thread: string };
+export type CodeCheck = { id: string; name: string; state: "waiting" | "running" | "passed" | "failed" | "warning" | "skipped"; url: string | null; group: string | null };
+/** `partly`: the sign-in can't see all of them, or there are more. */
+export type CodeChecks = { checks: CodeCheck[]; partly: boolean };
+/** Which items: one of the user's lists, or the open ones of one project. */
+export type CodeList = { list: "review" | "created" | "assigned" } | { project: string; kind: CodeItem["kind"] };
+export type NewChange = { project: string; from: string; to: string; title: string; text: string; draft: boolean };
+/** `thread`: of the comment that it answers. */
+export type NewComment = { project: string; kind: CodeItem["kind"]; number: number; thread: string | null; text: string };
+/** An issue or a request, wherever it is. */
+export type CodeRef = { app: CodeHostKind; address: string; project: string; kind: CodeItem["kind"]; number: number };
+/** What other people wrote, as the agent gets it. Each part is the item itself or one comment. See docs/issues.md. */
+export type Outside = { item: CodeRef; parts: { id?: string | null; title: string; text: string }[] };
+/** What the user saw before a push. `seen` and `more` are of the commits. */
+export type SeenPush = { commit: string; branch: string; into: string; url: string; seen: string[]; more: number };
+/** What a push of the session's branch would do. */
+export type Push = {
+  /** Null without a branch or a commit. */
+  branch: string | null;
+  commit: string | null;
+  url: string | null;
+  /** The same without the way there, such as `github.com/acme/api`. */
+  place: string | null;
+  /** The main branch there, as far as that computer knows. */
+  main: string | null;
+  /** Those that are not there yet. `more`: how many others. */
+  commits: { id: string; title: string }[];
+  more: number;
+  /** Something is not committed. */
+  dirty: boolean;
+  /** Why ADE can't push. */
+  problem: string | null;
+};
 /** The computers of the user's Tailscale network, as `docs/install.md` says. */
 export type Tailnet = {
   state: "missing" | "signed-out" | "stopped" | "ready" | "unknown";

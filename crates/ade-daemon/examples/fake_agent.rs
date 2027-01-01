@@ -527,7 +527,7 @@ impl ToolServer {
         assert_eq!(self.send(self.connect(), &ready).unwrap().0, "202");
         let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
         let (_, answer) = self.send(self.connect(), &list).unwrap();
-        assert_eq!(answer["result"]["tools"].as_array().unwrap().len(), 4);
+        assert_eq!(answer["result"]["tools"].as_array().unwrap().len(), 6);
     }
 }
 

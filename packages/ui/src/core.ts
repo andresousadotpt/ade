@@ -16,6 +16,8 @@ export type Entry = {
   signIn?: (agent: string, sessionId: string) => void;
   /** Shows the changes of the session. */
   seeChanges?: () => void;
+  /** Opens the dialog that makes a pull request of the session. A phone has none. */
+  openRequest?: (request: { sessionId: string; proposal?: string }) => void;
   /** Shows a file of the session. The path is relative to its folder. */
   openFile?: (sessionId: string, path: string, line?: number) => void;
   /** The layout for a thumb, and a list that waits with its corrections while a finger scrolls. */

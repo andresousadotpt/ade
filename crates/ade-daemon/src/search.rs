@@ -111,9 +111,16 @@ fn visit(
 /// The texts of a row that the chat shows, apart from its output.
 fn shown(body: &RowBody) -> Vec<&str> {
     match body {
-        RowBody::User { text, comments, .. } => {
+        RowBody::User {
+            text,
+            comments,
+            outside,
+            ..
+        } => {
             let comments = comments.iter().map(|comment| &*comment.text);
-            comments.chain([&**text]).collect()
+            let parts = outside.iter().flat_map(|outside| &outside.parts);
+            let parts = parts.flat_map(|part| [&*part.title, &*part.text]);
+            comments.chain([&**text]).chain(parts).collect()
         }
         RowBody::Text { text, .. } | RowBody::Notice { text, .. } => {
             vec![text]
@@ -137,6 +144,7 @@ fn shown(body: &RowBody) -> Vec<&str> {
                 .collect()
         }
         RowBody::Secret { name, .. } => vec![name],
+        RowBody::Proposal { title, text, .. } => vec![title, text],
         RowBody::Command { command, names, .. } => [command]
             .into_iter()
             .chain(names)

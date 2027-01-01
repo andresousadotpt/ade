@@ -502,6 +502,20 @@ describe("values and commands", () => {
     expect(cached?.rows.at(-1)).toMatchObject({ type: "secret", state: "saved" });
   });
 
+  it("keeps what an agent proposes until the user sends it, and says where it is then", async () => {
+    const client = connect();
+    const view = client.open("s1");
+    await caughtUp(client, "s1");
+    server.add("s1", { kind: "proposal", rowId: "p", what: "reply", title: "", text: "It stops at 410 now.", to: "by lena-h", commentId: "c12", item: { app: "github", address: "https://github.com", project: "acme/acme-api", kind: "change", number: 318 } });
+    server.tell("s1", { status: "needs_you", waiting: "proposal" });
+    await until(() => client.card("s1")?.id === "p" && client.sessions().find((s) => s.id === "s1")?.waiting === "proposal");
+    const url = "https://github.com/acme/acme-api/pull/318";
+    expect(await client.answerProposal("s1", "p", "sent", url)).toEqual({ ok: true });
+    await until(() => client.card("s1") === undefined);
+    expect(view.state.tail().rows.at(-1)).toMatchObject({ type: "proposal", state: "sent", url });
+    expect(await client.answerProposal("s1", "p", "declined")).toEqual({ ok: false, message: "This is not open any more" });
+  });
+
   it("lets a command run, and can answer again after the server was away", async () => {
     const client = connect();
     client.open("s1");

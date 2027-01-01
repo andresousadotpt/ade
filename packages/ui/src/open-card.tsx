@@ -7,6 +7,7 @@ import { Back, Doubts } from "./doubts.tsx";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { PlaceMenu } from "./place-menu.tsx";
+import { ProposalCard } from "./proposal-card.tsx";
 import { QuestionCard } from "./question.tsx";
 import { useAgentName, useCard } from "./use-card.ts";
 import { useClickGuard } from "./use-click-guard.ts";
@@ -23,6 +24,7 @@ export const OpenCard = memo(function OpenCard({ sessionId }: { sessionId: strin
   const key = `${sessionId}:${row.id}`;
   return row.type === "question" ? <QuestionCard key={key} sessionId={sessionId} row={row} />
     : row.type === "secret" ? <SecretCard key={key} sessionId={sessionId} row={row} />
+    : row.type === "proposal" ? <ProposalCard key={key} sessionId={sessionId} row={row} />
     : <CommandCard key={key} sessionId={sessionId} row={row} />;
 });
 
@@ -108,7 +110,8 @@ function CommandCard({ sessionId, row }: { sessionId: string; row: CommandRow })
   const { sending, off, problem, setProblem } = useAnswer(sessionId, row.id);
   const card = useRef<HTMLElement>(null);
   // Changes on disk while the card is open are something new to decide on.
-  const changes = useSession(sessionId)?.changes ?? null;
+  const session = useSession(sessionId);
+  const changes = session?.changes ?? null;
   const counts = useClickGuard(card, ".question-actions button", `${row.id} ${changes?.rev}`);
   const { end, read, long } = useRead();
   const command = showHidden(row.command);
@@ -148,7 +151,7 @@ function CommandCard({ sessionId, row }: { sessionId: string; row: CommandRow })
       </div>
       <div className="question-actions to-end">
         <button type="button" className="refuse" data-testid="command-no" disabled={off} onClick={answer("no")}>{label("no", "Don't allow")}</button>
-        <button type="button" className="secondary" data-testid="command-session" title="The same command may run again without asking, until you stop the agent, settle this session, or change a variable" disabled={off || !read} onKeyDown={noEnter} onClick={answer("session")}>{label("session", "Allow in this session")}</button>
+        {session?.guarded !== true && <button type="button" className="secondary" data-testid="command-session" title="The same command may run again without asking, until you stop the agent, settle this session, or change a variable" disabled={off || !read} onKeyDown={noEnter} onClick={answer("session")}>{label("session", "Allow in this session")}</button>}
         <button type="button" className="primary" data-testid="command-once" disabled={off || !read} onKeyDown={noEnter} onClick={answer("once")}>{label("once", "Allow once")}</button>
       </div>
     </section>

@@ -2,13 +2,13 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
-use serde_json::Value;
+use serde_json::{Value, json};
 
 use super::About;
 use super::read::{
-    Approvals, Change, Check, Comment, Detail, Item, ItemKind, MANY, Mine, PER_PAGE, Page, Person,
-    Place, Project, Trust, check_commit, flag, line, lines, link, list, need, next, page,
-    project_path, text, time, when,
+    Approvals, Change, Check, Comment, Detail, Item, ItemKind, MANY, Mine, NewChange, PER_PAGE,
+    Page, Person, Place, Project, Trust, check_commit, flag, line, lines, link, list, need, next,
+    page, project_path, text, time, when,
 };
 use super::send::{Host, Problem};
 
@@ -69,23 +69,73 @@ pub async fn projects(host: &Host<'_>, at: &str) -> Result<Page<Project>, Proble
         "/projects?membership=true&order_by=last_activity_at&per_page={PER_PAGE}&page={at}"
     );
     let answer = host.get(&path).await?;
-    let all = list(&answer.body, PER_PAGE)?
-        .iter()
-        .map(|one| -> Result<_, Problem> {
-            let path = project_path(one["path_with_namespace"].as_str())?;
-            Ok(Project {
-                name: need(line(&one["name"]))?,
-                url: format!("{}/{path}", host.target.address),
-                path,
-                private: one["visibility"] != "public",
-                archived: flag(&one["archived"]),
-                branch: line(&one["default_branch"]),
-            })
-        });
+    let all = list(&answer.body, PER_PAGE)?.iter();
+    let all = all.map(|one| project_of(host, one));
     Ok(Page {
         all: all.collect::<Result<_, _>>()?,
         next: next(&answer.headers, at),
     })
+}
+
+fn project_of(host: &Host<'_>, one: &Value) -> Result<Project, Problem> {
+    let path = project_path(one["path_with_namespace"].as_str())?;
+    Ok(Project {
+        name: need(line(&one["name"]))?,
+        url: format!("{}/{path}", host.target.address),
+        path,
+        private: one["visibility"] != "public",
+        archived: flag(&one["archived"]),
+        branch: line(&one["default_branch"]),
+    })
+}
+
+pub async fn one_project(host: &Host<'_>, path: &str) -> Result<Project, Problem> {
+    project_of(host, &host.get(&project(path)).await?.body)
+}
+
+/// Makes a merge request of a branch that is there already.
+pub async fn create(host: &Host<'_>, new: &NewChange) -> Result<Item, Problem> {
+    // A draft is only a word in its title.
+    let draft = if new.draft { "Draft: " } else { "" };
+    let body = json!({
+        "title": format!("{draft}{}", new.title),
+        "description": new.text,
+        "source_branch": new.from,
+        "target_branch": new.to,
+    });
+    let path = format!("{}/merge_requests", project(&new.project));
+    let made = host.post(&path, &body).await?;
+    item(host, &made.body, ItemKind::Change)
+}
+
+/// Answers in a thread, or begins a new one.
+pub async fn write(
+    host: &Host<'_>,
+    place: &Place<'_>,
+    thread: Option<&str>,
+    text: &str,
+) -> Result<Comment, Problem> {
+    let Place { kind, number, .. } = place;
+    let item = format!("{}/{}/{number}", project(place.project), items_of(*kind));
+    let path = match thread {
+        Some(thread) => format!("{item}/discussions/{thread}/notes"),
+        None => format!("{item}/notes"),
+    };
+    let made = host.post(&path, &json!({ "body": text })).await?.body;
+    let mut made = comment(thread.unwrap_or_default().to_owned(), &made)?;
+    // The user wrote it.
+    made.author.trust = Trust::Inside;
+    Ok(made)
+}
+
+/// The first line that GitLab would take as a command, such as `/merge`.
+pub fn command_in(text: &str) -> Option<&str> {
+    let is_command = |line: &&str| {
+        let word = line.split_whitespace().next().unwrap_or_default();
+        let name = word.strip_prefix('/').unwrap_or_default();
+        !name.is_empty() && name.bytes().all(|b| b.is_ascii_alphabetic() || b == b'_')
+    };
+    text.lines().map(str::trim).find(is_command)
 }
 
 pub async fn mine(
@@ -337,26 +387,33 @@ pub async fn comments(
     let all = notes
         .into_iter()
         .map(|(thread, note)| -> Result<_, Problem> {
-            let position = &note["position"];
-            Ok(Comment {
-                id: need(note["id"].as_u64())?.to_string(),
-                author: Person {
-                    login: login(&note["author"]),
-                    trust: trust_of(&known, &note["author"]),
-                },
-                text: text(&note["body"]),
-                at: when(&note["created_at"]),
-                path: line(&position["new_path"]),
-                line: position["new_line"]
-                    .as_u64()
-                    .or_else(|| position["old_line"].as_u64()),
-                resolved: flag(&note["resolvable"]).then(|| flag(&note["resolved"])),
-                thread,
-            })
+            let mut comment = comment(thread, note)?;
+            comment.author.trust = trust_of(&known, &note["author"]);
+            Ok(comment)
         });
     Ok(Page {
         all: all.collect::<Result<_, _>>()?,
         next: next(&answer.headers, at),
+    })
+}
+
+/// Nothing is known here about who wrote it.
+fn comment(thread: String, note: &Value) -> Result<Comment, Problem> {
+    let position = &note["position"];
+    Ok(Comment {
+        id: need(note["id"].as_u64())?.to_string(),
+        author: Person {
+            login: login(&note["author"]),
+            trust: Trust::Unknown,
+        },
+        text: text(&note["body"]),
+        at: when(&note["created_at"]),
+        path: line(&position["new_path"]),
+        line: position["new_line"]
+            .as_u64()
+            .or_else(|| position["old_line"].as_u64()),
+        resolved: flag(&note["resolvable"]).then(|| flag(&note["resolved"])),
+        thread,
     })
 }
 
@@ -406,4 +463,24 @@ pub async fn checks(
         });
     let partly = next(&answer.headers, 1).is_some();
     Ok((all.collect::<Result<_, _>>()?, partly))
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_line_that_gitlab_would_run_should_be_found() {
+        for (text, line) in [
+            ("Done.\n/merge", Some("/merge")),
+            ("  /assign @me ", Some("/assign @me")),
+            ("/remove_due_date", Some("/remove_due_date")),
+            ("/usr/bin is missing", None),
+            ("a /merge b", None),
+            ("/", None),
+            ("// a comment", None),
+        ] {
+            assert_eq!(command_in(text), line, "{text}");
+        }
+    }
 }

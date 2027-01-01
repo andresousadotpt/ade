@@ -378,10 +378,18 @@ fn the_form_should_learn_about_a_folder() {
         assert_eq!(answer.status, 200, "{}", answer.body);
         answer.json()
     };
-    let none = json!({ "git": false, "branch": null, "dirty": false, "project": "project" });
+    let none = json!({
+        "git": false, "branch": null, "dirty": false, "project": "project", "origin": null,
+    });
     assert_eq!(state(), none);
     let project = repository(&home);
-    let clean = json!({ "git": true, "branch": "main", "dirty": false, "project": "project" });
+    let mut clean = json!({
+        "git": true, "branch": "main", "dirty": false, "project": "project", "origin": null,
+    });
+    assert_eq!(state(), clean);
+    let url = "git@github.com:acme/api.git";
+    git(&project, &["remote", "add", "origin", url]);
+    clean["origin"] = "github.com/acme/api".into();
     assert_eq!(state(), clean);
     std::fs::write(project.join("new"), "").unwrap();
     assert_eq!(state()["dirty"], true);

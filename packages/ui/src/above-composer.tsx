@@ -3,6 +3,7 @@ import { memo, useState, useSyncExternalStore } from "react";
 import { putBack } from "./composer-text.ts";
 import { client, list, useConnected } from "./core.ts";
 import { Exposed } from "./exposed.tsx";
+import { outsideWords } from "./outside-text.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { countOf } from "./image-comments.ts";
@@ -48,8 +49,8 @@ function WaitingMessages({ sessionId }: { sessionId: string }) {
               <span className="waiting-text cut">{textOf(message)}</span>
               <span className="since">{paused ? whyPaused(sessionId) : message.when === "next_step" && steers ? "Reads this at the next step" : "Reads this when the turn ends"}</span>
               <span className="waiting-buttons">
-                {/* What ADE wrote is not for the composer. */}
-                {!message.from && <button type="button" className="icon-button" data-testid="waiting-edit" aria-label="Edit" title="Edit" disabled={!connected} onClick={words.Edit}><Icon name="edit" size={14} /></button>}
+                {/* What ADE or other people wrote is not for the composer. */}
+                {!message.from && !message.outside && <button type="button" className="icon-button" data-testid="waiting-edit" aria-label="Edit" title="Edit" disabled={!connected} onClick={words.Edit}><Icon name="edit" size={14} /></button>}
                 <button type="button" className="icon-button" data-testid="waiting-remove" aria-label="Remove" title="Remove" disabled={!connected} onClick={words.Remove}><Icon name="close" size={14} /></button>
                 {paused ? i === 0 && <button type="button" className="secondary" data-testid="waiting-now" disabled={!connected} onClick={() => client.resumeWaiting(sessionId)}>Send</button>
                   : !(steers && message.when === "next_step") && (
@@ -65,7 +66,7 @@ function WaitingMessages({ sessionId }: { sessionId: string }) {
   );
 }
 
-function textOf({ text, images, comments = [] }: Waiting): string {
+function textOf({ text, images, comments = [], outside }: Waiting): string {
   const pictures = images.length === 0 ? "" : images.length === 1 ? "1 image" : `${images.length} images`;
-  return showHidden([text.replace(/\s+/g, " ").trim(), pictures, comments.length > 0 && countOf(comments.length)].filter(Boolean).join(", ")).text;
+  return showHidden([text.replace(/\s+/g, " ").trim(), pictures, comments.length > 0 && countOf(comments.length), outside && `with ${outsideWords(outside)}`].filter(Boolean).join(", ")).text;
 }

@@ -12,13 +12,15 @@ use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 
-use super::read::{ItemKind, Mine, Page, Place, check_commit, check_project};
+use super::read::{ItemKind, Mine, NewChange, Page, Place, check_commit, check_project};
 use super::send::{Host, Problem, clean_certificate};
 use super::{
     Account, AccountState, How, Kind, MAX_CERTIFICATE, Refusal, Target, With, check_token,
     clean_address, clean_name, github, gitlab, programs,
 };
 use crate::App;
+use crate::conversation::{MAX_PROPOSED, MAX_REQUEST_TITLE};
+use crate::describe::visible_line;
 use crate::http::{Failure, read_private};
 use crate::secret::Secret;
 
@@ -35,6 +37,9 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/code/accounts/{id}/item", get(item))
         .route("/code/accounts/{id}/comments", get(comments))
         .route("/code/accounts/{id}/checks", get(checks))
+        .route("/code/accounts/{id}/project", get(project))
+        .route("/code/accounts/{id}/change", post(change))
+        .route("/code/accounts/{id}/comment", post(comment))
 }
 
 /// Anything that is no good answer.
@@ -110,6 +115,16 @@ impl IntoResponse for Wrong {
                 "ADE doesn't understand the answer from this address",
             ),
             Problem::Program => (502, "program", "The program of this sign-in is not here"),
+            Problem::Refused => (
+                422,
+                "refused",
+                "The code host didn't take it. Nothing was made",
+            ),
+            Problem::Unsure => (
+                502,
+                "unsure",
+                "ADE sent it and got no answer. Look there before you send it again",
+            ),
         };
         let mut body = json!({ "error": words, "code": code });
         if let Problem::Limited { until } = problem {
@@ -449,4 +464,121 @@ async fn checks(
     })
     .await?;
     Ok(Json(json!({ "checks": all, "partly": partly })))
+}
+
+// ---- Writing ----
+
+#[derive(Deserialize)]
+struct OneProject {
+    project: String,
+}
+
+async fn project(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(asked): Query<OneProject>,
+) -> Result<Json<Value>, Wrong> {
+    let project = ask(&app, &id, async |host, _| {
+        good_project(host.target.kind, &asked.project)?;
+        match host.target.kind {
+            Kind::Github => github::project(host, &asked.project).await,
+            Kind::Gitlab => gitlab::one_project(host, &asked.project).await,
+        }
+    });
+    Ok(Json(json!({ "project": project.await? })))
+}
+
+/// What came back can't be read, and something was made.
+fn made<T>(result: Result<T, Problem>) -> Result<T, Problem> {
+    result.map_err(|problem| match problem {
+        Problem::Strange => Problem::Unsure,
+        other => other,
+    })
+}
+
+/// A text that goes out as it is. GitLab runs some lines of it.
+async fn check_text(app: &App, id: &str, text: &mut String) -> Result<(), Wrong> {
+    // A single one of these could make a command of what is none here.
+    *text = text.replace("\r\n", "\n").replace('\r', "\n");
+    if text.chars().count() > MAX_PROPOSED {
+        return Err(bad("This text is too long"));
+    }
+    let accounts = app.code_hosts.list().await?;
+    let account = accounts.iter().find(|account| account.id == id);
+    let is_gitlab = account.is_some_and(|account| account.kind == Kind::Gitlab);
+    match gitlab::command_in(text).filter(|_| is_gitlab) {
+        Some(line) => Err(bad(&format!(
+            "GitLab would run this line as a command: {}. Change it first",
+            visible_line(line)
+        ))),
+        None => Ok(()),
+    }
+}
+
+async fn change(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    body: Body,
+) -> Result<Json<Value>, Wrong> {
+    let mut new: NewChange = read_private(body).await?;
+    new.title = new.title.trim().to_owned();
+    let is_line = |text: &str| !text.trim().is_empty() && !text.contains(char::is_control);
+    if !is_line(&new.title) || new.title.chars().count() > MAX_REQUEST_TITLE {
+        return Err(bad("Write a title with at most 255 letters"));
+    }
+    if !is_line(&new.from) || !is_line(&new.to) || new.from == new.to {
+        return Err(bad("Choose two branches"));
+    }
+    check_text(&app, &id, &mut new.text).await?;
+    let item = ask(&app, &id, async |host, _| {
+        good_project(host.target.kind, &new.project)?;
+        made(match host.target.kind {
+            Kind::Github => github::create(host, &new).await,
+            Kind::Gitlab => gitlab::create(host, &new).await,
+        })
+    });
+    Ok(Json(json!({ "item": item.await? })))
+}
+
+#[derive(Deserialize)]
+struct NewComment {
+    project: String,
+    kind: ItemKind,
+    number: u64,
+    /// The `thread` of the comment that this answers.
+    thread: Option<String>,
+    text: String,
+}
+
+async fn comment(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    body: Body,
+) -> Result<Json<Value>, Wrong> {
+    let mut new: NewComment = read_private(body).await?;
+    if new.text.trim().is_empty() {
+        return Err(bad("Write a text first"));
+    }
+    let is_thread = |thread: &str| {
+        let fits = |byte: u8| byte.is_ascii_alphanumeric();
+        !thread.is_empty() && thread.len() <= 100 && thread.bytes().all(fits)
+    };
+    let thread = new.thread.as_deref();
+    if thread.is_some_and(|thread| !is_thread(thread)) {
+        return Err(bad("ADE doesn't know this comment"));
+    }
+    check_text(&app, &id, &mut new.text).await?;
+    let comment = ask(&app, &id, async |host, _| {
+        good_project(host.target.kind, &new.project)?;
+        let place = Place {
+            project: &new.project,
+            kind: new.kind,
+            number: new.number,
+        };
+        made(match host.target.kind {
+            Kind::Github => github::write(host, &place, thread, &new.text).await,
+            Kind::Gitlab => gitlab::write(host, &place, thread, &new.text).await,
+        })
+    });
+    Ok(Json(json!({ "comment": comment.await? })))
 }

@@ -21,7 +21,7 @@ use tokio::sync::Notify;
 use zeroize::Zeroizing;
 
 pub use self::http::routes;
-use self::repository::Address;
+pub use self::repository::Address;
 use crate::agents::lock;
 use crate::http::Failure;
 use crate::shared::change::{Signed, id_of, verify};

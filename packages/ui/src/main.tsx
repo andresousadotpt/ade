@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { AboveComposer } from "./above-composer.tsx";
-import { closeAdd, firstScreen, getScreen, loadPanels, panels, start, subscribeScreen } from "./app.ts";
+import { closeAdd, closeRequest, firstScreen, getScreen, loadPanels, panels, start, subscribeScreen } from "./app.ts";
 import { ChatHeader } from "./chat-header.tsx";
 import { Composer } from "./composer.tsx";
 import { useServers } from "./core.ts";
@@ -19,21 +19,22 @@ import { TerminalRuns } from "./terminal-run.tsx";
 import { Transcript } from "./transcript.tsx";
 
 function App() {
-  const { sessionId, creating, signIn, list, tool, find, settings, servers, market, adding, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
-  const { SignIn, Settings, Servers, Market, FindBar, FirstRun, AddServer } = panels;
+  const { sessionId, creating, signIn, list, tool, find, settings, servers, market, issues, request, adding, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
+  const { SignIn, Settings, Servers, Market, Issues, Request, FindBar, FirstRun, AddServer } = panels;
   useSetup();
   useServers();
   const first = firstScreen();
-  const covered = creating || settings !== undefined || servers !== undefined || market !== undefined;
+  const covered = creating || settings !== undefined || servers !== undefined || market !== undefined || issues !== undefined;
   return (
     <>
       {first ? <main className="app first-run"><div className="window">{FirstRun && <Guard><FirstRun screen={first} /></Guard>}</div></main> : <main className="app">
         <LeftRail />
         <div className="window">
-          {list && !settings && !servers && !market && <Guard key="list"><Sessions openId={sessionId} creating={creating} /></Guard>}
-          <Guard key="page" shows={JSON.stringify([settings, servers, market, creating, sessionId])}>{settings && Settings ? <Settings key="settings" page={settings} />
+          {list && !settings && !servers && !market && !issues && <Guard key="list"><Sessions openId={sessionId} creating={creating} /></Guard>}
+          <Guard key="page" shows={JSON.stringify([settings, servers, market, issues?.view, issues?.open?.url, creating, sessionId])}>{settings && Settings ? <Settings key="settings" page={settings} />
             : servers && Servers ? <Servers key="servers" page={servers} />
             : market && Market ? <Market key="market" page={market} />
+            : issues && Issues ? <Issues key="issues" page={issues} />
             : creating ? <NewSession key="new" canClose={sessionId !== undefined} />
             : (
               <section key="chat" className="chat">
@@ -50,6 +51,7 @@ function App() {
         <RightRail />
       </main>}
       {adding && AddServer && <Guard instead={null}><AddServer first={adding} close={closeAdd} /></Guard>}
+      {request && Request && <Guard instead={null}><Request key={request.sessionId} {...request} close={closeRequest} /></Guard>}
       {signIn && SignIn && <Guard key={`${signIn.server} ${signIn.agent}`}><SignIn {...signIn} /></Guard>}
       <Guard instead={null}><TerminalRuns /></Guard>
       <KeyWarning />

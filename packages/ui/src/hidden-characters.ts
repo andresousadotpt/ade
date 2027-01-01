@@ -19,3 +19,10 @@ export function showHidden(text: string): { text: string; count: number } {
   const shown = text.replace(HIDDEN, name);
   return { text: shown, count: shown.match(NAMES)?.length ?? 0 };
 }
+
+/** Text without what is invisible, and how many characters that were. The end of a Windows line and a wide space only change. */
+export function withoutHidden(text: string): { text: string; count: number } {
+  let count = 0;
+  const clean = text.replace(/\r\n?/g, "\n").replace(/\p{Zs}/gu, (space) => (space === "\u3000" ? space : " ")).replace(HIDDEN, () => (count++, ""));
+  return { text: clean, count };
+}

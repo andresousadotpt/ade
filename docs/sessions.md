@@ -69,7 +69,7 @@ type Session = {
 An agent can change the settings of a repository, and some of them make Git run programs. ADE runs Git without asking, so it must not run those programs.
 
 - Call `git` directly and never through a shell. Put `--` before paths. Remove all `GIT_*` and `ADE_*` variables. ADE needs Git 2.31 or newer, because older versions don't take settings from variables.
-- Always: no pager, `--no-optional-locks`, `core.fsmonitor=false`, `core.hooksPath=/dev/null`, `GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=none`, `GIT_TERMINAL_PROMPT=0`.
+- Always: no pager, `--no-optional-locks`, `core.fsmonitor=false`, `core.hooksPath=/dev/null`, `log.showSignature=false`, `core.commitGraph=false`, `GIT_NO_REPLACE_OBJECTS=1`, `GIT_GRAFT_FILE=/dev/null`, `GIT_NO_LAZY_FETCH=1`, `GIT_ALLOW_PROTOCOL=none`, `GIT_TERMINAL_PROMPT=0`.
 - For diffs: `--no-ext-diff`, `--no-textconv`, `--ignore-submodules=dirty`.
 - Turn off every `filter.*` that the repository's own settings define (`git config --show-scope`). Filters from the user's own or the system's settings stay, because Git LFS needs them. The same goes for credential helpers, the SSH command, and the settings of Git LFS that name programs.
 - Turn off every `hook.<name>`, from any settings. Since Git 2.54 these are hooks too, and `core.hooksPath` doesn't stop them.

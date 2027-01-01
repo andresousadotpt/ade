@@ -17,16 +17,18 @@ use tokio_util::task::TaskTracker;
 use crate::changes::{self, Looks};
 use crate::conversation::{Approval, Conversation, Ended, SecretAnswer, Taken};
 use crate::copies::InUse;
+use crate::describe::visible_line;
 use crate::git::{self, Git, Place};
 use crate::images::Images;
 use crate::mcp::{self, Told, ToolCall, Tools};
-use crate::model::{AgentCommand, Content, Image, Said, Session, When};
+use crate::model::{AgentCommand, Content, Image, ProposalState, Said, Session, When};
 use crate::options::{self, Chosen, Offer};
+use crate::outside::Outside;
 use crate::process::Program;
 use crate::store::{self, NewSession, Store, Work};
 use crate::transcript::Transcript;
 use crate::variables::Variables;
-use crate::{environment, files, log, project, worktrees};
+use crate::{branch, environment, files, log, project, worktrees};
 
 /// How many agents may run at the same time.
 const MAX_PROCESSES: usize = 4;
@@ -101,6 +103,13 @@ pub enum Command {
         answer: Approval,
         reply: Taken,
     },
+    /// The user sent what the agent wrote, or not.
+    Propose {
+        row_id: String,
+        state: ProposalState,
+        url: Option<String>,
+        reply: Taken,
+    },
     /// A command that the user approved has ended.
     Ran(Ended),
     /// Gives up what is open, and forgets what counts only for this session, because the user
@@ -142,6 +151,8 @@ pub struct Task {
     /// Work in a separate copy of the project.
     pub worktree: bool,
     pub options: Chosen,
+    /// What other people wrote, with a title for the session.
+    pub outside: Option<(String, Outside)>,
 }
 
 pub struct Agents {
@@ -284,6 +295,21 @@ impl Agents {
         self.programs.get(id)
     }
 
+    /// Whether an agent may get a text that other people wrote. An error is for the user to read.
+    pub fn may_read(&self, agent: &str) -> Result<(), String> {
+        match self.program(agent) {
+            Some(Program {
+                ask_mode: None,
+                name,
+                ..
+            }) => Err(format!(
+                "{name} decides by itself when to ask. So ADE gives it no text that other people \
+                 wrote"
+            )),
+            _ => Ok(()),
+        }
+    }
+
     /// Gives nothing while a sign-in for this agent is open, in any app.
     pub fn claim(&self, agent: &str) -> Option<Claim> {
         let mut claims = lock(&self.claims);
@@ -322,17 +348,29 @@ impl Agents {
     pub async fn create(self: &Arc<Self>, task: Task) -> Result<Result<Session, String>> {
         let received = Instant::now();
         let agent = task.agent;
+        let (named, outside) = task.outside.unzip();
         let said = Said {
             text: task.text,
             images: task.images,
+            outside,
             ..Said::default()
         };
         if self.program(&agent).is_none() {
             return Ok(Err(format!("this server has no agent \"{agent}\"")));
         }
-        let Some(title) = title(&said) else {
+        let Some(mut title) = title(&said) else {
             return Ok(Err("write a task first".to_owned()));
         };
+        if let Some(named) = named.as_deref().map(visible_line)
+            && !named.trim().is_empty()
+        {
+            title = named.trim().chars().take(MAX_TITLE).collect();
+        }
+        if let Some(outside) = &said.outside
+            && let Err(problem) = outside.check().and_then(|()| self.may_read(&agent))
+        {
+            return Ok(Err(problem));
+        }
         let folder = match check_folder(&task.folder) {
             Ok(folder) => folder,
             Err(problem) => return Ok(Err(problem)),
@@ -395,6 +433,8 @@ impl Agents {
         transcript.user(&said);
         let work = Work {
             create: Some(new),
+            guard: said.outside.is_some(),
+            item: said.outside.as_ref().map(|outside| outside.item.clone()),
             ..transcript.take()
         };
         let saved = match self.store.save(&id, work) {
@@ -618,6 +658,8 @@ pub struct FolderState {
     pub dirty: bool,
     /// The name of the project that it belongs to.
     pub project: String,
+    /// Where it is on the web, such as `github.com/acme/api`.
+    pub origin: Option<String>,
 }
 
 /// An error is for the user to read.
@@ -637,11 +679,12 @@ pub async fn folder_state(folder: &str) -> Result<FolderState, String> {
             "--ignore-submodules=dirty",
         ];
         let dirty = git.says_anything(args).await?;
-        Ok::<_, git::Problem>(Some((place.branch, dirty)))
+        let origin = branch::origin(&git).await;
+        Ok::<_, git::Problem>(Some((place.branch, dirty, origin)))
     };
-    let (git, branch, dirty) = match work.await {
-        Ok(Some((branch, dirty))) => (true, branch, dirty),
-        Ok(None) | Err(git::Problem::Missing) => (false, None, false),
+    let (git, branch, dirty, origin) = match work.await {
+        Ok(Some((branch, dirty, origin))) => (true, branch, dirty, origin),
+        Ok(None) | Err(git::Problem::Missing) => (false, None, false, None),
         Err(problem) => return Err(format!("ADE cannot look at this folder: {problem}")),
     };
     let project = project::key(Path::new(&folder)).unwrap_or(folder);
@@ -650,6 +693,7 @@ pub async fn folder_state(folder: &str) -> Result<FolderState, String> {
         branch,
         dirty,
         project: project::name(&project),
+        origin,
     })
 }
 

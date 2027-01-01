@@ -1,7 +1,7 @@
 import { CodeError, type CodeAbout, type CodeAccount, type CodeHostKind, type CodeProgram, type CodeWanted } from "@ade/client";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { computer } from "./app.ts";
-import { accountName, endWords, hostName, newTokenPage, place, problemWords, programName, rightsWords, stateWords, tokensPage, wholeAddress } from "./account-words.ts";
+import { accountName, endWords, hostName, newTokenPage, place, problemWords, programName, rightsWords, stateWords, tokensPage, wholeAddress, writeWords } from "./account-words.ts";
 import { client } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
 import { AppIcon } from "./app-icon.tsx";
@@ -170,7 +170,7 @@ function Sure({ wanted, back, finish }: { wanted: CodeWanted; back: () => void; 
       {how === "token" && (
         <div>
           <label>Token<input ref={token} type="password" className="value-field" data-testid="account-token" maxLength={500} {...PRIVATE} onInput={changed} /></label>
-          <p className="form-note">Encrypted on {here}, and sent only to {shown(place(address))}. ADE gives it to no agent.</p>
+          <p className="form-note">Encrypted on {here}, and sent only to {shown(place(address))}. ADE gives it to no agent. {writeWords(kind)}</p>
         </div>
       )}
       {ownCertificate && (
@@ -214,7 +214,7 @@ export function RenewDialog({ account, close, finish }: { account: CodeAccount; 
       <form className="variable-form" onSubmit={submit}>
         <div>
           <label>New token<input ref={token} type="password" className="value-field" data-testid="account-token" maxLength={500} readOnly={busy} {...PRIVATE} onInput={() => setProblem("")} /></label>
-          <p className="form-note">It must be of the same account. It is checked first, and then takes the place of the old one.</p>
+          <p className="form-note">It must be of the same account. It is checked first, and then takes the place of the old one. {writeWords(kind)}</p>
         </div>
         <p className="dialog-error" role="alert" data-testid="account-problem">{shown(problem)}</p>
         <div className="dialog-actions">

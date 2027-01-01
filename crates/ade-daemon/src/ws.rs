@@ -31,6 +31,7 @@ use crate::copies::Place;
 use crate::http;
 use crate::lines::Line;
 use crate::model::{Content, EventBody, Queue, Queued, Said, Session, Turn, When};
+use crate::outside::Outside;
 use crate::phones::{self, Closing, Presence};
 use crate::signin::{self, SignIn};
 use crate::store::{self, Pull};
@@ -82,6 +83,8 @@ enum FromApp {
         #[serde(default)]
         comments: Vec<Comment>,
         when: Option<When>,
+        /// What other people wrote.
+        outside: Option<Outside>,
     },
     WaitingRemove {
         session_id: String,
@@ -725,6 +728,7 @@ async fn read_loop(
                 files,
                 comments,
                 when,
+                outside,
             } => {
                 let received = std::time::Instant::now();
                 let checked = match comments::check(&comments, &images) {
@@ -743,6 +747,7 @@ async fn read_loop(
                             files,
                             comments,
                             from: None,
+                            outside,
                         };
                         if app.agents.is_live(&session_id) {
                             ask_agent(app, tasks, session_id, |reply| Command::Prompt {
@@ -1022,6 +1027,7 @@ fn prompt(
         files: said.files,
         comments: said.comments,
         from: said.from,
+        outside: said.outside,
     };
     let queued = app.store.append(&session_id, vec![message]);
     let tasks = tasks.clone();

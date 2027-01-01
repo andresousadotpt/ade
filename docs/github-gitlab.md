@@ -2,11 +2,11 @@
 
 Step 6 of the [build order](README.md#build-order), its first part. The reasons are in [report 09](research/09-github-gitlab.md). The pictures are mockup 15. They are two [apps](apps.md) of the marketplace. It builds on [variables.md](variables.md): what that page says about secrets counts here too.
 
-This part connects accounts, and reads projects, issues, requests, checks and comments. The screens that show them, and everything that writes, come with **Issues and reviews**.
+This part connects accounts, and reads projects, issues, requests, checks and comments. The screens that show them, and everything that writes, are in [issues.md](issues.md).
 
 ## Status
 
-Built on 1 January 2027. Tested against pretend servers of both APIs, and with pretend `gh` and `glab` programs. Not tested: a real account, a real GitLab, the real `gh` and `glab`, and a Mac. The pages that show issues and requests come next.
+Built on 1 January 2027. Tested against pretend servers of both APIs, and with pretend `gh` and `glab` programs. Not tested: a real account, a real GitLab, the real `gh` and `glab`, and a Mac.
 
 A second agent did a [security review](#security-review) on the same day.
 
@@ -25,7 +25,7 @@ A second agent did a [security review](#security-review) on the same day.
 5. Several accounts for each, with names of the user. Each can be renewed and disconnected.
 6. One layer in the server that looks the same for both.
 
-**Left out:** signing in with the browser (it needs a registered app), GitHub Enterprise (nobody could try it), deploy tokens, and anything that writes.
+**Left out:** signing in with the browser (it needs a registered app), GitHub Enterprise (nobody could try it), deploy tokens, and anything that writes. Writing is in [issues.md](issues.md#writing-at-github-and-gitlab).
 
 ## Where it lives
 
@@ -62,7 +62,7 @@ Both get a [clean environment](variables.md#a-clean-environment-for-agents), no 
 | GitLab | `GET /personal_access_tokens/self`: `scopes`, `granular_scopes`, `expires_at` |
 | `glab` with a browser sign-in | GitLab doesn't say there. The app says so |
 
-The server passes the names on, at most 100, and the app explains them. For GitHub, every answer has them, so the app shows the newest. For GitLab, they are from when the account was connected or renewed. **A warning** comes with the ones that can do more than these screens need: for GitHub `repo` (it can also push and merge), `workflow`, `delete_repo`, and everything with `admin`, `write:packages` or `delete:packages`. For GitLab `api` (everything that you can do there), `sudo`, `admin_mode` and `write_repository`. An unknown name is shown as it is, with the warning. For reading, GitHub needs a fine-grained token with reading rights for issues, pull requests, actions and commit statuses. GitLab needs `read_api`.
+The server passes the names on, at most 100, and the app explains them. For GitHub, every answer has them, so the app shows the newest. For GitLab, they are from when the account was connected or renewed. **A warning** comes with the ones that can do more than these screens need: for GitHub `repo` (it can also push and merge), `workflow`, `delete_repo`, and everything with `admin`, `write:packages` or `delete:packages`. For GitLab `api` (everything that you can do there), `sudo`, `admin_mode` and `write_repository`. An unknown name is shown as it is, with the warning. For reading, GitHub needs a fine-grained token with reading rights for issues, pull requests, actions and commit statuses. GitLab needs `read_api`. **To write too**, GitHub needs the rights to write for issues and pull requests, and GitLab needs `api`. The page for a new token is filled in for reading only, and the app says what to change.
 
 ## Accounts
 

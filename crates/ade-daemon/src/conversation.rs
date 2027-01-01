@@ -8,7 +8,9 @@
 
 mod requests;
 
-pub use requests::{Approval, Ended, NotTaken, SecretAnswer, Taken};
+pub use requests::{
+    Approval, Ended, MAX_PROPOSED, MAX_REQUEST_TITLE, NotTaken, SecretAnswer, Taken,
+};
 
 use std::collections::VecDeque;
 use std::path::{Path, PathBuf};
@@ -31,6 +33,7 @@ use crate::model::{
     Action, AgentCommand, Environment, Level, OptionKind, Queue, Queued, Said, When,
 };
 use crate::options::{self, Category, Chosen, Offer};
+use crate::outside::CodeRef;
 use crate::process::{Errors, Process};
 use crate::questions;
 use crate::store::{self, Abilities, Options, Saved, Work};
@@ -79,6 +82,11 @@ struct Agent {
     /// It can read a message in the middle of a turn.
     steers: bool,
     sees_images: bool,
+    /// It started when the session had text that other people wrote, so nothing is left of what
+    /// the user allowed before.
+    guarded: bool,
+    /// It is in the mode that asks, and has to stay there.
+    asks: bool,
 }
 
 /// Why a turn ended.
@@ -175,6 +183,8 @@ pub struct Conversation {
     hurried: bool,
     /// What the agent asked ADE for.
     requests: Requests,
+    /// A text that other people wrote comes with the next commit, and belongs to this.
+    guard: Option<CodeRef>,
     /// What the user chose, such as the model.
     chosen: Chosen,
     /// The commands that the agent announced last, since this started.
@@ -216,6 +226,7 @@ impl Conversation {
             halted: false,
             hurried: false,
             requests: Requests::default(),
+            guard: None,
             chosen: Chosen::new(),
             look,
         }
@@ -348,7 +359,10 @@ impl Conversation {
                     }
                 }
                 Ok(Next::Command(command)) => self.obey(command).await,
-                Ok(Next::Message(message, bytes)) => self.follow(message, bytes).await,
+                Ok(Next::Message(message, bytes)) => {
+                    let followed = self.follow(message, bytes).await;
+                    followed.and_then(|()| self.check_mode())
+                }
                 Ok(Next::TimeIsUp) => {
                     self.transcript.close_text();
                     self.save();
@@ -382,13 +396,35 @@ impl Conversation {
         if said.text.trim().is_empty() && said.images.is_empty() && said.files.is_empty() {
             return Err("write a message first".to_owned());
         }
+        if let Some(outside) = &said.outside {
+            outside.check()?;
+        }
+        if said.outside.is_some() || self.is_guarded() {
+            return self.agents.may_read(&agent);
+        }
         Ok(())
+    }
+
+    /// The session has text that other people wrote.
+    fn is_guarded(&self) -> bool {
+        let session = self.agents.session(&self.id);
+        session.is_some_and(|session| session.guarded)
+    }
+
+    /// Notes it together with the message, so that no such text is ever there without it.
+    fn note_outside(&mut self, said: &Said) {
+        if let Some(outside) = &said.outside {
+            self.requests.forget_allowed();
+            self.transcript.guard();
+            self.guard = Some(outside.item.clone());
+        }
     }
 
     /// Checks that a message can go to the agent, and saves it. The messages that wait follow it.
     async fn accept(&mut self, said: &Said) -> Result<(), String> {
         self.check(said)?;
         self.resume();
+        self.note_outside(said);
         self.transcript.user(said);
         self.save_now().await
     }
@@ -436,6 +472,12 @@ impl Conversation {
         if self.queue.messages.len() >= MAX_WAITING {
             return Err(format!("{MAX_WAITING} messages already wait"));
         }
+        self.note_outside(&said);
+        // The agent has to start again before it reads such a text.
+        let when = match said.outside {
+            Some(_) => When::AfterTurn,
+            None => when,
+        };
         let before = self.queue.clone();
         let message = Queued {
             id: crate::random_id(),
@@ -445,6 +487,7 @@ impl Conversation {
             comments: said.comments,
             when,
             from: said.from,
+            outside: said.outside,
         };
         let position = if self.queue.paused {
             0
@@ -511,7 +554,8 @@ impl Conversation {
             return Ok(());
         }
         let messages = &self.queue.messages;
-        let Some(next) = messages.iter().find(|m| m.when == When::NextStep) else {
+        let fits = |m: &&Queued| m.when == When::NextStep && m.outside.is_none();
+        let Some(next) = messages.iter().find(fits) else {
             return Ok(());
         };
         let message = next.id.clone();
@@ -589,12 +633,19 @@ impl Conversation {
                 blocks.push(json!({ "type": "text", "text": text }));
             }
         }
+        if let Some(outside) = &said.outside {
+            let text = outside.for_agent();
+            let text =
+                text.map_err(|error| End::NotAccepted(format!("ADE cannot send it: {error}")))?;
+            blocks.push(json!({ "type": "text", "text": text }));
+        }
         Ok(blocks.into())
     }
 
     async fn save_now(&mut self) -> Result<(), String> {
         let mut work = self.transcript.take();
         work.queue = self.take_queue();
+        (work.guard, work.item) = (self.guard.is_some(), self.guard.take());
         let saved = self
             .agents
             .store
@@ -704,6 +755,14 @@ impl Conversation {
 
     async fn work(&mut self, said: &Said, received: std::time::Instant) -> Result<End, End> {
         self.check_folder()?;
+        let guarded = self.is_guarded();
+        if guarded {
+            self.transcript.guard();
+            self.requests.forget_allowed();
+            if self.agent.as_ref().is_some_and(|agent| !agent.guarded) {
+                self.end_agent().await;
+            }
+        }
         if self.agent.is_none()
             && let Err(end) = self.connect().await
         {
@@ -785,6 +844,7 @@ impl Conversation {
                     let arrived = std::time::Instant::now();
                     self.hold &= !matches!(message, Message::Update { .. });
                     self.follow(message, bytes).await?;
+                    self.check_mode()?;
                     if self.transcript.has_open_text()
                         && let Some(clock) = clock.take()
                     {
@@ -799,7 +859,9 @@ impl Conversation {
                     stop_by.get_or_insert(Instant::now() + STOP_TIME);
                 }
                 Next::Command(Command::WaitingNow { id, reply }) => {
-                    let steers = self.agent()?.steers && stop_by.is_none();
+                    let is_outside = |m: &Queued| m.id == id && m.outside.is_some();
+                    let waits = self.queue.messages.iter().any(is_outside);
+                    let steers = self.agent()?.steers && stop_by.is_none() && !waits;
                     let result = self.hurry(&id, steers).await;
                     let stop = result.is_ok() && !steers;
                     let _ = reply.send(result);
@@ -928,6 +990,8 @@ impl Conversation {
             offers: Vec::new(),
             steers: false,
             sees_images: false,
+            guarded: self.is_guarded(),
+            asks: false,
         });
 
         // Links are only for signing in, which has a process of its own.
@@ -1100,6 +1164,8 @@ impl Conversation {
     /// Makes sure that the agent works with what the user chose. Work never goes on with another
     /// model in silence: a choice that the agent does not accept is given up with a notice.
     async fn set_options(&mut self) -> Result<(), End> {
+        // A model can bring its own mode.
+        self.agent()?.asks = false;
         let mut wanted: Vec<_> = self.chosen.clone().into_iter().collect();
         let offers = &self.agent()?.offers;
         let category = |id: &str| Some(offers.iter().find(|offer| offer.id == id)?.category);
@@ -1167,6 +1233,7 @@ impl Conversation {
         };
         let agent = self.agent()?;
         if agent.mode.as_deref() == Some(wanted) {
+            agent.asks = true;
             return Ok(());
         }
         let session = agent.session.clone();
@@ -1185,12 +1252,29 @@ impl Conversation {
             self.call::<Value>("session/set_mode", params).await?;
             self.agent()?.mode.get_or_insert_with(|| wanted.to_owned());
         }
-        if self.agent()?.mode.as_deref() == Some(wanted) {
+        let agent = self.agent()?;
+        if agent.mode.as_deref() == Some(wanted) {
+            agent.asks = true;
             return Ok(());
         }
         Err(End::Failed(format!(
             "{} did not switch to the mode that asks for approval (\"{wanted}\"), so ADE did not \
              send your message",
+            self.agent_name()
+        )))
+    }
+
+    /// With text that other people wrote, an agent may not leave the mode that asks.
+    fn check_mode(&mut self) -> Result<(), End> {
+        let wanted = self.agents.program(&self.agent_id());
+        let wanted = wanted.and_then(|program| program.ask_mode.clone());
+        let agent = self.agent()?;
+        if !agent.asks || agent.mode == wanted || !self.is_guarded() {
+            return Ok(());
+        }
+        Err(End::Failed(format!(
+            "{} left the mode that asks before it does something. This session has text that other \
+             people wrote, so ADE ended it. Send a message to start it again",
             self.agent_name()
         )))
     }
@@ -1420,6 +1504,14 @@ impl Conversation {
                 reply,
             } => {
                 let _ = reply.send(self.answer_command(&row_id, answer).await);
+            }
+            Command::Propose {
+                row_id,
+                state,
+                url,
+                reply,
+            } => {
+                let _ = reply.send(self.answer_proposal(&row_id, state, url));
             }
             Command::Ran(ended) => self.ran(ended),
             Command::WaitingRemove { id, reply } => {

@@ -85,6 +85,7 @@ impl Filler<'_> {
             files: Vec::new(),
             comments: Vec::new(),
             from: None,
+            outside: None,
         })
     }
 
@@ -164,6 +165,8 @@ fn fill_session(conn: &Connection, rng: &mut Rng, index: usize, total: i64) -> R
             model: None,
             steers: false,
             sees_images: None,
+            guarded: false,
+            items: Vec::new(),
         },
     );
     // Each session ends about 40 minutes before the previous one.

@@ -1,6 +1,7 @@
 //! Accounts at GitHub and GitLab, against pretend ones. `docs/github-gitlab.md` is the contract.
 
 mod attacks;
+mod writing;
 
 use std::collections::HashMap;
 use std::ffi::OsString;
@@ -28,6 +29,7 @@ fn token(name: &str) -> String {
 
 #[derive(Clone)]
 struct Reply {
+    /// With 0, it hangs up without an answer.
     status: u16,
     headers: Vec<(&'static str, String)>,
     body: String,
@@ -62,6 +64,8 @@ struct Inner {
     /// What came in `Authorization`, each time.
     asked: Mutex<Vec<String>>,
     tokens: Mutex<Vec<String>>,
+    /// The path and the body of everything that should be made here.
+    posted: Mutex<Vec<(String, Value)>>,
     now: AtomicUsize,
     most: AtomicUsize,
 }
@@ -86,6 +90,7 @@ impl Pretend {
                 replies: Mutex::default(),
                 asked: Mutex::default(),
                 tokens: Mutex::default(),
+                posted: Mutex::default(),
                 now: AtomicUsize::new(0),
                 most: AtomicUsize::new(0),
             }),
@@ -127,6 +132,10 @@ impl Pretend {
         self.inner.asked.lock().unwrap().len()
     }
 
+    fn posted(&self) -> Vec<(String, Value)> {
+        self.inner.posted.lock().unwrap().clone()
+    }
+
     /// Everything that came with a question.
     fn heard(&self) -> Vec<String> {
         self.inner.asked.lock().unwrap().clone()
@@ -142,13 +151,22 @@ impl Inner {
                 return;
             }
         }
-        let path = head.split(' ').nth(1).unwrap().to_owned();
+        let mut path = head.split(' ').nth(1).unwrap().to_owned();
         let header = |name: &str| {
             let mut lines = head.lines().filter_map(|line| line.split_once(": "));
             let found = lines.find(|(one, _)| one.eq_ignore_ascii_case(name));
             found.map(|(_, value)| value.to_owned()).unwrap_or_default()
         };
-        assert!(head.starts_with("GET "), "nothing here writes: {head}");
+        if head.starts_with("POST ") {
+            assert_eq!(header("content-type"), "application/json");
+            let mut body = vec![0; header("content-length").parse().unwrap()];
+            stream.read_exact(&mut body).unwrap();
+            let body = serde_json::from_slice(&body).unwrap();
+            self.posted.lock().unwrap().push((path.clone(), body));
+            path.insert_str(0, "POST ");
+        } else {
+            assert!(head.starts_with("GET "), "{head}");
+        }
         assert_eq!(header("user-agent"), "ade");
         let with = header("authorization");
         self.asked.lock().unwrap().push(with.clone());
@@ -167,6 +185,9 @@ impl Inner {
         };
         std::thread::sleep(reply.wait);
         self.now.fetch_sub(1, Ordering::SeqCst);
+        if reply.status == 0 {
+            return;
+        }
         let mut answer = format!("HTTP/1.1 {} x\r\nconnection: close\r\n", reply.status);
         for (name, value) in &reply.headers {
             answer.push_str(&format!("{name}: {value}\r\n"));

@@ -1,11 +1,12 @@
 //! Requests to a code host: where they go, how long they take, and what their answers mean.
 
+use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, LazyLock, Mutex};
 use std::time::Duration;
 
 use anyhow::{Context, Result, ensure};
-use axum::http::header::{ACCEPT, AUTHORIZATION, HOST, RETRY_AFTER, USER_AGENT};
-use axum::http::{HeaderMap, HeaderName, HeaderValue, StatusCode, Uri};
+use axum::http::header::{ACCEPT, AUTHORIZATION, CONTENT_TYPE, HOST, RETRY_AFTER, USER_AGENT};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use base64::Engine;
 use base64::prelude::BASE64_STANDARD;
 use http_body_util::{BodyExt, Full, Limited};
@@ -59,6 +60,10 @@ pub enum Problem {
     Strange,
     /// `gh` or `glab` is not installed.
     Program,
+    /// It did not take what was sent, and made nothing of it.
+    Refused,
+    /// Something was sent, and nobody knows what became of it.
+    Unsure,
 }
 
 pub struct Answer {
@@ -151,9 +156,41 @@ impl Sender {
     }
 }
 
+/// What goes out, and whether it has left.
+struct Out<'a> {
+    path: &'a str,
+    /// Something new. Without it, this only reads.
+    body: Option<&'a str>,
+    left: AtomicBool,
+}
+
 impl Host<'_> {
     /// `path` begins after the address of the API, and has its question with it.
     pub async fn get(&self, path: &str) -> Result<Answer, Problem> {
+        self.send_out(&Out {
+            path,
+            body: None,
+            left: AtomicBool::new(false),
+        })
+        .await
+    }
+
+    /// Makes something new there. It is never sent a second time, because nobody knows what became
+    /// of the first when there is no good answer.
+    pub async fn post(&self, path: &str, body: &Value) -> Result<Answer, Problem> {
+        let body = body.to_string();
+        let out = Out {
+            path,
+            body: Some(&body),
+            left: AtomicBool::new(false),
+        };
+        match self.send_out(&out).await {
+            Err(Problem::Unreachable) if out.left.load(Ordering::Relaxed) => Err(Problem::Unsure),
+            result => result,
+        }
+    }
+
+    async fn send_out(&self, out: &Out<'_>) -> Result<Answer, Problem> {
         let ask = async {
             let place = self.live.places.acquire().await;
             let _place = place.map_err(|_| Problem::Unreachable)?;
@@ -161,7 +198,7 @@ impl Host<'_> {
             if let Some(until) = self.live.limited_until() {
                 return Err(Problem::Limited { until });
             }
-            let result = self.ask(path).await;
+            let result = self.ask(out).await;
             if let Err(Problem::Limited { until }) = result {
                 *lock(&self.live.limited_until) = Some(until);
             }
@@ -179,27 +216,36 @@ impl Host<'_> {
         result
     }
 
-    async fn ask(&self, path: &str) -> Result<Answer, Problem> {
+    async fn ask(&self, out: &Out<'_>) -> Result<Answer, Problem> {
         let raw = match (&self.target.with, self.target.kind) {
-            (With::Token(token), _) => self.send(path, token).await?,
+            (With::Token(token), _) => self.send(out, token).await?,
             (With::Program, Kind::Gitlab) => {
                 self.check_person().await?;
                 let programs = &self.sender.programs;
-                programs.glab(&self.target.address, path).await?
+                out.left.store(true, Ordering::Relaxed);
+                programs
+                    .glab(&self.target.address, out.path, out.body)
+                    .await?
             }
             (With::Program, Kind::Github) => {
                 let token = self.gh_token(None).await?;
-                let raw = self.send(path, &token).await?;
+                let raw = self.send(out, &token).await?;
                 if raw.status == StatusCode::UNAUTHORIZED {
                     // `gh` can have another one by now.
                     let next = self.gh_token(Some(&token)).await?;
-                    self.send(path, &next).await?
+                    self.send(out, &next).await?
                 } else {
                     raw
                 }
             }
         };
-        raw.read(now_ms())
+        let (writes, done) = (out.body.is_some(), raw.status.is_success());
+        let no = matches!(raw.status.as_u16(), 400 | 409 | 422);
+        match raw.read(now_ms()) {
+            Err(Problem::Strange) if writes && done => Err(Problem::Unsure),
+            Err(Problem::Strange) if writes && no => Err(Problem::Refused),
+            result => result,
+        }
     }
 
     /// The user can sign in to a program as someone else. That is then another account.
@@ -219,7 +265,7 @@ impl Host<'_> {
         if seen.is_none_or(|seen| seen.elapsed() >= PROGRAM_TIME) {
             *seen = None;
             let programs = &self.sender.programs;
-            let user = programs.glab(&self.target.address, "/user").await?;
+            let user = programs.glab(&self.target.address, "/user", None).await?;
             self.is_same_person(user, "username")?;
             *seen = Some(Instant::now());
         }
@@ -239,13 +285,18 @@ impl Host<'_> {
         let login = self.target.login.as_deref();
         let token = Arc::new(self.sender.programs.gh_token(login).await?);
         if login.is_some() {
-            self.is_same_person(self.send("/user", &token).await?, "login")?;
+            let user = Out {
+                path: "/user",
+                body: None,
+                left: AtomicBool::new(false),
+            };
+            self.is_same_person(self.send(&user, &token).await?, "login")?;
         }
         *kept = Some((Arc::clone(&token), Instant::now()));
         Ok(token)
     }
 
-    async fn send(&self, path: &str, token: &Secret) -> Result<Raw, Problem> {
+    async fn send(&self, out: &Out<'_>, token: &Secret) -> Result<Raw, Problem> {
         let strange = |_| Problem::Strange;
         let (base, accept) = match self.target.kind {
             Kind::Github => (self.sender.github.clone(), "application/vnd.github+json"),
@@ -254,7 +305,7 @@ impl Host<'_> {
                 "application/json",
             ),
         };
-        let uri: Uri = format!("{base}{path}")
+        let uri: Uri = format!("{base}{}", out.path)
             .parse()
             .map_err(|_| Problem::Strange)?;
         let host = uri.host().ok_or(Problem::Strange)?.to_owned();
@@ -269,12 +320,23 @@ impl Host<'_> {
         text.push_str(token.reveal());
         let mut bearer = HeaderValue::from_str(&text).map_err(|_| Problem::Strange)?;
         bearer.set_sensitive(true);
-        let request = Request::get(uri.path_and_query().map_or("/", |path| path.as_str()))
+        let method = match out.body {
+            Some(_) => Method::POST,
+            None => Method::GET,
+        };
+        let mut request = Request::builder()
+            .method(method)
+            .uri(uri.path_and_query().map_or("/", |path| path.as_str()))
             .header(HOST, uri.authority().ok_or(Problem::Strange)?.as_str())
             .header(USER_AGENT, "ade")
             .header(ACCEPT, accept)
-            .header(AUTHORIZATION, bearer)
-            .body(Full::new(Bytes::new()))
+            .header(AUTHORIZATION, bearer);
+        if out.body.is_some() {
+            request = request.header(CONTENT_TYPE, "application/json");
+        }
+        let body = out.body.unwrap_or_default().to_owned();
+        let request = request
+            .body(Full::new(Bytes::from(body)))
             .map_err(strange)?;
 
         let gone = |_| Problem::Unreachable;
@@ -291,8 +353,10 @@ impl Host<'_> {
                     _ => Problem::Unreachable,
                 }
             })?;
+            out.left.store(true, Ordering::Relaxed);
             outgoing::send(stream, request).await.map_err(gone)?
         } else {
+            out.left.store(true, Ordering::Relaxed);
             outgoing::send(stream, request).await.map_err(gone)?
         };
         let (head, body) = answer.into_parts();
@@ -306,7 +370,10 @@ impl Host<'_> {
         let body = body.to_bytes().to_vec();
         // Nothing that shows the token goes on. An error is not read in any case.
         if head.status.is_success() && has(&body, token) {
-            return Err(Problem::Strange);
+            return Err(match out.body {
+                Some(_) => Problem::Unsure,
+                None => Problem::Strange,
+            });
         }
         Ok(Raw {
             status: head.status,

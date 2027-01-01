@@ -51,6 +51,7 @@ mod run;
 mod search;
 mod secret;
 mod seed;
+mod setups;
 mod shared;
 mod shell;
 mod signin;

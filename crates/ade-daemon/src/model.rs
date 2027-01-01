@@ -58,6 +58,31 @@ pub struct Session {
     pub link: Option<Linked>,
     /// The session here whose agent started it. `docs/helpers.md` is the contract.
     pub asker: Option<String>,
+    #[serde(flatten)]
+    pub begun: Begun,
+}
+
+/// What the user chose for a session when it began. `docs/setups.md` is the contract.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Begun {
+    /// The name of the setup.
+    #[serde(default)]
+    pub setup: Option<String>,
+    #[serde(default)]
+    pub permission: Permission,
+    /// The accounts of connected apps that the agent gets. Nothing for all of its project.
+    #[serde(default)]
+    pub apps: Option<Vec<String>>,
+}
+
+/// What may happen without asking the user.
+#[derive(Debug, Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Permission {
+    #[default]
+    Ask,
+    /// Changes of files in the separate copy.
+    Edits,
 }
 
 /// Who uses a session from another server. `docs/links.md` is the contract.

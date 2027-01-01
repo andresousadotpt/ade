@@ -27,9 +27,9 @@ use crate::backup;
 use crate::git;
 use crate::log;
 use crate::model::{
-    AgentCommand, AskState, ChangeCounts, CommandState, Environment, Event, EventBody, Exposed,
-    Helper, Image, Level, Linked, ProposalState, QuestionState, Queue, Reply, Row, RowBody, Said,
-    SecretState, SentCode, Session, Status, Step, ToolState, Turn, Waiting,
+    AgentCommand, AskState, Begun, ChangeCounts, CommandState, Environment, Event, EventBody,
+    Exposed, Helper, Image, Level, Linked, Permission, ProposalState, QuestionState, Queue, Reply,
+    Row, RowBody, Said, SecretState, SentCode, Session, Status, Step, ToolState, Turn, Waiting,
 };
 use crate::options::{self, Chosen, Offer};
 use crate::outside::{CodeRef, MAX_ITEMS};
@@ -76,6 +76,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     guarded    INTEGER NOT NULL DEFAULT 0,
     link       TEXT,
     asker      TEXT,
+    begun      TEXT,
     items      TEXT
 );
 -- json is the complete event, exactly as it is sent.
@@ -330,6 +331,7 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "guarded", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "link", "TEXT"),
     ("sessions", "asker", "TEXT"),
+    ("sessions", "begun", "TEXT"),
     ("sessions", "items", "TEXT"),
     ("live", "base", "TEXT"),
     ("copies", "is_foreign", "INTEGER NOT NULL DEFAULT 0"),
@@ -419,6 +421,8 @@ pub struct Work {
     pub place: Option<(Option<String>, String)>,
     /// It gets text that other people wrote. This never ends.
     pub guard: bool,
+    /// From now on, it asks for each step.
+    pub ask_again: bool,
     /// An issue or a request that the session belongs to from now on.
     pub item: Option<CodeRef>,
 }
@@ -508,6 +512,7 @@ pub struct NewSession {
     pub link: Option<Linked>,
     /// The session whose agent asked for it.
     pub asker: Option<String>,
+    pub begun: Begun,
 }
 
 /// What the server must know to continue a session with a real agent.
@@ -873,6 +878,9 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
                 turns::note_changes(&tx, entry, now)?;
             }
             entry.session.guarded |= job.work.guard;
+            if job.work.ask_again {
+                entry.session.begun.permission = Permission::Ask;
+            }
             if let Some(item) = &job.work.item {
                 let items = &mut entry.session.items;
                 items.retain(|other| other != item);
@@ -957,6 +965,7 @@ fn create_session(
             items: Vec::new(),
             link: new.link.clone(),
             asker: new.asker.clone(),
+            begun: new.begun.clone(),
         },
     );
     entry.project_key.clone_from(&new.project_key);
@@ -1609,6 +1618,19 @@ pub fn read_body(conn: &Connection, num: i64, row_id: &str) -> Result<RowBody> {
     Ok(serde_json::from_str(&body)?)
 }
 
+/// The text that a session began with. Empty when nobody wrote one.
+pub fn first_message(conn: &Connection, num: i64) -> Result<String> {
+    let body: Option<String> = conn
+        .prepare_cached("SELECT body FROM rows WHERE session = ?1 AND idx = 0")?
+        .query_row([num], |row| row.get(0))
+        .optional()?;
+    let body = body.and_then(|body| serde_json::from_str(&body).ok());
+    Ok(match body {
+        Some(RowBody::User { text, .. }) => text,
+        _ => String::new(),
+    })
+}
+
 fn finish_row(conn: &Connection, num: i64, id: &str, seq: i64, body: &RowBody) -> Result<()> {
     conn.prepare_cached("UPDATE rows SET last_seq = ?3, body = ?4 WHERE session = ?1 AND id = ?2")?
         .execute(params![num, id, seq, serde_json::to_string(body)?])?;
@@ -1625,13 +1647,13 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
         "INSERT INTO sessions
              (num, id, title, project, agent, worktree, status, last_seq, row_count, updated_at,
               status_at, waiting, settled, branch, changes, model, steers, sees_images, exposed,
-              guarded, items, link, asker)
+              guarded, items, link, asker, begun)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23)
+             ?19, ?20, ?21, ?22, ?23, ?24)
          ON CONFLICT (num) DO UPDATE SET status = ?7, last_seq = ?8, row_count = ?9,
              updated_at = ?10, status_at = ?11, waiting = ?12, settled = ?13, branch = ?14,
              changes = ?15, model = ?16, steers = ?17, sees_images = ?18,
-             exposed = ?19, guarded = ?20, items = ?21",
+             exposed = ?19, guarded = ?20, items = ?21, begun = ?24",
     )?
     .execute(params![
         entry.num,
@@ -1669,6 +1691,9 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
             .transpose()?,
         s.link.as_ref().map(serde_json::to_string).transpose()?,
         s.asker,
+        (s.begun != Begun::default())
+            .then(|| serde_json::to_string(&s.begun))
+            .transpose()?,
     ])?;
     Ok(())
 }
@@ -1704,7 +1729,7 @@ const SESSION_COLUMNS: &str =
      (SELECT project_key FROM live WHERE live.session = sessions.num) AS project_key,
      (SELECT tool_server FROM live WHERE live.session = sessions.num) AS tool_server,
      status_at, waiting, settled, branch, worktree, changes, model, steers, sees_images, exposed,
-     guarded, items, link, asker";
+     guarded, items, link, asker, begun";
 
 fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let status: String = row.get("status")?;
@@ -1715,6 +1740,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let queue: Option<String> = row.get("queue")?;
     let items: Option<String> = row.get("items")?;
     let link: Option<String> = row.get("link")?;
+    let begun: Option<String> = row.get("begun")?;
     let mut queue: Queue = queue
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
@@ -1763,6 +1789,13 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
                     .unwrap_or_default(),
                 link: link.and_then(|json| serde_json::from_str(&json).ok()),
                 asker: row.get("asker")?,
+                begun: begun.map_or_else(Begun::default, |json| {
+                    // One that can't be read gives less, and not all.
+                    serde_json::from_str(&json).unwrap_or_else(|_| Begun {
+                        apps: Some(Vec::new()),
+                        ..Begun::default()
+                    })
+                }),
             },
         )
     })

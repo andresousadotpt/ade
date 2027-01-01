@@ -1,10 +1,10 @@
 import type { Cache } from "./cache.ts";
-import { readAbout, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
+import { readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { Access, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { Access, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -896,6 +896,23 @@ export class AdeClient {
   createSession = (wanted: NewSession): Promise<Session> => this.#createSession("/sessions", wanted);
   /** The same with text that other people wrote, and with the rules for it. */
   createGuarded = (wanted: NewGuarded): Promise<Session> => this.#createSession("/sessions/outside", wanted);
+  /** The same with the choices of a setup. An older server says no, and doesn't start without a part of them. */
+  createChosen = (wanted: NewChosen): Promise<Session> => this.#createSession("/sessions/setup", wanted);
+  /** From now on, the agent asks for each step again. */
+  askAgain = (sessionId: string): Promise<unknown> => this.#post(`/sessions/${encodeURIComponent(sessionId)}/ask-again`);
+
+  // Saved setups. Every server of the group has them all.
+
+  setups = async (): Promise<SavedSetup[]> => readSetups((await this.#look<{ setups: unknown }>("/setups")).setups);
+  /** Gives its id. */
+  saveSetup = async (id: string | null, setup: Setup): Promise<string> => (await this.#post<{ id: string }>("/setups", { id, setup })).id;
+  removeSetup = (id: string): Promise<unknown> => this.#post(`/setups/${encodeURIComponent(id)}/remove`);
+  /** What it is on this server, and what is missing here. */
+  checkSetup = async (setup: Setup): Promise<FoundSetup> => readFoundSetup(await this.#post("/setups/check", { setup }));
+  /** The choices of a form or of a session, as other servers understand them. */
+  aboutSetup = async (of: { folder: string; apps: string[] | null } | { session: string }): Promise<AboutSetup> => readAboutSetup(await this.#post("/setups/about", "session" in of ? { session: this.#out(of.session) } : of));
+  setupChoices = async (folder: string): Promise<SetupChoices> => readSetupChoices(await this.#look(`/setups/choices?path=${encodeURIComponent(folder)}`));
+
   async #createSession(path: string, wanted: NewSession): Promise<Session> {
     let response: Response;
     try {

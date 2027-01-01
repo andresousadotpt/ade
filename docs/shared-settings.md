@@ -40,6 +40,7 @@ The app uses it for its [list of servers](servers.md). It shows no shared settin
 | `machine/<id>` | `{name, addresses: string[]}`, or `{removed: true}` | Removal wins, always. Of two names, the later one wins |
 | `access/<target>/<from>` | `{level, projects}`. What agents on the machine `from` may do on `target`, see [links.md](links.md#what-a-link-allows) | Less access wins |
 | `setting/<name>` | Any JSON. A setting that the user chose to share | The later one wins. The other is kept |
+| `setup/<id>` | A way to start a session, see [setups.md](setups.md#what-is-in-it) | The later one wins |
 | `key/<machine>`, `variable/<id>/<machine>` | Variables, see [server-variables.md](server-variables.md#the-items) | Who may say it counts first, and then the later one |
 | Anything else | Any JSON. A machine that doesn't know a kind keeps it and passes it on | The later one wins. The other is kept |
 

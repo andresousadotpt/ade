@@ -1,4 +1,5 @@
 import { serverOf, type NewSession } from "@ade/client";
+import { NOTHING, type Chosen } from "./setup-choices.ts";
 
 /** The text that is left in a field when `sent` was delivered. The user may have typed on in the meantime. */
 export function withoutSent(text: string, sent: string): string {
@@ -11,7 +12,7 @@ export function withoutSent(text: string, sent: string): string {
 const AGENT = "ade:last-agent";
 const FOLDER = "ade:last-folder";
 /** `worktree` is what the user chose. Until then, a folder with Git gets a separate copy. */
-export const newSession: NewSession & { options: Record<string, string>; /** By its key. */ server: string } = { agent: "", folder: "", text: "", options: {}, server: "" };
+export const newSession: NewSession & Chosen & { options: Record<string, string>; /** By its key. */ server: string } = { agent: "", folder: "", text: "", options: {}, server: "", ...NOTHING };
 /** Each server has other folders, and can have other agents. */
 const at = (key: string, server: string) => (server === "" ? key : `${key}:${server}`);
 
@@ -19,24 +20,25 @@ export function restoreChoices(): void {
   newSession.agent ||= localStorage.getItem(at(AGENT, newSession.server)) ?? "";
   newSession.folder ||= localStorage.getItem(at(FOLDER, newSession.server)) ?? "";
 }
-/** Another server gets what was used there the last time. The text stays. */
+/** Another server gets what was used there the last time. The text stays, and the setup, which that server then looks at. */
 export function changeServer(server: string): void {
-  Object.assign(newSession, { server, agent: "", folder: "", options: {} });
+  const { setup } = newSession;
+  Object.assign(newSession, { server, agent: "", folder: "", options: { ...setup?.options }, apps: null, missing: [] });
+  if (setup) return;
   delete newSession.worktree;
   restoreChoices();
 }
 /** The server of a message that is not sent yet: that of its session, or the one that is chosen in the form. */
 export const serverOfDraft = (draft: string): string => (draft === "" ? newSession.server : serverOf(draft));
 export function rememberChoices({ agent, folder }: NewSession): void {
-  newSession.text = "";
-  newSession.options = {};
+  Object.assign(newSession, { ...NOTHING, text: "", options: {} });
   delete newSession.worktree;
   localStorage.setItem(at(AGENT, newSession.server), agent);
   localStorage.setItem(at(FOLDER, newSession.server), folder);
 }
 /** Nothing stays of any server, and of what was typed. */
 export function forgetForm(): void {
-  Object.assign(newSession, { server: "", agent: "", folder: "", text: "", options: {} });
+  Object.assign(newSession, { ...NOTHING, server: "", agent: "", folder: "", text: "", options: {} });
   delete newSession.worktree;
   for (const name of Object.keys(localStorage)) if (/^ade:last-(?:agent|folder)(?::|$)/.test(name)) localStorage.removeItem(name);
 }

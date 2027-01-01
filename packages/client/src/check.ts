@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { About, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
+import type { About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -60,6 +60,9 @@ const session = shape({
   seesImages: maybe(flag),
   link: maybe(shape({ machine: text, name: text, session: text, title: text, helper: optional(flag) })),
   asker: maybe(text),
+  setup: maybe(text),
+  permission: optional(oneOf("ask", "edits")),
+  apps: maybe(listOf(text)),
 });
 const part = shape({ used: number, total: number });
 
@@ -70,7 +73,20 @@ const sessions = distinct(session);
 export const readSession = checked<Session>("a session", session);
 export const readSessions = checked<Session[]>("a list of sessions", sessions);
 const event = shape({ seq: number, ts: number, kind: text });
-const agents = distinct(shape({ id: text, name: text, icon: maybe(text), seesImages: maybe(flag) }));
+const agents = distinct(shape({ id: text, name: text, icon: maybe(text), seesImages: maybe(flag), asks: optional(flag) }));
+const words: Check = (value) => typeof value === "object" && value !== null && !Array.isArray(value) && Object.values(value).every(text);
+const setupProject = shape({ name: text, path: text, machine: text, roots: listOf(text), inside: text });
+const setupApps = nullOr(listOf(shape({ id: text, app: text, account: nullOr(text), place: text })));
+const setup = shape({
+  id: text, by: text, at: number, name: text, server: nullOr(shape({ machine: text, name: text })), project: setupProject, agent: shape({ id: text, name: text }),
+  options: words, model: nullOr(text), worktree: flag, permission: oneOf("ask", "edits"), text, apps: setupApps, variables: listOf(text),
+});
+export const readSetups = checked<SavedSetup[]>("a list of setups", distinct(setup));
+export const readFoundSetup = checked<FoundSetup>("a setup", shape({
+  folder: nullOr(text), agent: nullOr(text), apps: nullOr(listOf(text)), appNames: nullOr(listOf(text)), missing: listOf(shape({ what: oneOf("project", "agent", "model", "app", "variable"), words: text })),
+}));
+export const readAboutSetup = checked<AboutSetup>("a setup", shape({ project: setupProject, apps: setupApps, options: optional(words), text: optional(text) }));
+export const readSetupChoices = checked<SetupChoices>("the choices", shape({ apps: distinct(shape({ id: text, name: text })), variables: listOf(text) }));
 export const readAgents = checked<Agent[]>("a list of agents", agents);
 const run = shape({ id: text, at: number, command: text, folder: text, project: text, environment: text, names: listOf(text), cautions: optional(shape({ unseen: listOf(text), short: listOf(text) })) });
 export const readRuns = checked<TerminalRun[]>("a list of commands", distinct(run));

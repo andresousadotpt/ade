@@ -22,7 +22,8 @@ use crate::links::bring;
 use crate::links::code::{self, Work};
 use crate::log;
 use crate::model::{
-    Author, EventBody, Helper, HelperWork, Level, RowBody, Said, SentCode, Session, Status, When,
+    Author, Begun, EventBody, Helper, HelperWork, Level, RowBody, Said, SentCode, Session, Status,
+    When,
 };
 use crate::options::{self, Category, Chosen, Offer};
 use crate::store::{self, read_body, read_rows};
@@ -494,6 +495,11 @@ async fn go(
                     // As it is now: the task was written before.
                     guarded: asker.guarded,
                 }),
+                // Not its permission. And no app that the asker doesn't have.
+                begun: Begun {
+                    apps: asker.begun.apps.clone(),
+                    ..Begun::default()
+                },
             };
             let made = agents.create(task).await.map_err(|error| {
                 log(format_args!("cannot start a helper: {error:#}"));

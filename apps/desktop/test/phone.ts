@@ -911,7 +911,7 @@ async function more(): Promise<void> {
   const model: AgentOption[] = [{ id: "model", name: "Model", category: "model", value: "large", choices: [{ value: "large", name: "Large", description: "For hard work", group: null }, { value: "small", name: "Small", description: "", group: null }] }];
   for (const server of [home, other]) {
     server.status = "done";
-    server.agents = [{ id: "claude", name: "Claude Code" }, { id: "codex", name: "Codex" }];
+    server.agents = [{ id: "claude", name: "Claude Code", asks: true }, { id: "codex", name: "Codex" }];
     server.options = model;
     server.folders.clear();
   }
@@ -1032,6 +1032,10 @@ async function more(): Promise<void> {
     await tap(page, id("back"));
 
     // A new session
+    const setup = { id: "0123456789abcdef", by: "m", at: 1, name: "Nightly check", server: null, project: { name: "storefront", path: "/srv/storefront", machine: "m", roots: [], inside: "" }, agent: { id: "claude", name: "Claude Code" }, options: { model: "small" }, model: "Small", worktree: true, permission: "edits" as const, text: "Look at what CI found", apps: [{ id: "a", app: "GitHub", account: "work", place: "p" }], variables: ["DATABASE_URL"] };
+    home.setups = [setup];
+    home.foundSetup = { folder: "/code/acme-api", agent: "claude", apps: [], appNames: [], missing: [{ what: "app", words: "GitHub (work) is not connected here" }, { what: "variable", words: "The variable DATABASE_URL has no value here" }] };
+    other.foundSetup = { folder: "/srv/storefront", agent: "claude", apps: ["7"], appNames: ["GitHub (work)"], missing: [] };
     await tap(page, id("new"));
     await page.locator(id("new-session")).waitFor();
     await until("the project is chosen already", async () => (await text("pick-project")).includes("acme-api") && (await text("pick-project")).includes("New branch from main"));
@@ -1081,6 +1085,29 @@ async function more(): Promise<void> {
     await until("the session opens", async () => (await page.locator(id("chat")).count()) === 1 && (await text("chat")).includes("Write a test for the returns page"));
     const made = other.created[0];
     check("the other server got the whole wish", other.created.length === 1 && home.created.length === 0 && made?.folder === "/srv/storefront" && made.worktree === true && made.agent === "claude" && made.options?.model === "small", made);
+    await tap(page, id("back"));
+    await tap(page, id("new"));
+    await tap(page, id("pick-setup"));
+    await tap(page, `${id("pick-choice")}[data-value="${setup.id}"]`);
+    await until("a setup fills the form", async () => (await page.inputValue(id("new-session-text"))) === setup.text && (await text("pick-permission")).includes("Edit files without asking") && (await text("setup-apps")).includes("GitHub (work)"));
+    await shot(page, "29-phone-setup");
+    await tap(page, id("pick-server"));
+    await tap(page, `${id("pick-choice")}[data-value=""]`);
+    await until("another server says what it has not", async () => (await page.locator(`${id("setup-missing")} li`).count()) === 2);
+    check("and nothing starts", await page.locator(id("new-session-start")).isDisabled());
+    check("the form with a setup fits", (await fits(page)) && (await small(page, 44, id("new-session"))).length === 0, await small(page, 44, id("new-session")));
+    await shot(page, "29-phone-setup-missing");
+    await tap(page, id("pick-server"));
+    await tap(page, `${id("pick-choice")}[data-value="h1"]`);
+    await page.locator(`${id("new-session-start")}:not([disabled])`).waitFor();
+    await tap(page, id("new-session-start"));
+    await until("a session starts from it", async () => other.created.length === 2);
+    const second = other.created[1]!;
+    check("with everything of the setup", "permission" in second && second.permission === "edits" && second.setup === "Nightly check" && second.apps?.[0] === "7" && second.variables[0] === "DATABASE_URL" && second.options?.model === "small", second);
+    await page.locator(id("permission-strip")).waitFor();
+    check("the strip fits and can be touched", (await small(page, 44, ".above-composer")).length === 0, await small(page, 44, ".above-composer"));
+    await tap(page, id("ask-again"));
+    await until("the phone ends the permission", async () => (await page.locator(id("permission-strip")).count()) === 0);
     await tap(page, id("back"));
     await until("back leads to the list, not to the form", async () => (await page.locator(id("sessions")).count()) === 1 && (await page.locator(id("new-session")).count()) === 0);
 

@@ -21,13 +21,14 @@ export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: s
     <header className="panel-header">
       <AgentIcon name={agent?.name ?? session.agent} icon={agent?.icon} />
       <h1>{title}</h1>
-      <p>{serverName(server)}, <span className="code-order">{showHidden(branch ?? project).text}</span></p>
+      <p>{serverName(server)}, <span className="code-order">{showHidden(branch ?? project).text}</span>{session.setup && <span data-testid="session-setup" title="The saved setup that it began with">, {showHidden(session.setup).text}</span>}</p>
       {session.guarded && <span className="guarded" data-testid="guarded" title="This session has text that other people wrote. Each yes counts once"><Icon name="shield" /><span>Asks before commands</span></span>}
       <Menu button={<Icon name="more" />} label="More" testId="more" className="icon-button">
         {(close) => (
           <div role="menu" aria-label="Session" className="menu-items">
             <button type="button" role="menuitem" data-testid="find-open" onClick={() => { close(); openFind(); }}><span>Find in session</span><small>{isMac ? "⌘F" : "Ctrl+F"}</small></button>
             {session.live && session.changes && entry.openRequest && <button type="button" role="menuitem" data-testid="request-menu" onClick={() => { close(); entry.openRequest!({ sessionId: id }); }}>Create a pull request</button>}
+            {session.live && !session.link && !session.asker && entry.saveSetup && <button type="button" role="menuitem" data-testid="setup-of-session" onClick={() => { close(); entry.saveSetup!(id); }}>Save as a setup</button>}
             {canSettle && (
               <button type="button" role="menuitem" data-testid="settle" onClick={() => { close(); void client.settle(id, !settled); }}>{settled ? "Move out of Settled" : "Settle"}</button>
             )}

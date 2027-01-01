@@ -30,9 +30,12 @@ use tokio_tungstenite::tungstenite::protocol::WebSocketConfig;
 use tokio_tungstenite::tungstenite::{self, Message as FarMessage};
 
 use crate::agents::lock;
-use crate::http::{BringIn, Failure, MAX_MESSAGE, NewSession, refuse};
+use crate::http::{
+    BringIn, Failure, MAX_MESSAGE, NewChosen, NewSession, read_private_up_to, refuse,
+};
 use crate::lines::Line;
 use crate::phones::{Closing, Connection, Known, Presence};
+use crate::setups;
 use crate::shared::link::{Way, parse_address};
 use crate::store::now_ms;
 use crate::ws::{self, FromPhone, REMOVED};
@@ -122,7 +125,12 @@ enum Kind {
     Upload,
     Folder,
     Start,
+    /// A new session with more choices.
+    Chosen,
     Bring,
+    /// A setup, which the other server looks at.
+    Setup,
+    AskAgain,
 }
 
 /// The same requests as at the door for phones. `path` is without the first `/`.
@@ -151,7 +159,10 @@ fn kind_of(method: &Method, path: &str) -> Option<Kind> {
         (&Method::GET, ["folder"]) => Some(Kind::Folder),
         (&Method::POST, ["images"]) => Some(Kind::Upload),
         (&Method::POST, ["sessions"]) => Some(Kind::Start),
+        (&Method::POST, ["sessions", "setup"]) => Some(Kind::Chosen),
         (&Method::POST, ["sessions", _, "bring-in"]) => Some(Kind::Bring),
+        (&Method::POST, ["sessions", _, "ask-again"]) => Some(Kind::AskAgain),
+        (&Method::POST, ["setups", "check"]) => Some(Kind::Setup),
         _ => None,
     }
 }
@@ -224,23 +235,52 @@ pub async fn ask(
             let body = serde_json::to_vec(&wanted).context("what comes in as JSON")?;
             question.body = body.into();
         }
+        Kind::AskAgain => {}
+        Kind::Setup => {
+            let mut wanted: Value =
+                read_private_up_to(request.into_body(), setups::MAX_BODY).await?;
+            if !wanted.is_object() {
+                return Err(refuse_setup());
+            }
+            wanted["phone"] = true.into();
+            question.body = wanted.to_string().into();
+        }
+        Kind::Chosen => {
+            line.give(LONG);
+            let read = Json::<NewChosen>::from_request(request, &()).await;
+            let bad = |error: JsonRejection| Failure(StatusCode::BAD_REQUEST, error.body_text());
+            let Json(mut new) = read.map_err(bad)?;
+            check_new(&app, machine, &mut new.session).await?;
+            let body = serde_json::to_vec(&new).context("a new session as JSON")?;
+            question.body = body.into();
+        }
         Kind::Start => {
             line.give(LONG);
             let read = Json::<NewSession>::from_request(request, &()).await;
             let bad = |error: JsonRejection| Failure(StatusCode::BAD_REQUEST, error.body_text());
             let Json(mut new) = read.map_err(bad)?;
-            check_project(&app, machine, &new.folder).await?;
-            #[derive(Deserialize)]
-            struct State {
-                git: bool,
-            }
-            let state: State = small(&app, machine, folder_target(&new.folder)).await?;
-            new.worktree = state.git;
+            check_new(&app, machine, &mut new).await?;
             let body = serde_json::to_vec(&new).context("a new session as JSON")?;
             question.body = body.into();
         }
     }
     answer(question.send(LONG).await?, kind)
+}
+
+/// Only in a project that the other server names, and in a copy when it has Git.
+async fn check_new(app: &App, machine: &str, new: &mut NewSession) -> Result<(), Failure> {
+    #[derive(Deserialize)]
+    struct State {
+        git: bool,
+    }
+    check_project(app, machine, &new.folder).await?;
+    let state: State = small(app, machine, folder_target(&new.folder)).await?;
+    new.worktree = state.git;
+    Ok(())
+}
+
+fn refuse_setup() -> Failure {
+    Failure(StatusCode::BAD_REQUEST, "this is no setup".to_owned())
 }
 
 fn no_project() -> Failure {
@@ -610,6 +650,13 @@ mod tests {
         let brings = "sessions/live-1/bring-in";
         assert_eq!(kind_of(&Method::POST, brings), Some(Kind::Bring));
         assert_eq!(get(brings), None);
+        let post = |path: &str| kind_of(&Method::POST, path);
+        assert_eq!(post("sessions/setup"), Some(Kind::Chosen));
+        assert_eq!(post("sessions/live-1/ask-again"), Some(Kind::AskAgain));
+        assert_eq!(post("setups/check"), Some(Kind::Setup));
+        for path in ["setups", "setups/about", "setups/a/remove"] {
+            assert_eq!(post(path), None, "{path}");
+        }
         for bad in [
             "",
             "variables",

@@ -19,7 +19,7 @@ use crate::agents::{Command, lock};
 use crate::describe::{shorten, visible_line};
 use crate::helpers;
 use crate::mcp::{self, Told as Asked, ToolCall};
-use crate::model::{CommandState, Helper, HelperWork, Linked, RowBody, SentCode, Status};
+use crate::model::{Begun, CommandState, Helper, HelperWork, Linked, RowBody, SentCode, Status};
 use crate::options::{self, Chosen};
 use crate::project;
 use crate::shared::right::Level;
@@ -340,6 +340,7 @@ async fn make(
             helper: true,
         }),
         asker: None,
+        begun: Begun::default(),
     };
     let work = Work {
         create: Some(new),

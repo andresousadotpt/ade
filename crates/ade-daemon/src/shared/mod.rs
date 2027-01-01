@@ -368,6 +368,14 @@ fn about(name: &str, addresses: &[String], client: bool) -> Value {
 }
 
 /// Checks what a user or another machine says about a machine.
+/// One shared setting as it counts now.
+pub struct SharedItem {
+    pub name: String,
+    pub content: Value,
+    pub by: String,
+    pub at: i64,
+}
+
 pub fn check_card(name: &str, addresses: &[String]) -> Result<String, String> {
     let name = clean_name(name).map_err(|problem| problem.replace("phone", "computer"))?;
     if addresses.len() > link::MAX_ADDRESSES {
@@ -440,6 +448,36 @@ impl Shared {
             client: link::is_client(&state.log, id),
         });
         Ok(all.collect())
+    }
+
+    /// The id of this machine.
+    pub async fn id(&self) -> Result<String> {
+        Ok(self.me().await?.id)
+    }
+
+    /// The shared settings whose name begins so. Any machine of the group can have written them.
+    pub async fn items_of(&self, begins: &str) -> Result<Vec<SharedItem>> {
+        let state = self.state().await?;
+        let all = state
+            .log
+            .items()
+            .filter(|(name, _)| name.starts_with(begins));
+        let all = all.filter_map(|(name, item)| {
+            let content: Value = serde_json::from_str(item.content().get()).ok()?;
+            (!content.is_null()).then(|| SharedItem {
+                name: name.clone(),
+                content,
+                by: item.won.change.machine.clone(),
+                at: item.won.change.at,
+            })
+        });
+        Ok(all.collect())
+    }
+
+    /// Changes a setting that another part of ADE has checked.
+    pub async fn put(&self, item: &str, content: Value) -> Result<(), Failure> {
+        let mut state = self.state().await?;
+        self.change(&mut state, item, &content).await
     }
 
     /// Makes the app ask again.

@@ -13,6 +13,7 @@ import { nextWaiting } from "./session-list.ts";
 import { foldHelpers } from "./helper-words.ts";
 import type { PageId } from "./settings-pages.ts";
 import { getSetup, runsHere, saveStep } from "./role.ts";
+import { openFormOf } from "./setups.ts";
 import { showTextSize } from "./text-size.ts";
 import { forgetTools, rememberTool, toolOf, type Tool } from "./tools.ts";
 
@@ -27,6 +28,7 @@ entry.other = async (machine) => {
 entry.signIn = (agent, sessionId) => openSignIn(agent, { sessionId });
 entry.openFile = (sessionId, path, line) => openFile(sessionId, path, line);
 entry.openSession = (sessionId) => openSession(sessionId);
+entry.saveSetup = (sessionId) => void saveSetup(sessionId);
 entry.openRequest = (request) => openRequest(request);
 entry.seeChanges = () => withPanels(() => showTool("changes"));
 
@@ -174,6 +176,13 @@ export function toggleList(): void {
 }
 
 export const newSessionForm = (): void => change({ ...NO_PAGE, creating: true });
+async function saveSetup(sessionId: string): Promise<void> {
+  const session = client.sessions().find(({ id }) => id === sessionId);
+  const server = client.server(serverOf(sessionId)) && client.servers().find(({ key }) => key === serverOf(sessionId));
+  if (!session || !server) return;
+  await openFormOf(session, server);
+  newSessionForm();
+}
 export function newSessionOn(server: string): void {
   if (newSession.server !== server) {
     changeServer(server);

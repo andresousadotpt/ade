@@ -24,15 +24,16 @@ use tokio::net::TcpListener;
 
 use crate::agents::folder_state;
 use crate::http::{
-    Failure, Folder, MAX_MESSAGE, NewSession, add_image, agent_options, agents, bring_in,
-    find_files, folder, image, output, projects, refuse, rows, session_changes, session_commands,
-    session_images, session_turns, sessions, start_session,
+    Failure, Folder, MAX_MESSAGE, NewChosen, NewSession, add_image, agent_options, agents,
+    ask_again, bring_in, find_files, folder, image, output, projects, refuse, rows,
+    session_changes, session_commands, session_images, session_turns, sessions, start_chosen,
+    start_session,
 };
 use crate::lines::Line;
 use crate::phone_files::AppFiles;
 use crate::phones::{Known, clean_name};
 use crate::push::Target;
-use crate::{App, far, lines, ws};
+use crate::{App, far, lines, setups, ws};
 
 /// How long a request may take, with its answer and the pause after it. Not for WebSockets.
 const REQUEST: Duration = Duration::from_secs(60);
@@ -151,6 +152,15 @@ fn router(app: &Arc<App>) -> Router {
                     .layer(DefaultBodyLimit::max(MAX_MESSAGE)),
             ),
         )
+        .route(
+            "/sessions/setup",
+            post(create_chosen)
+                .route_layer(axum::middleware::from_fn(take_time))
+                .layer(DefaultBodyLimit::max(MAX_MESSAGE)),
+        )
+        .route("/sessions/{id}/ask-again", post(ask_again))
+        .route("/setups", get(setups::list))
+        .route("/setups/check", post(setups::check_for_phone))
         .route("/sessions/{id}/changes", get(session_changes))
         .route(
             "/sessions/{id}/bring-in",
@@ -379,12 +389,28 @@ async fn create_session(
 ) -> Result<Json<Value>, Failure> {
     let bad = |message: String| Failure(StatusCode::BAD_REQUEST, message);
     let Json(mut request) = request.map_err(|error| bad(error.body_text()))?;
-    if !crate::projects::has(&app.store, &request.folder) {
+    check_new(&app, &mut request).await?;
+    start_session(app, request).await
+}
+
+async fn create_chosen(
+    State(app): State<Arc<App>>,
+    request: Result<Json<NewChosen>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    let bad = |error: JsonRejection| Failure(StatusCode::BAD_REQUEST, error.body_text());
+    let Json(mut request) = request.map_err(bad)?;
+    check_new(&app, &mut request.session).await?;
+    start_chosen(app, request).await
+}
+
+async fn check_new(app: &App, new: &mut NewSession) -> Result<(), Failure> {
+    if !crate::projects::has(&app.store, &new.folder) {
         return Err(no_project());
     }
+    let bad = |message: String| Failure(StatusCode::BAD_REQUEST, message);
     // Nobody sits at the computer to see what an agent does to files that are not saved in Git.
-    request.worktree = folder_state(&request.folder).await.map_err(bad)?.git;
-    start_session(app, request).await
+    new.worktree = folder_state(&new.folder).await.map_err(bad)?.git;
+    Ok(())
 }
 
 async fn push_state(

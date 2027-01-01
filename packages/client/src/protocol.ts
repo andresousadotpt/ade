@@ -46,7 +46,14 @@ export type Session = {
   link?: Linked | null;
   /** The session whose agent started this one as a helper. `docs/helpers.md` says more. */
   asker?: string | null;
+  /** The name of the setup that it began from. `docs/setups.md` says more. */
+  setup?: string | null;
+  permission?: Permission;
+  /** The accounts of connected apps that its agent gets. Null for all that the project may use. */
+  apps?: string[] | null;
 };
+/** What may happen without asking: nothing, or also changes of files in the separate copy. */
+export type Permission = "ask" | "edits";
 /** `name` is what that server was called here when the session began. */
 export type Linked = { machine: string; name: string; session: string; title: string; /** An agent of this server works in it, for the one there. */ helper?: boolean };
 
@@ -250,7 +257,8 @@ export type Row = { id: string; index: number; firstSeq: number; lastSeq: number
 /** `plan` is the plan of the running turn. `open` has every secret and command that waits, also when it is older than the page. */
 export type RowsPage = { session: Session; rows: Row[]; seq: number; plan?: PlanEntry[] | null; open?: Row[] };
 /** An agent that the server can start. The name is for people. The icon is a `data:` address. */
-export type Agent = { id: string; name: string; icon?: string | null; seesImages?: boolean | null };
+/** `asks`: it has a mode that asks before each step. Missing: the server is older. */
+export type Agent = { id: string; name: string; icon?: string | null; seesImages?: boolean | null; asks?: boolean };
 /** A choice that the agent offers for a session: its model, or how hard it thinks. */
 export type AgentOption = {
   id: string;
@@ -287,6 +295,35 @@ export type SignInState =
   | { step: "closed"; error: string | null };
 
 export type NewSession = { agent: string; folder: string; text: string; worktree?: boolean; options?: Record<string, string>; images?: string[] };
+/** A session with choices that older servers don't know. `variables` are names that need a value. */
+export type NewChosen = NewSession & { setup: string | null; permission: Permission; apps: string[] | null; variables: string[] };
+/** A saved way to start a session. `docs/setups.md` is the contract. Any server of the group can have written it. */
+export type Setup = {
+  name: string;
+  /** Null for the one that is chosen in the form. */
+  server: { machine: string; name: string } | null;
+  project: SetupProject;
+  agent: { id: string; name: string };
+  options: Record<string, string>;
+  /** For people. */
+  model: string | null;
+  worktree: boolean;
+  permission: Permission;
+  text: string;
+  apps: SetupApp[] | null;
+  variables: string[];
+};
+export type SetupProject = { name: string; path: string; machine: string; roots: string[]; inside: string };
+export type SetupApp = { id: string; app: string; account: string | null; place: string };
+/** `by`: the machine that saved it last. */
+export type SavedSetup = Setup & { id: string; by: string; at: number };
+export type Missing = { what: "project" | "agent" | "model" | "app" | "variable"; words: string };
+/** What a setup is on one server. `appNames`: what the accounts in `apps` are called there. */
+export type FoundSetup = { folder: string | null; agent: string | null; apps: string[] | null; appNames: string[] | null; missing: Missing[] };
+/** `options` and `text` only for a session. */
+export type AboutSetup = { project: SetupProject; apps: SetupApp[] | null; options?: Record<string, string>; text?: string };
+/** What the agents of a project may use. */
+export type SetupChoices = { apps: { id: string; name: string }[]; variables: string[] };
 /** A session with text that other people wrote. */
 export type NewGuarded = NewSession & { title: string; outside: Outside };
 /** A project that has a session on that server. */

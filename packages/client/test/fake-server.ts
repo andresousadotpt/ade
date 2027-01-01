@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { PhoneDoor } from "./fake-phone-door.ts";
-import type { AdeEvent, Agent, AgentCommand, AgentOption, Changes, ClientMessage, FolderInfo, FoundSecrets, Image, NewSession, NewVariable, PlanEntry, Project, Row, SecretAnswer, ServerMessage, Session, Shared, TerminalRun, Turn, Use, Variable, Waiting } from "../src/protocol.ts";
+import type { AdeEvent, Agent, AgentCommand, AgentOption, Changes, ClientMessage, FolderInfo, FoundSecrets, FoundSetup, Image, NewChosen, NewSession, NewVariable, PlanEntry, Project, Row, SecretAnswer, ServerMessage, SavedSetup, Session, Shared, TerminalRun, Turn, Use, Variable, Waiting } from "../src/protocol.ts";
 
 type NewEvent = AdeEvent extends infer E ? (E extends unknown ? Omit<E, "seq" | "ts"> : never) : never;
 
@@ -33,7 +33,10 @@ export class FakeServer {
   files: string[] = [];
   /** Folders that exist. */
   readonly folders = new Map<string, FolderInfo>([["/work", { git: false, branch: null, dirty: false, project: "work" }]]);
-  readonly created: NewSession[] = [];
+  readonly created: (NewSession | NewChosen)[] = [];
+  setups: SavedSetup[] = [];
+  /** What this server says about every setup. */
+  foundSetup: FoundSetup = { folder: null, agent: null, apps: null, appNames: null, missing: [] };
   /** Files of images, by id. */
   readonly images = new Map<string, { image: Image; data: Buffer }>();
   readonly turns = new Map<string, Turn[]>();
@@ -181,12 +184,20 @@ export class FakeServer {
   async handle(req: IncomingMessage, res: ServerResponse, url: URL): Promise<void> {
     const json = (status: number, body: unknown) => void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
     if (url.pathname === "/agents") return json(200, { agents: this.agents });
-    if (url.pathname === "/sessions" && req.method === "POST") {
-      const wanted = JSON.parse(Buffer.concat(await req.toArray()).toString()) as NewSession;
+    if (url.pathname === "/setups" && req.method === "GET") return json(200, { setups: this.setups });
+    if (url.pathname === "/setups/check") return json(200, this.foundSetup);
+    const again = /^\/sessions\/([^/]+)\/ask-again$/.exec(url.pathname)?.[1];
+    if (again) {
+      this.tell(again, { permission: "ask" });
+      return json(200, { ok: true });
+    }
+    if ((url.pathname === "/sessions" || url.pathname === "/sessions/setup") && req.method === "POST") {
+      const wanted = JSON.parse(Buffer.concat(await req.toArray()).toString()) as NewSession | NewChosen;
       const { folder, text } = wanted;
       if (!this.folders.has(folder)) return json(400, { error: "This folder does not exist" });
       this.created.push(wanted);
       const id = `new${this.#events.size}`;
+      if ("permission" in wanted) this.about.set(id, { setup: wanted.setup, permission: wanted.permission, apps: wanted.apps });
       this.add(id, { kind: "user", rowId: "u1", text, ...this.#imagesOf(wanted.images) });
       return json(200, { session: this.session(id) });
     }

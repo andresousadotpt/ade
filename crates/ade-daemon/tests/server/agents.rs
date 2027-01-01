@@ -280,8 +280,8 @@ async fn a_turn_should_stream_the_answer() {
     let icon =
         "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E";
     let expected = json!([
-        { "id": "fake", "name": "Pretend", "icon": icon, "seesImages": null },
-        { "id": "plain", "name": "Pretend", "icon": null, "seesImages": null },
+        { "id": "fake", "name": "Pretend", "icon": icon, "asks": true, "seesImages": null },
+        { "id": "plain", "name": "Pretend", "icon": null, "asks": false, "seesImages": null },
     ]);
     assert_eq!(list["agents"], expected);
 

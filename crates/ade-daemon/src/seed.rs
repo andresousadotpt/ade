@@ -6,7 +6,7 @@ use anyhow::{Result, bail};
 use rusqlite::Connection;
 
 use crate::content::{self, Rng};
-use crate::model::{EventBody, Session, Status};
+use crate::model::{Begun, EventBody, Session, Status};
 use crate::store::{self, DB_FILE, Entry};
 
 /// 31 December 2026, 12:00 UTC. Fixed, so that the same numbers give the same data.
@@ -169,6 +169,7 @@ fn fill_session(conn: &Connection, rng: &mut Rng, index: usize, total: i64) -> R
             items: Vec::new(),
             link: None,
             asker: None,
+            begun: Begun::default(),
         },
     );
     // Each session ends about 40 minutes before the previous one.

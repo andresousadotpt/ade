@@ -1,4 +1,4 @@
-import type { Agent, Server } from "@ade/client";
+import type { Agent, SavedSetup, Server } from "@ade/client";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
 import { AgentIcon } from "./agent-icon.tsx";
 import { pickOption, useAgentOptions } from "./agent-options.ts";
@@ -15,6 +15,8 @@ import { checkKeys } from "./key-check.ts";
 import { Menu } from "./menu.tsx";
 import { ModelMenu } from "./model-menu.tsx";
 import { awayWords, serverName, STATES } from "./server-words.ts";
+import { AppsMenu, Gaps, PermissionMenu, SetupDialog, SetupMenu } from "./setup-menus.tsx";
+import { gapsAfter, justSaved, lookAgain, moreOf, pickSetup, takeOpening, useChoices, useSetup, useSetups } from "./setups.ts";
 
 const words = (text: string) => showHidden(text).text;
 /** The name of this form for its images. */
@@ -35,7 +37,10 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
   const host = client.at(server.key);
   const connected = useSyncExternalStore(client.subscribeConnected, host.isConnected);
   const agents = useSyncExternalStore(client.subscribeAgents, host.agents);
-  const [error, setError] = useState("");
+  const [opening] = useState(takeOpening);
+  const [error, setError] = useState(opening.problem ?? "");
+  const [saving, setSaving] = useState<"new" | "chosen" | undefined>(opening.save ? "new" : undefined);
+  const { setups, load } = useSetups();
   const [starting, setStarting] = useState(false);
   const task = useRef<HTMLTextAreaElement>(null);
   const folder = fields.folder.trim();
@@ -44,10 +49,12 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
   const attached = useAttachments(DRAFT).all.length > 0;
   const agent = agents?.find(({ id }) => id === fields.agent);
 
-  const change = (part: Partial<typeof fields>) => {
-    Object.assign(newSession, part);
-    setFields((old) => ({ ...old, ...part }));
+  const change = (given: Partial<typeof fields>) => {
+    const part = { ...given, missing: gapsAfter(newSession.missing, given) };
+    Object.assign(newSession, given.missing ? given : part);
+    setFields((old) => ({ ...old, ...(given.missing ? given : part) }));
   };
+  const { looking } = useSetup(fields, server.key, connected, change);
   useEffect(() => task.current!.focus(), []);
   // The chosen server can go away while the form is open.
   useEffect(() => {
@@ -55,6 +62,8 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
   }, [server]);
   useEffect(() => {
     if (!agents || agents.some(({ id }) => id === newSession.agent)) return;
+    // A setup names its agent. Another one is for the user to choose.
+    if (newSession.setup && newSession.agent === "") return;
     change({ agent: agents.length === 1 ? agents[0]!.id : "", options: {} });
   }, [agents]);
 
@@ -65,7 +74,15 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
     setError("");
     setFields({ ...newSession });
   };
-  const ready = connected && !starting && fields.agent !== "" && folder !== "" && (attached || fields.text.trim() !== "");
+  const choose = (setup: SavedSetup | null) => {
+    pickSetup(setup, servers);
+    // The browser owns the text.
+    task.current!.value = newSession.text;
+    setError("");
+    setFields({ ...newSession });
+    task.current!.focus();
+  };
+  const ready = connected && !starting && !looking && fields.missing.length === 0 && fields.agent !== "" && folder !== "" && (attached || fields.text.trim() !== "");
   const start = async () => {
     const ready = readyToSend(DRAFT);
     if ("problem" in ready) throw new Error(ready.problem);
@@ -82,7 +99,8 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
       ...(Object.keys(fields.options).length > 0 ? { options: fields.options } : {}),
       ...(ready.images.length > 0 ? { images: ready.images } : {}),
     };
-    const session = await host.createSession(wanted);
+    const more = moreOf(fields, canEdit);
+    const session = await (more ? host.createChosen({ ...wanted, ...more }) : host.createSession(wanted));
     rememberChoices(wanted);
     detach(DRAFT, ready.keys);
     openSession(session.id);
@@ -105,11 +123,17 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
   const info = checked?.info;
   const copy = fields.worktree ?? true;
   const from = info?.branch == null ? "the current commit" : words(info.branch);
+  const canEdit = info?.git === true && copy && agent?.asks === true;
+  const choices = useChoices(server.key, info ? folder : undefined);
+  const model = options.find(({ category }) => category === "model");
   const form = (
       <form className="new-session" aria-label={first && "First task"} onSubmit={submit}>
         {!first && <header>
           <h1>What should the agent do?</h1>
+          <div>
+          {setups && <SetupMenu setups={setups} servers={servers} chosen={fields.setup} disabled={starting} canSave={connected && agent !== undefined && info !== undefined} pick={choose} save={setSaving} />}
           {canClose && <button type="button" className="icon-button" data-testid="new-session-cancel" aria-label="Cancel" title="Cancel" onClick={closeNewSession}><Icon name="close" /></button>}
+          </div>
         </header>}
         <div
           className="task"
@@ -123,28 +147,34 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
             onPaste={(event) => { const files = imagesIn(event.clipboardData); if (files.length > 0) { event.preventDefault(); attach(DRAFT, files); } }}
           />
           <div className="choices">
-            {servers.length > 1 && <ServerMenu servers={servers} chosen={server} disabled={starting} pick={pickServer} />}
             <AgentMenu agents={agents} chosen={fields.agent} disabled={starting} connected={connected} signIn={(agent) => openSignIn(agent, { server: server.key })} pick={(agent) => change({ agent, options: {} })} />
             {options.length > 0 && <ModelMenu options={options} disabled={starting} pick={(id, value) => change({ options: pickOption(options, fields.options, id, value) })} />}
-            <FolderMenu key={server.key} here={server.key === ""} folder={fields.folder} disabled={starting} change={(folder) => { change({ folder }); setError(""); }} failed={setError} />
-            {info?.git && (
-              <Menu testId="worktree" disabled={starting} button={<><Icon name={copy ? "branch" : "folder"} /><span className="cut">{copy ? `New worktree from ${from}` : "Work in this folder"}</span></>}>
-                {(close) => (
-                  <div role="menu" aria-label="Where the agent works" className="menu-items">
-                    {([[true, `New worktree from ${from}`, "A separate copy of the project, on its own branch"], [false, "Work in this folder", "The agent changes the files that you see"]] as const).map(([worktree, title, about]) => (
-                      <button key={title} type="button" role="menuitemradio" aria-checked={copy === worktree} data-testid="worktree-choice" data-value={worktree} onClick={() => { change({ worktree }); close(); }}>
-                        <span>{title}<small>{about}</small></span>
-                        {copy === worktree && <Icon name="check" />}
-                      </button>
-                    ))}
-                  </div>
-                )}
-              </Menu>
-            )}
+            {canEdit && <PermissionMenu chosen={fields.permission} disabled={starting} pick={(permission) => change({ permission })} />}
+            <span className="space" />
+            {choices && choices.apps.length > 0 && <AppsMenu apps={choices.apps} chosen={fields.apps} disabled={starting} pick={(apps) => change({ apps })} />}
             <AttachButtons draft={DRAFT} disabled={starting} />
             <button type="submit" className="primary" data-testid="new-session-start" disabled={!ready}><Icon name="up" />{starting ? "Starting" : "Start"}</button>
           </div>
         </div>
+        <div className="choices where">
+          {servers.length > 1 && <ServerMenu servers={servers} chosen={server} disabled={starting} pick={pickServer} />}
+          <FolderMenu key={server.key} here={server.key === ""} folder={fields.folder} disabled={starting} change={(folder) => { change({ folder }); setError(""); }} failed={setError} />
+          {info?.git && (
+            <Menu testId="worktree" disabled={starting} button={<><Icon name={copy ? "branch" : "folder"} /><span className="cut">{copy ? `New worktree from ${from}` : "Work in this folder"}</span></>}>
+              {(close) => (
+                <div role="menu" aria-label="Where the agent works" className="menu-items">
+                  {([[true, `New worktree from ${from}`, "A separate copy of the project, on its own branch"], [false, "Work in this folder", "The agent changes the files that you see"]] as const).map(([worktree, title, about]) => (
+                    <button key={title} type="button" role="menuitemradio" aria-checked={copy === worktree} data-testid="worktree-choice" data-value={worktree} onClick={() => { change({ worktree }); close(); }}>
+                      <span>{title}<small>{about}</small></span>
+                      {copy === worktree && <Icon name="check" />}
+                    </button>
+                  ))}
+                </div>
+              )}
+            </Menu>
+          )}
+        </div>
+        {fields.setup && <Gaps gaps={fields.missing} again={{ title: fields.looked.endsWith(" no") ? "Try again" : `Use ${serverName(server)}`, act: () => change(lookAgain) }} />}
         {signedIn !== undefined && signedIn.agent === fields.agent && signedIn.server === server.key && <p className="status with-icon allowed" data-testid="signed-in"><Icon name="check" size={14} />Signed in</p>}
         {info?.git && info.dirty && copy && <p className="form-note warning" data-testid="left-behind">This folder has changes that are not committed. They stay there, and the separate copy doesn't have them.</p>}
         {agents?.length === 0 && <p className="form-note warning">{server.key === "" ? "The server has no agents. Start ADE with ADE_AGENTS set to the path of your agents file." : `${serverName(server)} has no agents yet.`}</p>}
@@ -152,7 +182,23 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
         <p className="form-note">{connected ? `The agent works with the rights of your account${server.key === "" ? "" : ` on ${serverName(server)}`}. What it does without asking also depends on its own settings.` : awayWords(server)}</p>
       </form>
   );
-  return first ? form : <section className="chat new" aria-label="New session">{form}</section>;
+  if (first) return form;
+  return (
+    <section className="chat new" aria-label="New session">
+      {form}
+      {saving && agent && info && (
+        <SetupDialog
+          old={saving === "chosen" ? fields.setup : null} fields={{ ...fields, text: newSession.text }} about={{ agent: agent.name, worktree: copy, permission: canEdit ? fields.permission : "ask", model: model?.choices.find(({ value }) => value === model.value)?.name ?? null }}
+          server={servers.length > 1 && server.id !== undefined ? server : undefined} shares={servers.length > 1} variables={choices?.variables ?? []} project={info.project} close={() => setSaving(undefined)}
+          saved={async (id) => {
+            const now = (await load())?.find((one) => one.id === id);
+            change(now ? justSaved(now, server.key) : { setup: null });
+            setSaving(undefined);
+          }}
+        />
+      )}
+    </section>
+  );
 }
 
 /** The browser owns the text. The form is drawn again only when the field becomes empty or stops being so. */
@@ -207,7 +253,7 @@ export function AgentMenu({ agents, chosen, disabled, connected, signIn, pick }:
 export function FolderMenu({ here, folder, disabled, change, failed }: { /** The server is on this computer, so its folders are in the dialog of the system. */ here: boolean; folder: string; disabled: boolean; change: (folder: string) => void; failed: (problem: string) => void }) {
   const name = words(folder.trim().replace(/\/+$/, "").split("/").at(-1) ?? "");
   return (
-    <Menu testId="folder" panel disabled={disabled} button={<><Icon name="project" /><span className="cut">{name || "Choose a folder"}</span></>}>
+    <Menu testId="folder" panel disabled={disabled} button={<><Icon name="project" /><span className="cut" title={words(folder)}>{name || "Choose a folder"}</span></>}>
       {(close) => (
         <div className="folder-menu">
           <input

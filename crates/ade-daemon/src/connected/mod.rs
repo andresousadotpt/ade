@@ -30,9 +30,11 @@ use zeroize::Zeroizing;
 use crate::agents::lock;
 use crate::describe::visible_line;
 use crate::environment::check_with_command;
+use crate::http::Failure;
 use crate::log;
 use crate::process::Program;
 use crate::secret::Secret;
+use crate::setups::{SetupApp, print_of};
 use crate::store::{Store, now_ms};
 use crate::variables::{key_for_sealing, read_key, seal_text, unseal};
 use program::{Running, Start};
@@ -1597,7 +1599,13 @@ fn check_fields(fields: &[(String, Secret)], on_web: bool) -> Result<(), String>
 impl Connected {
     /// The accounts that the agents of a project may use, each with a name for its tools. `own` is
     /// the name of ADE's tools in this session. No project can guess its end.
-    pub async fn for_project(self: &Arc<Self>, project: Option<&str>, own: &str) -> Vec<Entry> {
+    /// With `only`, no others.
+    pub async fn for_project(
+        self: &Arc<Self>,
+        project: Option<&str>,
+        own: &str,
+        only: Option<&[String]>,
+    ) -> Vec<Entry> {
         let all = match self.all().await {
             Ok(all) => all,
             Err(error) => {
@@ -1608,7 +1616,8 @@ impl Connected {
         let mark = own.rsplit('_').next().unwrap_or_default();
         let mut entries: Vec<Entry> = Vec::new();
         for (app, account) in all.accounts.iter().filter_map(|one| all.account(&one.id)) {
-            if !all.is_for(&account.id, project) {
+            let is_left = only.is_some_and(|only| !only.contains(&account.id));
+            if is_left || !all.is_for(&account.id, project) {
                 continue;
             }
             let start = slug(&app.name, account.given_name.as_deref());
@@ -1630,6 +1639,91 @@ impl Connected {
         }
         entries
     }
+}
+
+// ---- For setups ----
+
+impl Connected {
+    /// These accounts, as other servers know them. An error for one that is gone.
+    pub async fn named(&self, ids: &[String]) -> Result<Vec<SetupApp>, Failure> {
+        let all = self.all().await?;
+        let named = ids.iter().map(|id| {
+            let (app, account) = all.account(id)?;
+            Some(SetupApp {
+                id: id.clone(),
+                app: app.name.clone(),
+                account: account.given_name.clone(),
+                place: print_of(&app.place),
+            })
+        });
+        let named: Option<Vec<_>> = named.collect();
+        named.ok_or_else(|| {
+            let gone = "One of the apps is not connected any more".to_owned();
+            Failure(axum::http::StatusCode::BAD_REQUEST, gone)
+        })
+    }
+
+    /// The accounts here that a setup means, each with its name here, and a line for each that a
+    /// project can't use.
+    pub async fn find(
+        &self,
+        wanted: &[SetupApp],
+        project: Option<&str>,
+    ) -> Result<(Vec<(String, String)>, Vec<String>)> {
+        let all = self.all().await?;
+        let (mut found, mut missing) = (Vec::new(), Vec::new());
+        for one in wanted {
+            let is_same = |(app, account): &(&AppRow, &Account)| {
+                print_of(&app.place) == one.place && account.given_name == one.account
+            };
+            // An id alone is not enough: another server can have written it beside another name.
+            let same = all.account(&one.id).filter(is_same).or_else(|| {
+                let mut accounts = all.accounts.iter().filter_map(|a| all.account(&a.id));
+                accounts.find(is_same)
+            });
+            match same {
+                Some((app, account)) if all.is_for(&account.id, project) => {
+                    found.push((account.id.clone(), shown_name(app, account)));
+                }
+                Some((app, account)) => missing.push(not_for(app, account)),
+                None => {
+                    let (app, account) = (visible_line(&one.app), one.account.as_deref());
+                    let account = account.map(|name| format!(" ({})", visible_line(name)));
+                    let account = account.unwrap_or_default();
+                    missing.push(format!("The app {app}{account} is not connected here"));
+                }
+            }
+        }
+        Ok((found, missing))
+    }
+
+    /// The accounts that a project may use, as the user calls them.
+    pub async fn names(&self, project: Option<&str>) -> Result<Vec<serde_json::Value>> {
+        let all = self.all().await?;
+        let accounts = all.accounts.iter().filter_map(|one| all.account(&one.id));
+        let accounts = accounts.filter(|(_, account)| all.is_for(&account.id, project));
+        let named = accounts
+            .map(|(app, one)| serde_json::json!({ "id": one.id, "name": shown_name(app, one) }));
+        Ok(named.collect())
+    }
+
+    /// A line for each of these accounts that a project can't use.
+    pub async fn gone(&self, ids: &[String], project: Option<&str>) -> Result<Vec<String>> {
+        if ids.is_empty() {
+            return Ok(Vec::new());
+        }
+        let all = self.all().await?;
+        let line = |id: &String| match all.account(id) {
+            None => Some("One of the apps is not connected any more".to_owned()),
+            Some((_, account)) if all.is_for(&account.id, project) => None,
+            Some((app, account)) => Some(not_for(app, account)),
+        };
+        Ok(ids.iter().filter_map(line).collect())
+    }
+}
+
+fn not_for(app: &AppRow, account: &Account) -> String {
+    format!("This project may not use {}", shown_name(app, account))
 }
 
 /// How the user calls an account.

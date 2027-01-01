@@ -403,6 +403,7 @@ export class Fleet {
   pushBranch = (id: string, seen: SeenPush): Promise<void> => this.of(id).pushBranch(id, seen);
   addItem = (id: string, item: CodeRef): Promise<unknown> => this.of(id).addItem(id, item);
   bringIn = (id: string, rowId: string): Promise<number> => this.of(id).bringIn(id, rowId);
+  askAgain = (id: string): Promise<unknown> => this.of(id).askAgain(id);
   settle = (id: string, settled: boolean): Promise<void> => this.of(id).settle(id, settled);
   stopTurn = (id: string): boolean => this.of(id).stopTurn(id);
   retry = (id: string): boolean => this.of(id).retry(id);

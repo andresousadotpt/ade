@@ -36,6 +36,7 @@ mod server_variables_attacks;
 mod servers;
 mod servers_attacks;
 mod settle;
+mod setups;
 mod shared;
 mod shell;
 mod signin;

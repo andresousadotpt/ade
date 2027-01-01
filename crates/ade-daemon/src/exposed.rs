@@ -142,6 +142,16 @@ pub async fn check_for_link(agents: &Agents, text: String) -> Result<(), String>
     check(agents, known, text).await
 }
 
+/// Looks into a setup, which every server of the group gets. The error is for the user.
+pub async fn check_for_all(agents: &Agents, text: String) -> Result<(), String> {
+    let known = known_for_links(agents).await.map_err(closed)?;
+    let found = check(agents, known, text).await;
+    found.map_err(|_| {
+        "The value of a secret is in it, and every server of the group would get it. Take it out"
+            .to_owned()
+    })
+}
+
 fn closed(error: anyhow::Error) -> String {
     log(format_args!("cannot look for values: {error:#}"));
     "ADE cannot open one of the secrets in Settings, Environment, so it cannot look for it in what \

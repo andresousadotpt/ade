@@ -289,6 +289,18 @@ impl Transcript {
         Some(open.tool.call())
     }
 
+    /// Every file that a call changes, when the agent says that it only edits files.
+    pub fn edits(&self, patch: &ToolPatch) -> Option<Vec<String>> {
+        // Without a call before, the chat would have no row for it.
+        let known = self.tools.iter().find(|open| open.id == patch.id)?;
+        let mut tool = known.tool.clone();
+        // It can't first be a command, or about another file, and then ask for this one.
+        let mut paths = tool.edits()?;
+        tool.change(patch.clone());
+        paths.extend(tool.edits()?);
+        Some(paths)
+    }
+
     fn is_own(&self, tool: &Tool) -> bool {
         let server = self.tool_server.as_deref();
         server.is_some_and(|server| mcp::own_tool(server, &[tool.call()]).is_some())

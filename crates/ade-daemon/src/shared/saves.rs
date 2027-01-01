@@ -17,6 +17,7 @@ use super::change::{Entry, print_of};
 use super::log::{is_removal, machine_item};
 use super::{MACHINE, SETTING, SPLIT, Shared, State, bad, link, note, sign_next};
 use crate::http::Failure;
+use crate::setups::SETUP;
 
 pub(super) const KIT: &str = "kit/";
 pub(super) const SAVED: &str = "saved/";
@@ -450,8 +451,9 @@ fn written(text: &str) -> usize {
 }
 
 fn is_setting(item: &str) -> bool {
-    item.strip_prefix(SETTING)
-        .is_some_and(|name| !name.is_empty())
+    let kinds = [SETTING, SETUP];
+    let mut names = kinds.iter().filter_map(|kind| item.strip_prefix(kind));
+    names.any(|name| !name.is_empty())
 }
 
 impl Shared {

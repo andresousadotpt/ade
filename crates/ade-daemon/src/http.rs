@@ -33,7 +33,7 @@ use crate::conversation::{Approval, NotTaken, SecretAnswer, Taken};
 use crate::copies;
 use crate::lines::Line;
 use crate::load::Load;
-use crate::model::{Environment, Image, ProposalState};
+use crate::model::{Begun, Environment, Image, ProposalState};
 use crate::options::Chosen;
 use crate::outside::{CodeRef, Outside};
 use crate::search::{self, Finds};
@@ -71,6 +71,8 @@ fn routes() -> Router<Arc<App>> {
         .route("/agents", get(agents))
         .route("/sessions", get(sessions).post(create_session))
         .route("/sessions/outside", post(create_guarded))
+        .route("/sessions/setup", post(create_chosen))
+        .route("/sessions/{id}/ask-again", post(ask_again))
         .route("/sessions/{id}/items", post(add_item))
         .route("/sessions/{id}/push", get(branch::show).post(branch::push))
         .route("/sessions/{id}/proposals/{row_id}", post(answer_proposal))
@@ -113,6 +115,7 @@ fn routes() -> Router<Arc<App>> {
         .merge(crate::links::app::routes())
         .merge(connected::routes())
         .merge(crate::market::routes())
+        .merge(crate::setups::routes())
 }
 
 pub fn router(app: &Arc<App>) -> Router {
@@ -160,6 +163,8 @@ async fn only_controls(State(app): State<Arc<App>>, request: Request, next: Next
 /// What can be changed on a computer that runs no agents.
 fn may_change_on_client(path: &str) -> bool {
     path == "/copies/remove"
+        || path == "/setups"
+        || path.starts_with("/setups/") && path.ends_with("/remove")
         || path == "/tools/await"
         || path == "/market/look"
         || path == "/market/search"
@@ -334,7 +339,8 @@ pub async fn agents(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure>
         .map(|(id, known)| {
             let sees_images = abilities.get(&id).map(|abilities| abilities.sees_images);
             let (name, icon) = (&known.program.name, known.icon);
-            json!({ "id": id, "name": name, "icon": icon, "seesImages": sees_images })
+            let asks = known.program.ask_mode.is_some();
+            json!({ "id": id, "name": name, "icon": icon, "seesImages": sees_images, "asks": asks })
         })
         .collect();
     Ok(Json(json!({ "agents": agents })))
@@ -380,17 +386,64 @@ async fn create_guarded(
         title,
         outside,
     } = request.0;
-    start_with(app, session, Some((title, outside))).await
+    start_with(app, session, Some((title, outside)), Begun::default()).await
+}
+
+/// With choices that came after the first version. `docs/setups.md` is the contract.
+#[derive(Serialize, Deserialize)]
+pub struct NewChosen {
+    #[serde(flatten)]
+    pub session: NewSession,
+    #[serde(flatten)]
+    begun: Begun,
+    /// The names that need a value.
+    #[serde(default)]
+    variables: Vec<String>,
+}
+
+/// A path of its own, so that an older server says no, and does not start without a part of it.
+async fn create_chosen(
+    State(app): State<Arc<App>>,
+    request: Result<Json<NewChosen>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    let request = request.map_err(|error| Failure(StatusCode::BAD_REQUEST, error.body_text()))?;
+    start_chosen(app, request.0).await
+}
+
+pub async fn start_chosen(app: Arc<App>, new: NewChosen) -> Result<Json<Value>, Failure> {
+    let NewChosen {
+        session,
+        begun,
+        variables,
+    } = new;
+    crate::setups::check_choices(&app, &session.folder, &begun, &variables).await?;
+    start_with(app, session, None, begun).await
+}
+
+pub async fn ask_again(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Failure> {
+    let work = store::Work {
+        ask_again: true,
+        ..store::Work::default()
+    };
+    let gone = |_| Failure(StatusCode::NOT_FOUND, "This session is gone".to_owned());
+    let saved = app.store.save(&id, work).map_err(gone)?;
+    let saved = saved.await.map_err(|error| anyhow!(error))?;
+    saved.map_err(|error| anyhow!(error))?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 pub async fn start_session(app: Arc<App>, request: NewSession) -> Result<Json<Value>, Failure> {
-    start_with(app, request, None).await
+    start_with(app, request, None, Begun::default()).await
 }
 
 async fn start_with(
     app: Arc<App>,
     request: NewSession,
     outside: Option<(String, Outside)>,
+    begun: Begun,
 ) -> Result<Json<Value>, Failure> {
     let bad = |message: String| Failure(StatusCode::BAD_REQUEST, message);
     let task = Task {
@@ -402,6 +455,7 @@ async fn start_with(
         options: request.options,
         outside,
         begin: None,
+        begun,
     };
     // Goes on when the app is gone, so that no half of a copy stays behind.
     let agents = Arc::clone(&app.agents);

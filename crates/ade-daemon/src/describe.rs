@@ -8,6 +8,7 @@ use std::collections::BTreeMap;
 use std::path::{Component, Path};
 use std::time::{Duration, Instant};
 
+use serde_json::Value;
 use serde_json::value::RawValue;
 use similar::{ChangeTag, TextDiff};
 
@@ -24,7 +25,7 @@ const DIFF_TIME: Duration = Duration::from_millis(200);
 const MAX_STREAMED: usize = 4 * 1024 * 1024;
 
 /// What the agent has said about one tool call so far.
-#[derive(Default)]
+#[derive(Default, Clone)]
 pub struct Tool {
     name: String,
     title: String,
@@ -45,6 +46,77 @@ struct Input {
     cwd: Option<String>,
     /// The names of the settings that are on, such as one that leaves the sandbox.
     on: Vec<String>,
+}
+
+/// The files that the input of an edit names. ACP leaves the input to the agent, so only fields that
+/// are known to be harmless pass. Nothing when there is another one: it could name another file, or
+/// run something.
+fn files_of(input: &Value) -> Option<Vec<String>> {
+    const FILES: [&str; 7] = [
+        "file_path",
+        "filePath",
+        "filepath",
+        "path",
+        "notebook_path",
+        "file",
+        "filename",
+    ];
+    const TEXTS: [&str; 29] = [
+        "call_id",
+        "cell_id",
+        "cell_type",
+        "content",
+        "contents",
+        "description",
+        "edit_mode",
+        "expected_replacements",
+        "insert_line",
+        "instruction",
+        "newString",
+        "newText",
+        "new_source",
+        "new_str",
+        "new_string",
+        "new_text",
+        "oldString",
+        "oldText",
+        "old_str",
+        "old_string",
+        "old_text",
+        "reason",
+        "replaceAll",
+        "replace_all",
+        "text",
+        "toolCallId",
+        "tool_call_id",
+        "turn_id",
+        "unified_diff",
+    ];
+    let mut files = Vec::new();
+    for (name, value) in input.as_object()? {
+        let name = name.as_str();
+        match value {
+            Value::Null => {}
+            Value::String(path) if FILES.contains(&name) => files.push(path.clone()),
+            Value::Bool(_) | Value::Number(_) | Value::String(_) if TEXTS.contains(&name) => {}
+            // What an agent does with a file in `changes`
+            Value::String(what) if name == "type" && matches!(what.as_str(), "add" | "update") => {}
+            Value::Object(_) if matches!(name, "add" | "update") => files.extend(files_of(value)?),
+            Value::Array(edits) if name == "edits" => {
+                for edit in edits {
+                    files.extend(files_of(edit)?);
+                }
+            }
+            Value::Object(changes) if name == "changes" => {
+                for (path, change) in changes {
+                    files.push(path.clone());
+                    files.extend(files_of(change)?);
+                }
+            }
+            _ => return None,
+        }
+    }
+    Some(files)
 }
 
 /// Changes as a unified diff.
@@ -74,6 +146,20 @@ impl Tool {
             self.streamed.push_str(kept);
             self.streamed_cut |= kept.len() < more.len();
         }
+    }
+
+    /// Every file that it names. Nothing when it can be more than an edit of files.
+    pub fn edits(&self) -> Option<Vec<String>> {
+        let names = [&self.name, &self.title];
+        if self.kind != "edit" || names.iter().any(|name| name.starts_with("mcp__")) {
+            return None;
+        }
+        let mut paths = self.paths.clone();
+        paths.extend(self.diffs().map(|(path, ..)| path.to_owned()));
+        if let Some(input) = &self.input {
+            paths.extend(files_of(&serde_json::from_str(input.get()).ok()?)?);
+        }
+        Some(paths)
     }
 
     /// What the agent says that it calls.

@@ -47,7 +47,7 @@ use crate::http::Failure;
 use crate::lines::Line;
 use crate::log;
 use crate::mcp::{self, Told as Asked, ToolCall, What};
-use crate::model::{CommandState, Helper, Linked, RowBody, SentCode, Status};
+use crate::model::{Begun, CommandState, Helper, Linked, RowBody, SentCode, Status};
 use crate::project;
 use crate::projects;
 use crate::shared::Shared;
@@ -467,7 +467,7 @@ impl Links {
     }
 
     /// Nothing for a project without Git.
-    async fn roots(&self, key: &str) -> Vec<String> {
+    pub async fn roots(&self, key: &str) -> Vec<String> {
         let mut known = self.roots.lock().await;
         if let Some(roots) = known.get(key) {
             return roots.clone();
@@ -956,6 +956,7 @@ async fn session_for(
             helper: false,
         }),
         asker: None,
+        begun: Begun::default(),
     };
     let work = Work {
         create: Some(new),

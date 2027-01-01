@@ -25,7 +25,8 @@ use crate::images::Images;
 use crate::links::Links;
 use crate::mcp::{self, Told, ToolCall, Tools};
 use crate::model::{
-    AgentCommand, Author, Content, Image, ProposalState, Said, Session, Status, When,
+    AgentCommand, Author, Begun, Content, Image, Permission, ProposalState, Said, Session, Status,
+    When,
 };
 use crate::options::{self, Chosen, Offer};
 use crate::outside::Outside;
@@ -170,6 +171,7 @@ pub struct Task {
     pub outside: Option<(String, Outside)>,
     /// Another agent asks for it, and not the user.
     pub begin: Option<Begin>,
+    pub begun: Begun,
 }
 
 /// How a helper begins. `docs/helpers.md` is the contract.
@@ -475,6 +477,14 @@ impl Agents {
         {
             return Ok(Err(problem));
         }
+        if task.begun.permission == Permission::Edits {
+            if !task.worktree {
+                return Ok(Err(EDITS_NEED_A_COPY.to_owned()));
+            }
+            if self.program(&agent).is_none_or(|p| p.ask_mode.is_none()) {
+                return Ok(Err(EDITS_NEED_ASKING.to_owned()));
+            }
+        }
         let guarded = task.begin.as_ref().is_some_and(|begin| begin.guarded);
         if guarded && let Err(problem) = self.may_read(&agent) {
             return Ok(Err(problem));
@@ -511,6 +521,7 @@ impl Agents {
             tool_server: mcp::new_server_name(),
             link: None,
             asker: task.begin.as_ref().map(|begin| begin.asker.clone()),
+            begun: task.begun,
             folder,
             worktree: task.worktree,
             branch: None,
@@ -881,7 +892,11 @@ pub fn icon_address(svg: &[u8]) -> Result<String> {
 }
 
 /// Gives the real path of a folder that an agent may work in.
-fn check_folder(folder: &str) -> Result<String, String> {
+pub const EDITS_NEED_ASKING: &str = "this agent decides by itself when to ask, so ADE cannot \
+                                     allow only its edits";
+const EDITS_NEED_A_COPY: &str = "an agent can edit files without asking only in a separate copy";
+
+pub fn check_folder(folder: &str) -> Result<String, String> {
     let path = Path::new(folder);
     if !path.is_absolute() {
         return Err("the folder must be a full path, starting with /".to_owned());

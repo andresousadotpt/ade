@@ -136,7 +136,7 @@ pub enum Update {
 }
 
 /// The parts of a tool call that a message sets. Missing parts stay as they were.
-#[derive(Debug, Default)]
+#[derive(Debug, Default, Clone)]
 pub struct ToolPatch {
     pub id: String,
     /// The agent's own name of the tool. This is not in ACP, but some agents send it.

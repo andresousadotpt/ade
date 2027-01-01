@@ -32,7 +32,7 @@ use crate::helpers;
 use crate::mcp::{self, Access};
 use crate::mentions::{self, Part};
 use crate::model::{
-    Action, AgentCommand, Environment, Level, OptionKind, Queue, Queued, Said, When,
+    Action, AgentCommand, Environment, Level, OptionKind, Permission, Queue, Queued, Said, When,
 };
 use crate::options::{self, Category, Chosen, Offer};
 use crate::outside::CodeRef;
@@ -41,7 +41,7 @@ use crate::questions;
 use crate::store::{self, Abilities, Options, Saved, Work};
 use crate::transcript::{Closed, TooMuch, Transcript, no_answer, no_reply};
 use crate::variables::Kind;
-use crate::{log, project};
+use crate::{log, project, setups};
 use requests::{FromLink, Requests};
 
 /// How long an agent may take to start, and to answer everything except a prompt.
@@ -1095,7 +1095,10 @@ impl Conversation {
         // Otherwise a link could lead on to what it does not allow.
         if can.mcp_capabilities.http && !self.is_linked() {
             let apps = &agents.connected;
-            let apps = apps.for_project(project_key.as_deref(), &tool_server).await;
+            let only = agents.session(&self.id).and_then(|one| one.begun.apps);
+            let apps = apps
+                .for_project(project_key.as_deref(), &tool_server, only.as_deref())
+                .await;
             let opened = agents.tools.open(&self.id, &tool_server, apps.clone());
             let (access, entries) = opened.map_err(|error| End::Failed(error.to_string()))?;
             let agent = self.agent()?;
@@ -1497,7 +1500,10 @@ impl Conversation {
                     let outcome = json!({ "outcome": "selected", "optionId": option });
                     self.transcript.tool(ask.tool, false, bytes)?;
                     self.answer(&id, &json!({ "outcome": outcome }))?;
-                } else if let Some(option) = self.allowed_by_link(&ask) {
+                } else if let Some(option) = self
+                    .allowed_by_link(&ask)
+                    .or_else(|| self.allowed_edit(&ask))
+                {
                     let outcome = json!({ "outcome": "selected", "optionId": option });
                     self.transcript.tool(ask.tool, false, bytes)?;
                     self.answer(&id, &json!({ "outcome": outcome }))?;
@@ -1535,6 +1541,33 @@ impl Conversation {
         }
         self.save();
         Ok(())
+    }
+
+    /// The yes of the user to all edits in the copy. Once for each, so that asking again counts at
+    /// once.
+    fn allowed_edit(&self, ask: &acp::Permission) -> Option<String> {
+        let session = self.agents.session(&self.id)?;
+        let may = session.begun.permission == Permission::Edits
+            && session.worktree
+            && !session.guarded
+            && session.link.is_none();
+        // A tool of an app changes things in another place, whatever it says.
+        let apps = self.agent.as_ref().map_or(&[][..], |agent| &agent.apps);
+        let of_app = |name: &str| apps.iter().any(|app| name.starts_with(&app.name));
+        let known = self.transcript.open_call(&ask.tool.id);
+        let mut calls = known.into_iter().chain([ask.tool.call()]);
+        if calls.any(|call| call.names.into_iter().flatten().any(of_app)) {
+            return None;
+        }
+        let paths = may.then(|| self.transcript.edits(&ask.tool)).flatten()?;
+        let folder = session.folder?;
+        let paths: Vec<_> = paths.iter().map(String::as_str).collect();
+        if !setups::may_edit(Path::new(&folder), &paths) {
+            return None;
+        }
+        let mut options = ask.options.iter();
+        let once = options.find(|option| option.kind == OptionKind::AllowOnce)?;
+        Some(once.option_id.clone())
     }
 
     /// The yes of a link that allows everything, for as long as it does.

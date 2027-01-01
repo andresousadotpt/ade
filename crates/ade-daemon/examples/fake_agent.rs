@@ -1496,6 +1496,22 @@ impl Agent {
                 self.end_tool(&call, true, json!([self.diff(name, &old, &new)]));
                 self.text("The file is written.");
             }
+            // `propose {"kind", "first": {…}, "then": {…}}`: says what it will do, and asks.
+            "propose" => {
+                let (_, wanted) = text.split_once(' ').expect("propose JSON");
+                let wanted: Value = serde_json::from_str(wanted).expect("propose JSON");
+                let kind = wanted["kind"].as_str().unwrap();
+                let call = self.start_tool(kind, "A change", wanted["first"].clone());
+                let answers = self.ask(&[(call.clone(), wanted["then"].clone())], None);
+                self.finish_tool(&call);
+                self.text(&format!("Answer: {}", answers[0]));
+            }
+            "unknown-edit" => {
+                let path = text.split_once(' ').unwrap().1.to_owned();
+                let then = json!({ "kind": "edit", "locations": [{ "path": path }] });
+                let answers = self.ask(&[("never-seen".to_owned(), then)], None);
+                self.text(&format!("Answer: {}", answers[0]));
+            }
             "question" => self.question("How should the login work?", form(), None),
             "question-one" => self.question("Which method should we use?", one_choice(), None),
             "question-withdraw" => {

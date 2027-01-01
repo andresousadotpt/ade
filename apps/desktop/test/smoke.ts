@@ -176,7 +176,8 @@ try {
     s.observer.observe(document.querySelector('[data-testid="transcript"]')!, { subtree: true, childList: true, characterData: true });
   });
   let apart = 0;
-  for (let i = 0; i < 20; i++) {
+  // At least 20 looks, and until enough has changed. A busy computer draws fewer frames in the same time.
+  for (let i = 0; i < 20 || (i < 200 && await page.evaluate(() => window.seen.changes) <= 20); i++) {
     await sleep(100);
     apart = Math.max(apart, await fromEnd(page));
   }

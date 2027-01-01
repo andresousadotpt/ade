@@ -1,0 +1,105 @@
+import type { Image } from "@ade/client";
+import { client, frameStore } from "./core.ts";
+import { refusal } from "./image-files.ts";
+import { drawSmall } from "./pictures.ts";
+
+// Images that wait in a composer until the message is sent. They outlive the composer, like its text.
+
+export type Attachment = {
+  key: number;
+  name: string;
+  /** From 0 to 1, while it is on its way. */
+  part: number;
+  /** The server has it. */
+  image: Image | undefined;
+  problem: string | undefined;
+  preview: string | undefined;
+};
+type Kept = Attachment & { file: Blob | undefined; upload: AbortController | undefined };
+type List = { all: readonly Kept[]; note: string };
+
+export const MOST = 10;
+const PREVIEW = { width: 56, height: 56, cut: true };
+const NOTHING: List = { all: [], note: "" };
+
+const lists = new Map<string, List>();
+const store = frameStore();
+export const subscribeAttachments = store.subscribe;
+/** By the id of a session, or "" for the form of a new one. */
+export const attachmentsOf = (draft: string): { all: readonly Attachment[]; note: string } => lists.get(draft) ?? NOTHING;
+
+function set(draft: string, part: Partial<List>): void {
+  const next = { ...(lists.get(draft) ?? NOTHING), ...part };
+  if (next.all.length === 0 && next.note === "") lists.delete(draft);
+  else lists.set(draft, next);
+  store.changed();
+}
+function change(draft: string, key: number, part: Partial<Kept>): boolean {
+  const all = lists.get(draft)?.all ?? [];
+  if (!all.some((one) => one.key === key)) return false;
+  set(draft, { all: all.map((one) => (one.key === key ? { ...one, ...part } : one)) });
+  return true;
+}
+
+let keys = 0;
+export function attach(draft: string, files: readonly File[]): void {
+  const before = lists.get(draft)?.all ?? [];
+  const problems: string[] = [];
+  const added: Kept[] = [];
+  for (const file of files) {
+    const problem = before.length + added.length >= MOST ? `At most ${MOST} images fit in one message` : refusal(file);
+    if (problem !== undefined) problems.push(problem);
+    else added.push({ key: ++keys, name: file.name || "Image", part: 0, image: undefined, problem: undefined, preview: undefined, file, upload: undefined });
+  }
+  set(draft, { all: [...before, ...added], note: [...new Set(problems)].join(". ") });
+  for (const one of added) {
+    upload(draft, one.key);
+    drawSmall(one.file!, PREVIEW).then((small) => {
+      const preview = URL.createObjectURL(small);
+      if (!change(draft, one.key, { preview })) URL.revokeObjectURL(preview);
+    }, () => {});
+  }
+}
+
+/** Images that the server already has, from a message that the user takes back. */
+export function attachKept(draft: string, images: readonly Image[]): void {
+  if (images.length === 0) return;
+  const kept = images.map((image): Kept => ({ key: ++keys, name: image.name, part: 1, image, problem: undefined, preview: undefined, file: undefined, upload: undefined }));
+  set(draft, { all: [...kept, ...(lists.get(draft)?.all ?? [])] });
+}
+
+export function upload(draft: string, key: number): void {
+  const one = lists.get(draft)?.all.find((a) => a.key === key);
+  if (!one?.file || one.upload) return;
+  const upload = new AbortController();
+  change(draft, key, { upload, part: 0, problem: undefined });
+  client.uploadImage(one.file, { name: one.name, signal: upload.signal, progress: (part) => change(draft, key, { part }) }).then(
+    (image) => change(draft, key, { image, part: 1, upload: undefined, file: undefined }),
+    (problem: Error) => { if (!upload.signal.aborted) change(draft, key, { problem: problem.message, upload: undefined }); },
+  );
+}
+
+export function detach(draft: string, wanted: readonly number[]): void {
+  const all = lists.get(draft)?.all ?? [];
+  for (const { key, upload, preview } of all) {
+    if (!wanted.includes(key)) continue;
+    upload?.abort();
+    if (preview) URL.revokeObjectURL(preview);
+  }
+  set(draft, { all: all.filter(({ key }) => !wanted.includes(key)), note: "" });
+}
+
+/** What a message would take with it now, or why it can't go yet. */
+export function readyToSend(draft: string): { images: string[]; keys: number[] } | { problem: string } {
+  const all = attachmentsOf(draft).all;
+  const problem = all.some((one) => one.problem !== undefined) ? "An image could not be uploaded. Remove it, or try it again"
+    : all.some((one) => !one.image) ? "Wait until the images are uploaded"
+    : all.length > MOST ? `At most ${MOST} images fit in one message` : undefined;
+  if (problem !== undefined) return { problem };
+  return { images: all.map(({ image }) => image!.id), keys: all.map(({ key }) => key) };
+}
+export const sayAbout = (draft: string, note: string): void => set(draft, { note });
+
+export function forgetAttachments(): void {
+  for (const [draft, { all }] of [...lists]) detach(draft, all.map(({ key }) => key));
+}

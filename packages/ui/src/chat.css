@@ -1,0 +1,118 @@
+/* Images, folded turns, plans, messages that wait, and the viewer. Rules for the phone are in phone.css. */
+
+/* The line of a finished turn stands at the top of a row, and its height is metrics.tool. */
+.fold-line { display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; color: var(--dim); white-space: nowrap; }
+.fold-line:hover { color: var(--text); }
+.rows .row:has(> .fold-line) { padding-block: 0; }
+.rows .row > :is(.fold-line, .under) { margin: 0; }
+.row.text > .under { padding-block: 11px; }
+.row.text > .under > * { margin: 5px 0; }
+.row.user > .under { padding-block: 8px 16px; }
+.row:is(.ask, .images, .plan) > .under, .row:is(.images, .plan) { padding-block: 8px; }
+.row.question > .under { padding-block: 2px; }
+.row.notice > .under { padding-block: 6px; }
+.chosen { display: flex; align-items: center; gap: 8px; height: 24px; color: var(--dim); }
+.chosen .cut { flex: 1; }
+
+.rows .card.result { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 58px; margin: 16px 0 8px; padding: 10px 14px 10px 16px; font: 14px/22px system-ui, sans-serif; }
+.result strong { font-weight: 600; }
+.result .secondary { margin-left: auto; padding: 3px 12px; }
+
+.tile { position: relative; display: grid; place-items: center; min-width: 0; overflow: hidden; border: 1px solid var(--border); border-radius: 8px; background: var(--background); }
+.tile:focus-visible { outline-offset: 2px; }
+.tile.alone { max-width: 65%; }
+.tiles { display: grid; gap: 8px; }
+.tiles[data-across="2"] { grid-template-columns: repeat(2, minmax(0, 1fr)); }
+.tiles[data-across="3"] { grid-template-columns: repeat(3, minmax(0, 1fr)); }
+.tiles[data-across="2"] .tile { aspect-ratio: 332 / 208; }
+.tiles[data-across="3"] .tile { aspect-ratio: 218 / 136; }
+.picture { position: absolute; inset: 0; width: 100%; height: 100%; object-fit: contain; }
+.picture.cut-off { object-fit: cover; object-position: top; }
+.tile.whole .picture { inset: 9px; width: calc(100% - 18px); height: calc(100% - 18px); }
+.picture-failed { padding: 4px; font-size: 12px; line-height: 16px; text-align: center; color: var(--dim); }
+.tile-label { position: absolute; bottom: 8px; left: 12px; font-size: 13px; line-height: 20px; color: var(--dim); }
+.tile:not(.whole) .tile-label { left: 8px; padding: 0 8px; border-radius: 6px; color: var(--text); background: rgb(13 13 13 / 80%); }
+.tile-more { position: absolute; inset: 0; display: grid; place-items: center; font-size: 18px; font-weight: 600; background: rgb(13 13 13 / 70%); }
+.small-images { display: flex; flex-wrap: wrap; gap: 8px; padding-bottom: 8px; }
+.tile.small { flex: none; width: 96px; height: 96px; }
+.row.user .small-images { justify-content: flex-end; }
+.row.tool .small-images { padding-left: 24px; }
+.tool-line .path:hover { text-decoration: underline; text-underline-offset: 3px; }
+.open-file { margin: 0 0 6px -10px; }
+
+.plan-box { padding: 8px 14px 10px; border: 1px solid var(--border); border-radius: 12px; }
+.plan-box h2 { margin: 0; font-size: 13px; line-height: 22px; font-weight: 400; color: var(--dim); }
+.plan-list { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.plan-list li { display: flex; gap: 10px; min-width: 0; overflow-wrap: anywhere; }
+.plan-list li > span { min-width: 0; }
+.plan-list .i { margin-top: 4px; color: var(--dim); }
+.plan-list [data-status="completed"] { color: var(--dim); }
+.plan-list [data-status="completed"] .i { color: var(--ok); }
+.plan-list [data-status="in_progress"] .i { color: var(--info); }
+
+.above-composer { flex: none; width: calc(100% - 48px); max-width: 672px; margin: 0 auto; contain: layout style; }
+.above-composer ol { margin: 0; }
+.plan-now { margin-top: 6px; }
+.plan-line { display: flex; align-items: center; gap: 8px; width: 100%; height: 28px; color: var(--dim); }
+.plan-line:hover { color: var(--text); }
+.plan-line .cut { flex: 1; }
+.plan-now .plan-list { max-height: 30vh; padding: 4px 0 6px 24px; overflow-y: auto; }
+.waiting-messages { margin-top: 6px; }
+.waiting-messages ol { display: grid; max-height: 40vh; padding: 0; overflow-y: auto; list-style: none; border: 1px solid var(--border); border-radius: 12px; }
+.waiting-messages li { display: flex; align-items: center; gap: 8px; height: 36px; padding: 0 4px 0 14px; }
+.waiting-messages li + li { border-top: 1px solid var(--line); }
+.waiting-messages li > .i { color: var(--dim); }
+.waiting-text { flex: 1; }
+.waiting-messages .since { flex: none; margin: 0; }
+.waiting-messages[data-paused="true"] .since { color: var(--warning); }
+.waiting-buttons { display: flex; flex: none; align-items: center; gap: 2px; }
+.waiting-buttons .secondary { padding: 2px 10px; font-size: 13px; }
+.waiting-more { padding: 2px 14px; font-size: 13px; color: var(--dim); }
+.waiting-more:hover { color: var(--text); }
+
+.attached ul { display: flex; flex-wrap: wrap; gap: 8px; margin: 2px 0 10px; padding: 0; list-style: none; }
+.attached li { position: relative; width: 56px; height: 56px; border: 1px solid var(--border); border-radius: 8px; background: var(--background); }
+.attached li > img { position: absolute; inset: 0; width: 100%; height: 100%; border-radius: 7px; object-fit: cover; object-position: top; }
+.attached li[data-state="uploading"] > img { opacity: 0.5; }
+.attached li[data-state="failed"] { border-color: var(--error); }
+.attached progress { position: absolute; right: 6px; bottom: 6px; left: 6px; width: 44px; height: 3px; border: 0; border-radius: 2px; appearance: none; background: var(--border); overflow: hidden; }
+.attached progress::-webkit-progress-bar { background: var(--border); }
+.attached progress::-webkit-progress-value { background: var(--text); }
+.attached .again { position: absolute; inset: 0; border-radius: 7px; font-size: 12px; text-align: center; background: rgb(13 13 13 / 70%); }
+.attached .remove { position: absolute; top: -6px; right: -6px; display: grid; place-items: center; width: 20px; height: 20px; border: 1px solid var(--border); border-radius: 50%; color: var(--dim); background: var(--raised); }
+.attached .remove:hover { color: var(--text); }
+.attached .form-note { margin: 0 0 8px; }
+.attach { display: flex; flex: none; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 8px; color: var(--dim); }
+.attach:hover { color: var(--text); background: var(--control); }
+.attach:disabled { opacity: 0.4; }
+.composer-bar > button { flex: none; }
+.composer[data-dragged] { border-color: var(--info); }
+/* Nothing to send yet. */
+.secondary.nothing { color: var(--dim); background: #1f1f1f; }
+
+/* Over the whole window. The strip at the top keeps the buttons of the window free. */
+.viewer { width: 100%; max-width: none; height: 100%; max-height: none; margin: 0; padding: 36px 0 0; border: 0; outline: 0; overflow: hidden; color: var(--text); background: var(--background); -webkit-app-region: no-drag; }
+.viewer[open] { display: flex; flex-direction: column; }
+.viewer::backdrop { background: var(--background); }
+.viewer > header { display: flex; flex: none; align-items: center; gap: 8px; height: 48px; padding: 0 12px 0 24px; border-bottom: 1px solid var(--line); }
+.viewer h2 { flex: 0 1 auto; min-width: 0; margin: 0; font-size: 14px; line-height: 22px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer header p { flex: 1; min-width: 0; margin: 0; font-size: 13px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.viewer header button { display: flex; flex: none; align-items: center; gap: 6px; height: 28px; padding: 0 8px; border-radius: 8px; color: var(--dim); }
+.viewer button:hover { color: var(--text); background: var(--control); }
+.viewer button:disabled { opacity: 0.4; }
+.viewer-stage { position: relative; flex: 1; min-height: 0; overflow: hidden; touch-action: none; cursor: grab; user-select: none; }
+.viewer-stage:active { cursor: grabbing; }
+.viewer-stage > img { position: absolute; top: 0; left: 0; max-width: none; transform-origin: 0 0; }
+.viewer-stage[data-busy] > img { opacity: 0.4; }
+.viewer-stage > p { position: absolute; inset: 0; display: grid; place-items: center; margin: 0; color: var(--dim); }
+.viewer > footer { display: flex; flex: none; align-items: center; gap: 24px; height: 64px; padding: 0 20px 0 24px; border-top: 1px solid var(--line); }
+.strip { position: relative; display: flex; flex: 1; align-items: center; gap: 8px; min-width: 0; height: 100%; padding-inline: 2px; overflow-x: auto; scrollbar-width: none; }
+.viewer .strip button { position: relative; flex: none; width: 56px; height: 40px; border-radius: 6px; overflow: hidden; background: var(--raised); opacity: 0.6; }
+.viewer .strip button:hover { opacity: 0.85; }
+.viewer .strip button[aria-current] { opacity: 1; outline: 1.5px solid var(--text); outline-offset: 0; }
+.viewer .strip button:focus-visible { outline: 2px solid var(--info); opacity: 1; }
+.viewer .strip .new-turn { margin-left: 17px; overflow: visible; }
+.strip .new-turn::before { content: ""; position: absolute; top: 8px; bottom: 8px; left: -13px; width: 1px; background: var(--border); }
+.viewer-zoom { display: flex; flex: none; align-items: center; gap: 4px; color: var(--dim); }
+.viewer-zoom button { display: grid; place-items: center; min-width: 28px; height: 28px; padding: 0 8px; border-radius: 8px; color: var(--dim); }
+.viewer-zoom output { min-width: 48px; color: var(--text); text-align: center; font-variant-numeric: tabular-nums; }

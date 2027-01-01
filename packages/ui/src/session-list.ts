@@ -23,7 +23,7 @@ export function statusOf({ status, waiting, statusAt }: Session, now: number): {
 }
 
 /** Without accents and capitals, so that "sessao" finds "Sessão". */
-const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+export const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
 export type Groups = Record<"needs_you" | "done" | "working" | "settled", Session[]>;
 

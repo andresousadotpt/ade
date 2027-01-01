@@ -1,5 +1,5 @@
-//! The data types of the contracts in `docs/speed-test.md`, `docs/real-agent.md` and
-//! `docs/sessions.md`.
+//! The data types of the contracts in `docs/speed-test.md`, `docs/real-agent.md`,
+//! `docs/sessions.md` and `docs/chat.md`.
 
 use std::collections::BTreeMap;
 
@@ -41,6 +41,102 @@ pub struct Session {
     pub changes: Option<ChangeCounts>,
     /// The name of the model, for people.
     pub model: Option<String>,
+    /// The agent can read a message in the middle of a turn.
+    pub steers: bool,
+    /// The agent can take images. Nothing until it has said so or not.
+    pub sees_images: Option<bool>,
+}
+
+/// An image file that the server keeps. The type and the size come from the file itself.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Image {
+    /// The SHA-256 of the content.
+    pub id: String,
+    #[serde(rename = "type")]
+    pub kind: ImageKind,
+    pub width: u32,
+    pub height: u32,
+    pub bytes: u64,
+    pub name: String,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub enum ImageKind {
+    #[serde(rename = "image/png")]
+    Png,
+    #[serde(rename = "image/jpeg")]
+    Jpeg,
+    #[serde(rename = "image/gif")]
+    Gif,
+    #[serde(rename = "image/webp")]
+    Webp,
+}
+
+impl ImageKind {
+    pub fn mime_type(self) -> &'static str {
+        match self {
+            Self::Png => "image/png",
+            Self::Jpeg => "image/jpeg",
+            Self::Gif => "image/gif",
+            Self::Webp => "image/webp",
+        }
+    }
+}
+
+/// When the agent should read a message that waits.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum When {
+    NextStep,
+    AfterTurn,
+}
+
+/// A message that waits while the agent works. `Waiting` in the contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Queued {
+    pub id: String,
+    pub text: String,
+    pub images: Vec<Image>,
+    pub when: When,
+}
+
+/// The messages that wait in one session. It is only paused when there is at least one.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Queue {
+    pub paused: bool,
+    pub messages: Vec<Queued>,
+}
+
+/// One step of the agent's plan.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Step {
+    pub text: String,
+    pub status: StepStatus,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum StepStatus {
+    Pending,
+    InProgress,
+    Completed,
+}
+
+/// The work that follows one message. `start`, `end` and `keep` are row indexes.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Turn {
+    pub start: i64,
+    /// The last row. Nothing while the turn runs.
+    pub end: Option<i64>,
+    pub started_at: i64,
+    pub ended_at: Option<i64>,
+    pub steps: usize,
+    pub images: usize,
+    /// The rows that stay visible when the turn is folded.
+    pub keep: Vec<i64>,
+    /// The changes of the session grew during it.
+    pub changed: bool,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -181,6 +277,22 @@ pub enum EventBody {
     User {
         row_id: String,
         text: String,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
+    },
+    /// Adds an image to a row, which is new unless the event before it had the same one.
+    Image {
+        row_id: String,
+        /// Of the row. The store fills it in.
+        index: i64,
+        image: Image,
+    },
+    /// Makes the plan of the turn, or replaces it.
+    Plan {
+        row_id: String,
+        /// Of the row. The store fills it in.
+        index: i64,
+        entries: Vec<Step>,
     },
     TextStart {
         row_id: String,
@@ -203,6 +315,8 @@ pub enum EventBody {
         result: String,
         preview: String,
         output_bytes: i64,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
     },
     ToolUpdate {
         row_id: String,
@@ -264,6 +378,14 @@ pub struct Row {
 pub enum RowBody {
     User {
         text: String,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
+    },
+    Images {
+        images: Vec<Image>,
+    },
+    Plan {
+        entries: Vec<Step>,
     },
     Text {
         text: String,
@@ -276,6 +398,8 @@ pub enum RowBody {
         result: String,
         preview: String,
         output_bytes: i64,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        images: Vec<Image>,
     },
     Ask {
         title: String,
@@ -314,6 +438,17 @@ pub enum QuestionState {
     Answered,
     Declined,
     Cancelled,
+}
+
+impl RowBody {
+    pub fn images(&self) -> &[Image] {
+        match self {
+            Self::User { images, .. } | Self::Tool { images, .. } | Self::Images { images } => {
+                images
+            }
+            _ => &[],
+        }
+    }
 }
 
 impl From<Reply> for QuestionState {

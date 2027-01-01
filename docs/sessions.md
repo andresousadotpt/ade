@@ -17,7 +17,7 @@ Different from the mockups: system fonts instead of Inter and JetBrains Mono, ap
 5. Choosing the model, and how hard it thinks.
 6. Terminals that belong to a session and open in its folder.
 
-**Next round:** images, waiting messages, plans, folding a finished run, the result card, find, files, and Settings.
+The [next round](chat.md) added images, waiting messages, plans, folding, files and Settings.
 
 **Only show what works.** A tool that doesn't exist yet gets no icon and no disabled button.
 

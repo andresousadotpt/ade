@@ -14,7 +14,7 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::agents::{Chat, Home};
-use crate::support::{Answer, Server, Socket, TOKEN, folder_contains, raw, seed};
+use crate::support::{Answer, Server, Socket, TOKEN, folder_contains, raw, raw_bytes, seed};
 
 const ORIGIN: &str = "https://made-up.example.ts.net";
 const HOST: &str = "made-up.example.ts.net";
@@ -545,6 +545,8 @@ async fn a_phone_should_have_only_the_listed_requests() {
         "/sessions",
         "/sessions/s1/rows",
         "/sessions/s1/rows?start=3&limit=2",
+        "/sessions/s1/turns",
+        "/sessions/s1/images",
     ] {
         for nobody in [&stranger, &made_up] {
             let refused = nobody.get(path);
@@ -568,6 +570,24 @@ async fn a_phone_should_have_only_the_listed_requests() {
     assert_eq!(stranger.get(&path).status, 401);
     assert_eq!(phone.get(&path).body, place.server.get(&path).body);
 
+    // The pretend picture is only a header, and has no pixels to show.
+    let png = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR\0\0\0\x01\0\0\0\x01";
+    let upload = |caller: &Phone| {
+        let headers = [
+            ("Host", HOST),
+            ("Cookie", &*caller.cookie),
+            ("Origin", ORIGIN),
+        ];
+        raw_bytes(caller.port, "POST", "/images?name=a.png", &headers, png)
+    };
+    assert_eq!(upload(&stranger).status, 401);
+    let image = upload(&phone).json()["image"].clone();
+    let path = format!("/images/{}", image["id"].as_str().unwrap());
+    assert_eq!(stranger.get(&path).status, 401);
+    let given = phone.get(&path);
+    assert_eq!(given.bytes, png);
+    assert!(given.head.contains("cache-control: private"));
+
     let id = place.phones()[0]["id"].as_str().unwrap().to_owned();
     let remove = format!("/phones/{id}/remove");
     let session = json!({ "agent": "fake", "folder": "/", "text": "x" });
@@ -581,6 +601,10 @@ async fn a_phone_should_have_only_the_listed_requests() {
             "/agents/fake/options",
             "/sessions/s1/options",
             "/sessions/s1/changes",
+            "/sessions/s1/files",
+            "/sessions/s1/file?path=a",
+            "/sessions/s1/find?q=a",
+            "/computer",
         ] {
             assert_eq!(caller.get(path).status, 404, "{path}");
         }
@@ -589,6 +613,7 @@ async fn a_phone_should_have_only_the_listed_requests() {
             &remove,
             "/sessions",
             "/sessions/s1/settle",
+            "/copies/remove",
             "/bench/load",
             "/bench/drop",
         ] {
@@ -676,6 +701,13 @@ async fn a_phone_should_send_only_the_listed_messages() {
         assert_eq!(error["type"], "error", "{refused}");
         assert_eq!(error["message"], "a phone cannot do this", "{refused}");
     }
+    for kind in ["waiting_remove", "waiting_now", "waiting_resume"] {
+        socket
+            .send(json!({ "type": kind, "sessionId": "s1", "id": "x" }))
+            .await;
+        let error = socket.next().await.unwrap();
+        assert_eq!(error["message"], "this session has no agent", "{kind}");
+    }
     socket.send(json!({ "type": "nothing" })).await;
     assert_eq!(socket.next().await.unwrap()["type"], "error");
     socket.send(json!({ "type": "ping", "id": 7 })).await;
@@ -742,7 +774,7 @@ fn files_should_be_served_by_exact_name_with_strict_headers() {
         for part in [
             "default-src 'none'",
             "script-src 'self';",
-            "img-src 'self' data:;",
+            "img-src 'self' data: blob:;",
             "connect-src 'self' wss://made-up.example.ts.net;",
             "frame-ancestors 'none'",
             "referrer-policy: no-referrer",

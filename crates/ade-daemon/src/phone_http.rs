@@ -28,7 +28,10 @@ use tokio::time::Instant;
 use tokio_util::sync::CancellationToken;
 
 use crate::agents::lock;
-use crate::http::{Failure, MAX_MESSAGE, agents, output, refuse, rows, sessions};
+use crate::http::{
+    Failure, MAX_MESSAGE, add_image, agents, image, output, refuse, rows, session_images,
+    session_turns, sessions,
+};
 use crate::phone_files::AppFiles;
 use crate::phones::{Known, clean_name};
 use crate::{App, log, ws};
@@ -38,6 +41,8 @@ const MAX_CONNECTIONS: usize = 50;
 const FIRST_REQUEST: Duration = Duration::from_secs(10);
 /// How long a request may take, with its answer and the pause after it. Not for WebSockets.
 const REQUEST: Duration = Duration::from_secs(60);
+/// The same for an image, which can take long over a slow connection.
+const UPLOAD: Duration = Duration::from_secs(5 * 60);
 /// A code and a name need far less.
 const MAX_BODY: usize = 4 * 1024;
 /// The server forgets a phone much sooner. This is the longest that browsers keep a cookie.
@@ -62,7 +67,7 @@ impl Door {
         };
         let socket = origin.replacen("http", "ws", 1);
         let policy = format!(
-            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data:; \
+            "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; \
              font-src 'self'; manifest-src 'self'; connect-src 'self' {socket}; \
              base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         );
@@ -143,6 +148,13 @@ fn router(app: &Arc<App>) -> Router {
         .route("/sessions", get(sessions))
         .route("/sessions/{id}/rows", get(rows))
         .route("/sessions/{id}/rows/{row_id}/output", get(output))
+        .route("/sessions/{id}/turns", get(session_turns))
+        .route("/sessions/{id}/images", get(session_images))
+        .route("/images/{id}", get(image))
+        .route(
+            "/images",
+            post(add_image).route_layer(axum::middleware::from_fn(take_time)),
+        )
         .route("/ws", get(web_socket))
         .route_layer(from_fn_with_state(Arc::clone(app), need_phone));
     Router::new()
@@ -220,6 +232,16 @@ async fn need_phone(
     };
     line.trusted.store(true, Ordering::Relaxed);
     request.extensions_mut().insert(phone);
+    next.run(request).await
+}
+
+/// Only after the check that this is a known phone.
+async fn take_time(
+    Extension(line): Extension<Arc<Line>>,
+    request: Request,
+    next: Next,
+) -> Response {
+    *lock(&line.deadline) = Instant::now() + UPLOAD;
     next.run(request).await
 }
 

@@ -2,11 +2,13 @@ import type { Cache } from "./cache.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { AdeEvent, Agent, Changes, Content, DiffFile, Endpoint, FolderInfo, NewSession, PhoneCode, Phones, Row, RowsPage, ServerMessage, Session } from "./protocol.ts";
-import { PAGE_SIZE, SessionState, TAIL_ROWS, type QuestionRow } from "./session-state.ts";
+import type { AdeEvent, Agent, Changes, Computer, Content, DiffFile, Endpoint, FileContent, Folder, FolderInfo, FoundFiles, Image, NewSession, PhoneCode, Phones, PlacedImage, PlanEntry, Row, RowsPage, ServerMessage, Session, Turn, Waiting, When } from "./protocol.ts";
+import { PAGE_SIZE, SessionState, TAIL_ROWS, type QuestionRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
 import { Terminals } from "./terminals.ts";
+import { Turns } from "./turns.ts";
+import { uploadImage, type Upload } from "./upload.ts";
 
 export type ClientOptions = {
   endpoint: (again: boolean) => Promise<Endpoint>;
@@ -44,7 +46,27 @@ export type PromptResult = { ok: true } | { ok: false; message: string };
 export type FullText = { text: string; bytes: number };
 
 /** A message that the server has not confirmed yet. */
-type Sending = { text: string; afterSeq: number; lost: boolean; done: (result: PromptResult) => void };
+type Sending = {
+  text: string;
+  images: string[];
+  afterSeq: number;
+  /** Messages that waited already, so they are not this one. */
+  waited: ReadonlySet<string>;
+  /** Once it waits: don't let it wait. */
+  now: boolean;
+  lost: boolean;
+  done: (result: PromptResult) => void;
+};
+/** A message that the user takes back to change it. */
+type Taking = { message: Waiting; afterSeq: number; done: (message: Waiting | undefined) => void };
+export type PromptOptions = { images?: string[]; when?: When; /** Stops the agent, or lets it read this at the next step. */ now?: boolean };
+/** Messages that wait for the agent. Paused: nothing starts by itself. */
+export type WaitingList = { paused: boolean; messages: Waiting[] };
+const NOTHING_WAITS: WaitingList = { paused: false, messages: [] };
+const TAKE_TIMEOUT = 10_000;
+
+const sameMessage = (a: { text: string; images: string[] }, text: string, images: Image[] | undefined): boolean =>
+  text.trim() === a.text && (images ?? []).map(({ id }) => id).join() === a.images.join();
 
 type Listener = () => void;
 
@@ -71,6 +93,14 @@ export class SessionView {
   target = Number.POSITIVE_INFINITY;
   /** Subscribed, and past `target`. */
   current = false;
+
+  readonly turns = new Turns();
+  /** The rows that the screen needs. They are never forgotten. */
+  needed: Runs = [];
+  waiting = NOTHING_WAITS;
+  /** The server said on this connection what waits. */
+  waitingKnown = false;
+  taking: Taking | undefined;
 
   sending: Sending | undefined;
   /** What the open approval or question waits for, until the server says it with the whole session. */
@@ -129,6 +159,7 @@ export class AdeClient {
   #sessions: Session[] = [];
   #sessionsChanged = false;
   #sessionListeners = new Set<Listener>();
+  #newsListeners = new Set<Listener>();
   #linkShown: Link = "connecting";
   #connectedListeners = new Set<Listener>();
 
@@ -206,6 +237,7 @@ export class AdeClient {
       view.syncTurn++;
       this.#abortPages(view);
       this.#sent(view, { ok: false, message: "" });
+      this.#took(view, undefined);
       this.ledger.forget(view.id);
     }
     this.#views.clear();
@@ -246,6 +278,8 @@ export class AdeClient {
 
   sessions = (): Session[] => this.#sessions;
   subscribeSessions = (listener: Listener) => subscribeTo(this.#sessionListeners, listener);
+  /** Runs at once when the server says something about a session, also while the window is hidden and nothing is drawn. */
+  onSessionNews = (listener: Listener) => subscribeTo(this.#newsListeners, listener);
   isConnected = (): boolean => this.#linkShown === "connected";
   link = (): Link => this.#linkShown;
   /** For the two functions above. */
@@ -262,6 +296,10 @@ export class AdeClient {
   picked = (sessionId: string, rowId: string): string | undefined => this.#views.get(sessionId)?.answering.get(rowId);
   /** The question that waits for an answer. */
   question = (sessionId: string): QuestionRow | undefined => this.#views.get(sessionId)?.state.question;
+  /** The messages that wait for the agent. */
+  waiting = (sessionId: string): WaitingList => this.#views.get(sessionId)?.waiting ?? NOTHING_WAITS;
+  /** The plan of the running turn. Read it in onFrame. */
+  plan = (sessionId: string): PlanEntry[] | null => this.#views.get(sessionId)?.state.plan ?? null;
   /** False while the server is away, or while the rows on screen may be older than the server's. */
   canAnswer = (sessionId: string): boolean => this.connected && this.#views.get(sessionId)?.current === true;
 
@@ -295,7 +333,7 @@ export class AdeClient {
     const limit = this.#options.maxWarmSessions ?? 8;
     for (const old of this.#views.values()) {
       if (this.#views.size <= limit) break;
-      if (old !== view && !old.sending) this.#close(old);
+      if (old !== view && !old.sending && !old.taking) this.#close(old);
     }
     this.requestFrame();
     return view;
@@ -315,21 +353,22 @@ export class AdeClient {
   // What the user asks. Nothing is kept to send later: by then it could mean something else.
 
   /** Ends when the message is in the session, or when it is certain or likely that it is not. */
-  prompt(sessionId: string, text: string): Promise<PromptResult> {
+  prompt(sessionId: string, text: string, { images = [], when, now = false }: PromptOptions = {}): Promise<PromptResult> {
     const view = this.#views.get(sessionId);
     if (!view) return Promise.resolve({ ok: false, message: "This session is not open" });
     if (view.sending) return Promise.resolve({ ok: false, message: "The last message is still on its way" });
     this.#setProblem(view, "");
     const known = this.#sessions.find((s) => s.id === sessionId);
     const afterSeq = view.state.loaded ? view.state.lastSeq : (known?.lastSeq ?? 0);
-    if (!this.#connection.send({ type: "prompt", sessionId, text })) {
+    if (!this.#connection.send({ type: "prompt", sessionId, text, ...(images.length > 0 ? { images } : {}), ...(when ? { when } : {}) })) {
       this.#setProblem(view, OFFLINE);
       return Promise.resolve({ ok: false, message: OFFLINE });
     }
     this.#connection.check();
     return new Promise((resolve) => {
       const timer = setTimeout(() => this.#sent(view, { ok: false, message: "The server did not confirm the message" }), PROMPT_TIMEOUT);
-      view.sending = { text, afterSeq, lost: false, done: (result) => { clearTimeout(timer); resolve(result); } };
+      const waited = new Set(view.waiting.messages.map(({ id }) => id));
+      view.sending = { text: text.trim(), images, afterSeq, waited, now, lost: false, done: (result) => { clearTimeout(timer); resolve(result); } };
       this.#requestChange();
     });
   }
@@ -341,6 +380,69 @@ export class AdeClient {
     sending.done(result);
     if (!result.ok) this.#setProblem(view, result.message);
     this.#requestChange();
+  }
+
+  // Messages that wait for the agent
+
+  removeWaiting(sessionId: string, id: string): boolean {
+    return this.#ask(sessionId, { type: "waiting_remove", sessionId, id });
+  }
+  /** The agent reads it at the next step. If it can't, it is stopped and gets this next. */
+  sendWaitingNow(sessionId: string, id: string): boolean {
+    return this.#ask(sessionId, { type: "waiting_now", sessionId, id });
+  }
+  /** After a pause: goes on with the first one. */
+  resumeWaiting(sessionId: string): boolean {
+    return this.#ask(sessionId, { type: "waiting_resume", sessionId });
+  }
+  /** Removes one and gives it back, so that it can be changed. Undefined when the agent got it first, or when nobody knows. */
+  takeWaiting(sessionId: string, id: string): Promise<Waiting | undefined> {
+    const view = this.#views.get(sessionId);
+    const message = view?.waiting.messages.find((m) => m.id === id);
+    if (!view || !message || view.taking || !this.removeWaiting(sessionId, id)) return Promise.resolve(undefined);
+    return new Promise((resolve) => {
+      const timer = setTimeout(() => this.#took(view, undefined), TAKE_TIMEOUT);
+      view.taking = { message, afterSeq: view.state.lastSeq, done: (taken) => { clearTimeout(timer); resolve(taken); } };
+    });
+  }
+
+  #took(view: SessionView, message: Waiting | undefined): void {
+    const { taking } = view;
+    view.taking = undefined;
+    taking?.done(message);
+  }
+
+  #ask(sessionId: string, message: Parameters<Connection["send"]>[0]): boolean {
+    const view = this.#views.get(sessionId);
+    const sent = this.#connection.send(message);
+    if (sent) this.#connection.check();
+    if (view) this.#setProblem(view, sent ? "" : OFFLINE);
+    return sent;
+  }
+
+  #waits(view: SessionView, list: WaitingList): void {
+    // The rows first: they say which messages the agent already has.
+    this.#drain();
+    view.waiting = list;
+    view.waitingKnown = true;
+    const { sending, taking } = view;
+    if (sending) {
+      const mine = list.messages.find(({ id, text, images }) => !sending.waited.has(id) && sameMessage(sending, text, images));
+      if (mine) {
+        this.#sent(view, { ok: true });
+        if (sending.now) this.sendWaitingNow(view.id, mine.id);
+      }
+    }
+    if (taking && !list.messages.some(({ id }) => id === taking.message.id)) this.#took(view, taking.message);
+    this.#caughtUp(view);
+    this.#lost(view);
+    this.#requestChange();
+  }
+
+  /** After a lost connection, and once the server said everything: the message never arrived. */
+  #lost(view: SessionView): void {
+    const live = this.#sessions.find((s) => s.id === view.id)?.live;
+    if (view.current && view.sending?.lost && (view.waitingKnown || !live)) this.#sent(view, { ok: false, message: "Not sent. The connection was lost" });
   }
 
   /** Answers an approval once. The buttons stay off until the server confirms or refuses. */
@@ -416,6 +518,7 @@ export class AdeClient {
   #refused(view: SessionView, message: string): void {
     if (view.sending) this.#sent(view, { ok: false, message });
     view.answering.clear();
+    this.#took(view, undefined);
     this.options.refused(view.id);
     this.#setProblem(view, message);
     this.#requestChange();
@@ -426,7 +529,7 @@ export class AdeClient {
     if (view.current || !view.subscribed || view.state.lastSeq < view.target) return;
     view.current = true;
     if (view.problem === OFFLINE) this.#setProblem(view, "");
-    if (view.sending?.lost) this.#sent(view, { ok: false, message: "Not sent. The connection was lost" });
+    this.#lost(view);
     if (view.answersLost) {
       view.answersLost = false;
       view.answering.clear();
@@ -436,7 +539,7 @@ export class AdeClient {
 
   #confirm(view: SessionView, rows: Row[]): void {
     const { sending } = view;
-    if (sending && rows.some((r) => r.type === "user" && r.firstSeq > sending.afterSeq && r.text.trim() === sending.text)) {
+    if (sending && rows.some((r) => r.type === "user" && r.firstSeq > sending.afterSeq && sameMessage(sending, r.text, r.images))) {
       this.#sent(view, { ok: true });
     }
     for (const row of rows) if ((row.type === "ask" || row.type === "question") && row.state !== "open") view.answering.delete(row.id);
@@ -445,10 +548,23 @@ export class AdeClient {
   async #readCache(view: SessionView): Promise<void> {
     const cached = await this.#options.cache?.rows(view.id);
     if (!cached || view.state.loaded || this.#views.get(view.id) !== view) return;
+    if (cached.turns) view.turns.set(cached.turns);
     this.#load(view, cached, "cache");
   }
 
-  #load(view: SessionView, snapshot: { rows: RowsPage["rows"]; seq: number; rowCount: number }, source: "cache" | "server") {
+  /** The turns are only for folding, so without them the chat is just longer. */
+  async #loadTurns(view: SessionView): Promise<void> {
+    if (!this.#sessions.find((s) => s.id === view.id)?.live) return;
+    const answer = view.turns.asking();
+    try {
+      answer((await this.#json<{ turns: Turn[] }>(`/sessions/${encodeURIComponent(view.id)}/turns`)).turns);
+      this.requestFrame();
+    } catch (error) {
+      console.warn("turns", error);
+    }
+  }
+
+  #load(view: SessionView, snapshot: Snapshot, source: "cache" | "server") {
     view.state.loadTail(snapshot);
     view.source = source;
     view.loads++;
@@ -467,10 +583,11 @@ export class AdeClient {
     let snapshot = fresh || !view.state.loaded || (known !== undefined && view.state.lastSeq > known.lastSeq);
     while (snapshot) {
       try {
-        const page = await this.#json<RowsPage>(`/sessions/${encodeURIComponent(view.id)}/rows?limit=${TAIL_ROWS}`);
+        // Together with the turns, so that a long one isn't shown open first.
+        const [page] = await Promise.all([this.#json<RowsPage>(`/sessions/${encodeURIComponent(view.id)}/rows?limit=${TAIL_ROWS}`), this.#loadTurns(view)]);
         if (!current()) return;
         const last = page.rows.at(-1);
-        this.#load(view, { rows: page.rows, seq: page.seq, rowCount: last ? last.index + 1 : 0 }, "server");
+        this.#load(view, { rows: page.rows, seq: page.seq, rowCount: last ? last.index + 1 : 0, plan: page.plan ?? null }, "server");
         this.#confirm(view, page.rows);
         this.#saveLater(view);
         snapshot = false;
@@ -482,33 +599,38 @@ export class AdeClient {
     }
     if (view.subscribed) this.#connection.send({ type: "unsubscribe", sessionId: view.id });
     view.subscribed = this.#connection.send({ type: "subscribe", sessionId: view.id, afterSeq: view.state.lastSeq });
+    // A turn can start or end between the answer and the subscription.
+    if (view.subscribed) void this.#loadTurns(view);
     this.#caughtUp(view);
   }
 
   // Pages of older rows
 
-  /** Ask for the rows from `start` to `end` that are missing. Cheap to call on every frame. */
-  need(view: SessionView, start: number, end: number): void {
+  /** Ask for the rows from `start` to `end` that are missing. Cheap to call on every frame. With folded turns, `runs` are the parts that are not folded. */
+  need(view: SessionView, start: number, end: number, runs: Runs = [[start, end]]): void {
     const { state } = view;
     if (!state.loaded) return;
     view.center = (start + end) / 2;
-    const first = Math.floor(Math.max(0, start) / PAGE_SIZE);
-    const last = Math.floor((Math.min(end, state.rowCount) - 1) / PAGE_SIZE);
+    view.needed = runs;
+    const pagesOf = ([from, to]: Runs[number]) => [Math.floor(Math.max(0, from) / PAGE_SIZE), Math.floor((Math.min(to, state.rowCount) - 1) / PAGE_SIZE)] as const;
     for (const [page, request] of view.pages) {
-      if (page < first || page > last) {
+      if (!runs.some((run) => { const [first, last] = pagesOf(run); return page >= first && page <= last; })) {
         request.abort();
         view.pages.delete(page);
       }
     }
-    for (let page = first; page <= last; page++) {
-      if (view.pages.size >= MAX_PAGE_REQUESTS) return;
-      if (view.pages.has(page) || (view.pageRetryAt.get(page) ?? 0) > Date.now()) continue;
-      const from = Math.max(start, page * PAGE_SIZE);
-      const to = Math.min(end, state.rowCount, (page + 1) * PAGE_SIZE);
-      for (let i = from; i < to; i++) {
-        if (state.row(i)) continue;
-        void this.#fetchPage(view, page);
-        break;
+    for (const run of runs) {
+      const [first, last] = pagesOf(run);
+      for (let page = first; page <= last; page++) {
+        if (view.pages.size >= MAX_PAGE_REQUESTS) return;
+        if (view.pages.has(page) || (view.pageRetryAt.get(page) ?? 0) > Date.now()) continue;
+        const from = Math.max(run[0], page * PAGE_SIZE);
+        const to = Math.min(run[1], state.rowCount, (page + 1) * PAGE_SIZE);
+        for (let i = from; i < to; i++) {
+          if (state.row(i)) continue;
+          void this.#fetchPage(view, page);
+          break;
+        }
       }
     }
   }
@@ -522,7 +644,7 @@ export class AdeClient {
       const body = await this.#json<RowsPage>(path, request.signal);
       this.#drain();
       view.state.addPage(body);
-      view.state.trim(view.center);
+      view.state.trim(view.center, undefined, view.needed);
       view.pageRetryAt.delete(page);
     } catch (error) {
       if (!request.signal.aborted) {
@@ -542,7 +664,7 @@ export class AdeClient {
   async #request(path: string, init: RequestInit = {}): Promise<Response> {
     const { url, token } = await (this.#endpoint ?? this.#options.endpoint(false));
     const headers = { ...(token === undefined ? {} : { Authorization: `Bearer ${token}` }), ...(init.body ? { "Content-Type": "application/json" } : {}) };
-    return (this.#options.fetch ?? fetch)(url + path, { ...init, headers, cache: "no-store", credentials: token === undefined ? "same-origin" : "omit" });
+    return (this.#options.fetch ?? fetch)(url + path, { cache: "no-store", ...init, headers, credentials: token === undefined ? "same-origin" : "omit" });
   }
 
   async #get(path: string, signal?: AbortSignal): Promise<Response> {
@@ -597,11 +719,39 @@ export class AdeClient {
 
   /** What Git knows about a folder. Throws an error whose message can be shown. */
   async folder(path: string, signal?: AbortSignal): Promise<FolderInfo> {
-    const response = await this.#request(`/folder?path=${encodeURIComponent(path)}`, { signal: signal ?? null });
-    const body = (await response.json().catch(() => ({}))) as FolderInfo & { error?: string };
-    if (!response.ok) throw new Error(body.error || `The server answered with an error (${response.status})`);
-    return body;
+    return this.#look(`/folder?path=${encodeURIComponent(path)}`, signal);
   }
+
+  // The files of a session. Paths are relative to its folder. These throw an error whose message can be shown.
+
+  files = (sessionId: string, path = "", signal?: AbortSignal): Promise<Folder> =>
+    this.#look(`/sessions/${encodeURIComponent(sessionId)}/files${path === "" ? "" : `?path=${encodeURIComponent(path)}`}`, signal);
+  file = (sessionId: string, path: string, signal?: AbortSignal): Promise<FileContent> =>
+    this.#look(`/sessions/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}`, signal);
+  find = (sessionId: string, query: string, signal?: AbortSignal): Promise<FoundFiles> =>
+    this.#look(`/sessions/${encodeURIComponent(sessionId)}/find?q=${encodeURIComponent(query)}`, signal);
+
+  // Images
+
+  /** The file of an image. What is in it never decides how it is read. */
+  async image({ id, type }: Image, signal?: AbortSignal): Promise<Blob> {
+    const response = await this.#request(`/images/${encodeURIComponent(id)}`, { signal: signal ?? null, cache: "default" });
+    if (!response.ok) throw new Error(`The server answered with an error (${response.status})`);
+    return new Blob([await response.arrayBuffer()], { type });
+  }
+  uploadImage = async (file: Blob, upload: Upload): Promise<Image> => uploadImage(await (this.#endpoint ?? this.#options.endpoint(false)), file, upload);
+
+  /** Every image of a session, in the order of the chat. */
+  async images(sessionId: string): Promise<PlacedImage[]> {
+    return (await this.#json<{ images: PlacedImage[] }>(`/sessions/${encodeURIComponent(sessionId)}/images`)).images;
+  }
+
+  // Settings
+
+  /** Where sessions and copies are kept. */
+  computer = (): Promise<Computer> => this.#look("/computer");
+  /** Deletes a separate copy. With `lose`, also when that loses changes. */
+  removeCopy = (path: string, lose: boolean): Promise<unknown> => this.#post("/copies/remove", { path, lose });
 
   /** What is different in the folder of a session since it started. */
   changes = (sessionId: string): Promise<Changes> => this.#json(`/sessions/${encodeURIComponent(sessionId)}/changes`);
@@ -619,7 +769,15 @@ export class AdeClient {
 
   /** Throws an error whose message can be shown. */
   async #post<T>(path: string, content?: object): Promise<T> {
-    const response = await this.#request(path, { method: "POST", ...(content ? { body: JSON.stringify(content) } : {}) });
+    return this.#answer(await this.#request(path, { method: "POST", ...(content ? { body: JSON.stringify(content) } : {}) }));
+  }
+
+  /** Like #post(), without changing anything. */
+  async #look<T>(path: string, signal?: AbortSignal): Promise<T> {
+    return this.#answer(await this.#request(path, { signal: signal ?? null }));
+  }
+
+  async #answer<T>(response: Response): Promise<T> {
     const body = (await response.json().catch(() => ({}))) as T & { error?: string };
     if (!response.ok) throw new Error(body.error || `The server answered with an error (${response.status})`);
     return body;
@@ -641,6 +799,7 @@ export class AdeClient {
         for (const view of this.#views.values()) void this.#sync(view, false);
         this.terminals.connected();
         this.options.connected();
+        this.#news();
         break;
       case "reset": {
         this.#drain();
@@ -653,7 +812,21 @@ export class AdeClient {
       }
       case "session":
         this.#putSession(message.session);
+        this.#news();
         break;
+      case "waiting": {
+        const view = this.#views.get(message.sessionId);
+        if (view) this.#waits(view, { paused: message.paused, messages: message.messages });
+        break;
+      }
+      case "turn": {
+        // The rows before it belong to the turn before it.
+        this.#drain();
+        const view = this.#views.get(message.sessionId);
+        if (view?.turns.put(message.turn)) view.state.plan = null;
+        if (view) this.#saveLater(view);
+        break;
+      }
       case "options":
         this.options.stale(message.sessionId);
         break;
@@ -678,6 +851,10 @@ export class AdeClient {
     this.requestFrame();
   }
 
+  #news(): void {
+    for (const listener of this.#newsListeners) listener();
+  }
+
   #disconnected(): void {
     // Fold what already arrived, so that the resume point is exact.
     this.#drain();
@@ -685,6 +862,7 @@ export class AdeClient {
       view.subscribed = false;
       view.current = false;
       view.syncTurn++;
+      view.waitingKnown = false;
       if (view.sending) view.sending.lost = true;
       view.answersLost = view.answering.size > 0;
     }
@@ -715,8 +893,10 @@ export class AdeClient {
           this.#setStatus(sessionId, event.status, event.ts, view.asked);
           this.#setProblem(view, "");
         } else if (event.kind === "user") {
-          const { sending } = view;
-          if (sending && event.seq > sending.afterSeq && event.text.trim() === sending.text) this.#sent(view, { ok: true });
+          const { sending, taking } = view;
+          if (sending && event.seq > sending.afterSeq && sameMessage(sending, event.text, event.images)) this.#sent(view, { ok: true });
+          // The agent was faster than the user who wanted to change it.
+          if (taking && event.seq > taking.afterSeq && sameMessage({ text: taking.message.text.trim(), images: taking.message.images.map(({ id }) => id) }, event.text, event.images)) this.#took(view, undefined);
         } else if (event.kind === "ask") view.asked = "approval";
         else if (event.kind === "question") view.asked = "question";
         else if ((event.kind === "ask_end" || event.kind === "question_end") && view.answering.delete(event.rowId)) this.#requestChange();
@@ -725,7 +905,7 @@ export class AdeClient {
       else this.#caughtUp(view);
       if (!applied) continue;
       if (!gap) view.resyncStarted = 0;
-      view.state.trim(view === this.#active ? view.center : view.state.rowCount, view === this.#active ? undefined : TAIL_ROWS * 2);
+      view.state.trim(view === this.#active ? view.center : view.state.rowCount, view === this.#active ? undefined : TAIL_ROWS * 2, view === this.#active ? view.needed : []);
       this.#saveLater(view);
     }
   }
@@ -806,7 +986,7 @@ export class AdeClient {
 
   #store(view: SessionView): Promise<void> | undefined {
     if (!view.state.loaded) return;
-    return this.#options.cache?.saveRows({ ...view.state.tail(), sessionId: view.id, savedAt: Date.now() });
+    return this.#options.cache?.saveRows({ ...view.state.tail(), ...(view.turns.all ? { turns: view.turns.all } : {}), sessionId: view.id, savedAt: Date.now() });
   }
 
   async save(): Promise<void> {

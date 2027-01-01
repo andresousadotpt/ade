@@ -2,7 +2,16 @@
 import type { AdeClient, Endpoint, Row } from "@ade/client";
 import type { ChatList } from "./chat-list.ts";
 
-export type Shell = { bench: boolean; connection: () => Promise<Required<Endpoint>>; pickFolder: () => Promise<string | null>; openLink: (address: string) => Promise<boolean> };
+export type Shell = {
+  bench: boolean;
+  version: string;
+  connection: () => Promise<Required<Endpoint>>;
+  pickFolder: () => Promise<string | null>;
+  openLink: (address: string) => Promise<boolean>;
+  setTextSize: (size: "small" | "normal" | "large") => void;
+  notify: (notice: { sessionId: string; title: string; state: "approval" | "question" | "done" }) => void;
+  onOpenSession: (listener: (sessionId: string) => void) => void;
+};
 declare global {
   interface Window {
     /** Put here by Electron's preload script. A phone has none. */
@@ -28,7 +37,8 @@ export type BenchStats = {
   reconnects: number;
 };
 
-const countRows = () => document.querySelectorAll('[data-testid="row"]').length;
+/** With the lines of folded turns, which are rows without a number. */
+const countRows = () => document.querySelectorAll('.rows > .row').length;
 
 /** Counts what React and the page really did. It asks the app for nothing. */
 class Probe {

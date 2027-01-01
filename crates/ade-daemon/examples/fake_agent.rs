@@ -42,6 +42,15 @@
 //! | `hidden` | Asks for a command with a right-to-left mark and a control character |
 //! | `withdraw` | Asks, and takes the question back after 300 ms |
 //! | `slow` | Streams a piece of text every 50 ms until it is stopped, for at most 60 s |
+//! | `slow MS` | The same, and ends well after that many milliseconds |
+//! | `work N` | Text, then N tool calls that read files, then text. For folding |
+//! | `plan` | A plan of five steps, which it completes one after the other, and then text |
+//! | `plan-slow` | The same plan, at the third step, and then like `slow` |
+//! | `image` `image N` | Shows one or N images in a row, and then text. They are real PNG files in several shapes |
+//! | `tool-image` | A tool whose result is text and two images, one as data and one as a `data:` link |
+//! | `image-link URI` | Links to an image at this address or path |
+//! | `image-bad` | Shows image data that is broken |
+//! | `blocks` | Answers with the parts of the prompt: each text, and the type and size of each image |
 //! | `stubborn` | Like `slow`, but ignores the request to stop |
 //! | `burst` | Streams 3,000 numbered pieces, as fast as about one each millisecond, and ends |
 //! | `crash` | Streams some text, then ends the process with code 1 in the middle of a tool call |
@@ -68,6 +77,12 @@
 //! | `error` | Refuses the prompt with error -32603 |
 //! | anything else | Answers `You said: ` and the prompt |
 //!
+//! A prompt that starts with an image does the same as `blocks`.
+//!
+//! It supports `_session/steering`. During a turn it answers `injected` at once, and then says
+//! `Read: ` and the message. A message that starts with `finish` also ends `slow` well. Between turns
+//! it answers `promptRequired`.
+//!
 //! A prompt that arrives during a turn gets error -32600, and does not change the turn.
 //!
 //! After an approval it runs or skips the tool, and ends with the text `Answer: <option id>`, or
@@ -85,6 +100,9 @@
 //! | `--no-modes` | Offers no modes at all, and no models |
 //! | `--many-models` | Offers 30 more models, `extra-1` to `extra-30` |
 //! | `--ignore-model` | Accepts another model or effort, but stays with the old one |
+//! | `--no-images` | Cannot take images |
+//! | `--no-steering` | Does not support `_session/steering` |
+//! | `--steering=HOW` | `fail`: answers `failed` to every message. `late`: always answers `promptRequired`. `silent`: never answers |
 //! | `--noisy` | Writes 1 MiB to standard error at the start |
 //!
 //! **Signing in.** Without these options it offers no methods and is always signed in. Nothing here
@@ -124,10 +142,14 @@ use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
+use base64::Engine;
+use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 
 const HELLO: &str = "Hello! Here is a **short** answer:\n\n- one\n- two, with `code`\n\n```rust\nfn main() {}\n```\n\nThat is all. Olá, 日本 👋";
 const COMMAND: &str = "cargo test --workspace";
+/// What `slow` sends at most.
+const MAX_PIECES: usize = 1_200;
 const SECOND_PROMPT: &str = "Session already has an active ACP prompt";
 
 fn main() {
@@ -159,6 +181,7 @@ fn main() {
         effort: "medium".to_owned(),
         stopped: false,
         working: false,
+        finished: false,
         calls: 0,
         signed_in: option("--signed-in=").is_none_or(|file| Path::new(&file).exists()),
         client: Value::Null,
@@ -294,6 +317,71 @@ fn one_choice() -> Value {
     })
 }
 
+/// The parts of a message, in one text.
+fn blocks(prompt: &Value) -> String {
+    let parts = prompt.as_array().unwrap().iter();
+    let parts: Vec<_> = parts
+        .map(|part| match part["type"].as_str().unwrap() {
+            "text" => part["text"].as_str().unwrap().to_owned(),
+            "image" => {
+                let data = BASE64_STANDARD.decode(part["data"].as_str().unwrap());
+                let bytes = data.unwrap().len();
+                format!("[{}, {bytes} bytes]", part["mimeType"].as_str().unwrap())
+            }
+            other => panic!("unknown part {other}"),
+        })
+        .collect();
+    parts.join(" ")
+}
+
+/// A PNG file with a few colours, as Base64. Each number gives another picture.
+fn picture(number: usize) -> String {
+    let (width, height) = [(640, 400), (400, 640), (480, 480), (900, 200)][number % 4];
+    let mut pixels = Vec::new();
+    for y in 0..height {
+        // No filter for this line.
+        pixels.push(0);
+        pixels.extend((0..width).map(|x| ((x / 40 + y / 40 + number) % 6) as u8));
+    }
+    // Stored without compression.
+    let mut packed = vec![0x78, 0x01];
+    let blocks = pixels.chunks(0xffff);
+    let last = blocks.len() - 1;
+    for (index, block) in blocks.enumerate() {
+        let size = block.len() as u16;
+        packed.push(u8::from(index == last));
+        packed.extend(size.to_le_bytes());
+        packed.extend((!size).to_le_bytes());
+        packed.extend(block);
+    }
+    let (a, b) = pixels.iter().fold((1_u32, 0_u32), |(a, b), &byte| {
+        let a = (a + u32::from(byte)) % 65_521;
+        (a, (b + a) % 65_521)
+    });
+    packed.extend((b << 16 | a).to_be_bytes());
+
+    let mut file = b"\x89PNG\r\n\x1a\n".to_vec();
+    let mut add = |kind: &[u8], content: &[u8]| {
+        file.extend((content.len() as u32).to_be_bytes());
+        let part = [kind, content].concat();
+        let sum = part.iter().fold(u32::MAX, |sum, &byte| {
+            (0..8).fold(sum ^ u32::from(byte), |sum, _| {
+                (sum >> 1) ^ (0xedb8_8320 * (sum & 1))
+            })
+        });
+        file.extend(&part);
+        file.extend((!sum).to_be_bytes());
+    };
+    // Eight bits for each pixel, which are numbers of colours.
+    let size = [(width as u32).to_be_bytes(), (height as u32).to_be_bytes()].concat();
+    add(b"IHDR", &[&size[..], &[8, 3, 0, 0, 0]].concat());
+    let colours = b"\x1f\x2a\x44\x3e\x7c\xb1\x8f\xc1\xe3\xf2\xe8\xcf\xe0\x8e\x45\xa4\x3e\x3e";
+    add(b"PLTE", colours);
+    add(b"IDAT", &packed);
+    add(b"IEND", &[]);
+    BASE64_STANDARD.encode(file)
+}
+
 fn send(message: &Value) {
     let mut line = message.to_string();
     line.push('\n');
@@ -328,6 +416,8 @@ struct Agent {
     stopped: bool,
     /// A turn is running.
     working: bool,
+    /// A steering message asked for the end of this turn.
+    finished: bool,
     /// Tool calls so far.
     calls: u32,
     signed_in: bool,
@@ -355,6 +445,9 @@ impl Agent {
                 if self.working && message["method"] == "session/prompt" {
                     refuse(&message["id"], -32600, SECOND_PROMPT);
                 }
+                if message["method"] == "_session/steering" {
+                    self.steer(&message["id"], &message["params"]);
+                }
                 Some(message)
             }
             Err(RecvTimeoutError::Timeout) => None,
@@ -365,8 +458,34 @@ impl Agent {
     /// Waits, and says whether the client has stopped the turn.
     fn pause(&mut self, time: Duration) -> bool {
         let until = Instant::now() + time;
-        while !self.stopped && self.receive(Some(until)).is_some() {}
-        self.stopped
+        while !self.stopped && !self.finished && self.receive(Some(until)).is_some() {}
+        self.stopped || self.finished
+    }
+
+    fn steer(&mut self, id: &Value, params: &Value) {
+        let how = option("--steering=");
+        if flag("--no-steering") {
+            return refuse(id, -32601, "Method not found");
+        }
+        assert_eq!(params["sessionId"], self.session);
+        assert_eq!(
+            params["_meta"]["steering"]["idleBehavior"],
+            "promptRequired"
+        );
+        match how.as_deref() {
+            Some("silent") => {}
+            Some("fail") => answer(id, json!({ "outcome": "failed" })),
+            None if self.working => {
+                answer(id, json!({ "outcome": "injected" }));
+                let text = blocks(&params["prompt"]);
+                self.text(&format!("Read: {text}\n"));
+                self.finished |= text.starts_with("finish");
+            }
+            _ => answer(
+                id,
+                json!({ "outcome": "promptRequired", "reason": "noRunningTurn" }),
+            ),
+        }
     }
 
     fn handle(&mut self, message: &Value) {
@@ -390,7 +509,9 @@ impl Agent {
                 }
                 let result = json!({
                     "protocolVersion": 1,
+                    "_meta": { "steering": { "supported": !flag("--no-steering") } },
                     "agentCapabilities": {
+                        "promptCapabilities": { "image": !flag("--no-images") },
                         "loadSession": !flag("--no-continue"),
                         "sessionCapabilities": sessions,
                         "auth": auth,
@@ -462,8 +583,14 @@ impl Agent {
             Some("session/prompt") => {
                 assert_eq!(params["sessionId"], self.session);
                 self.stopped = false;
+                self.finished = false;
                 self.working = true;
-                let text = params["prompt"][0]["text"].as_str().unwrap().to_owned();
+                let prompt = &params["prompt"];
+                assert!(!prompt.as_array().unwrap().is_empty());
+                let text = match prompt[0]["text"].as_str() {
+                    Some(text) if !text.starts_with("blocks") => text.to_owned(),
+                    _ => format!("blocks {}", blocks(prompt)),
+                };
                 let reason = self.turn(id, &text);
                 self.working = false;
                 if let Some(reason) = reason {
@@ -471,6 +598,8 @@ impl Agent {
                     answer(id, json!({ "stopReason": reason }));
                 }
             }
+            // Already answered.
+            Some("_session/steering") => {}
             Some(_) if !id.is_null() => refuse(id, -32601, "Method not found"),
             _ => {}
         }
@@ -855,8 +984,33 @@ impl Agent {
         self.text(&format!("Answer: {}", answers.join(" ")));
     }
 
-    fn slow(&mut self, ignore_stop: bool) {
-        for count in 1..=1_200 {
+    fn image(&self, content: Value) {
+        self.update(json!({ "sessionUpdate": "agent_message_chunk", "content": content }));
+    }
+
+    /// The first `done` steps are completed, and the next one is in progress.
+    fn plan(&self, done: usize) {
+        let steps = [
+            "Read the code",
+            "Plan the change",
+            "Write the migration",
+            "Run the tests",
+            "Write the summary",
+        ];
+        let entry = |(index, step): (usize, &&str)| {
+            let status = match index.cmp(&done) {
+                std::cmp::Ordering::Less => "completed",
+                std::cmp::Ordering::Equal => "in_progress",
+                std::cmp::Ordering::Greater => "pending",
+            };
+            json!({ "content": step, "priority": "medium", "status": status })
+        };
+        let entries: Vec<_> = steps.iter().enumerate().map(entry).collect();
+        self.update(json!({ "sessionUpdate": "plan", "entries": entries }));
+    }
+
+    fn slow(&mut self, ignore_stop: bool, pieces: usize) {
+        for count in 1..=pieces {
             self.text(&format!("piece {count} "));
             if self.pause(Duration::from_millis(50)) {
                 if !ignore_stop {
@@ -1043,8 +1197,75 @@ impl Agent {
             }
             "hidden" => self.ask_for_commands(&["rm \u{202e}txt.exe\u{202c} \u{1b}[8m# x"], None),
             "withdraw" => self.ask_for_commands(&[COMMAND], Some(Duration::from_millis(300))),
-            "slow" => self.slow(false),
-            "stubborn" => self.slow(true),
+            "slow" => {
+                let time = text
+                    .split_whitespace()
+                    .nth(1)
+                    .and_then(|ms| ms.parse().ok());
+                self.slow(false, time.map_or(MAX_PIECES, |ms: usize| ms.div_ceil(50)));
+            }
+            "stubborn" => self.slow(true, MAX_PIECES),
+            "work" => {
+                let count = text.split_whitespace().nth(1).and_then(|n| n.parse().ok());
+                self.text("I will look at the files first.");
+                for number in 1..=count.unwrap_or(5) {
+                    let name = format!("src/file-{number}.rs");
+                    let place = json!([{ "path": self.path(&name) }]);
+                    let title = format!("Read {name}");
+                    let call = self.start_tool("read", &title, json!({ "locations": place }));
+                    self.finish_tool(&call);
+                }
+                self.text("That is everything.");
+            }
+            "plan" => {
+                for done in 0..=5 {
+                    self.plan(done);
+                    // Agents often repeat a plan that is the same.
+                    self.plan(done);
+                    if self.pause(Duration::from_millis(50)) {
+                        return Some("end_turn");
+                    }
+                }
+                self.text("All steps are done.");
+            }
+            "plan-slow" => {
+                self.plan(2);
+                self.slow(false, MAX_PIECES);
+            }
+            "image" => {
+                let count = text.split_whitespace().nth(1).and_then(|n| n.parse().ok());
+                for number in 0..count.unwrap_or(1) {
+                    self.image(json!({
+                        "type": "image", "mimeType": "image/png", "data": picture(number)
+                    }));
+                }
+                self.text("This is how it looks.");
+            }
+            "tool-image" => {
+                let call = self.start_tool("read", "Take a picture", json!({}));
+                let link = format!("data:image/png;base64,{}", picture(1));
+                let parts = [
+                    json!({ "type": "text", "text": "Two pictures" }),
+                    json!({ "type": "image", "mimeType": "image/png", "data": picture(0) }),
+                    json!({ "type": "resource_link", "name": "second.png", "uri": link }),
+                ];
+                let parts = parts.map(|part| json!({ "type": "content", "content": part }));
+                self.end_tool(&call, true, json!(parts));
+                self.text("I took two pictures.");
+            }
+            "image-link" => {
+                let uri = text.split_once(' ').map_or("", |(_, uri)| uri);
+                self.image(json!({
+                    "type": "resource_link", "name": uri, "uri": uri, "mimeType": "image/png"
+                }));
+            }
+            "image-bad" => self.image(json!({
+                "type": "image",
+                "mimeType": "image/png",
+                "data": BASE64_STANDARD.encode("this is not an image"),
+                "uri": "https://example.com/chart.png",
+            })),
+            "blocks" => self.text(text.strip_prefix("blocks ").unwrap_or_default()),
             "burst" => {
                 for count in 1..=3_000 {
                     self.text(&format!("{count} "));
@@ -1116,7 +1337,7 @@ impl Agent {
             }
             "child" => {
                 self.text(&format!("child {} \n", stubborn_child()));
-                self.slow(false);
+                self.slow(false, MAX_PIECES);
             }
             "session" => self.text(self.started),
             "mode" => self.text(&self.mode),

@@ -75,6 +75,27 @@ describe("folding events into rows", () => {
     expect([1, 2, 3, 4].map((i) => state.row(i) !== undefined)).toEqual([true, true, true, false]);
   });
 
+  it("builds images and plans, and never counts a row twice", () => {
+    const image = (id: string) => ({ id, type: "image/png" as const, width: 1, height: 1, bytes: 1, name: id });
+    const state = new SessionState("s", 1_000);
+    state.loadTail({ rows: [], seq: 0, rowCount: 50, plan: null });
+    const entries = (status: "pending" | "completed") => [{ text: "Write it", status }];
+    state.apply({ seq: 1, ts: 1, kind: "image", rowId: "i", index: 50, image: image("a") });
+    state.apply({ seq: 2, ts: 1, kind: "image", rowId: "i", index: 50, image: image("b") });
+    state.apply({ seq: 3, ts: 1, kind: "plan", rowId: "p", index: 51, entries: entries("pending") });
+    state.apply({ seq: 4, ts: 1, kind: "plan", rowId: "p", index: 51, entries: entries("completed") });
+    expect(state.rowCount).toBe(52);
+    expect(state.row(50)).toMatchObject({ type: "images", images: [{ id: "a" }, { id: "b" }] });
+    expect(state.row(51)).toMatchObject({ type: "plan", entries: entries("completed") });
+    // These rows are not in memory.
+    state.apply({ seq: 5, ts: 1, kind: "plan", rowId: "old", index: 7, entries: entries("pending") });
+    state.apply({ seq: 6, ts: 1, kind: "image", rowId: "older", index: 3, image: image("c") });
+    expect(state.rowCount).toBe(52);
+    expect(state.plan).toEqual(entries("pending"));
+    state.apply({ seq: 7, ts: 1, kind: "status", status: "done" });
+    expect(state.plan).toBeNull();
+  });
+
   it("makes a new object only for the row that changed", () => {
     const { state } = empty();
     state.apply({ seq: 1, ts: 0, kind: "user", rowId: "a", text: "x" });

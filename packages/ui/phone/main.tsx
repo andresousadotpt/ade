@@ -3,6 +3,7 @@ import type { Session } from "@ade/client";
 import { useState, useSyncExternalStore, type MouseEvent } from "react";
 import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
+import { AboveComposer } from "../src/above-composer.tsx";
 import { Composer } from "../src/composer.tsx";
 import { client } from "../src/core.ts";
 import { Dialog } from "../src/dialog.tsx";
@@ -84,6 +85,7 @@ function Chat({ sessionId }: { sessionId: string }) {
       </header>
       <Unreachable />
       <Transcript />
+      <AboveComposer sessionId={sessionId} />
       <Question sessionId={sessionId} />
       <Composer sessionId={sessionId} />
     </section>
@@ -120,7 +122,7 @@ function Menu({ canInstall }: { canInstall: boolean }) {
 
 /** Touching a button must not close the keyboard first: the button would move away under the finger. */
 const keepKeyboard = (event: MouseEvent) => {
-  if ((event.target as Element).closest(".composer button, .question-card button")) event.preventDefault();
+  if ((event.target as Element).closest(".composer button, .question-card button, .above-composer button")) event.preventDefault();
 };
 
 function App() {

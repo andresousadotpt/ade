@@ -67,16 +67,30 @@ async fn an_older_database_should_keep_its_sessions() {
                 "worktree",
                 "changes",
                 "model",
+                "steers",
+                "sees_images",
             ][..],
         ),
-        ("live", &["base", "rev", "digest", "offers", "chosen"]),
+        (
+            "live",
+            &["base", "rev", "digest", "offers", "chosen", "queue"],
+        ),
     ] {
         for column in columns {
             conn.execute_batch(&format!("ALTER TABLE {table} DROP COLUMN {column}"))
                 .unwrap();
         }
     }
-    conn.execute_batch("DROP TABLE offers").unwrap();
+    for table in [
+        "offers",
+        "abilities",
+        "turns",
+        "images",
+        "image_uses",
+        "copies",
+    ] {
+        conn.execute_batch(&format!("DROP TABLE {table}")).unwrap();
+    }
     drop(conn);
     home.restart();
     let mut chat = home.watch(&id).await;

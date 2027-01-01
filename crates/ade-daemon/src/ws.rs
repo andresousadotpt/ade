@@ -26,11 +26,14 @@ use tokio_util::sync::DropGuard;
 use tokio_util::task::TaskTracker;
 
 use crate::agents::{Command, Reply, lock};
-use crate::model::{Content, EventBody, Session};
+use crate::conversation::Said;
+use crate::copies::Place;
+use crate::model::{Content, EventBody, Queue, Queued, Session, Turn, When};
 use crate::phones::{self, Closing, Presence};
 use crate::signin::{self, SignIn};
 use crate::store::{self, Pull};
 use crate::term::{Mode, Output, Screen, Terminal};
+use crate::turns::{self, LastTurn};
 use crate::{App, log};
 
 const HELLO_TIME: Duration = Duration::from_secs(5);
@@ -67,6 +70,20 @@ enum FromApp {
     Prompt {
         session_id: String,
         text: String,
+        #[serde(default)]
+        images: Vec<String>,
+        when: Option<When>,
+    },
+    WaitingRemove {
+        session_id: String,
+        id: String,
+    },
+    WaitingNow {
+        session_id: String,
+        id: String,
+    },
+    WaitingResume {
+        session_id: String,
     },
     Answer {
         session_id: String,
@@ -160,6 +177,9 @@ impl FromApp {
                 | Self::Subscribe { .. }
                 | Self::Unsubscribe { .. }
                 | Self::Prompt { .. }
+                | Self::WaitingRemove { .. }
+                | Self::WaitingNow { .. }
+                | Self::WaitingResume { .. }
                 | Self::Answer { .. }
                 | Self::Reply { .. }
                 | Self::Stop { .. }
@@ -188,6 +208,16 @@ pub enum ToApp {
     /// The options of a session are not what they were.
     Options {
         session_id: String,
+    },
+    /// The messages that wait for the agent.
+    Waiting {
+        session_id: String,
+        paused: bool,
+        messages: Vec<Queued>,
+    },
+    Turn {
+        session_id: String,
+        turn: Turn,
     },
     TermExit {
         term_id: u32,
@@ -522,24 +552,39 @@ async fn read_loop(
                 after: after_seq.max(0),
             }),
             FromApp::Unsubscribe { session_id } => Some(Task::Unsubscribe { session_id }),
-            FromApp::Prompt { session_id, text } if app.agents.is_live(&session_id) => {
+            FromApp::Prompt {
+                session_id,
+                text,
+                images,
+                when,
+            } => {
                 let received = std::time::Instant::now();
-                ask_agent(app, tasks, session_id, |reply| Command::Prompt {
-                    text,
-                    received,
-                    reply,
-                });
-                None
-            }
-            FromApp::Prompt { session_id, text } => {
-                prompt(app, tasks, session_id, text)?;
-                None
+                match app.agents.images.find(images).await {
+                    Ok(images) => {
+                        let said = Said { text, images };
+                        if app.agents.is_live(&session_id) {
+                            ask_agent(app, tasks, session_id, |reply| Command::Prompt {
+                                said,
+                                when: when.unwrap_or(When::AfterTurn),
+                                received,
+                                reply,
+                            });
+                        } else {
+                            prompt(app, tasks, session_id, said)?;
+                        }
+                        None
+                    }
+                    Err(problem) => Some(Task::Send(ToApp::session_error(session_id, problem))),
+                }
             }
             FromApp::Answer { session_id, .. }
             | FromApp::Reply { session_id, .. }
             | FromApp::SetOption { session_id, .. }
             | FromApp::Stop { session_id }
             | FromApp::Retry { session_id }
+            | FromApp::WaitingRemove { session_id, .. }
+            | FromApp::WaitingNow { session_id, .. }
+            | FromApp::WaitingResume { session_id }
                 if !app.agents.is_live(&session_id) =>
             {
                 let error = ToApp::session_error(session_id, "this session has no agent");
@@ -597,6 +642,21 @@ async fn read_loop(
                     received,
                     reply,
                 });
+                None
+            }
+            FromApp::WaitingRemove { session_id, id } => {
+                let command = |reply| Command::WaitingRemove { id, reply };
+                ask_agent(app, tasks, session_id, command);
+                None
+            }
+            FromApp::WaitingNow { session_id, id } => {
+                let command = |reply| Command::WaitingNow { id, reply };
+                ask_agent(app, tasks, session_id, command);
+                None
+            }
+            FromApp::WaitingResume { session_id } => {
+                let command = |reply| Command::WaitingResume { reply };
+                ask_agent(app, tasks, session_id, command);
                 None
             }
             FromApp::SignInOpen { agent } => match open_sign_in(app, tasks, &terminals, &agent) {
@@ -658,7 +718,13 @@ async fn read_loop(
                     Some(term_error(term_id, "flood needs a server with --bench"))
                 } else {
                     let opened = match shell(app, mode, session_id) {
-                        Ok(command) => terminals.open(term_id, None, command, cols, rows).await,
+                        Ok((command, place)) => {
+                            let opened = terminals.open(term_id, None, command, cols, rows).await;
+                            if let (Some(place), Ok(screen)) = (place, &opened) {
+                                place.opened(screen);
+                            }
+                            opened
+                        }
                         Err(error) => Err(error),
                     };
                     Some(match opened {
@@ -693,18 +759,25 @@ async fn read_loop(
 }
 
 /// The program of a terminal, in the folder of its session. An error is for the user to read.
-fn shell(app: &App, mode: Mode, session_id: Option<String>) -> Result<CommandBuilder, String> {
+fn shell(
+    app: &App,
+    mode: Mode,
+    session_id: Option<String>,
+) -> Result<(CommandBuilder, Option<Arc<Place>>), String> {
     let mut command = mode.command();
+    let mut place = None;
     if let Some(id) = session_id {
         let session = app.agents.session(&id).ok_or("unknown session")?;
         let folder = session.folder.ok_or("this session has no folder")?;
         if !Path::new(&folder).is_dir() {
             return Err("the folder of this session does not exist any more".to_owned());
         }
+        let noted = app.agents.in_use.terminal(Path::new(&folder));
+        place = Some(noted.ok_or("ADE is deleting the folder of this session")?);
         command.env("PWD", &folder);
         command.cwd(folder);
     }
-    Ok(command)
+    Ok((command, place))
 }
 
 fn term_error(term_id: u32, message: impl Into<String>) -> Task {
@@ -754,12 +827,15 @@ fn prompt(
     app: &Arc<App>,
     tasks: &mpsc::Sender<Task>,
     session_id: String,
-    text: String,
+    said: Said,
 ) -> Result<()> {
     let row_id = format!("user-{}", crate::random_hex::<8>()?);
-    let queued = app
-        .store
-        .append(&session_id, vec![EventBody::User { row_id, text }]);
+    let message = EventBody::User {
+        row_id,
+        text: said.text,
+        images: said.images,
+    };
+    let queued = app.store.append(&session_id, vec![message]);
     let tasks = tasks.clone();
     app.tasks.spawn(async move {
         let result = match queued {
@@ -813,6 +889,9 @@ struct Subscription {
     new: bool,
     /// The options that the app knows, or is about to ask for.
     options_rev: u64,
+    /// What the app knows about the messages that wait, and about the last turn.
+    queue: Option<Arc<Queue>>,
+    turn: Option<Arc<LastTurn>>,
 }
 
 struct Shown {
@@ -893,6 +972,8 @@ async fn send_loop(
         sender.send_terminals(&mut next).await?;
         sender.send_events(&mut commits, &mut next).await?;
         sender.send_options(&commits).await?;
+        sender.send_turns(&commits, &mut next).await?;
+        sender.send_waiting(&commits, &mut next).await?;
         sender.send_sessions(&commits, &mut next).await?;
     }
 }
@@ -919,6 +1000,8 @@ impl Sender<'_> {
                             sent: after,
                             new: true,
                             options_rev: entry.options_rev,
+                            queue: None,
+                            turn: None,
                         };
                         self.subscriptions.insert(session_id, subscription);
                     }
@@ -1046,6 +1129,94 @@ impl Sender<'_> {
         }
         for session_id in changed {
             send(self.sink, &ToApp::Options { session_id }).await?;
+        }
+        Ok(())
+    }
+
+    /// Sends each turn that has started, ended or changed.
+    async fn send_turns(
+        &mut self,
+        commits: &tokio::sync::watch::Receiver<store::Sessions>,
+        next: &mut Next,
+    ) -> Result<()> {
+        let mut changed = Vec::new();
+        for (id, subscription) in &mut self.subscriptions {
+            let committed = commits.borrow();
+            let Some(entry) = committed.get(id) else {
+                continue;
+            };
+            let Some(last) = &entry.turn else {
+                continue;
+            };
+            let known = subscription.turn.as_ref();
+            if known.is_some_and(|known| Arc::ptr_eq(known, last)) {
+                continue;
+            }
+            // Its rows go first.
+            if entry.session.last_seq > subscription.sent {
+                *next = Next::Now;
+                continue;
+            }
+            let known = subscription.turn.replace(Arc::clone(last));
+            changed.push((id.clone(), entry.num, known, Arc::clone(last)));
+        }
+        for (session_id, num, known, last) in changed {
+            let from = known.as_ref().map_or(last.num, |known| known.num);
+            let turns = if from == last.num {
+                vec![Arc::unwrap_or_clone(last)]
+            } else {
+                // Several turns can pass while the app is slow.
+                let read = self
+                    .app
+                    .store
+                    .read(move |conn| turns::read(conn, num, Some(from)));
+                read.await?
+            };
+            for LastTurn { num, turn, .. } in turns {
+                if known
+                    .as_ref()
+                    .is_some_and(|k| k.num == num && k.turn == turn)
+                {
+                    continue;
+                }
+                let session_id = session_id.clone();
+                send(self.sink, &ToApp::Turn { session_id, turn }).await?;
+            }
+        }
+        Ok(())
+    }
+
+    /// Sends the messages that wait, after each change and after a subscription.
+    async fn send_waiting(
+        &mut self,
+        commits: &tokio::sync::watch::Receiver<store::Sessions>,
+        next: &mut Next,
+    ) -> Result<()> {
+        let mut changed = Vec::new();
+        for (id, subscription) in &mut self.subscriptions {
+            let committed = commits.borrow();
+            let Some(entry) = committed.get(id).filter(|entry| entry.session.live) else {
+                continue;
+            };
+            let known = subscription.queue.as_ref();
+            if known.is_some_and(|known| Arc::ptr_eq(known, &entry.queue)) {
+                continue;
+            }
+            // A message that is in the chat now must not seem lost in between.
+            if entry.session.last_seq > subscription.sent {
+                *next = Next::Now;
+                continue;
+            }
+            subscription.queue = Some(Arc::clone(&entry.queue));
+            changed.push((id.clone(), Arc::clone(&entry.queue)));
+        }
+        for (session_id, queue) in changed {
+            let waiting = ToApp::Waiting {
+                session_id,
+                paused: queue.paused,
+                messages: queue.messages.clone(),
+            };
+            send(self.sink, &waiting).await?;
         }
         Ok(())
     }

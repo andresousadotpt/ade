@@ -1,6 +1,6 @@
 // Checks the phone app in a window of the size of a phone, and the Phones dialog of the desktop app.
 // The first part has a pretend server, the second part the real one with a pretend agent.
-// Usage: node test/phone.ts [--target <cargo target folder>] [--shots <folder>] [--only page|server] [--times <rounds>]
+// Usage: node test/phone.ts [--target <cargo target folder>] [--shots <folder>] [--only page|chat|server] [--times <rounds>]
 // Scrolling is checked once at normal speed and once 4 times slower. With --times, each round also has 6 times slower.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
@@ -11,6 +11,7 @@ import type { Option, Row } from "../../../packages/client/src/protocol.ts";
 import { PhoneDoor } from "../../../packages/client/test/fake-phone-door.ts";
 import { FakeServer } from "../../../packages/client/test/fake-server.ts";
 import { Wire } from "../../../packages/client/test/wire.ts";
+import { addTurn, pictures, story } from "./chat-story.ts";
 import { built, check, finish, folder, launch, root, shot, sleep, until } from "./harness.ts";
 
 const at = process.argv.indexOf("--only");
@@ -136,10 +137,11 @@ async function watch(page: Page): Promise<() => Promise<Seen>> {
       const view = t.getBoundingClientRect();
       const now = new Map<string, number>();
       let covered = view.top;
-      for (const r of t.querySelectorAll<HTMLElement>('[data-testid="row"]')) {
+      // The line of a folded turn is a row too, but without a number.
+      for (const r of t.querySelectorAll<HTMLElement>(".rows > .row")) {
         const b = r.getBoundingClientRect();
         if (b.bottom <= view.top || b.top >= view.bottom) continue;
-        now.set(r.dataset.index!, b.bottom);
+        if (r.dataset.index !== undefined) now.set(r.dataset.index, b.bottom);
         covered = Math.max(covered, b.bottom);
       }
       const moves = [...now].filter(([i]) => last.has(i)).map(([i, y]) => y - last.get(i)!);
@@ -347,7 +349,7 @@ async function wide(main: PhoneWindow): Promise<void> {
   await main.size(915, 200);
   await tap(page, id("composer"));
   await sleep(500);
-  const place = await page.evaluate(() => ({ send: document.querySelector('[data-testid="send"]')!.getBoundingClientRect().bottom, chat: document.querySelector('[data-testid="transcript"]')!.clientHeight }));
+  const place = await page.evaluate(() => ({ send: document.querySelector('.composer-bar')!.getBoundingClientRect().bottom, chat: document.querySelector('[data-testid="transcript"]')!.clientHeight }));
   check("sideways with the keyboard, the composer and some of the chat are in view", place.send <= 200 && place.chat >= 60, place);
   await page.evaluate(() => (document.activeElement as HTMLElement).blur());
   await main.size(ANDROID.width, ANDROID.height);
@@ -378,9 +380,10 @@ async function page(): Promise<void> {
     const desktop = await launch({ ADE_URL: server.url, ADE_TOKEN: server.token, ADE_USER_DATA: join(folder, "desktop") });
     windows.push(desktop.app);
     desktop.page.on("console", (m) => logs.push(m.text()));
+    await desktop.page.click(id("rail-settings"));
     await desktop.page.click(id("open-phones"));
     await desktop.page.locator(id("phone-address")).waitFor();
-    check("the dialog shows the address", (await desktop.page.locator(id("phone-address")).textContent()) === door.address);
+    check("the page shows the address", (await desktop.page.locator(id("phone-address")).textContent()) === door.address);
     check("no code is made without a click", door.code === undefined);
     await desktop.page.click(id("phone-code-new"));
     await desktop.page.locator(id("phone-code")).waitFor();
@@ -466,7 +469,7 @@ async function page(): Promise<void> {
     const place = await page.evaluate(() => {
       const box = (name: string) => document.querySelector(`[data-testid="${name}"]`)!.getBoundingClientRect();
       const t = document.querySelector('[data-testid="transcript"]')!;
-      return { send: box("send").bottom, top: box("back").top, end: t.scrollHeight - t.clientHeight - t.scrollTop };
+      return { send: document.querySelector('.composer-bar')!.getBoundingClientRect().bottom, top: box("back").top, end: t.scrollHeight - t.clientHeight - t.scrollTop };
     });
     check("the composer is above the keyboard, the header stays, and the chat stays at its end", place.send <= 560 && place.top >= 0 && place.end < 2, place);
     await page.keyboard.type("first line");
@@ -599,7 +602,7 @@ async function page(): Promise<void> {
     await apple.page.evaluate(() => { document.documentElement.style.fontSize = ""; visualViewport!.dispatchEvent(new Event("resize")); });
     await apple.height(420);
     await sleep(200);
-    check("with the keyboard, the composer is in view", await apple.page.evaluate(() => document.querySelector('[data-testid="send"]')!.getBoundingClientRect().bottom <= 420));
+    check("with the keyboard, the composer is in view", await apple.page.evaluate(() => document.querySelector('.composer-bar')!.getBoundingClientRect().bottom <= 420));
     await until("the computer shows both phones", async () => (await desktop.page.locator(id("phone")).count()) === 2);
     check("a phone's name is plain text with hidden characters visible", ((await desktop.page.locator(id("phone")).last().textContent()) ?? "").startsWith("Evil<U+202E> <b>phone</b>"));
     door.shownAddress = "https://computer.example.ts.net";
@@ -618,7 +621,7 @@ async function page(): Promise<void> {
     await desktop.page.evaluate(() => { document.execCommand = (name) => { (window as any).copied = `${name} ${getSelection()}`; return true; }; });
     await desktop.page.click(id("copy"));
     check("one click copies it", (await desktop.page.evaluate(() => (window as any).copied as string)).startsWith("copy tailscale serve"));
-    check("the dialog fits", await desktop.page.locator(id("phones")).evaluate((e) => e.scrollWidth <= e.clientWidth));
+    check("the page fits", await desktop.page.locator(id("phones")).evaluate((e) => e.scrollWidth <= e.clientWidth));
     await shot(desktop.page, "phones-dialog-serve");
     server.phones = undefined;
     await desktop.page.locator(id("phones-off")).waitFor();
@@ -673,6 +676,95 @@ async function page(): Promise<void> {
   }
 }
 
+/** Images, folded turns, and messages that wait. */
+async function chat(): Promise<void> {
+  const server = await new FakeServer().start();
+  const door = await new PhoneDoor(server, files).start();
+  server.agents = [{ id: "claude", name: "Claude" }];
+  story(server);
+  for (const session of ["pay", "limits", "invoices"]) server.add(session, { kind: "notice", rowId: "n0", level: "info", text: "Started" });
+  for (let i = 0; i < 40; i++) addTurn(server, "invoices", `t${i}`, { ask: `Invoice step ${i}`, work: 30, minutes: 5 + i, answer: `Step ${i} is done. ${"All tests pass, and the old route is gone. ".repeat(1 + (i * 5) % 7)}` });
+  const windows: ElectronApplication[] = [];
+  try {
+    const main = await phone("phone-chat", door.address, ANDROID);
+    windows.push(main.app);
+    const { page } = main;
+    const images = await pictures(page, server, {
+      before: { name: "checkout-before.png", width: 750, height: 1334, draw: "before" },
+      after: { name: "checkout-after.png", width: 750, height: 1334, draw: "after" },
+    });
+    addTurn(server, "pay", "pay", { ask: "Show me how checkout looks on a small phone when you're done.", work: 40, changed: true, images: [[images.before, images.after]], answer: "The Pay button is visible again on all six phone sizes that I tried." });
+    await page.fill(id("code"), door.newCode().code);
+    await tap(page, id("connect"));
+    await connected(page);
+
+    await tap(page, id("session-pay"));
+    const tiles = page.locator(id("image"));
+    await until("images are shown on the phone", async () => (await page.locator(`${id("image")} img[src^="blob:"]`).count()) === 2);
+    check("the card has the changes, and no button for a panel that isn't there", (await page.locator(id("result")).count()) === 1 && (await page.locator(id("see-changes")).count()) === 0);
+    check("everything fits", await fits(page));
+    await shot(page, "4-phone-image");
+    await tap(page, tiles.last());
+    const viewer = page.locator(id("viewer"));
+    await viewer.waitFor();
+    const name = () => viewer.locator("h2").textContent();
+    const ready = async (wanted: string) => (await name()) === wanted && (await viewer.locator(".viewer-stage").getAttribute("data-busy")) === null;
+    await until("a touch opens the image", () => ready("checkout-after.png"));
+    check("the buttons of the viewer are large enough to touch", (await small(page, 48, ".viewer header")).length === 0, await small(page, 48, ".viewer header"));
+    await shot(page, "5-phone-viewer");
+    await fingers.get(page)!.send("Input.synthesizeScrollGesture", { x: 200, y: 400, xDistance: 180, speed: 1_200, gestureSourceType: "touch", preventFling: true });
+    await until("a swipe goes to the image before", () => ready("checkout-before.png"));
+    const scale = () => viewer.locator(".viewer-stage img").evaluate((e) => new DOMMatrix(getComputedStyle(e).transform).a);
+    const fit = await scale();
+    await fingers.get(page)!.send("Input.synthesizePinchGesture", { x: 200, y: 400, scaleFactor: 2, gestureSourceType: "touch" });
+    await until("two fingers zoom", async () => (await scale()) > fit * 1.5);
+    await tap(page, id("viewer-close"));
+    await until("the viewer closes", async () => (await viewer.count()) === 0);
+
+    await page.goBack();
+    await tap(page, id("session-invoices"));
+    const lines = page.locator(id("fold"));
+    await until("turns are folded", async () => (await lines.count()) > 2 && (await page.locator(".row.tool").count()) === 0);
+    await until("a folded chat is at its end", async () => (await fromEnd(page)) < 2);
+    check("the line is large enough to touch", (await small(page, 44, ".rows")).length === 0, await small(page, 44, ".rows"));
+    const seen = await watch(page);
+    for (let i = 0; i < 4; i++) { await main.fling(1_200); await sleep(700); }
+    const moved = await seen();
+    check("scrolling through folded turns never jumps, and is never blank", moved.frames > 50 && moved.moved > 2_000 && moved.wrong === 0 && moved.blank === 0, moved);
+    const line = lines.nth(Math.floor((await lines.count()) / 2));
+    await line.scrollIntoViewIfNeeded();
+    await sleep(500);
+    const words = await line.textContent();
+    const top = async () => (await page.locator(id("fold"), { hasText: words! }).boundingBox())!.y;
+    // At the moment of the touch, because the tool that touches may scroll a little before it.
+    await page.evaluate(() => document.addEventListener("click", (event) => {
+      (window as any).touchedAt = (event.target as Element).closest('[data-testid="fold"]')?.getBoundingClientRect().top;
+    }, { capture: true, once: true }));
+    await tap(page, page.locator(id("fold"), { hasText: words! }));
+    await until("a touch opens a turn", async () => (await page.locator(".row.tool").count()) > 3);
+    await sleep(500);
+    const before = await page.evaluate(() => (window as any).touchedAt as number);
+    check("its line stays in its place", Math.abs((await top()) - before) < 1, [before, await top()]);
+
+    await page.goBack();
+    server.busy.add("limits");
+    server.add("limits", { kind: "user", rowId: "l-u", text: "Each API key should get at most 100 requests a minute." });
+    await tap(page, id("session-limits"));
+    await page.fill(id("composer"), "Use 200 a minute for paid keys");
+    await tap(page, id("send"));
+    await until("a message waits on the phone too", async () => (await page.locator(id("waiting")).count()) === 1);
+    check("the words and buttons of a message that waits fit", (await fits(page)) && (await small(page, 44, ".waiting-messages")).length === 0, await small(page, 44, ".waiting-messages"));
+    await shot(page, "6-phone-waiting");
+    check("the phone can attach an image and take a photo", (await page.locator(id("attach")).count()) === 1 && (await page.locator('input[capture="environment"]').count()) === 1);
+    const { gaps, duplicates, maxRowsInDom } = await page.evaluate(() => window.__adeBench.stats());
+    check("nothing was lost or repeated in the chat", gaps === 0 && duplicates === 0 && maxRowsInDom <= 150, { gaps, duplicates, maxRowsInDom });
+  } finally {
+    for (const app of windows) await app.close().catch(() => {});
+    await door.stop();
+    await server.stop();
+  }
+}
+
 async function server(): Promise<void> {
   const daemon = built("ade-daemon");
   const pretend = built("examples/fake_agent");
@@ -702,6 +794,7 @@ async function server(): Promise<void> {
 
     const desktop = await launch({ ADE_URL: url, ADE_TOKEN: ready.token, ADE_USER_DATA: join(folder, "desktop-2") });
     windows.push(desktop.app);
+    await desktop.page.click(id("rail-settings"));
     await desktop.page.click(id("open-phones"));
     await desktop.page.click(id("phone-code-new"));
     await desktop.page.locator(id("phone-code")).waitFor();
@@ -800,7 +893,7 @@ async function server(): Promise<void> {
   }
 }
 
-for (const [name, part] of Object.entries({ page, server })) {
+for (const [name, part] of Object.entries({ page, chat, server })) {
   if (only && only !== name) continue;
   await part().catch((error: unknown) => check(`the part "${name}" finished`, false, String(error)));
 }

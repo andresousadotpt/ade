@@ -2,6 +2,9 @@
 //!
 //! One task looks after each session, so everything here happens in order. The task stays when
 //! the agent ends, and starts it again for the next message.
+//!
+//! A message that arrives while the agent works waits in the queue. Only a turn that ended well
+//! leads to the next one. Everything else pauses the queue, until the user acts.
 
 use std::collections::VecDeque;
 use std::path::Path;
@@ -14,15 +17,15 @@ use serde_json::{Value, json};
 use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
-use crate::acp::{self, Broken, Message, Settings, Update};
+use crate::acp::{self, Broken, Message, Settings, Steered, ToolContent, Update};
 use crate::agents::{Agents, Command, FULL, lock};
 use crate::describe::visible_line;
 use crate::log;
-use crate::model::{Action, Level};
+use crate::model::{Action, Image, Level, Queue, Queued, When};
 use crate::options::{self, Category, Chosen, Offer};
 use crate::process::{Errors, Process};
 use crate::questions;
-use crate::store::{self, Options, Saved, Work};
+use crate::store::{self, Abilities, Options, Saved, Work};
 use crate::transcript::{Closed, TooMuch, Transcript, no_answer, no_reply};
 
 /// How long an agent may take to start, and to answer everything except a prompt.
@@ -35,8 +38,25 @@ const PAUSE: Duration = Duration::from_millis(500);
 const MAX_UNSAVED: usize = 64;
 const MAX_UNSAVED_BYTES: usize = 8 * 1024 * 1024;
 const MAX_ERROR: usize = 500;
+/// How many messages can wait.
+const MAX_WAITING: usize = 20;
 
 const BUSY: &str = "The agent is still working. Wait until it is done, or stop it";
+const NOT_WAITING: &str = "This message does not wait any more";
+
+/// What the user says to the agent.
+#[derive(Debug, Clone)]
+pub struct Said {
+    pub text: String,
+    pub images: Vec<Image>,
+}
+
+/// A message on its way into the turn that runs.
+struct Steering {
+    request: i64,
+    /// Its id in the queue.
+    message: String,
+}
 
 /// The agent of a session, ready for prompts.
 struct Agent {
@@ -50,6 +70,9 @@ struct Agent {
     mode_option: Option<String>,
     /// What can be chosen, with the values that it uses now.
     offers: Vec<Offer>,
+    /// It can read a message in the middle of a turn.
+    steers: bool,
+    sees_images: bool,
 }
 
 /// Why a turn ended.
@@ -95,10 +118,6 @@ fn too_much() -> String {
 }
 
 /// What can happen next in a session.
-#[expect(
-    clippy::large_enum_variant,
-    reason = "there is only one, and it moves once"
-)]
 enum Next {
     Message(Message, usize),
     Command(Command),
@@ -132,6 +151,18 @@ pub struct Conversation {
     applying: bool,
     /// What the user asked for during that time. It follows right after.
     later: VecDeque<Command>,
+    /// The messages that wait.
+    queue: Queue,
+    /// The queue on disk is older than this one.
+    queue_changed: bool,
+    steering: Option<Steering>,
+    /// The agent said that no turn runs, so a message must not go into the turn until there is a
+    /// sign of one.
+    hold: bool,
+    /// The user stopped this turn.
+    user_stops: bool,
+    /// A message should go at once, but the agent was not ready yet.
+    hurried: bool,
     /// What the user chose, such as the model.
     chosen: Chosen,
     /// Says that it is time to look at the files again.
@@ -160,19 +191,28 @@ impl Conversation {
             connecting: false,
             applying: false,
             later: VecDeque::new(),
+            queue: Queue::default(),
+            queue_changed: false,
+            steering: None,
+            hold: false,
+            user_stops: false,
+            hurried: false,
             chosen: Chosen::new(),
             look,
         }
     }
 
-    pub async fn run(mut self, first: Option<(Transcript, String, std::time::Instant)>) {
+    pub async fn run(mut self, first: Option<(Transcript, Said, std::time::Instant)>) {
         match self.live().await {
             Some(live) => self.chosen = live.chosen,
             None => log(format_args!("{}: cannot read its settings", self.id)),
         }
-        if let Some((transcript, text, received)) = first {
+        if let Some(entry) = self.agents.store.sessions().borrow().get(&self.id) {
+            self.queue = Queue::clone(&entry.queue);
+        }
+        if let Some((transcript, said, received)) = first {
             self.transcript = transcript;
-            if self.turn(&text, received).await.is_err() {
+            if self.turn(&said, received).await.is_err() {
                 return;
             }
         }
@@ -185,39 +225,68 @@ impl Conversation {
                 .then(|| Instant::now() + PAUSE);
             let next = match self.later.pop_front() {
                 Some(command) => Ok(Next::Command(command)),
+                // What the user does now goes first, such as a stop.
+                None if self.has_due() && !self.agents.stop.is_cancelled() => {
+                    match self.commands.try_recv() {
+                        Ok(command) => Ok(Next::Command(command)),
+                        Err(_) => {
+                            *lock(&self.idle) = None;
+                            match self.send_waiting().await {
+                                Ok(()) => continue,
+                                Err(end) => Err(end),
+                            }
+                        }
+                    }
+                }
                 None => self.next(until).await,
             };
             let result = match next {
+                // Messages that were sent before this one are about to go.
+                Ok(Next::Command(command @ Command::Prompt { .. })) if self.has_due() => {
+                    self.obey(command).await
+                }
                 Ok(Next::Command(Command::Prompt {
-                    text,
+                    said,
                     received,
                     reply,
+                    ..
                 })) => {
                     *lock(&self.idle) = None;
-                    let accepted = self.accept(text.clone()).await;
+                    let accepted = self.accept(&said).await;
                     let start = accepted.is_ok();
                     // The app may have gone. The text is saved either way.
                     let _ = reply.send(accepted);
                     if start {
-                        self.turn(&text, received).await
+                        self.turn(&said, received).await
+                    } else {
+                        Ok(())
+                    }
+                }
+                Ok(Next::Command(Command::WaitingNow { id, reply })) => {
+                    *lock(&self.idle) = None;
+                    let first = self.put_first(&id, When::AfterTurn);
+                    let start = first.is_ok();
+                    let _ = reply.send(first);
+                    if start {
+                        self.send_waiting().await
                     } else {
                         Ok(())
                     }
                 }
                 Ok(Next::Command(Command::Retry { received, reply })) => {
                     *lock(&self.idle) = None;
-                    let (accepted, text) = match self.accept_again().await {
-                        Ok(text) => (Ok(()), Some(text)),
+                    let (accepted, said) = match self.accept_again().await {
+                        Ok(said) => (Ok(()), Some(said)),
                         Err(problem) => (Err(problem), None),
                     };
                     let _ = reply.send(accepted);
-                    match text {
-                        Some(text) => {
+                    match said {
+                        Some(said) => {
                             // The user may have signed in without ADE. A process that started
                             // before that can still hold the old state.
                             self.end_agent().await;
                             self.after_sign_in = true;
-                            self.turn(&text, received).await
+                            self.turn(&said, received).await
                         }
                         None => Ok(()),
                     }
@@ -226,6 +295,15 @@ impl Conversation {
                     if !self.transcript.has_open_asks() {
                         self.end_agent().await;
                     }
+                    Ok(())
+                }
+                Ok(Next::Command(Command::End { reply })) => {
+                    let _ = reply.send(if self.transcript.has_open_asks() {
+                        Err(BUSY.to_owned())
+                    } else {
+                        self.end_agent().await;
+                        Ok(())
+                    });
                     Ok(())
                 }
                 Ok(Next::Command(Command::SetOption {
@@ -247,7 +325,7 @@ impl Conversation {
                     }
                 }
                 Ok(Next::Command(command)) => self.obey(command).await,
-                Ok(Next::Message(message, bytes)) => self.follow(message, bytes),
+                Ok(Next::Message(message, bytes)) => self.follow(message, bytes).await,
                 Ok(Next::TimeIsUp) => {
                     self.transcript.close_text();
                     self.save();
@@ -260,6 +338,8 @@ impl Conversation {
                 Err(End::Closing) => return self.end_agent().await,
                 Err(end) => {
                     self.end_agent().await;
+                    self.pause();
+                    self.save();
                     // An agent that ends while it rests is nothing to report. The next message
                     // starts it again.
                     if self.transcript.has_open_rows() {
@@ -270,21 +350,28 @@ impl Conversation {
         }
     }
 
-    /// Checks that a message can go to the agent, and saves it.
-    async fn accept(&mut self, text: String) -> Result<(), String> {
+    /// An error is for the user to read.
+    fn check(&self, said: &Said) -> Result<(), String> {
         let agent = self.agent_id();
         if self.agents.program(&agent).is_none() {
             return Err(format!("this server has no agent \"{agent}\""));
         }
-        if text.trim().is_empty() {
+        if said.text.trim().is_empty() && said.images.is_empty() {
             return Err("write a message first".to_owned());
         }
-        self.transcript.user(text);
+        Ok(())
+    }
+
+    /// Checks that a message can go to the agent, and saves it. The messages that wait follow it.
+    async fn accept(&mut self, said: &Said) -> Result<(), String> {
+        self.check(said)?;
+        self.resume();
+        self.transcript.user(said.text.clone(), said.images.clone());
         self.save_now().await
     }
 
     /// Finds the message that waits for a sign-in, and saves that it goes to the agent again.
-    async fn accept_again(&mut self) -> Result<String, String> {
+    async fn accept_again(&mut self) -> Result<Said, String> {
         let num = self.agents.store.session_num(&self.id).unwrap_or_default();
         let refused = self
             .agents
@@ -292,17 +379,191 @@ impl Conversation {
             .read(move |conn| store::read_refused_message(conn, num))
             .await
             .map_err(|_| "ADE cannot read this session")?;
-        let text = refused.ok_or("no message waits for a sign-in")?;
+        let (text, images) = refused.ok_or("no message waits for a sign-in")?;
+        self.resume();
         self.transcript.begin();
         self.save_now().await?;
-        Ok(text)
+        Ok(Said { text, images })
+    }
+
+    // ---- Messages that wait ----
+
+    /// The next message may start a turn now.
+    fn has_due(&self) -> bool {
+        !self.queue.paused && !self.queue.messages.is_empty() && !self.transcript.has_open_asks()
+    }
+
+    /// Nothing starts by itself any more.
+    fn pause(&mut self) {
+        if !self.queue.paused && !self.queue.messages.is_empty() {
+            self.queue.paused = true;
+            self.queue_changed = true;
+        }
+    }
+
+    fn resume(&mut self) {
+        self.queue_changed |= self.queue.paused;
+        self.queue.paused = false;
+    }
+
+    /// Lets a message wait. What the user sends by hand after a pause goes first.
+    async fn wait(&mut self, said: Said, when: When) -> Result<(), String> {
+        self.check(&said)?;
+        if self.queue.messages.len() >= MAX_WAITING {
+            return Err(format!("{MAX_WAITING} messages already wait"));
+        }
+        let before = self.queue.clone();
+        let message = Queued {
+            id: crate::random_id(),
+            text: said.text,
+            images: said.images,
+            when,
+        };
+        let position = if self.queue.paused {
+            0
+        } else {
+            self.queue.messages.len()
+        };
+        self.queue.messages.insert(position, message);
+        self.queue.paused = false;
+        self.queue_changed = true;
+        let saved = self.save_now().await;
+        if saved.is_err() {
+            self.queue = before;
+        }
+        saved
+    }
+
+    fn take_out(&mut self, id: &str) -> Option<Queued> {
+        let messages = &mut self.queue.messages;
+        let position = messages.iter().position(|message| message.id == id)?;
+        self.queue_changed = true;
+        let message = messages.remove(position);
+        // There is nothing left to go on with.
+        self.queue.paused &= !self.queue.messages.is_empty();
+        Some(message)
+    }
+
+    fn is_steering(&self, id: &str) -> bool {
+        self.steering
+            .as_ref()
+            .is_some_and(|steering| steering.message == id)
+    }
+
+    fn put_first(&mut self, id: &str, when: When) -> Result<(), String> {
+        let message = self.take_out(id).ok_or(NOT_WAITING)?;
+        self.queue.messages.insert(0, Queued { when, ..message });
+        self.queue.paused = false;
+        Ok(())
+    }
+
+    /// Starts a turn with the first message that waits.
+    async fn send_waiting(&mut self) -> Result<(), End> {
+        let Some(Queued { text, images, .. }) = self.queue.messages.first().cloned() else {
+            return Ok(());
+        };
+        let before = self.queue.clone();
+        self.queue.messages.remove(0);
+        self.queue_changed = true;
+        // One commit, so that it is never in both places, or in none.
+        self.transcript.user(text.clone(), images.clone());
+        if let Err(problem) = self.save_now().await {
+            log(format_args!("{}: cannot send: {problem}", self.id));
+            self.queue = before;
+            self.queue.paused = true;
+            return Ok(());
+        }
+        self.turn(&Said { text, images }, std::time::Instant::now())
+            .await
+    }
+
+    /// Passes the next message into the turn that runs, if there is one for that.
+    async fn steer(&mut self) -> Result<(), End> {
+        if self.hold || self.steering.is_some() || self.queue.paused || !self.agent()?.steers {
+            return Ok(());
+        }
+        let messages = &mut self.queue.messages;
+        let Some(next) = messages.iter_mut().find(|m| m.when == When::NextStep) else {
+            return Ok(());
+        };
+        let message = next.id.clone();
+        let said = Said {
+            text: next.text.clone(),
+            images: next.images.clone(),
+        };
+        let Ok(prompt) = self.blocks(&said).await else {
+            self.wait_for_end(&message);
+            return Ok(());
+        };
+        let params = json!({
+            "sessionId": self.agent()?.session,
+            "prompt": prompt,
+            // Without this, a message that comes too late would start a turn on its own.
+            "_meta": { "steering": { "idleBehavior": "promptRequired" } },
+        });
+        let request = self.request("_session/steering", params)?;
+        self.steering = Some(Steering { request, message });
+        Ok(())
+    }
+
+    fn wait_for_end(&mut self, id: &str) {
+        for message in &mut self.queue.messages {
+            if message.id == id {
+                message.when = When::AfterTurn;
+                self.queue_changed = true;
+            }
+        }
+        self.save();
+    }
+
+    /// Handles what the agent says about a message that was passed into the turn.
+    fn steered(&mut self, answer: Result<Box<RawValue>, acp::RpcError>) {
+        let Some(Steering { message, .. }) = self.steering.take() else {
+            return;
+        };
+        let outcome = answer.ok().and_then(|answer| read::<Steered>(&answer).ok());
+        match outcome.as_ref().map(|steered| steered.outcome.as_str()) {
+            Some("injected" | "startedNewTurn") => {
+                if let Some(Queued { text, images, .. }) = self.take_out(&message) {
+                    self.transcript.say(text, images);
+                    self.save();
+                }
+            }
+            Some("promptRequired") => self.hold = true,
+            _ => self.wait_for_end(&message),
+        }
+    }
+
+    /// The message as the agent gets it.
+    async fn blocks(&mut self, said: &Said) -> Result<Value, End> {
+        let sees_images = self.agent()?.sees_images;
+        let mut blocks = Vec::new();
+        if !said.text.trim().is_empty() {
+            blocks.push(json!({ "type": "text", "text": said.text }));
+        }
+        for image in &said.images {
+            blocks.push(if sees_images {
+                let block = self.agents.images.for_agent(image).await;
+                block.map_err(|error| {
+                    let name = &image.name;
+                    End::NotAccepted(format!("ADE cannot read the image \"{name}\": {error}"))
+                })?
+            } else {
+                let path = self.agents.images.path(image);
+                let text = format!("The user added an image: {}", path.display());
+                json!({ "type": "text", "text": text })
+            });
+        }
+        Ok(blocks.into())
     }
 
     async fn save_now(&mut self) -> Result<(), String> {
+        let mut work = self.transcript.take();
+        work.queue = self.take_queue();
         let saved = self
             .agents
             .store
-            .save(&self.id, self.transcript.take())
+            .save(&self.id, work)
             .map_err(|error| error.to_string())?;
         match saved.await {
             Ok(saved) => saved.map(drop),
@@ -337,11 +598,15 @@ impl Conversation {
         }
     }
 
-    /// Runs one turn, whose text is already saved. An error means that the server stops.
-    async fn turn(&mut self, text: &str, received: std::time::Instant) -> Result<(), End> {
-        let end = match self.work(text, received).await {
+    /// Runs one turn, whose message is already saved. An error means that the server stops.
+    async fn turn(&mut self, said: &Said, received: std::time::Instant) -> Result<(), End> {
+        self.user_stops = false;
+        self.hurried = false;
+        self.hold = false;
+        let end = match self.work(said, received).await {
             Ok(end) | Err(end) => end,
         };
+        self.steering = None;
         match end {
             // The next server adds a notice to a turn that was cut.
             End::Closing => {
@@ -350,6 +615,16 @@ impl Conversation {
             }
             End::Stopped | End::Failed(_) => self.end_agent().await,
             End::Reason(_) | End::Refused(_) | End::NotAccepted(_) => {}
+        }
+        let ended_well = match &end {
+            End::Reason(reason) if reason == "end_turn" => true,
+            // A stop has paused the queue already. What the user sent after it may go.
+            End::Reason(reason) if reason == "cancelled" => self.user_stops,
+            End::Stopped => self.user_stops,
+            _ => false,
+        };
+        if !ended_well {
+            self.pause();
         }
         self.finish(&end);
         Ok(())
@@ -390,7 +665,8 @@ impl Conversation {
         self.save();
     }
 
-    async fn work(&mut self, text: &str, received: std::time::Instant) -> Result<End, End> {
+    async fn work(&mut self, said: &Said, received: std::time::Instant) -> Result<End, End> {
+        self.check_folder()?;
         if self.agent.is_none()
             && let Err(end) = self.connect().await
         {
@@ -402,7 +678,7 @@ impl Conversation {
         self.set_options().await?;
         self.set_ask_mode().await?;
 
-        let prompt = json!([{ "type": "text", "text": text }]);
+        let prompt = self.blocks(said).await?;
         let params = json!({ "sessionId": self.agent()?.session, "prompt": prompt });
         let id = self.request("session/prompt", params)?;
         let mut clock = Some(Clock {
@@ -410,7 +686,22 @@ impl Conversation {
             sent: std::time::Instant::now(),
         });
         let mut stop_by = None;
+        if self.hurried && !self.agent()?.steers {
+            self.user_stops = true;
+            self.stop_turn()?;
+            stop_by = Some(Instant::now() + STOP_TIME);
+        }
+        // The turn is over, but the agent still has to say whether it took a last message.
+        let mut ended: Option<End> = None;
         loop {
+            if self.steering.is_none()
+                && let Some(end) = ended
+            {
+                return Ok(end);
+            }
+            if stop_by.is_none() && ended.is_none() {
+                self.steer().await?;
+            }
             match self.next(stop_by).await? {
                 Next::Message(
                     Message::Response {
@@ -419,18 +710,32 @@ impl Conversation {
                     },
                     _,
                 ) if answered == id => {
-                    return match result {
+                    ended = Some(match result {
                         Ok(result) => match read::<acp::Prompted>(&result) {
                             Ok(prompted) => {
                                 self.worked = true;
-                                Ok(End::Reason(prompted.stop_reason))
+                                End::Reason(prompted.stop_reason)
                             }
-                            Err(_) => Err(Broken::Unreadable.into()),
+                            Err(_) => return Err(Broken::Unreadable.into()),
                         },
                         // An error can be how an agent reacts to being stopped.
-                        Err(_) if stop_by.is_some() => Ok(End::Reason("cancelled".to_owned())),
-                        Err(problem) => Ok(End::Refused(problem)),
-                    };
+                        Err(_) if self.user_stops => End::Reason("cancelled".to_owned()),
+                        Err(problem) => End::Refused(problem),
+                    });
+                    stop_by = Some(Instant::now() + STOP_TIME);
+                }
+                Next::Message(
+                    Message::Response {
+                        id: answered,
+                        result,
+                    },
+                    _,
+                ) if self
+                    .steering
+                    .as_ref()
+                    .is_some_and(|s| s.request == answered) =>
+                {
+                    self.steered(result);
                 }
                 // Nobody will answer it any more.
                 Next::Message(Message::Permission { id, .. }, _) if stop_by.is_some() => {
@@ -441,7 +746,8 @@ impl Conversation {
                 }
                 Next::Message(message, bytes) => {
                     let arrived = std::time::Instant::now();
-                    self.follow(message, bytes)?;
+                    self.hold &= !matches!(message, Message::Update { .. });
+                    self.follow(message, bytes).await?;
                     if self.transcript.has_open_text()
                         && let Some(clock) = clock.take()
                     {
@@ -449,13 +755,58 @@ impl Conversation {
                     }
                 }
                 Next::Command(Command::Stop) => {
+                    self.pause();
+                    self.user_stops = true;
                     self.stop_turn()?;
                     stop_by.get_or_insert(Instant::now() + STOP_TIME);
                 }
+                Next::Command(Command::WaitingNow { id, reply }) => {
+                    let steers = self.agent()?.steers && stop_by.is_none();
+                    let result = self.hurry(&id, steers).await;
+                    let stop = result.is_ok() && !steers;
+                    let _ = reply.send(result);
+                    if stop && stop_by.is_none() {
+                        self.user_stops = true;
+                        self.stop_turn()?;
+                        stop_by = Some(Instant::now() + STOP_TIME);
+                    }
+                }
                 Next::Command(command) => self.obey(command).await?,
-                Next::TimeIsUp => return Err(End::Stopped),
+                // Nobody knows whether the agent took the last message, so the user decides.
+                Next::TimeIsUp => {
+                    if let Some(end) = ended {
+                        self.pause();
+                        return Ok(end);
+                    }
+                    return Err(End::Stopped);
+                }
             }
         }
+    }
+
+    /// Lets a message go before all others.
+    async fn hurry(&mut self, id: &str, into_turn: bool) -> Result<(), String> {
+        if self.is_steering(id) {
+            return Ok(());
+        }
+        let when = if into_turn {
+            When::NextStep
+        } else {
+            When::AfterTurn
+        };
+        self.put_first(id, when)?;
+        self.save_now().await
+    }
+
+    /// Nothing may start in a copy that is being deleted.
+    fn check_folder(&self) -> Result<(), End> {
+        let session = self.agents.session(&self.id);
+        let folder = session.and_then(|session| session.folder);
+        if folder.is_some_and(|folder| self.agents.in_use.is_going(Path::new(&folder))) {
+            let text = "ADE is deleting the folder of this session";
+            return Err(End::Failed(text.to_owned()));
+        }
+        Ok(())
     }
 
     /// Writes down how long the first text took, split between ADE and the agent.
@@ -518,6 +869,8 @@ impl Conversation {
             mode: None,
             mode_option: None,
             offers: Vec::new(),
+            steers: false,
+            sees_images: false,
         });
 
         // Links are only for signing in, which has a process of its own.
@@ -526,6 +879,17 @@ impl Conversation {
         if started.protocol_version != 1 {
             return Err(failed("This agent speaks another version of the protocol"));
         }
+
+        let abilities = Abilities {
+            steers: started.steers(),
+            sees_images: started.agent_capabilities.prompt_capabilities.image,
+        };
+        let agent = self.agent()?;
+        (agent.steers, agent.sees_images) = (abilities.steers, abilities.sees_images);
+        self.queue_work(Work {
+            abilities: Some(abilities),
+            ..Work::default()
+        });
 
         let mut params = json!({ "cwd": live.folder, "mcpServers": [] });
         let can = started.agent_capabilities;
@@ -584,7 +948,7 @@ impl Conversation {
     }
 
     fn save_options(&mut self, offers: Vec<Offer>, for_new_sessions: bool) {
-        self.queue(Work {
+        self.queue_work(Work {
             options: Some(Options {
                 offers,
                 chosen: self.chosen.clone(),
@@ -763,13 +1127,26 @@ impl Conversation {
                         self.agent()?.mode = Some(mode);
                     }
                 }
-                Next::Message(message, bytes) => self.follow(message, bytes)?,
+                Next::Message(message, bytes) => self.follow(message, bytes).await?,
                 Next::Command(
-                    command @ (Command::Prompt { .. }
-                    | Command::Retry { .. }
-                    | Command::SetOption { .. }),
+                    command @ (Command::Retry { .. }
+                    | Command::SetOption { .. }
+                    | Command::End { .. }),
                 ) if self.applying => self.later.push_back(command),
-                Next::Command(Command::Stop) => return Err(End::Stopped),
+                Next::Command(Command::Stop) => {
+                    self.pause();
+                    self.user_stops = true;
+                    // It was sent before the stop.
+                    for command in std::mem::take(&mut self.later) {
+                        match command {
+                            Command::Retry { reply, .. } => {
+                                let _ = reply.send(Err("Stopped".to_owned()));
+                            }
+                            command => self.later.push_back(command),
+                        }
+                    }
+                    return Err(End::Stopped);
+                }
                 Next::Command(command) => self.obey(command).await?,
                 Next::TimeIsUp => {
                     let text = format!("{} did not answer in time", self.agent_name());
@@ -811,13 +1188,33 @@ impl Conversation {
     }
 
     /// Handles a message that is not the answer to a waiting request.
-    fn follow(&mut self, message: Message, bytes: usize) -> Result<(), End> {
+    async fn follow(&mut self, message: Message, bytes: usize) -> Result<(), End> {
         match message {
             Message::Update { session, update } if session == self.agent()?.session => {
-                self.worked |= matches!(update, Update::Text { .. } | Update::Tool { .. });
+                self.worked |= matches!(
+                    update,
+                    Update::Text { .. } | Update::Picture { .. } | Update::Tool { .. }
+                );
                 match update {
                     Update::Text { text, message_id } => self.transcript.text(&text, message_id),
-                    Update::Tool { patch, new } => self.transcript.tool(patch, new, bytes)?,
+                    Update::Picture {
+                        picture,
+                        message_id,
+                    } => match self.take_picture(picture).await {
+                        Some(ToolContent::Image(image)) => self.transcript.image(image),
+                        Some(ToolContent::Text(text)) => self.transcript.text(&text, message_id),
+                        _ => {}
+                    },
+                    Update::Plan(entries) => self.transcript.plan(entries),
+                    Update::Tool { mut patch, new } => {
+                        for content in patch.content.iter_mut().flatten() {
+                            if let ToolContent::Picture(picture) = content {
+                                let taken = self.take_picture(picture.clone()).await;
+                                *content = taken.unwrap_or(ToolContent::Text(String::new()));
+                            }
+                        }
+                        self.transcript.tool(patch, new, bytes)?;
+                    }
                     Update::Mode(mode) => self.agent()?.mode = Some(mode),
                     Update::Settings(settings) => self.take_settings(&settings, false)?,
                     Update::Other => {}
@@ -862,11 +1259,51 @@ impl Conversation {
         Ok(())
     }
 
+    /// Keeps an image of the agent. What ADE cannot show becomes a line with its name.
+    async fn take_picture(&mut self, picture: acp::Picture) -> Option<ToolContent> {
+        if self.transcript.leaves_images_out() {
+            return None;
+        }
+        let folder = self.agents.session(&self.id)?.folder?;
+        match self.agents.images.take(picture, &folder).await {
+            Ok(image) => self
+                .transcript
+                .take_image(&image)
+                .then_some(ToolContent::Image(image)),
+            Err(name) => Some(ToolContent::Text(format!("[image: {name}]"))),
+        }
+    }
+
     /// Handles a command that does not start or stop a turn.
     async fn obey(&mut self, command: Command) -> Result<(), End> {
         match command {
-            Command::Prompt { reply, .. } | Command::Retry { reply, .. } => {
+            Command::Prompt {
+                said, when, reply, ..
+            } => {
+                let _ = reply.send(self.wait(said, when).await);
+            }
+            Command::Retry { reply, .. } | Command::End { reply } => {
                 let _ = reply.send(Err(BUSY.to_owned()));
+            }
+            Command::WaitingRemove { id, reply } => {
+                let result = if self.is_steering(&id) {
+                    Err("The agent is already getting this message".to_owned())
+                } else if self.take_out(&id).is_none() {
+                    Err(NOT_WAITING.to_owned())
+                } else {
+                    self.save_now().await
+                };
+                let _ = reply.send(result);
+            }
+            // The agent gets ready, so there is nothing to stop yet.
+            Command::WaitingNow { id, reply } => {
+                let result = self.hurry(&id, true).await;
+                self.hurried |= result.is_ok();
+                let _ = reply.send(result);
+            }
+            Command::WaitingResume { reply } => {
+                self.resume();
+                let _ = reply.send(self.save_now().await);
             }
             Command::Answer {
                 row_id,
@@ -909,8 +1346,14 @@ impl Conversation {
                 let _ = reply.send(self.choose(option_id, value).await);
             }
             // Between turns, there can still be an approval for work in the background.
-            Command::Stop if self.transcript.has_open_rows() => self.stop_turn()?,
-            Command::Stop | Command::Release => {}
+            Command::Stop => {
+                self.pause();
+                if self.transcript.has_open_rows() {
+                    self.stop_turn()?;
+                }
+                self.save();
+            }
+            Command::Release => {}
         }
         Ok(())
     }
@@ -959,19 +1402,25 @@ impl Conversation {
     /// Queues what the transcript has collected.
     fn save(&mut self) {
         let mut work: Work = self.transcript.take();
-        if work.bodies.is_empty() {
+        work.queue = self.take_queue();
+        if work.bodies.is_empty() && work.queue.is_none() {
             return;
         }
         if self.worked {
             work.agent_session = self.remember.take();
         }
-        self.queue(work);
+        self.queue_work(work);
         if self.transcript.take_look() {
             self.look.notify_one();
         }
     }
 
-    fn queue(&mut self, work: Work) {
+    /// The messages that wait, if they are not on disk like this.
+    fn take_queue(&mut self) -> Option<Arc<Queue>> {
+        std::mem::take(&mut self.queue_changed).then(|| Arc::new(self.queue.clone()))
+    }
+
+    fn queue_work(&mut self, work: Work) {
         let bytes = work.size();
         match self.agents.store.save(&self.id, work) {
             Ok(saved) => self.unsaved.push_back((bytes, saved)),

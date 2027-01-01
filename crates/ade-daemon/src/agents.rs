@@ -15,9 +15,11 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::changes::{self, Looks};
-use crate::conversation::Conversation;
+use crate::conversation::{Conversation, Said};
+use crate::copies::InUse;
 use crate::git::{self, Git, Place};
-use crate::model::{Content, Session};
+use crate::images::Images;
+use crate::model::{Content, Image, Session, When};
 use crate::options::{self, Chosen, Offer};
 use crate::process::Program;
 use crate::store::{self, NewSession, Store, Work};
@@ -28,6 +30,8 @@ use crate::{log, worktrees};
 const MAX_PROCESSES: usize = 4;
 /// How long to wait for an idle agent to make room.
 const ROOM_TIME: Duration = Duration::from_secs(5);
+/// How long an idle agent may take to end.
+const END_TIME: Duration = Duration::from_secs(15);
 const MAX_TITLE: usize = 80;
 const MAX_ICON: u64 = 64 * 1024;
 pub const FULL: &str = "4 agents are already working. Stop one, or wait until one is done";
@@ -35,8 +39,24 @@ pub const FULL: &str = "4 agents are already working. Stop one, or wait until on
 /// What an app asks of a session.
 pub enum Command {
     Prompt {
-        text: String,
+        said: Said,
+        /// Counts only while the agent works.
+        when: When,
         received: Instant,
+        reply: Reply,
+    },
+    /// Takes back a message that waits.
+    WaitingRemove {
+        id: String,
+        reply: Reply,
+    },
+    /// Sends a message that waits without more waiting.
+    WaitingNow {
+        id: String,
+        reply: Reply,
+    },
+    /// Goes on with the messages that wait.
+    WaitingResume {
         reply: Reply,
     },
     Answer {
@@ -65,6 +85,10 @@ pub enum Command {
     /// Ends an idle agent, because another one needs the room, or because it does not know about
     /// a sign-in or sign-out.
     Release,
+    /// Ends an idle agent, because its folder goes away. An error when it works.
+    End {
+        reply: Reply,
+    },
 }
 
 /// An error is for the user to read.
@@ -82,6 +106,7 @@ pub struct Task {
     pub agent: String,
     pub folder: String,
     pub text: String,
+    pub images: Vec<Image>,
     /// Work in a separate copy of the project.
     pub worktree: bool,
     pub options: Chosen,
@@ -92,7 +117,9 @@ pub struct Agents {
     /// The pictures of the agents, as addresses.
     icons: BTreeMap<String, String>,
     /// The folder for separate copies of projects.
-    worktrees: PathBuf,
+    pub worktrees: PathBuf,
+    pub in_use: InUse,
+    pub images: Images,
     pub looks: Looks,
     pub store: Arc<Store>,
     pub tasks: TaskTracker,
@@ -153,6 +180,7 @@ impl Agents {
         file: Option<&Path>,
         worktrees: PathBuf,
         store: Arc<Store>,
+        images: Images,
         tasks: TaskTracker,
         stop: CancellationToken,
         sign_in_time: Duration,
@@ -181,6 +209,8 @@ impl Agents {
             programs,
             icons,
             worktrees,
+            in_use: InUse::default(),
+            images,
             looks: Looks::default(),
             store,
             tasks,
@@ -241,11 +271,15 @@ impl Agents {
     /// for the user to read.
     pub async fn create(self: &Arc<Self>, task: Task) -> Result<Result<Session, String>> {
         let received = Instant::now();
-        let (agent, text) = (task.agent, task.text);
+        let agent = task.agent;
+        let said = Said {
+            text: task.text,
+            images: task.images,
+        };
         if self.program(&agent).is_none() {
             return Ok(Err(format!("this server has no agent \"{agent}\"")));
         }
-        let Some(title) = title(&text) else {
+        let Some(title) = title(&said) else {
             return Ok(Err("write a task first".to_owned()));
         };
         let folder = match check_folder(&task.folder) {
@@ -272,6 +306,7 @@ impl Agents {
             base: None,
             chosen: task.options,
             model,
+            copy: None,
         };
         let copy = if task.worktree {
             let folder = Path::new(&new.folder);
@@ -287,6 +322,7 @@ impl Agents {
                 Err(problem) => return Ok(Err(problem)),
             };
             new.folder = copy.folder.to_string_lossy().into_owned();
+            new.copy = copy.top.to_str().map(str::to_owned);
             new.branch = Some(copy.branch.clone());
             new.base = Some(copy.base.clone());
             Some(copy)
@@ -302,7 +338,7 @@ impl Agents {
 
         let id = format!("live-{}", crate::random_id());
         let mut transcript = Transcript::default();
-        transcript.user(text.clone());
+        transcript.user(said.text.clone(), said.images.clone());
         let work = Work {
             create: Some(new),
             ..transcript.take()
@@ -318,7 +354,7 @@ impl Agents {
             return Err(anyhow!(error));
         }
         let session = self.session(&id).context("the new session is missing")?;
-        self.contact(&id, Some((transcript, text, received)));
+        self.contact(&id, Some((transcript, said, received)));
         Ok(Ok(session))
     }
 
@@ -375,7 +411,7 @@ impl Agents {
     fn contact(
         self: &Arc<Self>,
         id: &str,
-        first: Option<(Transcript, String, Instant)>,
+        first: Option<(Transcript, Said, Instant)>,
     ) -> mpsc::Sender<Command> {
         let mut contacts = lock(&self.contacts);
         if let Some(contact) = contacts.get(id) {
@@ -400,6 +436,25 @@ impl Agents {
         let conversation = Conversation::new(Arc::clone(self), id.to_owned(), queue, idle, look);
         self.tasks.spawn(conversation.run(first));
         commands
+    }
+
+    /// Ends the agent of a session that has no work. An error is for the user to read.
+    pub async fn end_idle(&self, id: &str) -> Result<(), String> {
+        let commands = lock(&self.contacts)
+            .get(id)
+            .map(|contact| contact.commands.clone());
+        let Some(commands) = commands else {
+            return Ok(());
+        };
+        let (reply, ended) = oneshot::channel();
+        let busy = "A session in this folder is busy. Try again";
+        commands
+            .try_send(Command::End { reply })
+            .map_err(|_| busy)?;
+        match tokio::time::timeout(END_TIME, ended).await {
+            Ok(Ok(ended)) => ended,
+            _ => Err(busy.to_owned()),
+        }
     }
 
     /// Finds room for one more process. If there is none, the agent that was idle for the longest
@@ -447,9 +502,13 @@ pub fn lock<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
     mutex.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
-/// The first line of the task that has words, at most 80 characters.
-fn title(text: &str) -> Option<String> {
-    let line = text.lines().map(str::trim).find(|line| !line.is_empty())?;
+/// The first line of the task that has words, at most 80 characters. Otherwise the name of the
+/// first image.
+fn title(said: &Said) -> Option<String> {
+    let mut lines = said.text.lines().map(str::trim);
+    let line = lines
+        .find(|line| !line.is_empty())
+        .or_else(|| said.images.first().map(|image| image.name.as_str()))?;
     Some(line.chars().take(MAX_TITLE).collect())
 }
 
@@ -469,7 +528,14 @@ pub async fn folder_state(folder: &str) -> Result<FolderState, String> {
         let Some(place) = git.place().await? else {
             return Ok(None);
         };
-        let args = ["status", "--porcelain", "-z", "--ignore-submodules=dirty"];
+        let args = [
+            "status",
+            "--porcelain",
+            "-z",
+            // Also against settings that hide new files.
+            "--untracked-files=normal",
+            "--ignore-submodules=dirty",
+        ];
         let dirty = git.says_anything(args).await?;
         Ok::<_, git::Problem>(Some((place.branch, dirty)))
     };
@@ -535,6 +601,12 @@ mod tests {
 
     #[test]
     fn title_should_be_the_first_line_with_words() {
+        let title = |text: &str| {
+            title(&Said {
+                text: text.to_owned(),
+                images: Vec::new(),
+            })
+        };
         assert_eq!(title("\n  Fix it \nnow").as_deref(), Some("Fix it"));
         assert_eq!(title(&"é".repeat(90)), Some("é".repeat(80)));
         assert_eq!(title(" \n\t"), None);

@@ -1,4 +1,4 @@
-// Message types from docs/speed-test.md, docs/real-agent.md and docs/sessions.md. Later these come from the Rust types.
+// Message types from docs/speed-test.md, docs/real-agent.md, docs/sessions.md and docs/chat.md. Later these come from the Rust types.
 
 export type SessionStatus = "running" | "needs_you" | "done";
 
@@ -29,6 +29,42 @@ export type Session = {
   model: string | null;
   /** Where it works. Null for a made-up session. */
   folder: string | null;
+  /** Its agent can read a message in the middle of a turn. */
+  steers: boolean;
+  /** Its agent takes images. Otherwise it gets the path of the file. Missing while the server doesn't know. */
+  seesImages?: boolean | null;
+};
+
+/** `id` is the SHA-256 of the file. The server read the rest from the file itself. The name is someone's own text. */
+export type Image = {
+  id: string;
+  type: "image/png" | "image/jpeg" | "image/gif" | "image/webp";
+  width: number;
+  height: number;
+  bytes: number;
+  name: string;
+};
+
+/** When the agent reads a message that waits. */
+export type When = "next_step" | "after_turn";
+export type Waiting = { id: string; text: string; images: Image[]; when: When };
+export type PlanEntry = { text: string; status: "pending" | "in_progress" | "completed" };
+
+/** An image of a session, and the index of its row. */
+export type PlacedImage = { row: number; image: Image };
+
+/** One turn of a live session, in row indexes. `end` is the last row, and null while it runs. */
+export type Turn = {
+  start: number;
+  end: number | null;
+  startedAt: number;
+  endedAt: number | null;
+  steps: number;
+  images: number;
+  /** Rows that stay visible when it is folded. */
+  keep: number[];
+  /** The changes of the session grew while it ran. */
+  changed?: boolean;
 };
 
 /** One choice in a question. */
@@ -52,13 +88,16 @@ export type NoticeLevel = "info" | "error";
 export type NoticeAction = "sign_in";
 
 export type AdeEvent = { seq: number; ts: number } & (
-  | { kind: "user"; rowId: string; text: string }
+  | { kind: "user"; rowId: string; text: string; images?: Image[] }
   | { kind: "text_start"; rowId: string }
   | { kind: "text_delta"; rowId: string; text: string }
   | { kind: "text_end"; rowId: string }
   | { kind: "tool_start"; rowId: string; verb: string; target: string }
   | { kind: "tool_update"; rowId: string; verb: string; target: string }
-  | { kind: "tool_end"; rowId: string; ok: boolean; result: string; preview: string; outputBytes: number }
+  | { kind: "tool_end"; rowId: string; ok: boolean; result: string; preview: string; outputBytes: number; images?: Image[] }
+  /** These two make a row or change one. Without `index`, nobody could tell which while the row is not in memory. */
+  | { kind: "image"; rowId: string; index?: number; image: Image }
+  | { kind: "plan"; rowId: string; index?: number; entries: PlanEntry[] }
   | { kind: "ask"; rowId: string; title: string; detail: string; detailBytes: number; options: Option[] }
   | { kind: "ask_end"; rowId: string; answer: string | null }
   | { kind: "question"; rowId: string; message: string; fields: Field[] }
@@ -68,7 +107,7 @@ export type AdeEvent = { seq: number; ts: number } & (
 );
 
 export type Row = { id: string; index: number; firstSeq: number; lastSeq: number; ts: number } & (
-  | { type: "user"; text: string }
+  | { type: "user"; text: string; images?: Image[] }
   | { type: "text"; text: string; done: boolean }
   | {
       type: "tool";
@@ -78,7 +117,10 @@ export type Row = { id: string; index: number; firstSeq: number; lastSeq: number
       result: string;
       preview: string;
       outputBytes: number;
+      images?: Image[];
     }
+  | { type: "images"; images: Image[] }
+  | { type: "plan"; entries: PlanEntry[] }
   | {
       type: "ask";
       title: string;
@@ -93,9 +135,10 @@ export type Row = { id: string; index: number; firstSeq: number; lastSeq: number
   | { type: "notice"; level: NoticeLevel; text: string; action?: NoticeAction }
 );
 
-export type RowsPage = { session: Session; rows: Row[]; seq: number };
+/** `plan` is the plan of the running turn. */
+export type RowsPage = { session: Session; rows: Row[]; seq: number; plan?: PlanEntry[] | null };
 /** An agent that the server can start. The name is for people. The icon is a `data:` address. */
-export type Agent = { id: string; name: string; icon?: string | null };
+export type Agent = { id: string; name: string; icon?: string | null; seesImages?: boolean | null };
 /** A choice that the agent offers for a session: its model, or how hard it thinks. */
 export type AgentOption = {
   id: string;
@@ -131,7 +174,7 @@ export type SignInState =
   | { step: "done" }
   | { step: "closed"; error: string | null };
 
-export type NewSession = { agent: string; folder: string; text: string; worktree?: boolean; options?: Record<string, string> };
+export type NewSession = { agent: string; folder: string; text: string; worktree?: boolean; options?: Record<string, string>; images?: string[] };
 /** What Git knows about a folder. */
 export type FolderInfo = { git: boolean; branch: string | null; dirty: boolean };
 export type DiffFile = { path: string; patch: string };
@@ -149,13 +192,41 @@ export type Changes =
   /** `more` is the number of files that were left out. */
   | { git: true; rev: number; branch: string | null; base: string; files: ChangedFile[]; more: number };
 
+/** One thing in a folder of a session. */
+export type FileEntry = { name: string; kind: "folder" | "file" | "link"; bytes: number };
+/** Folders first. `more` is the number of entries that were left out. */
+export type Folder = { entries: FileEntry[]; more: number };
+/** `cut` means that the text is only the start of the file. */
+export type FileContent = { text: string; bytes: number; cut: boolean; binary: boolean; image: Image | null };
+/** Best matches first. */
+export type FoundFiles = { paths: string[]; more: boolean };
+
+/** A separate copy of a project that ADE made. */
+export type Copy = {
+  path: string;
+  project: string;
+  branch: string | null;
+  /** Null when counting took too long. */
+  bytes: number | null;
+  sessionId: string | null;
+  /** It has changes that are not committed. Null when Git gave no answer. */
+  dirty: boolean | null;
+  /** What is gone for good when the copy is deleted. */
+  lost: { files: number; names: string[] } | null;
+};
+/** Where sessions and copies are kept, and how much space they take. */
+export type Computer = { data: string; dataBytes: number | null; worktrees: string; copies: Copy[] };
+
 export type TermMode = "shell" | "flood";
 
 export type ClientMessage =
   | { type: "hello"; token?: string }
   | { type: "subscribe"; sessionId: string; afterSeq: number }
   | { type: "unsubscribe"; sessionId: string }
-  | { type: "prompt"; sessionId: string; text: string }
+  | { type: "prompt"; sessionId: string; text: string; images?: string[]; when?: When }
+  | { type: "waiting_remove"; sessionId: string; id: string }
+  | { type: "waiting_now"; sessionId: string; id: string }
+  | { type: "waiting_resume"; sessionId: string }
   | { type: "answer"; sessionId: string; rowId: string; optionId: string }
   | { type: "reply"; sessionId: string; rowId: string; result: "answered" | "declined"; content?: Content }
   | { type: "set_option"; sessionId: string; optionId: string; value: string }
@@ -179,6 +250,9 @@ export type ServerMessage =
   | { type: "events"; sessionId: string; events: AdeEvent[] }
   | { type: "reset"; sessionId: string; seq: number }
   | { type: "session"; session: Session }
+  | { type: "waiting"; sessionId: string; paused: boolean; messages: Waiting[] }
+  /** When a turn starts or ends. */
+  | { type: "turn"; sessionId: string; turn: Turn }
   /** The choices of its agent changed, so ask for them again. */
   | { type: "options"; sessionId: string }
   | { type: "sign_in"; agent: string; state: SignInState }

@@ -1,36 +1,49 @@
 import type { QuestionRow, Row, SessionView } from "@ade/client";
-import { memo, useCallback, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
+import { memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type MouseEvent } from "react";
 import { answerWords } from "./answers.ts";
 import { Ask } from "./ask.tsx";
 import { probe } from "./bench.ts";
 import { getNow, subscribeNow } from "./clock.ts";
 import { client, entry, list } from "./core.ts";
+import { filePath } from "./file-path.ts";
+import type { Fold } from "./folds.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { outputs } from "./kept.ts";
 import { Markdown } from "./markdown.tsx";
+import { ImageGroup, SmallImages } from "./picture.tsx";
+import { PlanList } from "./plan.tsx";
 import { age } from "./session-list.ts";
+import { Chosen, FoldLine, Result } from "./turn-parts.tsx";
+import { closeViewer, getShown, subscribeViewer, type Shown } from "./viewer-store.ts";
 
 export const Transcript = memo(function Transcript() {
-  const { view, start, end } = useSyncExternalStore(list.subscribe, list.getRange);
+  const { view, start, end, folds, result } = useSyncExternalStore(list.subscribe, list.getRange);
   const scroller = useRef<HTMLDivElement>(null);
   const sizer = useRef<HTMLDivElement>(null);
   const block = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => list.attach(scroller.current!, sizer.current!, block.current!), []);
 
   const rows = [];
-  if (view) for (let i = start; i < end; i++) rows.push(<RowView key={`${view.id}:${i}`} view={view} index={i} />);
+  if (view) {
+    for (const [from, to] of folds.visible(start, end)) {
+      for (let i = from; i < to; i++) rows.push(<RowView key={`${view.id}:${i}`} view={view} index={i} fold={folds.lines.get(i)} bare={folds.bare.has(i)} result={i === result} />);
+    }
+  }
   return (
-    <div ref={scroller} className="transcript" data-testid="transcript" role="log" aria-live="off" aria-label="Conversation" tabIndex={0}>
-      <div ref={sizer} className="sizer">
-        <div ref={block} className="rows">{rows}</div>
+    <>
+      <div ref={scroller} className="transcript" data-testid="transcript" role="log" aria-live="off" aria-label="Conversation" tabIndex={0}>
+        <div ref={sizer} className="sizer">
+          <div ref={block} className="rows">{rows}</div>
+        </div>
       </div>
-    </div>
+      <ViewerPlace />
+    </>
   );
 });
 
 /** Listens to its own row only, so text that is added to one row leaves the others alone. */
-const RowView = memo(function RowView({ view, index }: { view: SessionView; index: number }) {
+const RowView = memo(function RowView({ view, index, fold, bare, result }: { view: SessionView; index: number; fold: Fold | undefined; bare: boolean; result: boolean }) {
   const subscribe = useCallback((listener: () => void) => view.subscribeRow(index, listener), [view, index]);
   const row = useSyncExternalStore(subscribe, () => view.state.row(index));
   const element = useCallback((node: HTMLDivElement | null) => (node ? list.addRow(node, index) : undefined), [index]);
@@ -41,29 +54,62 @@ const RowView = memo(function RowView({ view, index }: { view: SessionView; inde
     drawn.current = { row };
   }
 
+  const line = fold && <FoldLine fold={fold} />;
+  // The row itself is folded away with the rest of its turn. Only the line of the turn is here.
+  if (bare) return <div ref={element} className="row folded">{line}</div>;
   if (!row) {
     return (
-      <div ref={element} className="row" data-testid="row" data-index={index} aria-busy style={{ height: list.heightOf(index) }}>
-        <div className="placeholder" />
+      <div ref={element} className="row" data-testid="row" data-index={index} aria-busy>
+        {line}
+        <div style={{ height: list.heightOf(index) }}><div className="placeholder" /></div>
       </div>
     );
   }
-  return (
-    <div ref={element} className={`row ${row.type}`} data-testid="row" data-index={index}>
-      {row.type === "user" ? <div className="bubble">{row.text}</div>
+  const content = (
+    <>
+      {row.type === "user" ? <UserMessage sessionId={view.id} row={row} />
         : row.type === "text" ? <Markdown text={row.text} />
+        : row.type === "images" ? <ImageGroup sessionId={view.id} row={row.index} images={row.images} />
+        : row.type === "plan" ? <section className="plan-box" aria-label="Plan"><h2>Plan</h2><PlanList entries={row.entries} /></section>
         : row.type === "tool" ? <Tool sessionId={view.id} row={row} />
         // The key keeps a click for one approval from ever reaching another.
         : row.type === "ask" ? <Ask key={row.id} sessionId={view.id} row={row} />
         : row.type === "question" ? <Asked row={row} />
         : <Notice view={view} row={row} />}
+      {result && <Result sessionId={view.id} />}
+    </>
+  );
+  return (
+    <div ref={element} className={`row ${row.type}`} data-testid="row" data-index={index}>
+      {line ? <>{line}<div className="under">{content}</div></> : content}
     </div>
   );
 });
 
+function UserMessage({ sessionId, row }: { sessionId: string; row: Extract<Row, { type: "user" }> }) {
+  return (
+    <>
+      {row.images && <SmallImages sessionId={sessionId} row={row.index} images={row.images} />}
+      {(row.text !== "" || !row.images) && <div className="bubble">{row.text}</div>}
+    </>
+  );
+}
+
+/** The viewer loads when the user opens the first image. */
+function ViewerPlace() {
+  const shown = useSyncExternalStore(subscribeViewer, getShown);
+  const [Viewer, setViewer] = useState<ComponentType<{ first: Shown }>>();
+  useEffect(() => {
+    if (shown && !Viewer) import("./viewer.tsx").then((module) => setViewer(() => module.default), () => closeViewer(shown));
+  }, [shown, Viewer]);
+  return shown && Viewer ? <Viewer key={`${shown.sessionId}:${shown.row}:${shown.nth}`} first={shown} /> : null;
+}
+
 /** A question in the chat. The card above the composer is where it is answered. */
 function Asked({ row }: { row: QuestionRow }) {
   const since = useSyncExternalStore(subscribeNow, () => (row.state === "open" ? age(row.ts, getNow()) : ""));
+  const folded = useSyncExternalStore(list.subscribe, () => list.getRange().folds.isKept(row.index));
+  if (folded && row.state !== "open") return <Chosen row={row} />;
   if (row.state === "open") {
     return <div className="waiting"><Icon name="alert" /><span>Waiting for your answer</span><span className="since">{since}</span></div>;
   }
@@ -110,6 +156,9 @@ function SignInButton({ view, row }: { view: SessionView; row: NoticeRow }) {
 /** By the server's own words for what a tool does. */
 const TOOLS: Record<string, IconName> = { Read: "file", Edit: "edit", Delete: "remove", Move: "move", Search: "search", Run: "terminal", Think: "think", Fetch: "web" };
 
+/** What these work on is one file. */
+const FILES = new Set(["Read", "Edit"]);
+
 type ToolRow = Extract<Row, { type: "tool" }>;
 const LONGEST_OUTPUT = 200_000;
 
@@ -135,15 +184,22 @@ function Tool({ sessionId, row }: { sessionId: string; row: ToolRow }) {
     }, () => setOutput(`${row.preview}\n[The full output could not be loaded]`));
   };
   const result = row.state === "running" ? "Running" : row.result;
+  const { openFile } = entry;
+  const folder = useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === sessionId)?.folder);
+  const file = openFile && FILES.has(row.verb) ? filePath(folder, row.target) : undefined;
+  const show = () => openFile!(sessionId, file!.path, file!.line);
+  const click = (event: MouseEvent) => (file && (event.target as Element).closest(".path") ? show() : toggle());
   return (
     <>
-      <button type="button" className="tool-line" aria-expanded={open} onClick={toggle}>
+      <button type="button" className="tool-line" aria-expanded={open} onClick={click}>
         <Icon name={TOOLS[row.verb] ?? "tool"} />
         <span className="verb">{row.verb}</span>
-        <span className="target code-order">{showHidden(row.target).text}</span>
+        <span className="target code-order">{file ? <span className="path">{showHidden(row.target).text}</span> : showHidden(row.target).text}</span>
         <span className={`result ${row.state}`}>{result}</span>
       </button>
+      {row.images && <SmallImages sessionId={sessionId} row={row.index} images={row.images} />}
       {open && <pre className="output">{output ?? row.preview}</pre>}
+      {open && file && <button type="button" className="quiet-button open-file" onClick={show}>Open the file</button>}
     </>
   );
 }

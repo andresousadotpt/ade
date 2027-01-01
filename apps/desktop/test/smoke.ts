@@ -41,7 +41,7 @@ async function launch(): Promise<{ app: ElectronApplication; page: Page }> {
   const { ADE_URL, ADE_TOKEN, ADE_AGENTS, ...env } = process.env;
   const app = await _electron.launch({
     executablePath: electron, args: [join(root, "apps/desktop")],
-    env: { ...(env as Record<string, string>), ADE_BENCH: "1", ADE_DAEMON: daemon!, ADE_DATA: data, ADE_USER_DATA: join(folder, "user"), ADE_WORKTREES: join(folder, "worktrees") },
+    env: { ...(env as Record<string, string>), ADE_BENCH: "1", ADE_WINDOW: "hidden", ADE_DAEMON: daemon!, ADE_DATA: data, ADE_USER_DATA: join(folder, "user"), ADE_WORKTREES: join(folder, "worktrees") },
   });
   const page = await app.firstWindow();
   page.on("console", (m) => { if (m.type() === "error" || m.type() === "warning") console.log(`     page: ${m.text().slice(0, 300)}`); });
@@ -307,7 +307,9 @@ try {
   await page.keyboard.press("Alt+KeyD");
   check("Option keys belong to the terminal", (await page.locator('[data-testid="diff"]').count()) === 0);
   await page.click('[data-testid="session-s2"]');
-  check("another session hides them, and they stay", (await terminals.count()) === 4 && !(await page.locator(".side").isVisible()));
+  // The change waits for the next frame.
+  await page.locator(".side").waitFor({ state: "hidden" });
+  check("another session hides them, and they stay", (await terminals.count()) === 4);
   await page.keyboard.press("Alt+KeyD");
   await page.locator('[data-testid="diff"]').waitFor();
   await page.keyboard.press("Alt+KeyD");
@@ -337,7 +339,7 @@ try {
     return { stayed: location.href === before, popup: popup === null, remote, node: typeof (window as any).require, keys: Object.keys(window.ade) };
   });
   check("no navigation, windows, remote requests or Node", safe.stayed && safe.popup && safe.remote === "blocked" && safe.node === "undefined", safe);
-  check("the page gets exactly these from the shell", safe.keys.sort().join() === "bench,connection,openLink,pickFolder", safe.keys);
+  check("the page gets exactly these from the shell", safe.keys.sort().join() === "bench,connection,notify,onOpenSession,openLink,pickFolder,setTextSize,version", safe.keys);
 
   // Start again from the cache
   await sleep(2_200);

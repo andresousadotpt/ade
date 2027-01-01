@@ -244,20 +244,36 @@ try {
   // A message while the agent works, and stop during text
   await say(page, "slow");
   await until("slow text arrives", async () => (await lastText(page)).includes("piece 3"));
+  await say(page, "note this");
+  await until("the agent reads a message at its next step", async () => (await page.locator(".row.text", { hasText: "Read: note this" }).count()) === 1);
   await page.fill(composer, "do this next");
-  await page.press(composer, "Enter");
-  await until("the refusal is shown", async () => ((await page.locator(".composer [role=status]").textContent()) ?? "") !== "");
-  check("the composer keeps a refused message", (await page.inputValue(composer)) === "do this next");
+  await page.press(composer, "ControlOrMeta+Enter");
+  const waiting = page.locator('[data-testid="waiting"]');
+  await until("a message waits for the end of the turn", async () => (await waiting.count()) === 1 && (await page.inputValue(composer)) === "");
   await page.evaluate(() => window.__adeBench.resetStats());
   await sleep(700);
   const live = await page.evaluate(() => window.__adeBench.stats());
   check("text redraws only its own row, once per frame", live.maxCommitsPerFrame === 1 && live.otherRowRenders === 0, live);
   await page.click('[data-testid="stop"]');
   await idle(page);
-  check("the kept message can be sent afterwards", (await page.inputValue(composer)) === "do this next");
-  await page.press(composer, "Enter");
+  await until("after Stop it stays, and says why", async () => ((await waiting.textContent()) ?? "").includes("Paused because you stopped"));
+  await page.click('[data-testid="waiting-now"]');
   await until("the agent answers it", async () => (await lastText(page)) === "You said: do this next");
   await idle(page);
+  check("nothing waits any more", (await waiting.count()) === 0);
+
+  // Images and folding, with the real server
+  await say(page, "image 2");
+  await until("the images of the agent are shown", async () => (await page.locator('[data-testid="image"] img[src^="blob:"]').count()) === 2);
+  await idle(page);
+  await say(page, "work 12");
+  await until("the work is done", async () => (await status(page)) === "Done" && (await page.locator(".row.tool").count()) > 5);
+  await say(page, "hello again");
+  await until("the turn before folds", async () => (await page.locator('[data-testid="fold"]').count()) > 0);
+  await idle(page);
+  await page.locator('[data-testid="fold"]').last().click();
+  await until("a click opens it", async () => (await page.locator(".row.tool").count()) > 5);
+  await page.locator('[data-testid="fold"]').last().click();
 
   // A question
   await say(page, "question");
@@ -303,8 +319,9 @@ try {
   await page.click('[data-testid="model-choice"][data-value="large"]');
   await until("the model is chosen", async () => ((await page.locator('[data-testid="model"]').textContent()) ?? "").startsWith("Large"));
   await say(page, "model");
+  // Not "Done": that can still be the state of the turn before.
+  await until("the agent works with it", async () => (await lastText(page)).startsWith("large "));
   await idle(page);
-  check("the agent works with it", (await lastText(page)).startsWith("large "), await lastText(page));
 
   // Settling
   await page.click('[data-testid="more"]');

@@ -25,11 +25,12 @@ use tokio::sync::{oneshot, watch};
 
 use crate::log;
 use crate::model::{
-    AskState, ChangeCounts, Event, EventBody, Level, QuestionState, Reply, Row, RowBody, Session,
-    Status, ToolState, Waiting,
+    AskState, ChangeCounts, Event, EventBody, Image, Level, QuestionState, Queue, Reply, Row,
+    RowBody, Session, Status, Step, ToolState, Turn, Waiting,
 };
 use crate::options::{self, Chosen, Offer};
 use crate::transcript::row_id;
+use crate::turns::{self, LastTurn};
 
 pub const DB_FILE: &str = "ade.sqlite3";
 
@@ -63,7 +64,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     branch     TEXT,
     worktree   INTEGER NOT NULL DEFAULT 0,
     changes    TEXT,
-    model      TEXT
+    model      TEXT,
+    steers     INTEGER NOT NULL DEFAULT 0,
+    sees_images INTEGER
 );
 -- json is the complete event, exactly as it is sent.
 CREATE TABLE IF NOT EXISTS events (
@@ -92,7 +95,7 @@ CREATE TABLE IF NOT EXISTS outputs (
 );
 -- Sessions with a real agent. agent_session is the agent's own id, needed to continue it.
 -- base is the commit that was current at the start, or empty when there was none. rev and digest
--- belong to the last look at the changes. offers and chosen are JSON.
+-- belong to the last look at the changes. offers, chosen and queue are JSON.
 CREATE TABLE IF NOT EXISTS live (
     session       INTEGER PRIMARY KEY,
     folder        TEXT NOT NULL,
@@ -101,12 +104,45 @@ CREATE TABLE IF NOT EXISTS live (
     rev           INTEGER NOT NULL DEFAULT 0,
     digest        TEXT,
     offers        TEXT,
-    chosen        TEXT
+    chosen        TEXT,
+    queue         TEXT
 );
 -- What each agent offered for its last new session, as JSON.
 CREATE TABLE IF NOT EXISTS offers (
     agent TEXT PRIMARY KEY,
     json  TEXT NOT NULL
+);
+-- What each agent said that it can do, when it last started.
+CREATE TABLE IF NOT EXISTS abilities (
+    agent       TEXT PRIMARY KEY,
+    steers      INTEGER NOT NULL,
+    sees_images INTEGER NOT NULL
+);
+-- The turns of live sessions, as JSON.
+CREATE TABLE IF NOT EXISTS turns (
+    session INTEGER NOT NULL,
+    num     INTEGER NOT NULL,
+    json    TEXT NOT NULL,
+    PRIMARY KEY (session, num)
+) WITHOUT ROWID;
+-- Image files that the server keeps, and the rows that show them.
+CREATE TABLE IF NOT EXISTS images (
+    id       TEXT PRIMARY KEY,
+    json     TEXT NOT NULL,
+    added_at INTEGER NOT NULL
+);
+CREATE TABLE IF NOT EXISTS image_uses (
+    session INTEGER NOT NULL,
+    idx     INTEGER NOT NULL,
+    image   TEXT NOT NULL,
+    PRIMARY KEY (session, idx, image)
+) WITHOUT ROWID;
+CREATE INDEX IF NOT EXISTS image_uses_by_image ON image_uses (image);
+-- The separate copies of projects that ADE made. path is the top folder, without links.
+CREATE TABLE IF NOT EXISTS copies (
+    path    TEXT PRIMARY KEY,
+    project TEXT NOT NULL,
+    session TEXT
 );
 -- Connected phones. key_hash is the SHA-256 of the key, which only the phone has.
 CREATE TABLE IF NOT EXISTS phones (
@@ -127,11 +163,14 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "worktree", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "changes", "TEXT"),
     ("sessions", "model", "TEXT"),
+    ("sessions", "steers", "INTEGER NOT NULL DEFAULT 0"),
+    ("sessions", "sees_images", "INTEGER"),
     ("live", "base", "TEXT"),
     ("live", "rev", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "digest", "TEXT"),
     ("live", "offers", "TEXT"),
     ("live", "chosen", "TEXT"),
+    ("live", "queue", "TEXT"),
 ];
 
 /// A session and its number in the database.
@@ -141,6 +180,22 @@ pub struct Entry {
     pub session: Session,
     /// Grows when its options change, so that apps ask for them again. Not saved.
     pub options_rev: u64,
+    /// The messages that wait.
+    pub queue: Arc<Queue>,
+    /// The turn that runs, or the last one.
+    pub turn: Option<Arc<LastTurn>>,
+}
+
+impl Entry {
+    pub fn new(num: i64, session: Session) -> Self {
+        Self {
+            num,
+            session,
+            options_rev: 0,
+            queue: Arc::default(),
+            turn: None,
+        }
+    }
 }
 
 /// The committed state of every session, by id.
@@ -161,8 +216,25 @@ pub struct Work {
     pub waiting: Option<Waiting>,
     pub look: Option<Look>,
     pub options: Option<Options>,
-    /// The user's decision. It counts only when the session is done.
+    /// The user's decision. It counts only when the session is done and no message waits.
     pub settled: Option<bool>,
+    /// New image files that the agent sent.
+    pub images: Vec<Image>,
+    /// The messages that wait after these events.
+    pub queue: Option<Arc<Queue>>,
+    /// A turn starts with the first of these events.
+    pub turn_starts: bool,
+    /// The turn ends with the last of these events.
+    pub turn_ends: bool,
+    pub abilities: Option<Abilities>,
+}
+
+/// What an agent said that it can do.
+#[derive(Debug, Clone, Copy)]
+pub struct Abilities {
+    /// Read a message in the middle of a turn.
+    pub steers: bool,
+    pub sees_images: bool,
 }
 
 /// What a look at the folder of a session found.
@@ -199,6 +271,22 @@ impl Work {
             .sum();
         outputs + texts
     }
+
+    /// There is nothing but events.
+    fn has_only_events(&self) -> bool {
+        self.create.is_none()
+            && self.agent_session.is_none()
+            && self.outputs.is_empty()
+            && self.waiting.is_none()
+            && self.look.is_none()
+            && self.options.is_none()
+            && self.settled.is_none()
+            && self.images.is_empty()
+            && self.queue.is_none()
+            && !self.turn_starts
+            && !self.turn_ends
+            && self.abilities.is_none()
+    }
 }
 
 pub struct NewSession {
@@ -212,6 +300,8 @@ pub struct NewSession {
     pub base: Option<String>,
     pub chosen: Chosen,
     pub model: Option<String>,
+    /// The top folder of the copy that ADE made for it.
+    pub copy: Option<String>,
 }
 
 /// What the server must know to continue a session with a real agent.
@@ -483,7 +573,7 @@ fn add_new_columns(conn: &mut Connection) -> Result<()> {
 /// Adds a job, or joins its piece of text to the previous one of the same row.
 fn add_to_batch(batch: &mut Vec<Append>, job: Append) {
     if job.join
-        && job.work.agent_session.is_none()
+        && job.work.has_only_events()
         && let [EventBody::TextDelta { row_id, text }] = job.work.bodies.as_slice()
         && let Some(before) = batch.iter_mut().rev().find(|j| j.session == job.session)
         && let Some(EventBody::TextDelta {
@@ -520,23 +610,43 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
                 tx.prepare_cached("UPDATE live SET agent_session = ?2 WHERE session = ?1")?
                     .execute(params![entry.num, agent_session])?;
             }
+            if let Some(abilities) = job.work.abilities {
+                save_abilities(&tx, entry, abilities)?;
+            }
+            for image in &job.work.images {
+                save_image(&tx, image)?;
+            }
+            if job.work.turn_starts {
+                turns::start(entry, now);
+            }
             for (row_id, text) in &job.work.outputs {
                 save_output(&tx, entry.num, row_id, text)?;
             }
             for body in &job.work.bodies {
                 apply(&tx, entry, now, body.clone())?;
             }
+            if job.work.turn_starts || job.work.turn_ends {
+                turns::save(&tx, entry, job.work.turn_ends.then_some(now))?;
+            }
+            if let Some(queue) = &job.work.queue {
+                tx.prepare_cached("UPDATE live SET queue = ?2 WHERE session = ?1")?
+                    .execute(params![entry.num, serde_json::to_string(&**queue)?])?;
+                entry.queue = Arc::clone(queue);
+            }
+            let can_settle = entry.queue.messages.is_empty();
             let session = &mut entry.session;
             if session.status == Status::NeedsYou && job.work.waiting.is_some() {
                 session.waiting = job.work.waiting;
             }
             if let Some(settled) = job.work.settled
                 && session.status == Status::Done
+                && (can_settle || !settled)
             {
                 session.settled = settled;
             }
             if let Some(look) = &job.work.look {
                 save_look(&tx, entry, look)?;
+                turns::note_changes(&tx, entry, now)?;
             }
             if let Some(options) = &job.work.options {
                 save_options(&tx, entry, options)?;
@@ -568,10 +678,13 @@ fn create_session(
             serde_json::to_string(&new.chosen)?
         ],
     )?;
-    Ok(Entry {
+    if let Some(copy) = &new.copy {
+        save_copy(conn, copy, &new.project, id)?;
+    }
+    let abilities = read_abilities(conn, &new.agent)?;
+    Ok(Entry::new(
         num,
-        options_rev: 0,
-        session: Session {
+        Session {
             id: id.to_owned(),
             title: new.title.clone(),
             project: new.project.clone(),
@@ -589,8 +702,66 @@ fn create_session(
             worktree: new.worktree,
             changes: None,
             model: new.model.clone(),
+            steers: abilities.is_some_and(|abilities| abilities.steers),
+            sees_images: abilities.map(|abilities| abilities.sees_images),
         },
-    })
+    ))
+}
+
+fn save_abilities(conn: &Connection, entry: &mut Entry, new: Abilities) -> Result<()> {
+    entry.session.steers = new.steers;
+    entry.session.sees_images = Some(new.sees_images);
+    conn.prepare_cached("INSERT OR REPLACE INTO abilities VALUES (?1, ?2, ?3)")?
+        .execute(params![entry.session.agent, new.steers, new.sees_images])?;
+    Ok(())
+}
+
+/// Nothing before the first start of this agent.
+pub fn read_abilities(conn: &Connection, agent: &str) -> Result<Option<Abilities>> {
+    Ok(conn
+        .prepare_cached("SELECT steers, sees_images FROM abilities WHERE agent = ?1")?
+        .query_row([agent], |row| {
+            Ok(Abilities {
+                steers: row.get(0)?,
+                sees_images: row.get(1)?,
+            })
+        })
+        .optional()?)
+}
+
+pub fn read_all_abilities(conn: &Connection) -> Result<HashMap<String, Abilities>> {
+    let mut statement = conn.prepare("SELECT agent, steers, sees_images FROM abilities")?;
+    let abilities = statement.query_map([], |row| {
+        let abilities = Abilities {
+            steers: row.get(1)?,
+            sees_images: row.get(2)?,
+        };
+        Ok((row.get(0)?, abilities))
+    })?;
+    Ok(abilities.collect::<rusqlite::Result<_>>()?)
+}
+
+/// Notes that the server has this image file.
+pub fn save_image(conn: &Connection, image: &Image) -> Result<()> {
+    conn.prepare_cached("INSERT OR REPLACE INTO images (id, json, added_at) VALUES (?1, ?2, ?3)")?
+        .execute(params![image.id, serde_json::to_string(image)?, now_ms()])?;
+    Ok(())
+}
+
+pub fn read_image(conn: &Connection, id: &str) -> Result<Option<Image>> {
+    let json: Option<String> = conn
+        .prepare_cached("SELECT json FROM images WHERE id = ?1")?
+        .query_row([id], |row| row.get(0))
+        .optional()?;
+    Ok(json.map(|json| serde_json::from_str(&json)).transpose()?)
+}
+
+pub fn save_copy(conn: &Connection, path: &str, project: &str, session: &str) -> Result<()> {
+    conn.prepare_cached(
+        "INSERT OR REPLACE INTO copies (path, project, session) VALUES (?1, ?2, ?3)",
+    )?
+    .execute([path, project, session])?;
+    Ok(())
 }
 
 fn save_look(conn: &Connection, entry: &mut Entry, look: &Look) -> Result<()> {
@@ -659,6 +830,7 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions) -> Result<()>
                     result: "failed".to_owned(),
                     preview: String::new(),
                     output_bytes: 0,
+                    images: Vec::new(),
                 },
             })
             .collect();
@@ -674,23 +846,70 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions) -> Result<()>
         for body in bodies {
             apply(&tx, entry, now_ms(), body)?;
         }
+        turns::save(&tx, entry, Some(now_ms()))?;
         save_session(&tx, entry)?;
     }
     Ok(tx.commit()?)
 }
 
 /// Saves one event, and updates its row and `entry`. The caller saves `entry` and commits.
-pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, body: EventBody) -> Result<()> {
+pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody) -> Result<()> {
     let num = entry.num;
     let session = &mut entry.session;
     let seq = session.last_seq + 1;
     let ts = ts.max(session.updated_at);
 
-    match &body {
-        EventBody::User { row_id, text } => {
-            let row = RowBody::User { text: text.clone() };
+    match &mut body {
+        EventBody::User {
+            row_id,
+            text,
+            images,
+        } => {
+            let row = RowBody::User {
+                text: text.clone(),
+                images: images.clone(),
+            };
             session.settled = false;
+            save_uses(conn, num, session.row_count, images)?;
             insert_row(conn, num, session, row_id, seq, ts, &row)?;
+        }
+        EventBody::Image {
+            row_id,
+            index,
+            image,
+        } => {
+            let known = index_of(conn, num, row_id)?;
+            *index = known.unwrap_or(session.row_count);
+            save_uses(conn, num, *index, std::slice::from_ref(image))?;
+            if known.is_some() {
+                let mut row = read_body(conn, num, row_id)?;
+                let RowBody::Images { images } = &mut row else {
+                    bail!("an image in a row that has no images");
+                };
+                images.push(image.clone());
+                finish_row(conn, num, row_id, seq, &row)?;
+            } else {
+                let images = vec![image.clone()];
+                let row = RowBody::Images { images };
+                insert_row(conn, num, session, row_id, seq, ts, &row)?;
+            }
+        }
+        EventBody::Plan {
+            row_id,
+            index,
+            entries,
+        } => {
+            let known = index_of(conn, num, row_id)?;
+            *index = known.unwrap_or(session.row_count);
+            let row = RowBody::Plan {
+                entries: entries.clone(),
+            };
+            if known.is_some() {
+                finish_row(conn, num, row_id, seq, &row)?;
+            } else {
+                insert_row(conn, num, session, row_id, seq, ts, &row)?;
+                turns::set_plan(conn, num, &mut entry.turn, row_id)?;
+            }
         }
         EventBody::TextStart { row_id } => {
             let row = RowBody::Text {
@@ -702,7 +921,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, body: EventBody) -> 
         EventBody::TextDelta { row_id, .. } => {
             let changed = conn
                 .prepare_cached("UPDATE rows SET last_seq = ?3 WHERE session = ?1 AND id = ?2")?
-                .execute(params![num, row_id, seq])?;
+                .execute(params![num, &*row_id, seq])?;
             if changed != 1 {
                 bail!("text for an unknown row");
             }
@@ -710,7 +929,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, body: EventBody) -> 
         EventBody::TextEnd { row_id } => {
             let first: i64 = conn
                 .prepare_cached("SELECT first_seq FROM rows WHERE session = ?1 AND id = ?2")?
-                .query_row(params![num, row_id], |row| row.get(0))?;
+                .query_row(params![num, &*row_id], |row| row.get(0))?;
             let row = RowBody::Text {
                 text: join_text(conn, num, row_id, first, seq)?,
                 done: true,
@@ -729,6 +948,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, body: EventBody) -> 
                 result: String::new(),
                 preview: String::new(),
                 output_bytes: 0,
+                images: Vec::new(),
             };
             insert_row(conn, num, session, row_id, seq, ts, &row)?;
         }
@@ -738,7 +958,13 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, body: EventBody) -> 
             result,
             preview,
             output_bytes,
+            images,
         } => {
+            if !images.is_empty()
+                && let Some(index) = index_of(conn, num, row_id)?
+            {
+                save_uses(conn, num, index, images)?;
+            }
             let RowBody::Tool { verb, target, .. } = read_body(conn, num, row_id)? else {
                 bail!("a tool ended in a row that is not a tool");
             };
@@ -753,6 +979,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, body: EventBody) -> 
                 result: result.clone(),
                 preview: preview.clone(),
                 output_bytes: *output_bytes,
+                images: images.clone(),
             };
             finish_row(conn, num, row_id, seq, &row)?;
         }
@@ -898,6 +1125,22 @@ fn insert_row(
     Ok(())
 }
 
+fn index_of(conn: &Connection, num: i64, row_id: &str) -> Result<Option<i64>> {
+    Ok(conn
+        .prepare_cached("SELECT idx FROM rows WHERE session = ?1 AND id = ?2")?
+        .query_row(params![num, row_id], |row| row.get(0))
+        .optional()?)
+}
+
+/// Notes which images a row shows, so that their files stay.
+fn save_uses(conn: &Connection, num: i64, index: i64, images: &[Image]) -> Result<()> {
+    for image in images {
+        conn.prepare_cached("INSERT OR IGNORE INTO image_uses VALUES (?1, ?2, ?3)")?
+            .execute(params![num, index, image.id])?;
+    }
+    Ok(())
+}
+
 fn read_body(conn: &Connection, num: i64, row_id: &str) -> Result<RowBody> {
     let body: String = conn
         .prepare_cached("SELECT body FROM rows WHERE session = ?1 AND id = ?2")?
@@ -920,11 +1163,11 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
     conn.prepare_cached(
         "INSERT INTO sessions
              (num, id, title, project, agent, worktree, status, last_seq, row_count, updated_at,
-              status_at, waiting, settled, branch, changes, model)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16)
+              status_at, waiting, settled, branch, changes, model, steers, sees_images)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18)
          ON CONFLICT (num) DO UPDATE SET status = ?7, last_seq = ?8, row_count = ?9,
              updated_at = ?10, status_at = ?11, waiting = ?12, settled = ?13, branch = ?14,
-             changes = ?15, model = ?16",
+             changes = ?15, model = ?16, steers = ?17, sees_images = ?18",
     )?
     .execute(params![
         entry.num,
@@ -948,6 +1191,8 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
             .map(|changes| serde_json::to_string(&changes))
             .transpose()?,
         s.model,
+        s.steers,
+        s.sees_images,
     ])?;
     Ok(())
 }
@@ -979,61 +1224,78 @@ pub fn now_ms() -> i64 {
 const SESSION_COLUMNS: &str =
     "num, id, title, project, agent, status, last_seq, row_count, updated_at,
      (SELECT folder FROM live WHERE live.session = sessions.num) AS folder,
-     status_at, waiting, settled, branch, worktree, changes, model";
+     (SELECT queue FROM live WHERE live.session = sessions.num) AS queue,
+     status_at, waiting, settled, branch, worktree, changes, model, steers, sees_images";
 
 fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let status: String = row.get("status")?;
     let waiting: Option<String> = row.get("waiting")?;
     let folder: Option<String> = row.get("folder")?;
     let changes: Option<String> = row.get("changes")?;
+    let queue: Option<String> = row.get("queue")?;
+    let mut queue: Queue = queue
+        .and_then(|json| serde_json::from_str(&json).ok())
+        .unwrap_or_default();
+    // After a restart, nothing starts by itself.
+    queue.paused = !queue.messages.is_empty();
     Ok(Entry {
-        num: row.get("num")?,
-        options_rev: 0,
-        session: Session {
-            id: row.get("id")?,
-            title: row.get("title")?,
-            project: row.get("project")?,
-            agent: row.get("agent")?,
-            status: match status.as_str() {
-                "running" => Status::Running,
-                "needs_you" => Status::NeedsYou,
-                _ => Status::Done,
+        queue: Arc::new(queue),
+        ..Entry::new(
+            row.get("num")?,
+            Session {
+                id: row.get("id")?,
+                title: row.get("title")?,
+                project: row.get("project")?,
+                agent: row.get("agent")?,
+                status: match status.as_str() {
+                    "running" => Status::Running,
+                    "needs_you" => Status::NeedsYou,
+                    _ => Status::Done,
+                },
+                last_seq: row.get("last_seq")?,
+                row_count: row.get("row_count")?,
+                updated_at: row.get("updated_at")?,
+                live: folder.is_some(),
+                status_at: row.get("status_at")?,
+                waiting: waiting.map(|waiting| match waiting.as_str() {
+                    "question" => Waiting::Question,
+                    _ => Waiting::Approval,
+                }),
+                settled: row.get("settled")?,
+                folder,
+                branch: row.get("branch")?,
+                worktree: row.get("worktree")?,
+                changes: changes.and_then(|json| serde_json::from_str(&json).ok()),
+                model: row.get("model")?,
+                steers: row.get("steers")?,
+                sees_images: row.get("sees_images")?,
             },
-            last_seq: row.get("last_seq")?,
-            row_count: row.get("row_count")?,
-            updated_at: row.get("updated_at")?,
-            live: folder.is_some(),
-            status_at: row.get("status_at")?,
-            waiting: waiting.map(|waiting| match waiting.as_str() {
-                "question" => Waiting::Question,
-                _ => Waiting::Approval,
-            }),
-            settled: row.get("settled")?,
-            folder,
-            branch: row.get("branch")?,
-            worktree: row.get("worktree")?,
-            changes: changes.and_then(|json| serde_json::from_str(&json).ok()),
-            model: row.get("model")?,
-        },
+        )
     })
 }
 
 fn load_sessions(conn: &Connection) -> Result<Sessions> {
     let mut statement = conn.prepare(&format!("SELECT {SESSION_COLUMNS} FROM sessions"))?;
     let entries = statement.query_map([], read_entry)?;
-    entries
-        .map(|entry| entry.map(|e| (e.session.id.clone(), e)))
-        .collect::<rusqlite::Result<_>>()
-        .map_err(Into::into)
+    let mut sessions = Sessions::new();
+    for entry in entries {
+        let mut entry = entry?;
+        entry.turn = turns::read_last(conn, entry.num)?.map(Arc::new);
+        sessions.insert(entry.session.id.clone(), entry);
+    }
+    Ok(sessions)
 }
 
-/// Rows from `start`, or the last rows, with the session as it was at the same commit.
-pub fn read_rows(
-    conn: &Connection,
-    num: i64,
-    start: Option<i64>,
-    limit: i64,
-) -> Result<(Session, Vec<Row>)> {
+/// A part of the chat, with the session as it was at the same commit.
+pub struct Page {
+    pub session: Session,
+    pub rows: Vec<Row>,
+    /// Of the running turn.
+    pub plan: Option<Vec<Step>>,
+}
+
+/// Rows from `start`, or the last rows.
+pub fn read_rows(conn: &Connection, num: i64, start: Option<i64>, limit: i64) -> Result<Page> {
     // One transaction, so that the session, the rows and the streaming text agree.
     let tx = conn.unchecked_transaction()?;
     let session = tx
@@ -1063,7 +1325,38 @@ pub fn read_rows(
         }
         rows.push(row);
     }
-    Ok((session, rows))
+    let plan = match turns::read_last(&tx, num)? {
+        Some(LastTurn {
+            turn: Turn { end: None, .. },
+            plan: Some(row_id),
+            ..
+        }) => match read_body(&tx, num, &row_id)? {
+            RowBody::Plan { entries } if !entries.is_empty() => Some(entries),
+            _ => None,
+        },
+        _ => None,
+    };
+    Ok(Page {
+        session,
+        rows,
+        plan,
+    })
+}
+
+/// Every image in the chat of a session, with the index of its row.
+pub fn read_images(conn: &Connection, num: i64) -> Result<Vec<(i64, Image)>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT idx, body FROM rows WHERE session = ?1
+            AND idx IN (SELECT idx FROM image_uses WHERE session = ?1) ORDER BY idx",
+    )?;
+    let mut found = statement.query([num])?;
+    let mut images = Vec::new();
+    while let Some(row) = found.next()? {
+        let index: i64 = row.get(0)?;
+        let body: RowBody = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+        images.extend(body.images().iter().map(|image| (index, image.clone())));
+    }
+    Ok(images)
 }
 
 /// Joins the pieces of one text row from its events.
@@ -1123,7 +1416,7 @@ pub fn read_offers(conn: &Connection, agent: &str) -> Result<Vec<Offer>> {
 
 /// The last message of the user, if the agent refused it because nobody was signed in. This looks
 /// at how the last turn ended, so it also works after a restart, and only once.
-pub fn read_refused_message(conn: &Connection, num: i64) -> Result<Option<String>> {
+pub fn read_refused_message(conn: &Connection, num: i64) -> Result<Option<(String, Vec<Image>)>> {
     let refused: bool = conn.query_row(
         "SELECT EXISTS (
            SELECT 1
@@ -1140,14 +1433,20 @@ pub fn read_refused_message(conn: &Connection, num: i64) -> Result<Option<String
     if !refused {
         return Ok(None);
     }
-    Ok(conn
+    let body: Option<String> = conn
         .query_row(
-            "SELECT body ->> 'text' FROM rows WHERE session = ?1 AND body ->> 'type' = 'user'
+            "SELECT body FROM rows WHERE session = ?1 AND body ->> 'type' = 'user'
               ORDER BY idx DESC LIMIT 1",
             [num],
             |row| row.get(0),
         )
-        .optional()?)
+        .optional()?;
+    Ok(
+        match body.map(|body| serde_json::from_str(&body)).transpose()? {
+            Some(RowBody::User { text, images }) => Some((text, images)),
+            _ => None,
+        },
+    )
 }
 
 /// Reads the next events after `after`, or says that the reader is too far behind.

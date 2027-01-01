@@ -15,6 +15,8 @@ export const built = (name: string) => {
   if (!file) throw new Error(`Build ${name} first`);
   return file;
 };
+/** Another folder with apps/desktop and packages/ui, built like in this one. */
+const builtApp = argument("--app") ?? root;
 export const shots = argument("--shots");
 if (shots) mkdirSync(shots, { recursive: true });
 
@@ -40,8 +42,8 @@ export async function launch(env: Record<string, string>): Promise<{ app: Electr
   const electron = (await import("electron")).default as unknown as string;
   const { ADE_URL, ADE_TOKEN, ADE_AGENTS, ...rest } = process.env;
   const app = await _electron.launch({
-    executablePath: electron, args: [join(root, "apps/desktop")],
-    env: { ...(rest as Record<string, string>), ADE_BENCH: "1", ADE_USER_DATA: join(folder, "user"), ADE_WORKTREES: join(folder, "worktrees"), ...env },
+    executablePath: electron, args: [join(builtApp, "apps/desktop")],
+    env: { ...(rest as Record<string, string>), ADE_BENCH: "1", ADE_WINDOW: "hidden", ADE_USER_DATA: join(folder, "user"), ADE_WORKTREES: join(folder, "worktrees"), ...env },
   });
   const page = await app.firstWindow();
   page.setDefaultTimeout(10_000);

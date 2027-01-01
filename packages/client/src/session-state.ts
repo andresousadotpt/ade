@@ -1,4 +1,4 @@
-import type { AdeEvent, Row, RowsPage } from "./protocol.ts";
+import type { AdeEvent, PlanEntry, Row, RowsPage } from "./protocol.ts";
 import type { Ledger } from "./stats.ts";
 
 export const PAGE_SIZE = 100;
@@ -16,11 +16,13 @@ function finished(row: Row): boolean {
   }
 }
 
+/** Parts of a list of rows, each from a start up to an end that is not in it. */
+export type Runs = [start: number, end: number][];
 export type QuestionRow = Extract<Row, { type: "question" }>;
 export type ApplyResult = "applied" | "ignored" | "gap";
 
 /** A saved copy of the end of a session. Rows, number and count always belong together. */
-export type Snapshot = { rows: Row[]; seq: number; rowCount: number };
+export type Snapshot = { rows: Row[]; seq: number; rowCount: number; plan?: PlanEntry[] | null };
 
 /**
  * The rows of one session that are in memory, by index. Most of a long session is missing.
@@ -39,6 +41,8 @@ export class SessionState {
   /** Changed since the last takeChanges(). */
   readonly dirtyRows = new Set<number>();
   countChanged = false;
+  /** The plan of the running turn. */
+  plan: PlanEntry[] | null = null;
   /** Indexes of the questions that wait for an answer. */
   readonly #questions = new Set<number>();
 
@@ -80,10 +84,19 @@ export class SessionState {
   }
 
   #fold(event: AdeEvent): void {
-    if (event.kind === "status") return;
+    if (event.kind === "status") {
+      if (event.status === "done") this.plan = null;
+      return;
+    }
     const { seq, ts, rowId } = event;
     if (event.kind === "user") {
-      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "user", text: event.text });
+      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "user", text: event.text, ...(event.images?.length ? { images: event.images } : {}) });
+      return;
+    }
+    if (event.kind === "plan") this.plan = event.entries;
+    if ((event.kind === "plan" || event.kind === "image") && !this.#indexById.has(rowId) && (event.index ?? this.rowCount) >= this.rowCount) {
+      const base = { id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts };
+      this.#append(event.kind === "plan" ? { ...base, type: "plan", entries: event.entries } : { ...base, type: "images", images: [event.image] });
       return;
     }
     if (event.kind === "text_start") {
@@ -135,9 +148,10 @@ export class SessionState {
     else if (event.kind === "tool_end" && row.type === "tool") {
       next = {
         ...row, state: event.ok ? "ok" : "failed", result: event.result,
-        preview: event.preview, outputBytes: event.outputBytes, lastSeq: seq,
+        preview: event.preview, outputBytes: event.outputBytes, lastSeq: seq, ...(event.images?.length ? { images: event.images } : {}),
       };
-    }
+    } else if (event.kind === "plan" && row.type === "plan") next = { ...row, entries: event.entries, lastSeq: seq };
+    else if (event.kind === "image" && row.type === "images") next = { ...row, images: [...row.images, event.image], lastSeq: seq };
     if (next) this.#put(next);
   }
 
@@ -175,6 +189,7 @@ export class SessionState {
     }
     this.lastSeq = snapshot.seq;
     this.rowCount = snapshot.rowCount;
+    this.plan = snapshot.plan ?? null;
     this.loaded = true;
     this.countChanged = true;
     this.#touched.clear();
@@ -213,8 +228,8 @@ export class SessionState {
     return fresh;
   }
 
-  /** Forget the rows furthest from `center`, a page at a time, until the limit holds. */
-  trim(center: number, maxRows = this.#maxRows): void {
+  /** Forget the rows furthest from `center`, a page at a time, until the limit holds. Rows that are needed stay. */
+  trim(center: number, maxRows = this.#maxRows, needed: Runs = []): void {
     if (this.#rows.size <= maxRows) return;
     const pages = new Map<number, number[]>();
     for (const index of this.#rows.keys()) {
@@ -228,7 +243,7 @@ export class SessionState {
     const far = [...pages.keys()].sort((a, b) => Math.abs(b - middle) - Math.abs(a - middle));
     for (const page of far) {
       if (this.#rows.size <= maxRows) return;
-      for (const index of pages.get(page)!) this.#drop(index);
+      for (const index of pages.get(page)!) if (!needed.some(([start, end]) => index >= start && index < end)) this.#drop(index);
     }
   }
 
@@ -241,7 +256,7 @@ export class SessionState {
       rows.push(row);
     }
     rows.reverse();
-    return { rows, seq: this.lastSeq, rowCount: this.rowCount };
+    return { rows, seq: this.lastSeq, rowCount: this.rowCount, plan: this.plan };
   }
 
   takeChanges(): { rows: number[]; count: boolean } {

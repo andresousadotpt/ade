@@ -2,17 +2,21 @@ import type { Agent, AgentOption } from "@ade/client";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
 import { AgentIcon } from "./agent-icon.tsx";
 import { closeNewSession, getScreen, isMac, openSession, openSignIn, subscribeScreen } from "./app.ts";
+import { AttachButtons, Attached, useAttachments } from "./attach.tsx";
+import { attach, detach, readyToSend } from "./attachments.ts";
 import { client } from "./core.ts";
 import { newSession, rememberChoices, restoreChoices } from "./drafts.ts";
 import { useFolderInfo } from "./folder-info.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
-
+import { imagesIn } from "./image-files.ts";
 import { Menu } from "./menu.tsx";
 import { ModelMenu } from "./model-menu.tsx";
 
 const words = (text: string) => showHidden(text).text;
 const NONE: AgentOption[] = [];
+/** The name of this form for its images. */
+const DRAFT = "";
 
 /** What an agent offered the last time, with the user's choices for this session in it. */
 function useAgentOptions(agent: string, connected: boolean, chosen: Record<string, string>): AgentOption[] {
@@ -45,6 +49,8 @@ export function NewSession({ canClose }: { canClose: boolean }) {
   const folder = fields.folder.trim();
   const { checked, check } = useFolderInfo(folder, connected);
   const options = useAgentOptions(fields.agent, connected, fields.options);
+  const attached = useAttachments(DRAFT).all.length > 0;
+  const agent = agents?.find(({ id }) => id === fields.agent);
 
   const change = (part: Partial<typeof fields>) => {
     Object.assign(newSession, part);
@@ -56,17 +62,21 @@ export function NewSession({ canClose }: { canClose: boolean }) {
     change({ agent: agents.length === 1 ? agents[0]!.id : "", options: {} });
   }, [agents]);
 
-  const ready = connected && !starting && fields.agent !== "" && folder !== "" && fields.text.trim() !== "";
+  const ready = connected && !starting && fields.agent !== "" && folder !== "" && (attached || fields.text.trim() !== "");
   const start = async () => {
+    const ready = readyToSend(DRAFT);
+    if ("problem" in ready) throw new Error(ready.problem);
     const { info, problem } = await check(folder);
     if (!info) throw new Error(problem);
     const wanted = {
       agent: fields.agent, folder, text: newSession.text.trim(),
       ...(info.git ? { worktree: fields.worktree ?? true } : {}),
       ...(Object.keys(fields.options).length > 0 ? { options: fields.options } : {}),
+      ...(ready.images.length > 0 ? { images: ready.images } : {}),
     };
     const session = await client.createSession(wanted);
     rememberChoices(wanted);
+    detach(DRAFT, ready.keys);
     openSession(session.id);
   };
   const submit = (event?: FormEvent) => {
@@ -93,10 +103,16 @@ export function NewSession({ canClose }: { canClose: boolean }) {
           <h1>What should the agent do?</h1>
           {canClose && <button type="button" className="icon-button" data-testid="new-session-cancel" aria-label="Cancel" title="Cancel" onClick={closeNewSession}><Icon name="close" /></button>}
         </header>
-        <div className="task">
+        <div
+          className="task"
+          onDragOver={(event) => { if (event.dataTransfer.types.includes("Files")) event.preventDefault(); }}
+          onDrop={(event) => { if (event.dataTransfer.files.length > 0) { event.preventDefault(); attach(DRAFT, [...event.dataTransfer.files]); } }}
+        >
+          <Attached draft={DRAFT} blind={agent?.seesImages === false ? agent.name : undefined} />
           <textarea
             ref={task} data-testid="new-session-text" aria-label="Task" rows={2} spellCheck={false} readOnly={starting} placeholder="Describe the task"
             defaultValue={fields.text} onInput={(e) => typed(e.currentTarget.value, fields.text, change)} onKeyDown={keyDown}
+            onPaste={(event) => { const files = imagesIn(event.clipboardData); if (files.length > 0) { event.preventDefault(); attach(DRAFT, files); } }}
           />
           <div className="choices">
             <AgentMenu agents={agents} chosen={fields.agent} disabled={starting} connected={connected} pick={(agent) => change({ agent, options: {} })} />
@@ -116,6 +132,7 @@ export function NewSession({ canClose }: { canClose: boolean }) {
                 )}
               </Menu>
             )}
+            <AttachButtons draft={DRAFT} disabled={starting} />
             <button type="submit" className="primary" data-testid="new-session-start" disabled={!ready}><Icon name="up" />{starting ? "Starting" : "Start"}</button>
           </div>
         </div>

@@ -1,0 +1,31 @@
+/* The Files panel. The lines of a file look like those of the changes, in styles.css. */
+.files-panel { display: flex; flex-direction: column; contain: strict; }
+.files-panel .panel-header { padding-left: 10px; }
+.files-panel .panel-header h2 { flex: 0 1 auto; }
+.files-panel .panel-header h2:first-child { padding-left: 6px; }
+.files-panel .panel-header > .i { margin-left: 6px; color: var(--dim); }
+.files-panel .panel-header input { flex: 1; min-width: 0; padding: 4px 0; border: 0; outline: 0; font: inherit; color: var(--text); background: none; }
+/* Tabs here have no button to close them. */
+.files-panel .tab button { padding: 0 10px; width: auto; color: inherit; }
+.files-panel .note { outline: 0; }
+
+.file-list { flex: 1; min-height: 0; padding: 8px; overflow-x: hidden; overflow-y: auto; outline: 0; contain: strict; }
+.file-row { display: flex; align-items: center; gap: 8px; height: 32px; padding-right: 10px; border-radius: 8px; white-space: nowrap; contain: layout style; }
+.file-row > .i { color: var(--dim); }
+.file-row:hover { background: var(--raised); }
+.file-row[data-active] { background: var(--control); }
+.file-list:focus-visible [data-active] { outline: 1.5px solid var(--info); outline-offset: -1px; }
+.file-row:is(.note, .link) { color: var(--dim); }
+.file-row.note { padding-block: 0; }
+.file-gap { flex: none; width: 12px; }
+.file-name { flex: 0 1 auto; min-width: 40px; overflow: hidden; text-overflow: ellipsis; }
+.file-detail { flex: 0 9 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; color: var(--dim); }
+
+.file-lines { padding: 8px 0; tab-size: 4; }
+.file-lines .line { gap: 16px; }
+.file-lines .line.here { background: var(--control); }
+.file-lines .note { font: 14px/22px system-ui, sans-serif; white-space: normal; }
+.file-image { padding: 8px 16px; }
+.file-image > div { max-width: 100%; margin: 0 auto; }
+.file-image img { display: block; width: 100%; height: 100%; object-fit: contain; }
+.files-note { flex: none; margin: 0; padding: 7px 16px; border-top: 1px solid var(--line); font-size: 12px; line-height: 18px; color: var(--dim); }

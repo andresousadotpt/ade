@@ -34,7 +34,7 @@ export class App {
     const { ADE_URL, ADE_TOKEN, ADE_DATA, ADE_DAEMON, ELECTRON_RUN_AS_NODE, NODE_OPTIONS, ...clean } = process.env
     const startedAt = performance.timeOrigin + performance.now()
     const child = start(program.electron, args,
-      { ...clean, ADE_BENCH: "1", ADE_USER_DATA: userData, ...program.env, ...env }, userData)
+      { ...clean, ADE_BENCH: "1", ADE_WINDOW: "second", ADE_USER_DATA: userData, ...program.env, ...env }, userData)
     child.child.stdout!.resume()
     return new App(child, startedAt)
   }

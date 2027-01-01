@@ -2,7 +2,9 @@
 
 mod agents;
 mod changes;
+mod chat;
 mod events;
+mod files;
 mod options;
 mod phones;
 mod questions;

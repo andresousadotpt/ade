@@ -9,6 +9,8 @@ publish = false
 [dependencies]
 anyhow = "1.0.105"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
+# Images in the protocol of agents. axum already uses it.
+base64 = "0.22.1"
 clap = { version = "4.6.10", features = ["derive"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.4"

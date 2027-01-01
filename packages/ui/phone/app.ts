@@ -1,8 +1,10 @@
 import { SignedOut } from "@ade/client";
 import { installBench } from "../src/bench.ts";
 import { client, entry, forgetSession, list, showSession, updateList } from "../src/core.ts";
+import { forgetAttachments } from "../src/attachments.ts";
 import { forgetKept } from "../src/kept.ts";
 import { setMetrics } from "../src/metrics.ts";
+import { forgetPictures } from "../src/pictures.ts";
 
 // The phone app: connecting, the list, one session, and what happens when the phone sleeps.
 
@@ -103,6 +105,8 @@ let leaving = false;
 async function signedOut(): Promise<void> {
   const removed = !leaving;
   forgetKept();
+  forgetAttachments();
+  forgetPictures();
   forgetSession();
   localStorage.removeItem(NAME);
   history.replaceState(null, "");

@@ -1,21 +1,51 @@
-import type { Row, SessionView } from "@ade/client";
+import type { Row, Runs, SessionView } from "@ade/client";
 import { answerWords } from "./answers.ts";
 import { askHeight, wrappedLines } from "./approval.ts";
+import { Folds } from "./folds.ts";
 import { HeightIndex } from "./height-index.ts";
+import { groupHeight, smallHeight } from "./image-layout.ts";
+import { openTurns } from "./kept.ts";
 import { metrics } from "./metrics.ts";
 import { ScrollPulse } from "./scroll-pulse.ts";
 
 /** What React draws: a run of rows from one session. */
-export type ListRange = { view: SessionView | undefined; start: number; end: number };
+export type ListRange = {
+  view: SessionView | undefined;
+  start: number;
+  end: number;
+  folds: Folds;
+  /** The last row of the latest turn, when that changed files. */
+  result: number | undefined;
+};
 
 /** What must stay still on screen when heights change. */
 type Anchor =
   | { kind: "end" }
-  /** Row `index` starts `-delta` pixels below the top edge. With `follow`, it becomes the end when the list stands still. */
-  | { kind: "row"; index: number; delta: number; jump: boolean; follow?: boolean };
+  /**
+   * Row `index` starts `-delta` pixels below the top edge. With `follow`, it becomes the end when the list stands still.
+   * With `hold`, the chat is too short for that place, so there is empty space below until new rows fill it.
+   */
+  | { kind: "row"; index: number; delta: number; jump: boolean; follow?: boolean; hold?: boolean };
 
 /** Heights are measured for one width. */
-type Place = { heights: HeightIndex; measured: Set<number>; anchor: Anchor; width: number };
+type Place = {
+  heights: HeightIndex;
+  measured: Set<number>;
+  anchor: Anchor;
+  width: number;
+  folds: Folds;
+  /** What `folds` was made from. */
+  made: { turns: number; change: number; size: number; complete: boolean };
+  /** Goes up when a turn is opened or closed, or may fold from now on. */
+  change: number;
+  /** Measured heights of rows that are folded away now. */
+  away: Map<number, number>;
+  /** Turns that the list knows, and the ones that the user watched. Those fold when the user comes back, so that nothing moves before. */
+  known: Set<number> | undefined;
+  watched: Set<number>;
+  /** Until this moment, finished turns that are new here ended before the user came back. */
+  backUntil: number;
+};
 
 const PADDING = 16;
 const UNKNOWN_HEIGHT = 64;
@@ -31,6 +61,11 @@ const HARD_MAX_ROWS = 145;
 /** Moving down to within this distance of the end counts as "at the bottom". */
 const STICKY = 24;
 const PREFETCH_ROWS = 100;
+/** Between folded turns, rows are far apart, and each part is a request of its own. */
+const PREFETCH_PARTS = 4;
+/** After the user came back, the server has this long to say what happened in the meantime. */
+const BACK = 5_000;
+const NO_FOLDS = new Folds();
 /** A list that still moves by itself after a finger left it sends a scroll event at least this often. */
 const STILL = 150;
 
@@ -40,7 +75,7 @@ export function estimateHeight(row: Row | undefined, width: number): number {
   const { scale, tool } = metrics;
   const line = 22 * scale;
   const letter = 7.2 * scale;
-  if (row.type === "tool") return tool;
+  if (row.type === "tool") return tool + (row.images ? smallHeight(row.images.length, width - 24) : 0);
   if (row.type === "ask") return askHeight(row, width);
   if (row.type === "question") {
     if (row.state === "open") return 32 * scale;
@@ -49,8 +84,19 @@ export function estimateHeight(row: Row | undefined, width: number): number {
     return 42 + (row.message ? wrappedLines(row.message, wide) * line : 0) + answers;
   }
   if (row.type === "notice") return wrappedLines(row.text, Math.max(20, (width - 14) / letter)) * line + (row.action ? 20 : 12);
+  if (row.type === "images") return groupHeight(row.images, width) + 16;
+  if (row.type === "plan") return row.entries.reduce((sum, { text }) => sum + wrappedLines(text, Math.max(20, (width - 54) / letter)) * line + 4, 54);
   const perLine = Math.max(20, (row.type === "user" ? Math.min(width * 0.75, 440) - 28 : width) / letter);
-  return wrappedLines(row.text, perLine) * line + (row.type === "user" ? 44 : 32);
+  if (row.type === "text") return wrappedLines(row.text, perLine) * line + 32;
+  const pictures = row.images ? smallHeight(row.images.length, width) : 0;
+  return (row.text === "" ? 16 : wrappedLines(row.text, perLine) * line + 44) + pictures;
+}
+
+/** The last visible row of the latest turn, if that turn is over and changed files. */
+function resultRow({ turns: { last } }: SessionView, folds: Folds): number | undefined {
+  if (!last?.changed || last.end === null || last.end < last.start) return undefined;
+  for (let row = last.end; row > last.start; row--) if (!folds.isHidden(row)) return row;
+  return last.start;
 }
 
 /**
@@ -60,7 +106,7 @@ export function estimateHeight(row: Row | undefined, width: number): number {
  * corrected. Remember which row the reader looks at (the anchor), and derive the position from it.
  */
 export class ChatList {
-  range: ListRange = { view: undefined, start: 0, end: 0 };
+  range: ListRange = { view: undefined, start: 0, end: 0, folds: NO_FOLDS, result: undefined };
   /**
    * For touch screens. Writing a scroll position there stops a list that still moves. So while it
    * moves, corrections shift the rows instead, and the position follows when the list stands still.
@@ -73,7 +119,7 @@ export class ChatList {
   /** How far the rows are drawn from where they belong. */
   #shift = 0;
 
-  #need: (view: SessionView, start: number, end: number) => void;
+  #need: (view: SessionView, start: number, end: number, runs?: Runs) => void;
   #requestFrame: () => void;
   #listeners = new Set<() => void>();
   #moveListeners = new Set<() => void>();
@@ -96,7 +142,7 @@ export class ChatList {
   #drawnTotal = -1;
   #drawnOffset = -1;
 
-  constructor(need: (view: SessionView, start: number, end: number) => void, requestFrame: () => void) {
+  constructor(need: (view: SessionView, start: number, end: number, runs?: Runs) => void, requestFrame: () => void) {
     this.#need = need;
     this.#requestFrame = requestFrame;
   }
@@ -116,9 +162,47 @@ export class ChatList {
   // Commands
 
   show(view: SessionView | undefined): void {
-    if (this.#view === view) return;
+    // A chat that is not in the page is one that the user comes back to.
+    const same = this.#view === view;
+    if (same && this.#scroller) return;
     this.#view = view;
+    this.cameBack();
+    if (same) return;
     this.#direction = -1;
+    this.#speed = 0;
+    this.#requestFrame();
+  }
+
+  /** From now on, turns that ended while the user watched may fold. */
+  cameBack(): void {
+    const place = this.#place();
+    if (!place) return;
+    place.backUntil = performance.now() + BACK;
+    this.foldWatched();
+  }
+  foldWatched(): void {
+    const place = this.#place();
+    if (!place || place.watched.size === 0) return;
+    place.watched.clear();
+    place.change++;
+    this.#requestFrame();
+  }
+
+  /** Opens or closes a turn. Its line stays where it is. */
+  toggleTurn(start: number): void {
+    const place = this.#place();
+    const fold = [...(place?.folds.lines.values() ?? [])].find(({ turn }) => turn.start === start);
+    if (!place || !fold) return;
+    const { id } = this.#view!;
+    const open = openTurns.get(id) ?? new Set();
+    openTurns.set(id, open);
+    if (!open.delete(start)) open.add(start);
+    place.change++;
+    const delta = this.#top - this.#shift - PADDING - place.heights.offset(fold.line);
+    this.#fold(place, this.#view!);
+    const anchor: Anchor = { kind: "row", index: fold.line, delta, jump: false };
+    place.anchor = anchor;
+    if (this.#desired(place, anchor) > this.#realEnd(place)) anchor.hold = true;
     this.#speed = 0;
     this.#requestFrame();
   }
@@ -127,7 +211,8 @@ export class ChatList {
     const place = this.#place();
     if (!place) return;
     const last = Math.max(0, place.heights.size - 1);
-    const target = Math.max(0, Math.min(last, Math.floor(index)));
+    const asked = Math.max(0, Math.min(last, Math.floor(index)));
+    const target = place.folds.isHidden(asked) ? place.folds.lineOf(asked) : asked;
     place.anchor = { kind: "row", index: target, delta: 0, jump: true };
     this.#speed = 0;
     this.#requestFrame();
@@ -178,7 +263,8 @@ export class ChatList {
 
   /** Placeholders use this, so that they take exactly the space that is reserved for them. */
   heightOf(index: number): number {
-    return this.#place()?.heights.get(index) ?? UNKNOWN_HEIGHT;
+    const place = this.#place();
+    return place ? place.heights.get(index) - (place.folds.lines.has(index) ? metrics.tool : 0) : UNKNOWN_HEIGHT;
   }
 
   // Each frame
@@ -187,33 +273,103 @@ export class ChatList {
   update(changed: number[]): void {
     const view = this.#view;
     if (!view?.state.loaded) {
-      if (this.range.view !== view || this.range.end > 0) this.#publish({ view, start: 0, end: 0 });
+      if (this.range.view !== view || this.range.end > 0) this.#publish({ view, start: 0, end: 0, folds: NO_FOLDS, result: undefined });
       return;
     }
     const place = this.#place()!;
     const { heights, measured } = place;
     this.#checkWidth(place);
     if (place.anchor.kind === "row" && place.anchor.follow && !this.#moving()) place.anchor = { kind: "end" };
+    if (view.state.rowCount < heights.size && place.folds.lines.size > 0) this.#startAgain(place);
     heights.resize(view.state.rowCount, UNKNOWN_HEIGHT);
+    this.#fold(place, view);
+    const { folds } = place;
     for (const index of changed) {
-      if (index < heights.size && !measured.has(index) && view.state.row(index)) {
-        heights.set(index, estimateHeight(view.state.row(index), this.#width));
+      if (index < heights.size && !measured.has(index) && view.state.row(index) && !folds.isHidden(index) && !folds.bare.has(index)) {
+        heights.set(index, estimateHeight(view.state.row(index), this.#width) + (folds.lines.has(index) ? metrics.tool : 0));
       }
+    }
+    if (place.anchor.kind === "row" && place.anchor.hold && this.#realEnd(place) >= this.#desired(place, place.anchor)) {
+      // New rows filled the empty space, so the reader is at the end of the chat.
+      place.anchor = this.#endAnchor(place, this.#top - this.#shift);
     }
     const range = this.#choose(place, this.#wanted(place));
     const before = this.#direction < 0 ? PREFETCH_ROWS : 20;
     const after = this.#direction < 0 ? 20 : PREFETCH_ROWS;
-    this.#need(view, range.start - before, range.end + after);
-    if (range.start !== this.range.start || range.end !== this.range.end || this.range.view !== view) {
-      this.#publish({ view, ...range });
+    if (folds.runs.length === 0) this.#need(view, range.start - before, range.end + after);
+    else this.#needParts(view, folds, range, before, after);
+    const result = resultRow(view, folds);
+    if (range.start !== this.range.start || range.end !== this.range.end || this.range.view !== view || this.range.folds !== folds || this.range.result !== result) {
+      this.#publish({ view, ...range, folds, result });
     }
+  }
+
+  /** Rows that are folded away are not asked for. */
+  #needParts(view: SessionView, folds: Folds, { start, end }: { start: number; end: number }, before: number, after: number): void {
+    const from = folds.row(Math.max(0, folds.place(start) - before));
+    const to = Math.min(view.state.rowCount, folds.row(folds.place(end) + after));
+    const parts = folds.visible(from, to).map(([a, b]): Runs[number] => [a, folds.bare.has(b - 1) ? b - 1 : b]).filter(([a, b]) => a < b);
+    const first = parts.findIndex(([, b]) => b > start);
+    const last = parts.findLastIndex(([a]) => a < end);
+    // What is on screen comes first.
+    const near = first < 0 || last < 0 ? parts : [...parts.slice(first, last + 1), ...parts.slice(Math.max(0, first - PREFETCH_PARTS), first).reverse(), ...parts.slice(last + 1, last + 1 + PREFETCH_PARTS)];
+    this.#need(view, start, end, near);
+  }
+
+  // Folding
+
+  /** The server replaced the session, so nothing about its rows is sure any more. */
+  #startAgain(place: Place): void {
+    place.heights.resize(0, UNKNOWN_HEIGHT);
+    place.measured.clear();
+    place.away.clear();
+    place.folds = NO_FOLDS;
+    place.made = { turns: -1, change: 0, size: 0, complete: true };
+  }
+
+  /** Brings the heights in line with the turns, when something about them changed. */
+  #fold(place: Place, view: SessionView): void {
+    const { turns, state } = view;
+    const { made } = place;
+    if (!turns.all || (made.turns === turns.version && made.change === place.change && (made.complete || made.size === state.rowCount))) return;
+    const back = place.known === undefined || performance.now() < place.backUntil;
+    const known = (place.known ??= new Set());
+    for (const { start, end } of turns.all) {
+      if (end === null || (!known.has(start) && !back)) place.watched.add(start);
+      known.add(start);
+    }
+    const size = Math.min(state.rowCount, place.heights.size);
+    const open = openTurns.get(view.id);
+    const folds = new Folds(turns.all, size, ({ start }) => (place.watched.has(start) ? "whole" : open?.has(start) ? "open" : "folded"));
+    place.made = { turns: turns.version, change: place.change, size: state.rowCount, complete: turns.all.every(({ end }) => end === null || end < size) };
+    const old = place.folds;
+    if (folds.lines.size === 0 && old.lines.size === 0) return;
+    place.folds = folds;
+    for (const [from, to] of old.runs) for (let i = from; i < to; i++) if (!folds.isHidden(i)) this.#refold(place, view, old, i);
+    for (const [from, to] of folds.runs) for (let i = from; i < to; i++) if (!old.isHidden(i)) this.#refold(place, view, old, i);
+    for (const i of new Set([...old.lines.keys(), ...folds.lines.keys()])) if (!old.isHidden(i) && !folds.isHidden(i)) this.#refold(place, view, old, i);
+    const { anchor } = place;
+    if (anchor.kind === "row" && folds.isHidden(anchor.index)) place.anchor = { kind: "row", index: folds.lineOf(anchor.index), delta: 0, jump: anchor.jump, follow: anchor.follow };
+  }
+
+  #refold({ heights, measured, away, folds }: Place, view: SessionView, old: Folds, index: number): void {
+    const was = old.isHidden(index) || old.bare.has(index);
+    const is = folds.isHidden(index) || folds.bare.has(index);
+    let height = heights.get(index) - (old.lines.has(index) ? metrics.tool : 0);
+    if (is && !was && measured.has(index)) away.set(index, height);
+    if (was && !is) {
+      if (!away.has(index)) measured.delete(index);
+      height = away.get(index) ?? estimateHeight(view.state.row(index), this.#width);
+      away.delete(index);
+    }
+    heights.set(index, (is ? 0 : height) + (folds.lines.has(index) ? metrics.tool : 0));
   }
 
   /** After React drew, and again after rows were measured: put everything in its place. */
   layout(): void {
     const place = this.#place();
     if (!place || !this.#scroller || !this.#sizer || !this.#block || this.range.view !== this.#view) return;
-    const total = place.heights.total + PADDING * 2;
+    const total = place.heights.total + PADDING * 2 + this.#end(place) - this.#realEnd(place);
     const wanted = this.#wanted(place);
     const moving = this.#moving();
     // When the chat gets shorter, the browser itself pulls the position back to the new end.
@@ -242,24 +398,33 @@ export class ChatList {
   #place(): Place | undefined {
     if (!this.#view) return undefined;
     let place = this.#places.get(this.#view);
-    if (!place) this.#places.set(this.#view, (place = { heights: new HeightIndex(), measured: new Set(), anchor: { kind: "end" }, width: this.#width }));
+    if (!place) this.#places.set(this.#view, (place = { heights: new HeightIndex(), measured: new Set(), anchor: { kind: "end" }, width: this.#width, folds: NO_FOLDS,
+      made: { turns: -1, change: 0, size: 0, complete: true }, change: 0, away: new Map(), known: undefined, watched: new Set(), backUntil: 0 }));
     return place;
   }
 
-  #end({ heights }: Place): number {
+  #realEnd({ heights }: Place): number {
     return Math.max(0, heights.total + PADDING * 2 - this.#height);
+  }
+
+  /** The last scroll position, with the empty space that a line needs to stay where it is. */
+  #end(place: Place): number {
+    const { anchor } = place;
+    return anchor.kind === "row" && anchor.hold ? Math.max(this.#realEnd(place), this.#desired(place, anchor)) : this.#realEnd(place);
+  }
+
+  #desired({ heights }: Place, { index, delta }: Extract<Anchor, { kind: "row" }>): number {
+    return heights.offset(index) + PADDING + Math.min(delta, Math.max(0, heights.get(index) - 1));
   }
 
   /** The scroll position that keeps the anchor where it is. */
   #wanted(place: Place): number {
-    const { anchor, heights } = place;
+    const { anchor } = place;
     const end = this.#end(place);
-    if (anchor.kind === "end") return end;
-    const delta = Math.min(anchor.delta, Math.max(0, heights.get(anchor.index) - 1));
-    return Math.max(0, Math.min(end, heights.offset(anchor.index) + PADDING + delta));
+    return anchor.kind === "end" ? end : Math.max(0, Math.min(end, this.#desired(place, anchor)));
   }
 
-  #choose({ heights }: Place, top: number): { start: number; end: number } {
+  #choose({ heights, folds }: Place, top: number): { start: number; end: number } {
     const y = top - PADDING;
     const bottom = y + this.#height;
     const fast = this.#speed > this.#height;
@@ -273,13 +438,14 @@ export class ChatList {
       start = Math.min(start, Math.max(old.start, heights.at(y - KEEP)));
       end = Math.max(end, Math.min(old.end, heights.size, heights.at(bottom + KEEP) + 1));
     }
-    if (end - start > MAX_ROWS) {
-      const first = heights.at(y);
+    // Rows that are folded away are not drawn, so they don't count.
+    if (folds.place(end) - folds.place(start) > MAX_ROWS) {
+      const first = folds.place(heights.at(y));
       const last = Math.min(heights.size, heights.at(bottom) + 1);
-      const spare = Math.max(0, MAX_ROWS - (last - first));
+      const spare = Math.max(0, MAX_ROWS - (folds.place(last) - first));
       const lead = Math.round(spare * (this.#direction < 0 ? 0.7 : 0.3));
-      start = Math.max(start, first - lead);
-      end = Math.min(end, Math.max(last, start + MAX_ROWS), start + HARD_MAX_ROWS);
+      start = Math.max(start, folds.row(first - lead));
+      end = Math.min(end, Math.max(last, folds.row(folds.place(start) + MAX_ROWS)), folds.row(folds.place(start) + HARD_MAX_ROWS));
     }
     return { start, end };
   }
@@ -321,8 +487,9 @@ export class ChatList {
     this.#movedAt = performance.now();
     this.#settleLater();
     const seen = top - this.#shift;
-    const left = this.#end(place) - seen;
-    place.anchor = left < (moved < 0 ? 1 : STICKY) ? this.#endAnchor(place, seen) : this.#anchorAt(place, seen);
+    const left = this.#realEnd(place) - seen;
+    if (place.anchor.kind === "row" && place.anchor.hold && left < 0) place.anchor = { ...this.#anchorAt(place, seen), hold: true };
+    else place.anchor = left < (moved < 0 ? 1 : STICKY) ? this.#endAnchor(place, seen) : this.#anchorAt(place, seen);
     for (const listener of this.#moveListeners) listener();
     this.#requestFrame();
   };
@@ -341,11 +508,11 @@ export class ChatList {
   }
 
   /** The first row in view that has its content, because its height will not jump. */
-  #anchorAt({ heights, measured }: Place, top: number): Extract<Anchor, { kind: "row" }> {
+  #anchorAt({ heights, measured, folds }: Place, top: number): Extract<Anchor, { kind: "row" }> {
     const y = top - PADDING;
     const first = heights.at(y);
     let index = first;
-    for (let i = first; i < heights.size && heights.offset(i) < y + this.#height; i++) {
+    for (let at = folds.place(first), i = first; i < heights.size && heights.offset(i) < y + this.#height; i = folds.row(++at)) {
       if (measured.has(i)) {
         index = i;
         break;
@@ -373,7 +540,7 @@ export class ChatList {
       const index = this.#rows.get(target);
       if (index === undefined || this.range.view !== this.#view || !target.isConnected) continue;
       // A placeholder has the height we gave it. That is not news.
-      if (!this.#view!.state.row(index)) continue;
+      if (!this.#view!.state.row(index) || place.folds.isHidden(index)) continue;
       place.measured.add(index);
       if (index < place.heights.size && place.heights.get(index) !== box.blockSize) {
         place.heights.set(index, box.blockSize);

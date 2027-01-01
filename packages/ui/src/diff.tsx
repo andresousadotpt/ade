@@ -6,12 +6,9 @@ import { client } from "./core.ts";
 import { LONGEST_LINE, lineOf, parseDiff, placeAt, type DiffDoc, type DiffLine, type FileSummary, type Place } from "./diff-lines.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
+import { LINE, useVisible } from "./lines.ts";
 import { shortPath } from "./links.ts";
 import { counts } from "./session-list.ts";
-
-const LINE = 20;
-/** Lines are drawn in steps, so that most scroll events change nothing. */
-const STEP = 20;
 
 /** Where the reader was, by session. */
 const places = new Map<string, Place>();
@@ -67,48 +64,19 @@ export default function Diff({ sessionId }: { sessionId: string }) {
 
 function Lines({ doc, sessionId }: { doc: DiffDoc; sessionId: string }) {
   const scroller = useRef<HTMLDivElement>(null);
-  const [range, setRange] = useState({ start: 0, end: 80 });
+  const range = useVisible(scroller, doc.lines.length, LINE, ({ scrollTop, scrollLeft }) => {
+    const place = placeAt(doc, scrollTop / LINE, scrollLeft);
+    if (place) places.set(sessionId, place);
+  });
   useLayoutEffect(() => {
     const place = places.get(sessionId);
     if (place) scroller.current!.scrollTo({ top: lineOf(doc, place) * LINE, left: place.left });
   }, [doc]);
   useEffect(() => markPainted("ade:diff-painted"), [doc]);
-  useEffect(() => {
-    const element = scroller.current!;
-    let moved = true;
-    const look = () => {
-      moved = true;
-      client.requestFrame();
-    };
-    const scrolled = () => {
-      const place = placeAt(doc, element.scrollTop / LINE, element.scrollLeft);
-      if (place) places.set(sessionId, place);
-      look();
-    };
-    // Drawn together with the rest of the frame.
-    const stop = client.onFrame(() => {
-      if (!moved) return;
-      moved = false;
-      element.style.setProperty("--wide", `${element.clientWidth}px`);
-      const first = Math.floor(element.scrollTop / LINE / STEP) * STEP;
-      const count = Math.ceil(element.clientHeight / LINE / STEP) * STEP;
-      const start = Math.max(0, first - STEP);
-      const end = Math.min(doc.lines.length, first + count + STEP * 2);
-      setRange((old) => (old.start === start && old.end === end ? old : { start, end }));
-    });
-    const observer = new ResizeObserver(look);
-    observer.observe(element);
-    element.addEventListener("scroll", scrolled, { passive: true });
-    return () => {
-      stop();
-      observer.disconnect();
-      element.removeEventListener("scroll", scrolled);
-    };
-  }, [doc]);
 
   const files = new Map(doc.files.map((file) => [file.line, file]));
   const lines = [];
-  for (let i = range.start; i < Math.min(range.end, doc.lines.length); i++) lines.push(<Line key={i} line={doc.lines[i]!} file={files.get(i)} />);
+  for (let i = range.start; i < range.end; i++) lines.push(<Line key={i} line={doc.lines[i]!} file={files.get(i)} />);
   return (
     <>
       <Files files={doc.files} scroller={scroller} />

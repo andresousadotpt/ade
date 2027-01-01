@@ -270,8 +270,8 @@ async fn a_turn_should_stream_the_answer() {
     let icon =
         "data:image/svg+xml,%3Csvg%20xmlns%3D%22http%3A%2F%2Fwww.w3.org%2F2000%2Fsvg%22%2F%3E";
     let expected = json!([
-        { "id": "fake", "name": "Pretend", "icon": icon },
-        { "id": "plain", "name": "Pretend", "icon": null },
+        { "id": "fake", "name": "Pretend", "icon": icon, "seesImages": null },
+        { "id": "plain", "name": "Pretend", "icon": null, "seesImages": null },
     ]);
     assert_eq!(list["agents"], expected);
 
@@ -426,15 +426,11 @@ async fn an_approval_should_wait_for_an_offered_answer() {
 
     chat.answer(&ask, "something-else").await;
     assert_eq!(chat.error().await, "The agent did not offer this answer");
-    // A message during an approval is refused and not saved.
-    chat.send("another").await;
-    assert!(chat.error().await.contains("still working"));
     let page = chat.page();
     assert_eq!(page["session"]["status"], "needs_you");
     let count = page["rows"].as_array().unwrap().len();
     assert_eq!(page["rows"][count - 1]["state"], "open");
     assert_eq!(page["rows"][0]["text"], "ask");
-    assert!(!page.to_string().contains("another"));
 
     chat.answer(&ask, "allow-once").await;
     chat.answer(&ask, "reject").await;
@@ -546,12 +542,8 @@ async fn stop_should_end_text_and_approvals() {
     let home = Home::new(&[]);
     let mut chat = home.start("slow").await;
     chat.until(|event| event["kind"] == "text_delta").await;
-    // A message during a turn is refused and not saved.
-    chat.send("another").await;
-    assert!(chat.error().await.contains("still working"));
-    assert!(!chat.page().to_string().contains("another"));
     chat.stop().await;
-    assert_eq!(notices(&chat.again().await), ["Stopped"]);
+    assert_eq!(notices(&chat.done().await), ["Stopped"]);
     chat.closed_rows();
     // Twice, or when nothing runs, does no harm.
     chat.stop().await;

@@ -9,8 +9,10 @@ use serde_json::{Value, json};
 
 use crate::acp::{Permission, ToolPatch};
 use crate::content::preview;
-use crate::describe::{Tool, start_of, visible_line};
-use crate::model::{Action, Choice, Content, EventBody, Field, Level, Reply, Status, Waiting};
+use crate::describe::{Tool, shorten, start_of, visible_line};
+use crate::model::{
+    Action, Choice, Content, EventBody, Field, Image, Level, Reply, Status, Step, Waiting,
+};
 use crate::questions::{self, Question};
 use crate::store::Work;
 
@@ -26,6 +28,10 @@ const MAX_ENDED: usize = 10_000;
 /// Limits of what an app can show as buttons.
 const MAX_CHOICES: usize = 20;
 const MAX_CHOICE_NAME: usize = 1_000;
+const MAX_STEP: usize = 1_000;
+/// What an agent can show in one turn.
+const MAX_IMAGES: usize = 100;
+const MAX_IMAGE_BYTES: u64 = 200 * 1024 * 1024;
 
 /// The agent sent more than this server is willing to hold.
 #[derive(Debug)]
@@ -72,6 +78,14 @@ pub struct Transcript {
     tools: Vec<OpenTool>,
     asks: Vec<Ask>,
     questions: Vec<OpenQuestion>,
+    /// The newest row, if it shows images. More of them can join it.
+    gallery: Option<String>,
+    plan: Option<(String, Vec<Step>)>,
+    /// The ids of the images of this turn, and their size together.
+    shown: HashSet<String>,
+    shown_bytes: u64,
+    /// The turn has more images than that.
+    images_left_out: bool,
     /// Something happened that may have changed files, or that the user will look at.
     look: bool,
     /// The tool calls that have ended, because agents can still send updates about them.
@@ -108,17 +122,32 @@ impl Transcript {
         self.folder = folder;
     }
 
-    pub fn user(&mut self, text: String) {
+    /// A message of the user that starts a turn.
+    pub fn user(&mut self, text: String, images: Vec<Image>) {
+        self.say(text, images);
+        self.begin();
+    }
+
+    /// A message that the agent reads in the middle of a turn.
+    pub fn say(&mut self, text: String, images: Vec<Image>) {
         self.close_text();
         let row_id = row_id("user");
-        self.add(EventBody::User { row_id, text });
-        self.begin();
+        self.add(EventBody::User {
+            row_id,
+            text,
+            images,
+        });
     }
 
     /// A turn starts.
     pub fn begin(&mut self) {
         self.close_text();
         self.working = true;
+        self.plan = None;
+        self.shown.clear();
+        self.shown_bytes = 0;
+        self.images_left_out = false;
+        self.work.turn_starts = true;
         self.add(EventBody::Status {
             status: Status::Running,
         });
@@ -164,6 +193,70 @@ impl Transcript {
         if let Some(Text { row_id, .. }) = self.text.take() {
             self.add(EventBody::TextEnd { row_id });
         }
+    }
+
+    /// Nothing more of these can be shown in this turn.
+    pub fn leaves_images_out(&self) -> bool {
+        self.images_left_out
+    }
+
+    /// Counts an image of the agent. False when it is one too many, which the user reads once.
+    pub fn take_image(&mut self, image: &Image) -> bool {
+        if self.shown.contains(&image.id) {
+            return true;
+        }
+        let bytes = self.shown_bytes + image.bytes;
+        if self.shown.len() >= MAX_IMAGES || bytes > MAX_IMAGE_BYTES {
+            self.images_left_out = true;
+            self.notice(
+                Level::Info,
+                "The agent sent more images than ADE shows for one message. The rest is left out",
+            );
+            return false;
+        }
+        self.shown.insert(image.id.clone());
+        self.shown_bytes = bytes;
+        self.work.images.push(image.clone());
+        true
+    }
+
+    /// Shows an image in a message of the agent.
+    pub fn image(&mut self, image: Image) {
+        self.close_text();
+        let gallery = self.gallery.take().unwrap_or_else(|| row_id("images"));
+        self.add(EventBody::Image {
+            row_id: gallery.clone(),
+            index: 0,
+            image,
+        });
+        self.gallery = Some(gallery);
+    }
+
+    /// Takes over the whole plan of the turn.
+    pub fn plan(&mut self, mut entries: Vec<Step>) {
+        for entry in &mut entries {
+            entry.text = shorten(visible_line(entry.text.trim()).into_owned(), MAX_STEP);
+        }
+        let same = match &self.plan {
+            Some((_, before)) => *before == entries,
+            None => entries.is_empty(),
+        };
+        if same || !self.working {
+            return;
+        }
+        let row_id = match self.plan.take() {
+            Some((row_id, _)) => row_id,
+            None => {
+                self.close_text();
+                row_id("plan")
+            }
+        };
+        self.add(EventBody::Plan {
+            row_id: row_id.clone(),
+            index: 0,
+            entries: entries.clone(),
+        });
+        self.plan = Some((row_id, entries));
     }
 
     /// `bytes` is the size of the message.
@@ -240,6 +333,7 @@ impl Transcript {
             result,
             preview: preview(&output),
             output_bytes: output.len() as i64,
+            images: open.tool.images(),
         });
         self.work.outputs.push((open.row_id.clone(), output));
     }
@@ -522,6 +616,7 @@ impl Transcript {
         if let Some((level, text, action)) = notice {
             self.notice_with(level, text, action);
         }
+        self.work.turn_ends = self.working;
         self.working = false;
         self.look = true;
         self.add(EventBody::Status {
@@ -531,6 +626,9 @@ impl Transcript {
     }
 
     fn add(&mut self, body: EventBody) {
+        if !matches!(body, EventBody::Status { .. }) {
+            self.gallery = None;
+        }
         self.work.bodies.push(body);
     }
 }
@@ -612,6 +710,44 @@ mod tests {
             }
         }
         assert_eq!(joined, format!("{long}next"));
+    }
+
+    #[test]
+    fn images_that_follow_each_other_should_share_a_row_up_to_the_limit() {
+        let image = |id: usize| Image {
+            id: id.to_string(),
+            kind: crate::model::ImageKind::Png,
+            width: 1,
+            height: 1,
+            bytes: 1,
+            name: "a.png".into(),
+        };
+        let mut transcript = Transcript::default();
+        transcript.begin();
+        transcript.image(image(1));
+        transcript.image(image(2));
+        transcript.text("a", None);
+        transcript.image(image(3));
+        let rows: Vec<_> = transcript
+            .take()
+            .bodies
+            .into_iter()
+            .filter_map(|body| match body {
+                EventBody::Image { row_id, .. } => Some(row_id),
+                _ => None,
+            })
+            .collect();
+        assert!(rows[0] == rows[1] && rows[1] != rows[2]);
+
+        for id in 0..MAX_IMAGES {
+            assert!(transcript.take_image(&image(id)));
+        }
+        // The same one again is not another one.
+        assert!(transcript.take_image(&image(0)));
+        assert!(!transcript.leaves_images_out());
+        assert!(!transcript.take_image(&image(MAX_IMAGES)));
+        assert!(transcript.leaves_images_out());
+        assert_eq!(kinds(&mut transcript), ["notice"]);
     }
 
     #[test]

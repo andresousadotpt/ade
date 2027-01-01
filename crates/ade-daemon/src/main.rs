@@ -1,14 +1,19 @@
-//! The server of ADE. `docs/speed-test.md`, `docs/real-agent.md`, `docs/phone.md` and
-//! `docs/sessions.md` are the contracts.
+//! The server of ADE. `docs/speed-test.md`, `docs/real-agent.md`, `docs/phone.md`,
+//! `docs/sessions.md` and `docs/chat.md` are the contracts.
 
 mod acp;
 mod agents;
 mod changes;
 mod content;
 mod conversation;
+mod copies;
 mod describe;
+mod files;
+mod find;
 mod git;
 mod http;
+mod image_header;
+mod images;
 mod load;
 mod memory;
 mod methods;
@@ -24,6 +29,7 @@ mod signin;
 mod store;
 mod term;
 mod transcript;
+mod turns;
 mod worktrees;
 mod ws;
 
@@ -44,6 +50,7 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::agents::Agents;
+use crate::images::Images;
 use crate::load::Load;
 use crate::phone_http::Door;
 use crate::phones::Phones;
@@ -115,6 +122,8 @@ enum Command {
 pub struct App {
     store: Arc<Store>,
     agents: Arc<Agents>,
+    /// The folder of the database.
+    data: PathBuf,
     phones: Arc<Phones>,
     /// None without a port for phones.
     phone_door: Option<Door>,
@@ -200,19 +209,23 @@ async fn serve(args: ServeArgs) -> Result<()> {
     let stop = CancellationToken::new();
     let tasks = TaskTracker::new();
     let store = Store::open(&args.data)?;
+    let images = Images::open(&args.data, Arc::clone(&store)).await?;
     let agents = Agents::new(
         args.agents.as_deref(),
         args.worktrees
             .unwrap_or_else(|| args.data.join("worktrees")),
         Arc::clone(&store),
+        images,
         tasks.clone(),
         stop.clone(),
         Duration::from_secs(args.sign_in_seconds),
     )?;
+    copies::add_older(&agents).await?;
     let phones = Phones::open(Arc::clone(&store), args.phone_code_seconds).await?;
     let app = Arc::new(App {
         phones,
         phone_door,
+        data: args.data,
         store,
         agents: Arc::new(agents),
         token,

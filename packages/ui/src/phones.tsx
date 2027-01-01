@@ -1,8 +1,6 @@
 import type { Phone, PhoneCode, Phones as Answer } from "@ade/client";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { closePhones } from "./app.ts";
 import { client } from "./core.ts";
-import { Dialog } from "./dialog.tsx";
 import { showHidden } from "./hidden-characters.ts";
 import { serveCommand } from "./links.ts";
 import { qrCode } from "./qr.ts";
@@ -14,7 +12,7 @@ const EXAMPLE = "https://<computer>.<tailnet>.ts.net";
 
 const words = (error: unknown) => (error instanceof TypeError ? "The server did not answer" : (error as Error).message);
 
-/** Adds and removes phones. The code is in this component only, and nothing in here is saved or logged. */
+/** Adds and removes phones, as a page of Settings. The code is in this component only, and nothing in here is saved or logged. */
 export default function Phones() {
   const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
   const [answer, setAnswer] = useState<Answer>();
@@ -49,7 +47,7 @@ export default function Phones() {
   };
 
   return (
-    <Dialog name="phones" title="Phones" about="A phone can read your sessions, answer approvals, send messages and stop agents" close={closePhones}>
+    <div className="phones" data-testid="phones">
       {!answer ? !problem && <p className="status running">{connected ? "Asking the server" : "Reconnecting"}</p>
         : answer.address === null || answer.port === null ? <Off />
         : (
@@ -66,7 +64,7 @@ export default function Phones() {
           </>
         )}
       {problem && <p className="dialog-error" role="alert" data-testid="phones-error">{problem}</p>}
-    </Dialog>
+    </div>
   );
 }
 

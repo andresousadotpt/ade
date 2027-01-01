@@ -1,0 +1,67 @@
+import type { Waiting } from "@ade/client";
+import { memo, useState, useSyncExternalStore } from "react";
+import { putBack } from "./composer-text.ts";
+import { client, list } from "./core.ts";
+import { showHidden } from "./hidden-characters.ts";
+import { Icon } from "./icons.tsx";
+import { PlanLine } from "./plan.tsx";
+
+/** Rows before "3 more". */
+const SHOWN = 2;
+
+/** Between the chat and the composer: where the agent is in its plan, and the messages that wait for it. */
+export const AboveComposer = memo(function AboveComposer({ sessionId }: { sessionId: string }) {
+  return (
+    <div className="above-composer">
+      <PlanLine key={`plan-${sessionId}`} sessionId={sessionId} />
+      <WaitingMessages key={`waiting-${sessionId}`} sessionId={sessionId} />
+    </div>
+  );
+});
+
+/** The server only says that nothing goes on by itself. The last rows of the chat say why. */
+function whyPaused(sessionId: string): string {
+  const { view } = list.getRange();
+  const last = view?.id === sessionId ? view.state.row(view.state.rowCount - 1) : undefined;
+  return last?.type === "notice" && last.text !== "Stopped" ? "Paused because something went wrong" : "Paused because you stopped";
+}
+
+function WaitingMessages({ sessionId }: { sessionId: string }) {
+  const { paused, messages } = useSyncExternalStore(client.subscribeRequests, () => client.waiting(sessionId));
+  const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
+  const steers = useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === sessionId)?.steers === true);
+  const [all, setAll] = useState(false);
+  if (messages.length === 0) return null;
+  const more = messages.length - SHOWN;
+  const edit = (id: string) => void client.takeWaiting(sessionId, id).then((message) => message && putBack(sessionId, message));
+  return (
+    <section className="waiting-messages" aria-label="Messages that wait" data-paused={paused}>
+      <ol>
+        {(all ? messages : messages.slice(0, SHOWN)).map((message, i) => {
+          const words = { Edit: () => edit(message.id), Remove: () => client.removeWaiting(sessionId, message.id) };
+          return (
+            <li key={message.id} data-testid="waiting">
+              <Icon name="clock" />
+              <span className="waiting-text cut">{textOf(message)}</span>
+              <span className="since">{paused ? whyPaused(sessionId) : message.when === "next_step" && steers ? "Reads this at the next step" : "Reads this when the turn ends"}</span>
+              <span className="waiting-buttons">
+                <button type="button" className="icon-button" data-testid="waiting-edit" aria-label="Edit" title="Edit" disabled={!connected} onClick={words.Edit}><Icon name="edit" size={14} /></button>
+                <button type="button" className="icon-button" data-testid="waiting-remove" aria-label="Remove" title="Remove" disabled={!connected} onClick={words.Remove}><Icon name="close" size={14} /></button>
+                {paused ? i === 0 && <button type="button" className="secondary" data-testid="waiting-now" disabled={!connected} onClick={() => client.resumeWaiting(sessionId)}>Send</button>
+                  : !(steers && message.when === "next_step") && (
+                    <button type="button" className="secondary" data-testid="waiting-now" title={steers ? "The agent reads it at the next step" : "Stops the agent, and then sends this"} disabled={!connected} onClick={() => client.sendWaitingNow(sessionId, message.id)}>Send now</button>
+                  )}
+              </span>
+            </li>
+          );
+        })}
+      </ol>
+      {more > 0 && <button type="button" className="waiting-more" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Show less" : `${more} more`}</button>}
+    </section>
+  );
+}
+
+function textOf({ text, images }: Waiting): string {
+  const pictures = images.length === 0 ? "" : images.length === 1 ? "1 image" : `${images.length} images`;
+  return showHidden([text.replace(/\s+/g, " ").trim(), pictures].filter(Boolean).join(", ")).text;
+}

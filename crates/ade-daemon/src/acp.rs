@@ -15,9 +15,12 @@ use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
 use crate::methods::{self, SignedIn};
+use crate::model::{Image, Step, StepStatus};
 
 /// The longest message that an agent may send.
 const MAX_MESSAGE: usize = 32 * 1024 * 1024;
+/// How many steps of a plan are shown.
+const MAX_STEPS: usize = 100;
 
 pub const AUTH_REQUIRED: i64 = -32_000;
 pub const INVALID_PARAMS: i64 = -32_602;
@@ -105,6 +108,13 @@ pub enum Update {
         text: String,
         message_id: Option<String>,
     },
+    /// An image in a message.
+    Picture {
+        picture: Picture,
+        message_id: Option<String>,
+    },
+    /// The whole plan, which replaces the one before.
+    Plan(Vec<Step>),
     /// `new` for `tool_call`, otherwise `tool_call_update`.
     Tool {
         patch: ToolPatch,
@@ -133,9 +143,29 @@ pub struct ToolPatch {
     pub exit_code: Option<i64>,
 }
 
+/// An image as an agent sends it: its data as Base64, or only the place of its file.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub struct Picture {
+    pub data: Option<String>,
+    pub uri: Option<String>,
+    name: Option<String>,
+}
+
+impl Picture {
+    /// What to call it, as the agent wrote it.
+    pub fn name(&self) -> String {
+        let uri = self.uri.as_ref().filter(|uri| !uri.starts_with("data:"));
+        let name = self.name.as_ref().filter(|name| !name.is_empty()).or(uri);
+        name.cloned().unwrap_or_default()
+    }
+}
+
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub enum ToolContent {
     Text(String),
+    /// Not looked at yet.
+    Picture(Picture),
+    Image(Image),
     Diff {
         path: String,
         old: Option<String>,
@@ -281,12 +311,20 @@ fn update(params: &str) -> serde_json::Result<Message> {
     let kind: Kind = serde_json::from_str(update)?;
     let update = match kind.session_update.as_str() {
         "agent_message_chunk" => {
-            let chunk: Chunk = serde_json::from_str(update)?;
-            Update::Text {
-                text: chunk.content.into_text(),
-                message_id: chunk.message_id,
+            let Chunk {
+                content,
+                message_id,
+            } = serde_json::from_str(update)?;
+            match content.read() {
+                ToolContent::Picture(picture) => Update::Picture {
+                    picture,
+                    message_id,
+                },
+                ToolContent::Text(text) => Update::Text { text, message_id },
+                _ => Update::Other,
             }
         }
+        "plan" => Update::Plan(plan(update)?),
         "tool_call" | "tool_call_update" => Update::Tool {
             patch: tool(update)?,
             new: kind.session_update == "tool_call",
@@ -301,6 +339,31 @@ fn update(params: &str) -> serde_json::Result<Message> {
         session: session_id,
         update,
     })
+}
+
+fn plan(update: &str) -> serde_json::Result<Vec<Step>> {
+    #[derive(Deserialize)]
+    struct Plan {
+        entries: Vec<Entry>,
+    }
+    #[derive(Deserialize)]
+    struct Entry {
+        content: String,
+        #[serde(default)]
+        status: String,
+    }
+    let entries = serde_json::from_str::<Plan>(update)?.entries.into_iter();
+    Ok(entries
+        .take(MAX_STEPS)
+        .map(|entry| Step {
+            text: entry.content,
+            status: match entry.status.as_str() {
+                "in_progress" => StepStatus::InProgress,
+                "completed" => StepStatus::Completed,
+                _ => StepStatus::Pending,
+            },
+        })
+        .collect())
 }
 
 fn permission(params: &str) -> serde_json::Result<Permission> {
@@ -397,7 +460,7 @@ fn tool_content(json: &str) -> Option<ToolContent> {
     }
     let raw: Raw = serde_json::from_str(json).ok()?;
     match raw.kind.as_str() {
-        "content" => Some(ToolContent::Text(raw.content?.into_text())),
+        "content" => Some(raw.content?.read()),
         "diff" => Some(ToolContent::Diff {
             path: raw.path?,
             old: raw.old_text,
@@ -409,21 +472,72 @@ fn tool_content(json: &str) -> Option<ToolContent> {
 
 /// A piece of content.
 #[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
 struct Block {
     #[serde(rename = "type")]
     kind: String,
     text: Option<String>,
+    data: Option<String>,
     uri: Option<String>,
+    name: Option<String>,
+    mime_type: Option<String>,
+    resource: Option<Resource>,
+}
+
+/// A file inside a message.
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct Resource {
+    uri: Option<String>,
+    mime_type: Option<String>,
+    blob: Option<String>,
+    text: Option<String>,
 }
 
 impl Block {
-    fn into_text(self) -> String {
-        match (self.kind.as_str(), self.text, self.uri) {
-            ("text", Some(text), _) => text,
-            ("resource_link", _, Some(uri)) => uri,
-            (kind, ..) => format!("[{kind}: ADE cannot show this yet]"),
+    fn read(self) -> ToolContent {
+        let picture = |data: Option<String>, uri, name| {
+            ToolContent::Picture(Picture {
+                data: data.filter(|data| !data.is_empty()),
+                uri,
+                name,
+            })
+        };
+        match (self.kind.as_str(), self.text, self.uri, self.resource) {
+            ("text", Some(text), ..) => ToolContent::Text(text),
+            ("image", _, uri, _) => picture(self.data, uri, self.name),
+            ("resource_link", _, Some(uri), _) if is_image(&uri, self.mime_type.as_deref()) => {
+                picture(None, Some(uri), self.name)
+            }
+            ("resource_link", _, Some(uri), _) => ToolContent::Text(uri),
+            ("resource", _, _, Some(resource)) => {
+                let uri = resource.uri.unwrap_or_default();
+                let blob = resource
+                    .blob
+                    .filter(|_| is_image(&uri, resource.mime_type.as_deref()));
+                match (blob, resource.text) {
+                    (Some(blob), _) => picture(Some(blob), Some(uri), self.name),
+                    (None, Some(text)) => ToolContent::Text(text),
+                    (None, None) => ToolContent::Text(uri),
+                }
+            }
+            (kind, ..) => ToolContent::Text(format!("[{kind}: ADE cannot show this yet]")),
         }
     }
+}
+
+fn ends_with(text: &str, ending: &str) -> bool {
+    let start = text.len().checked_sub(ending.len());
+    let end = start.and_then(|start| text.get(start..));
+    end.is_some_and(|end| end.eq_ignore_ascii_case(ending))
+}
+
+/// Whether a link claims to lead to an image.
+fn is_image(uri: &str, mime_type: Option<&str>) -> bool {
+    let endings = [".png", ".jpg", ".jpeg", ".gif", ".webp"];
+    mime_type.is_some_and(|kind| kind.starts_with("image/"))
+        || uri.starts_with("data:image/")
+        || endings.iter().any(|ending| ends_with(uri, ending))
 }
 
 // ---- From this server to the agent ----
@@ -453,6 +567,17 @@ pub struct Initialized {
     pub agent_capabilities: Capabilities,
     /// The ways to sign in, as the agent describes them.
     pub auth_methods: Option<Box<RawValue>>,
+    /// Anything that is not in ACP itself. Its shape is free.
+    #[serde(rename = "_meta", default)]
+    meta: Value,
+}
+
+impl Initialized {
+    /// The agent takes a message in the middle of a turn, with `_session/steering`. This is not in
+    /// ACP, but agents agreed on it.
+    pub fn steers(&self) -> bool {
+        self.meta["steering"]["supported"] == true
+    }
 }
 
 #[derive(Default, Deserialize)]
@@ -460,7 +585,14 @@ pub struct Initialized {
 pub struct Capabilities {
     pub load_session: bool,
     pub session_capabilities: SessionCapabilities,
+    pub prompt_capabilities: PromptCapabilities,
     pub auth: Option<AuthCapabilities>,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct PromptCapabilities {
+    pub image: bool,
 }
 
 #[derive(Default, Deserialize)]
@@ -480,6 +612,12 @@ pub struct SessionCapabilities {
 #[serde(rename_all = "camelCase")]
 pub struct Prompted {
     pub stop_reason: String,
+}
+
+/// The answer to `_session/steering`.
+#[derive(Deserialize)]
+pub struct Steered {
+    pub outcome: String,
 }
 
 /// The settings of a session: in the answer that makes or continues it, and in later updates.
@@ -597,7 +735,7 @@ mod tests {
         }
         for unknown in [
             r#"{"jsonrpc":"2.0","method":"_new/thing","params":{"a":1}}"#,
-            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"a","update":{"sessionUpdate":"plan","entries":[]}}}"#,
+            r#"{"jsonrpc":"2.0","method":"session/update","params":{"sessionId":"a","update":{"sessionUpdate":"something_new","entries":[]}}}"#,
             r#"{"jsonrpc":"2.0","method":"session/update","params":7}"#,
         ] {
             assert!(!matches!(

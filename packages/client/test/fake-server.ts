@@ -1,12 +1,13 @@
+import { createHash } from "node:crypto";
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { PhoneDoor } from "./fake-phone-door.ts";
-import type { AdeEvent, Agent, AgentOption, Changes, ClientMessage, FolderInfo, NewSession, Row, ServerMessage, Session } from "../src/protocol.ts";
+import type { AdeEvent, Agent, AgentOption, Changes, ClientMessage, FolderInfo, Image, NewSession, PlanEntry, Row, ServerMessage, Session, Turn, Waiting } from "../src/protocol.ts";
 
 type NewEvent = AdeEvent extends infer E ? (E extends unknown ? Omit<E, "seq" | "ts"> : never) : never;
 
-/** The contracts from docs/speed-test.md, docs/real-agent.md, docs/phone.md and docs/sessions.md, kept in memory, with ways to misbehave. */
+/** The contracts from docs/speed-test.md, docs/real-agent.md, docs/phone.md, docs/sessions.md and docs/chat.md, kept in memory, with ways to misbehave. */
 export class FakeServer {
   readonly token = "test-token";
   url = "";
@@ -29,6 +30,12 @@ export class FakeServer {
   /** Folders that exist. */
   readonly folders = new Map<string, FolderInfo>([["/work", { git: false, branch: null, dirty: false }]]);
   readonly created: NewSession[] = [];
+  /** Files of images, by id. */
+  readonly images = new Map<string, { image: Image; data: Buffer }>();
+  readonly turns = new Map<string, Turn[]>();
+  readonly plans = new Map<string, PlanEntry[]>();
+  /** Sessions whose agent works, so that a message waits. */
+  readonly busy = new Set<string>();
   /** Full texts by row, for approvals that are too long for one event. */
   readonly texts = new Map<string, string>();
   readonly requests: string[] = [];
@@ -36,6 +43,7 @@ export class FakeServer {
   /** Where phones connect, if there is such a place. */
   phones: PhoneDoor | undefined;
 
+  #waiting = new Map<string, { paused: boolean; messages: Waiting[] }>();
   #events = new Map<string, AdeEvent[]>();
   #sockets = new Map<WebSocket, Set<string>>();
   #http: Server;
@@ -69,7 +77,7 @@ export class FakeServer {
       if (!this.folders.has(folder)) return json(400, { error: "This folder does not exist" });
       this.created.push(wanted);
       const id = `new${this.#events.size}`;
-      this.add(id, { kind: "user", rowId: "u1", text });
+      this.add(id, { kind: "user", rowId: "u1", text, ...this.#imagesOf(wanted.images) });
       return json(200, { session: this.session(id) });
     }
     if (url.pathname === "/folder") {
@@ -84,6 +92,16 @@ export class FakeServer {
       this.tell(settle, { settled });
       return json(200, { session: this.session(settle) });
     }
+    if (url.pathname === "/images" && req.method === "POST") {
+      const image = this.keep(url.searchParams.get("name") ?? "", Buffer.concat(await req.toArray()));
+      return image ? json(200, { image }) : json(400, { error: "This is not a PNG, JPEG, GIF or WebP image" });
+    }
+    const wanted = this.images.get(/^\/images\/(\w+)$/.exec(url.pathname)?.[1] ?? "");
+    if (wanted) return void res.writeHead(200, { "content-type": wanted.image.type, "cache-control": "private, max-age=31536000, immutable" }).end(wanted.data);
+    const turns = /^\/sessions\/([^/]+)\/turns$/.exec(url.pathname)?.[1];
+    if (turns) return json(200, { turns: this.turns.get(turns) ?? [] });
+    const shown = /^\/sessions\/([^/]+)\/images$/.exec(url.pathname)?.[1];
+    if (shown) return json(200, { images: this.rows(shown).flatMap((row) => ("images" in row ? (row.images ?? []) : []).map((image) => ({ row: row.index, image }))) });
     const changed = /^\/sessions\/([^/]+)\/changes$/.exec(url.pathname)?.[1];
     if (changed) return json(200, this.changes.get(changed) ?? { git: false });
     const output = /^\/sessions\/[^/]+\/rows\/([^/]+)\/output$/.exec(url.pathname);
@@ -94,7 +112,7 @@ export class FakeServer {
     const all = this.rows(id);
     const limit = Math.min(200, Number(url.searchParams.get("limit") ?? 100));
     const start = url.searchParams.has("start") ? Number(url.searchParams.get("start")) : Math.max(0, all.length - limit);
-    const body = JSON.stringify({ session: this.session(id), rows: all.slice(start, start + limit), seq: this.lastSeq(id) });
+    const body = JSON.stringify({ session: this.session(id), rows: all.slice(start, start + limit), seq: this.lastSeq(id), plan: this.plans.get(id) ?? null });
     await this.beforeRows();
     res.writeHead(200, { "content-type": "application/json" }).end(body);
   }
@@ -146,6 +164,38 @@ export class FakeServer {
     for (const [socket, subscribed] of this.#sockets) if (subscribed.has(sessionId)) this.#sendEvents(socket, sessionId, added);
   }
 
+  /** Keeps a PNG, and reads its size from its header. */
+  keep(name: string, data: Buffer): Image | undefined {
+    if (data.readUInt32BE(0) !== 0x89504e47) return undefined;
+    const image: Image = { id: createHash("sha256").update(data).digest("hex"), type: "image/png", width: data.readUInt32BE(16), height: data.readUInt32BE(20), bytes: data.length, name };
+    this.images.set(image.id, { image, data });
+    return image;
+  }
+
+  #imagesOf(ids: string[] | undefined): { images?: Image[] } {
+    return ids?.length ? { images: ids.map((id) => this.images.get(id)!.image) } : {};
+  }
+
+  /** A turn starts or ends. */
+  turn(sessionId: string, turn: Turn): void {
+    this.turns.set(sessionId, [...(this.turns.get(sessionId) ?? []).filter(({ start }) => start !== turn.start), turn]);
+    this.send({ type: "turn", sessionId, turn });
+  }
+
+  waiting = (id: string) => this.#waiting.get(id) ?? { paused: false, messages: [] };
+  /** Changes what waits, and tells everybody. */
+  wait(sessionId: string, messages: Waiting[], paused = false): void {
+    this.#waiting.set(sessionId, { paused, messages });
+    this.send({ type: "waiting", sessionId, paused, messages });
+  }
+  /** The agent gets one of them. */
+  deliver(sessionId: string, id: string): void {
+    const { messages } = this.waiting(sessionId);
+    const { text, images } = messages.find((m) => m.id === id)!;
+    this.add(sessionId, { kind: "user", rowId: `u${this.lastSeq(sessionId) + 1}`, text, ...(images.length > 0 ? { images } : {}) });
+    this.wait(sessionId, messages.filter((m) => m.id !== id));
+  }
+
   /** Forget a session, as if the server's data was replaced. */
   replace(sessionId: string, ...events: NewEvent[]): void {
     this.#events.set(sessionId, []);
@@ -179,7 +229,9 @@ export class FakeServer {
     for (const e of this.#events.get(id) ?? []) {
       if (e.kind === "status") continue;
       const base = { id: e.rowId, index: rows.length, firstSeq: e.seq, lastSeq: e.seq, ts: e.ts };
-      if (e.kind === "user") rows.push({ ...base, type: "user", text: e.text });
+      if (e.kind === "user") rows.push({ ...base, type: "user", text: e.text, ...(e.images ? { images: e.images } : {}) });
+      else if (e.kind === "plan" && !find(e.rowId)) rows.push({ ...base, type: "plan", entries: e.entries });
+      else if (e.kind === "image" && !find(e.rowId)) rows.push({ ...base, type: "images", images: [e.image] });
       else if (e.kind === "text_start") rows.push({ ...base, type: "text", text: "", done: false });
       else if (e.kind === "tool_start")
         rows.push({ ...base, type: "tool", verb: e.verb, target: e.target, state: "running", result: "", preview: "", outputBytes: 0 });
@@ -196,7 +248,9 @@ export class FakeServer {
         if (e.kind === "ask_end" && row.type === "ask") Object.assign(row, { state: e.answer === null ? "cancelled" : "answered", answer: e.answer });
         if (e.kind === "question_end" && row.type === "question") Object.assign(row, { state: e.result, content: e.content });
         if (e.kind === "tool_end" && row.type === "tool")
-          Object.assign(row, { state: e.ok ? "ok" : "failed", result: e.result, preview: e.preview, outputBytes: e.outputBytes });
+          Object.assign(row, { state: e.ok ? "ok" : "failed", result: e.result, preview: e.preview, outputBytes: e.outputBytes, ...(e.images ? { images: e.images } : {}) });
+        if (e.kind === "plan" && row.type === "plan") row.entries = e.entries;
+        if (e.kind === "image" && row.type === "images") row.images = [...row.images, e.image];
       }
     }
     return rows;
@@ -206,7 +260,7 @@ export class FakeServer {
     return {
       id, title: id, project: "demo", agent: this.agents[0]!.id, status: this.status,
       lastSeq: this.lastSeq(id), rowCount: this.rows(id).length, updatedAt: 0, live: true,
-      statusAt: 0, waiting: null, settled: false, branch: null, worktree: false, changes: null, model: null, folder: "/work", ...this.about.get(id),
+      statusAt: 0, waiting: null, settled: false, branch: null, worktree: false, changes: null, model: null, folder: "/work", steers: false, seesImages: true, ...this.about.get(id),
     };
   }
 
@@ -241,10 +295,20 @@ export class FakeServer {
       }
       subscribed.add(sessionId);
       if (last > afterSeq) this.#sendEvents(socket, sessionId, this.#events.get(sessionId)!.slice(afterSeq));
+      socket.send(JSON.stringify({ type: "waiting", sessionId, ...this.waiting(sessionId) } satisfies ServerMessage));
     } else if (message.type === "unsubscribe") {
       subscribed.delete(message.sessionId);
     } else if (message.type === "prompt") {
-      this.add(message.sessionId, { kind: "user", rowId: `u${this.lastSeq(message.sessionId) + 1}`, text: message.text });
+      const { sessionId, text, when = "after_turn" } = message;
+      const images = this.#imagesOf(message.images);
+      if (this.busy.has(sessionId)) this.wait(sessionId, [...this.waiting(sessionId).messages, { id: `w${this.received.length}`, text, images: images.images ?? [], when }]);
+      else this.add(sessionId, { kind: "user", rowId: `u${this.lastSeq(sessionId) + 1}`, text, ...images });
+    } else if (message.type === "waiting_remove") {
+      this.wait(message.sessionId, this.waiting(message.sessionId).messages.filter(({ id }) => id !== message.id), this.waiting(message.sessionId).paused);
+    } else if (message.type === "waiting_now") {
+      this.deliver(message.sessionId, message.id);
+    } else if (message.type === "waiting_resume") {
+      this.deliver(message.sessionId, this.waiting(message.sessionId).messages[0]!.id);
     } else if (message.type === "answer") {
       this.add(message.sessionId, { kind: "ask_end", rowId: message.rowId, answer: message.optionId });
     } else if (message.type === "reply") {

@@ -1,0 +1,57 @@
+/* Settings, from the mockups 40 and 41. */
+.settings { display: flex; flex: 1; min-width: 0; }
+.settings > nav { display: flex; flex: none; flex-direction: column; width: 264px; padding: 20px 12px 12px; overflow-y: auto; border-right: 1px solid var(--line); scrollbar-width: none; }
+.settings > nav h1 { margin: 0 0 13px; padding: 0 10px; font-size: 14px; line-height: 22px; font-weight: 600; }
+.settings > nav label { display: flex; flex: none; align-items: center; gap: 8px; height: 32px; margin-bottom: 12px; padding: 0 11px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); background: var(--raised); }
+.settings > nav label:focus-within { border-color: #8e8e8e; }
+.settings > nav input { flex: 1; min-width: 0; padding: 0; border: 0; outline: 0; font: inherit; color: var(--text); background: none; }
+.settings-group { display: grid; gap: 4px; margin-bottom: 16px; }
+.settings-group h2 { margin: 0 0 2px; padding: 0 10px; font-size: 13px; line-height: 22px; font-weight: 400; color: var(--dim); }
+.settings-group button { display: flex; align-items: center; gap: 10px; height: 28px; padding: 0 10px; border-radius: 8px; color: var(--dim); }
+.settings-group button:hover { color: var(--text); }
+.settings-group button[aria-current] { color: var(--text); background: var(--control); }
+.settings-group button > span { flex: 1; }
+.settings-group small { font-size: 12.5px; }
+
+/* A scroll bar must not move the page to the side. */
+.settings-page { flex: 1; min-width: 0; padding: 0 24px; overflow-y: auto; scrollbar-gutter: stable both-edges; }
+.settings-page > div { max-width: 960px; margin: 0 auto; padding: 41px 0 48px; }
+.settings-page header { margin-bottom: 30px; }
+.settings-page h1 { margin: 0 0 3px; font-size: 22px; line-height: 28px; font-weight: 600; overflow-wrap: anywhere; }
+.settings-page header p { margin: 0; color: var(--dim); }
+.settings-page section { margin-bottom: 24px; }
+.settings-page h2 { margin: 0 0 9px; font-size: 14px; line-height: 22px; font-weight: 600; }
+.settings-note { margin: 9px 0 0; font-size: 13px; line-height: 20px; color: var(--dim); }
+.settings-note:empty { display: none; }
+
+.settings-rows { margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 12px; list-style: none; background: var(--raised); }
+.setting { display: flex; align-items: center; gap: 12px; min-height: 52px; padding: 7px 12px 7px 14px; }
+.setting > div:not(.segments) { flex: 1; min-width: 0; }
+.setting p { margin: 0; line-height: 19px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.setting .setting-about { font-size: 12.5px; line-height: 18px; color: var(--dim); }
+.setting-icon { display: grid; flex: none; place-items: center; width: 16px; color: var(--dim); }
+.setting-icon.allowed { color: var(--ok); }
+.setting-icon.needs_you { color: var(--warning); }
+/* Only the dot has a colour. */
+.setting > .status { flex: none; }
+.setting > .status > span { color: var(--dim); }
+.setting > button { flex: none; }
+.setting kbd { flex: none; min-width: 28px; padding: 3px 10px; border-radius: 8px; font: inherit; text-align: center; color: var(--text); background: var(--control); }
+
+.segments { display: flex; flex: none; gap: 2px; padding: 2px; border-radius: 8px; background: var(--surface); }
+.segments label { padding: 1px 12px; border-radius: 6px; color: var(--dim); }
+.segments label:hover { color: var(--text); }
+.segments label:has(:checked) { color: var(--text); background: var(--border); }
+.segments label:has(:focus-visible) { outline: 1.5px solid var(--info); }
+.segments input { position: absolute; opacity: 0; pointer-events: none; }
+
+.phones { display: grid; gap: 14px; max-width: 560px; }
+.phones p { margin: 0; overflow-wrap: anywhere; }
+
+.copy-path { padding: 7px 12px; border-radius: 8px; font: 12px/18px var(--mono); color: var(--dim); background: var(--background); }
+.copy-loss { padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; }
+.copy-loss.lose { border-color: color-mix(in srgb, var(--warning) 50%, transparent); }
+.copy-loss.lose > p { color: var(--warning); }
+.copy-loss ul { max-height: 160px; margin: 8px 0 0; padding: 0; overflow-y: auto; list-style: none; font: 12px/20px var(--mono); overflow-wrap: anywhere; }
+.copy-loss .more { font-family: system-ui, sans-serif; color: var(--dim); }
+.licence { max-height: 50vh; margin: 0; padding: 12px; overflow: auto; border-radius: 8px; font: 12px/18px var(--mono); white-space: pre-wrap; background: var(--background); user-select: text; }

@@ -3,13 +3,18 @@ import { installBench } from "./bench.ts";
 import { client, entry, list, showSession, updateList } from "./core.ts";
 import { commandFor } from "./keys.ts";
 import { setMetrics } from "./metrics.ts";
+import { watchForNotices } from "./news.ts";
 import { nextWaiting } from "./session-list.ts";
+import type { PageId } from "./settings-pages.ts";
+import { showTextSize } from "./text-size.ts";
 import { rememberTool, toolOf, type Tool } from "./tools.ts";
 
 // The desktop app: its screens, and when they open.
 
 entry.endpoint = () => window.ade!.connection();
 entry.signIn = (agent, sessionId) => openSignIn(agent, sessionId);
+entry.openFile = (sessionId, path, line) => openFile(sessionId, path, line);
+entry.seeChanges = () => withPanels(() => showTool("changes"));
 
 /** A sign-in dialog. The session is the one that waits for it, if there is one. */
 export type SignInScreen = { agent: string; sessionId: string | undefined };
@@ -23,12 +28,16 @@ export type Screen = {
   list: boolean;
   /** What is open beside the chat of this session. */
   tool: Tool | undefined;
-  phones: boolean;
+  /** The open page of Settings, which stands in front of everything else. */
+  settings: PageId | undefined;
+  /** The file that is open in the files of each session. */
+  files: Record<string, OpenFile>;
   /** Of all sessions. Those of other sessions are hidden and keep running. */
   terminals: Shell[];
   /** The terminal in front, by session. */
   front: Record<string, number>;
 };
+export type OpenFile = { path: string; /** Where to start reading. */ line: number | undefined };
 export type Shell = { id: number; sessionId: string; flood: boolean };
 /** For each session, and for the connection. */
 const MAX_TERMINALS = { session: 4, all: 16 };
@@ -36,7 +45,7 @@ const LAST_SESSION = "ade:last-session";
 
 // Which screens are open. Changes wait for the next frame, like everything else.
 
-let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, phones: false, terminals: [], front: {} };
+let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, settings: undefined, files: {}, terminals: [], front: {} };
 let nextScreen = screen;
 const screenListeners = new Set<() => void>();
 export const getScreen = (): Screen => screen;
@@ -53,9 +62,10 @@ export function openSession(sessionId: string): void {
   showSession(sessionId);
   localStorage.setItem(LAST_SESSION, sessionId);
   const tool = isNarrow() && nextScreen.list ? undefined : toolOf(sessionId);
-  change({ sessionId, creating: false, tool });
+  change({ sessionId, creating: false, settings: undefined, tool });
   // Nothing waits for the panel. It appears when it is here.
-  if (tool) withPanels(() => change({}));
+  if (tool === "files") withPart("Files", () => change({}));
+  else if (tool) withPanels(() => change({}));
 }
 
 /** The program's keys. They do nothing while a dialog is open. */
@@ -82,29 +92,29 @@ const isNarrow = () => innerWidth < 1_000;
 /** The list went away for a tool, so it comes back after it. */
 let madeRoom = false;
 
-/** From the form, this goes back to the chat. */
+/** From Settings and the form, this goes back to what was there before. */
 export function toggleList(): void {
-  if (nextScreen.creating && nextScreen.sessionId !== undefined) change({ creating: false, list: true });
+  if (nextScreen.settings) change({ settings: undefined, list: true, tool: isNarrow() ? undefined : nextScreen.tool });
+  else if (nextScreen.creating && nextScreen.sessionId !== undefined) change({ creating: false, list: true });
   else if (nextScreen.list) change({ list: false });
   else change({ list: true, tool: isNarrow() ? undefined : nextScreen.tool });
   madeRoom = false;
 }
 
-export const newSessionForm = (): void => change({ creating: true });
+export const newSessionForm = (): void => change({ creating: true, settings: undefined });
 export const closeNewSession = (): void => change({ creating: false });
 
 /**
  * Panels are not needed for the first screen, so they load when the page has nothing to do.
  * React's lazy() is no help: it holds a panel back for 300 ms when it appears for the first time.
  */
-export const panels: { Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<{ agent: string; sessionId: string | undefined }>; Phones?: ComponentType } = {};
+export const panels: { Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<{ agent: string; sessionId: string | undefined }>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId }> } = {};
 let loading: Promise<void> | undefined;
 export function loadPanels(): Promise<void> {
-  loading ??= Promise.all([import("./diff.tsx"), import("./terminals.tsx"), import("./sign-in.tsx"), import("./phones.tsx")]).then(([diff, terminals, signIn, phones]) => {
+  loading ??= Promise.all([import("./diff.tsx"), import("./terminals.tsx"), import("./sign-in.tsx")]).then(([diff, terminals, signIn]) => {
     panels.Diff = diff.default;
     panels.Terminals = terminals.default;
     panels.SignIn = signIn.default;
-    panels.Phones = phones.default;
   });
   return loading;
 }
@@ -114,9 +124,22 @@ function withPanels(open: () => void): void {
   else void loadPanels().then(open);
 }
 
+/** These load only when they are opened. */
+const parts = {
+  Files: async () => { panels.Files = (await import("./files.tsx")).default; },
+  Settings: async () => { panels.Settings = (await import("./settings.tsx")).default; },
+};
+function withPart(name: keyof typeof parts, open: () => void): void {
+  if (panels[name]) open();
+  else void parts[name]().then(open);
+}
+
+/** The session is not on screen, so its tools are not either. */
+const isCovered = () => nextScreen.creating || nextScreen.settings !== undefined;
+
 function showTool(tool: Tool | undefined): void {
   const { sessionId } = nextScreen;
-  if (sessionId === undefined || nextScreen.creating) return;
+  if (sessionId === undefined || isCovered()) return;
   rememberTool(sessionId, tool);
   if (tool && nextScreen.list && isNarrow()) madeRoom = true;
   else if (!tool && madeRoom) madeRoom = false;
@@ -124,14 +147,31 @@ function showTool(tool: Tool | undefined): void {
   change({ tool, list: !madeRoom });
 }
 /** A click on the open tool closes it. An empty terminal panel would be no use, so it starts with a shell. */
-export const toggleTool = (tool: Tool): void => withPanels(() => {
+export function toggleTool(tool: Tool): void {
+  if (tool === "files") withPart("Files", () => flipTool(tool));
+  else withPanels(() => flipTool(tool));
+}
+function flipTool(tool: Tool): void {
+  if (isCovered()) return;
   const open = nextScreen.tool !== tool;
   showTool(open ? tool : undefined);
   if (open && tool === "terminal" && !nextScreen.terminals.some((t) => t.sessionId === nextScreen.sessionId)) addTerminal(false);
-});
+}
 
-export const openPhones = (): void => withPanels(() => change({ phones: true }));
-export const closePhones = (): void => change({ phones: false });
+/** Shows a file of this session beside its chat. The path is relative to its folder. */
+export const openFile = (sessionId: string, path: string, line?: number): void => withPart("Files", () => {
+  if (nextScreen.sessionId !== sessionId) return;
+  change({ files: { ...nextScreen.files, [sessionId]: { path, line } } });
+  showTool("files");
+});
+export function closeFile(sessionId: string): void {
+  const { [sessionId]: _, ...files } = nextScreen.files;
+  change({ files });
+}
+
+export const openSettings = (page: PageId): void => withPart("Settings", () => change({ settings: page }));
+export const closeSettings = (): void => change({ settings: undefined });
+export const toggleSettings = (): void => (nextScreen.settings ? closeSettings() : openSettings("computer"));
 
 /** For the speed test: a terminal that prints without end. */
 export const openFlood = (): void => withPanels(() => {
@@ -182,7 +222,7 @@ export function finishSignIn(): void {
 
 client.onFrame((changed) => {
   const first = client.sessions()[0];
-  if (!nextScreen.sessionId && !nextScreen.creating) {
+  if (!nextScreen.sessionId && !nextScreen.creating && !nextScreen.settings) {
     if (first) openSession(first.id);
     else if (client.connected) newSessionForm();
   }
@@ -205,7 +245,19 @@ function measureScrollBar(): void {
 }
 
 export function start(): void {
+  showTextSize();
   measureScrollBar();
+  // Another text size makes the scroll bar another part of the page.
+  let ratio = devicePixelRatio;
+  window.addEventListener("resize", () => {
+    if (ratio === devicePixelRatio) return;
+    ratio = devicePixelRatio;
+    measureScrollBar();
+  });
+  watchForNotices(client, window.ade!);
+  window.ade!.onOpenSession((id) => {
+    if (client.sessions().some((session) => session.id === id)) openSession(id);
+  });
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") client.wake();
     else void client.save();

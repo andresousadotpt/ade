@@ -1,0 +1,166 @@
+# Chat, files and Settings: contract
+
+The second round of step 2 in the [build order](README.md#build-order). It adds to [sessions.md](sessions.md), [real-agent.md](real-agent.md), [phone.md](phone.md) and [speed-test.md](speed-test.md). What those pages say still counts, unless this page says otherwise.
+
+## Status
+
+Built on 1 January 2027 and tested with the pretend agent: 169 server tests, 144 unit tests for the app, and the chat, Settings, smoke, agent, sign-in and phone suites. **Not tested yet:** images, waiting messages and plans with real agents, the camera of a real phone, notifications on a real screen, and the speed test with the new layout.
+
+## Included
+
+1. Images, from you and from the agent, with a viewer.
+2. Messages that wait while the agent works.
+3. The agent's plan.
+4. Folding the work of a finished turn.
+5. A panel with the files of a session.
+6. Settings with search, the list of separate copies, and notifications.
+
+**Later:** comments on images, comparing images, `@` and `/` in the composer, find in a session, checks in the result card, pull requests.
+
+**Only show what works**, as in sessions.md.
+
+## Images
+
+```ts
+type Image = { id: string; type: "image/png" | "image/jpeg" | "image/gif" | "image/webp"
+               width: number; height: number; bytes: number; name: string }
+```
+
+| Request | Answer |
+| --- | --- |
+| `POST /images?name=...` | The body is the file. Answers `{image}`. Not one of the four types, over 10 MiB, or over 50 million pixels: `400` with `{error}` |
+| `GET /images/:id` | The file, with its type, `nosniff`, and a long private cache |
+| `GET /sessions/:id/images` | `{images: {row: number; image: Image}[]}`: every image in the chat, in order, with the index of its row |
+
+- `id` is the SHA-256 of the content. The server finds the type and the size in the file itself and never trusts a name or a type that came with it. It reads only the header and doesn't decode pixels. Width and height are as people see the image: a photo that its camera stored on its side is counted as turned. No SVG.
+- Files are kept in `images` in the data folder. One that no message uses is deleted after a day, when the server starts.
+- `prompt` and `POST /sessions` take `images?: string[]`, at most 10. An unknown id is an error and nothing is sent. Text may be empty when there is an image.
+- `Session` and each agent in `GET /agents` get `seesImages: boolean | null`: whether the agent says that it can take images. `null` until it has started once. If it can, it gets the image data. Otherwise it gets the path of the file as text, and the app says so before sending: "<name> can't see images. It gets the path of the file."
+- From the agent: image data in messages and tool results. A link to a file counts only when it is a regular image file inside the session's folder, reached without links. Nothing is ever loaded from the web. What can't be shown becomes a line with its name.
+- New fields and rows: `user` and `tool` rows, and the events `user` and `tool_end`, get `images?: Image[]`. An image in a message makes the row `{type: "images"; images: Image[]}` through the event `{kind: "image"; rowId; index; image}`. `index` is the index of the row. Images that follow each other share one row: a second event with the same `rowId` adds to it.
+- Limits for one turn: 100 images and 200 MiB. After that, a notice says that the rest is left out.
+
+**App.** It fetches an image with its credentials and shows it from a `blob:` address, so the policies allow `blob:` for images. Space is reserved from `width` and `height`, so nothing jumps. Thumbnails are made small in the page, and large ones are let go when they are out of view.
+
+- In the chat: the sizes in [08-chat-experience.md](research/08-chat-experience.md#recommendation-thumbnails).
+- In the composer: paste, drop or the **Attach** button. 56 px tiles with a remove button and progress.
+- The viewer is mockup 19 without comments and compare: the whole session's images, a strip at the bottom, zoom, fit, 1:1, copy, save, and the keys from the same report. Escape closes it and gives the focus back.
+- The phone shows images and can attach them, also from the camera. Its viewer has pinch zoom and swipe.
+
+## Waiting messages
+
+A message that is sent while the agent works no longer fails. It waits on the server, so every device sees the same.
+
+```ts
+type Waiting = { id: string; text: string; images: Image[]; when: "next_step" | "after_turn" }
+// To the app, after `subscribe` and after each change
+| { type: "waiting"; sessionId: string; paused: boolean; messages: Waiting[] }
+// From the app
+| { type: "prompt"; sessionId; text; images?; when?: "next_step" | "after_turn" } // after_turn if missing
+| { type: "waiting_remove"; sessionId; id }
+| { type: "waiting_now"; sessionId; id }    // read it at the next step, or stop the turn and send it
+| { type: "waiting_resume"; sessionId }
+```
+
+- `waiting` comes after every `subscribe` to a live session, also with no messages. A message that leaves the queue for the chat comes as a `user` event first, and then as a `waiting` without it. A refused `prompt` gives an `error` with the `sessionId`.
+- `Session` gets `steers: boolean`: the agent can read a message in the middle of a turn. `false` until it has started once. The agent announces it with `_meta.steering.supported` in its answer to `initialize`, and gets the message with `_session/steering`: `{sessionId, prompt, _meta: {steering: {idleBehavior: "promptRequired"}}}`. `injected` means that it has the message. After `promptRequired` the message goes the normal way, and after `failed` or an error it waits for the end of the turn. When the turn ends and no answer comes within 10 seconds, the message stays and the queue is paused, because nobody knows whether the agent has it.
+- With `next_step` and an agent that can't do it, the message waits for the end of the turn.
+- `waiting_now` puts a message first. An agent with `steers` reads it at the next step. For another agent the turn stops, and the message follows. Without a turn it starts one.
+- When a turn ends well (`end_turn`), the next message starts a new turn, with everything that is checked before any message: the options, then `askMode`.
+- **Nothing starts by itself after something went wrong.** Stop, an error, a refusal, a missing sign-in and a restart of the server set `paused`. So does every other end, such as a step limit. `paused` is only true while messages wait. `waiting_resume`, `waiting_now` and `retry` go on. So does a message that the user sends by hand: it goes first, and the others follow.
+- A message becomes a `user` row at the moment when the agent gets it. Until then it is not part of the chat.
+- At most 20 messages for one session. They survive a restart.
+- A session with waiting messages can't be settled.
+
+**App.** Rows of 36 px between the chat and the composer, with the time in words: "Reads this at the next step" or "Reads this when the turn ends", and Edit, Remove and **Send now**. Edit removes it and puts it back in the composer, and never overwrites text that is there. Two rows, then "3 more". Paused: "Paused because you stopped", with **Send** and Remove.
+
+Enter sends with `next_step` when the agent can, and otherwise with `after_turn`. The button says which. Cmd+Enter does the other one: `after_turn`, or stop and send.
+
+## Plan
+
+- The event `{kind: "plan"; rowId; index; entries: {text: string; status: "pending" | "in_progress" | "completed"}[]}` makes or replaces the row `{type: "plan"; entries}`. One row for each turn, at most 100 entries.
+- `RowsPage` gets `plan: Entry[] | null`, the plan of the running turn. `null` also when the plan is empty.
+- While the agent works, one line above the composer says "Step 3 of 5: Write the migration". A click opens the whole list. In the chat it is a small list.
+
+## Folding
+
+The server notes each turn of a live session:
+
+```ts
+type Turn = { start: number; end: number | null     // indexes of the first and the last row. null: still running
+              startedAt: number; endedAt: number | null
+              steps: number; images: number           // tool rows, and images from the agent
+              changed: boolean                        // files changed since it started
+              keep: number[] }                       // rows that stay visible when it is folded
+// GET /sessions/:id/turns answers {turns: Turn[]}. To subscribed apps, when one starts, ends or changes, and the last one after `subscribe`:
+| { type: "turn"; sessionId: string; turn: Turn }
+```
+
+- `keep`: the user's messages, questions, refused or cancelled approvals, error notices, images that the agent shows in a message, the last text, and a notice at the end that says how the turn ended.
+- `start` tells turns apart, so a turn that comes again replaces the one before. That happens when the look at the files after its end finds changes. A turn without any row has `end` one before `start`.
+- A finished turn with more than 3 hidden rows is folded into one line: "Worked for 21 min", and at the right "64 steps, 8 images". A click opens it, and each session remembers what is open.
+- A turn that the user watches folds only when they come back to the session or send the next message, so that nothing moves while they read.
+- The virtual list gives hidden rows no height and never draws them. Opening or closing a fold keeps the clicked line in its place. Made-up sessions have no turns, so the speed test doesn't change.
+- After the last text of a turn that changed files: a card with "4 files changed +31 −58" and **See changes**, for the latest turn only.
+
+## Files
+
+| Request | Answer |
+| --- | --- |
+| `GET /sessions/:id/files?path=src` | `{entries: {name; kind: "folder" \| "file" \| "link"; bytes: number}[]; more: number}`. Folders first, at most 2,000. No `path` means the session's folder |
+| `GET /sessions/:id/file?path=src/a.ts` | `{text: string; bytes: number; cut: boolean; binary: boolean; image: Image \| null}`. At most 1 MiB of text |
+| `GET /sessions/:id/find?q=orders` | `{paths: string[]; more: boolean}`, at most 100, best matches first |
+
+- Paths are relative, without `..`. Every part is opened without following links, one after the other, so that nobody can swap a folder for a link in between. Only regular files are read. `.git` is never listed or read.
+- `find` uses `git ls-files` and new files that are not ignored, through the safe Git of sessions.md. Without Git it walks at most 50,000 entries.
+- An unknown session, or something that isn't there, is `404`. Everything else that can't be opened is `400`. Both with `{error}`.
+- Not through the phone's door in this round.
+
+**App.** The third tool in the right rail (`Option+F`), from mockup 12: "Changed" and "All files", search, and a file view with line numbers that draws only what is visible. No editing. A click on a path in the chat opens the file when it is inside the session's folder.
+
+## Settings
+
+Mockups 40 and 41: a gear at the bottom of the left rail, pages at the left, and one search over all of them that finds names and descriptions. Phones moves into it.
+
+| Page | Content |
+| --- | --- |
+| This computer | Where sessions and copies are kept, with their sizes. **Separate copies:** each one with project, branch, size, session, and whether it has changes that are not committed |
+| Agents | Name, icon, and **Sign in**, which opens the dialog that exists. Nothing starts an agent without a click |
+| Phones | What the dialog shows now |
+| Appearance | Text size: small, normal or large |
+| Notifications | On or off |
+| Shortcuts | The list, to read |
+| About | Version and licences |
+
+`GET /computer` answers `{data: string; dataBytes: number | null; worktrees: string; copies: Copy[]}`:
+
+```ts
+type Copy = { path: string; project: string; branch: string | null; bytes: number | null
+              sessionId: string | null; dirty: boolean | null   // null: Git gave no answer
+              lost: { files: number; names: string[] } | null } // what isn't committed, with the first 20 names
+```
+
+`dataBytes` leaves out the copies. Sizes are `null` when counting takes longer than 10 seconds. Files that Git ignores don't count as changes, and they go with the copy.
+
+`POST /copies/remove` with `{path: string; lose: boolean}` deletes one copy and answers `{ok: true}`. An unknown path is `404`, and a copy that has to stay is `409`, with `{error}`:
+
+- Only one that ADE made and that is in its list. The server compares paths after resolving links.
+- Not while its session works or has a terminal open.
+- With changes that are not committed, or when that is unknown, only with `lose: true`. The app asks first and says how many files are lost.
+- Also with `lose: true`, it stays when it has commits that are on no branch, when Git has a lock on it, or when its folder is not the copy that ADE made any more.
+- **The branch always stays**, and the app says so. Commits are never lost.
+- The session stays readable. A new message in it says that its folder is gone.
+
+**Notifications.** The desktop app shows one when a session starts to need the user or finishes, and its window is not in front. Text: the session's title and "Needs your approval", "Has a question" or "Done". Never a command or other content. A click opens the session. At most one every 5 seconds, which then says how many. On by default, and always off in tests and with `ADE_BENCH`.
+
+## The phone's door
+
+A phone also gets `POST /images`, `GET /images/:id`, `GET /sessions/:id/images`, `GET /sessions/:id/turns`, and the messages `waiting_remove`, `waiting_now` and `waiting_resume`. Nothing else from this page. Its policy allows `blob:` for images.
+
+## New test ids
+
+`attach`, `image`, `viewer`, `waiting`, `waiting-remove`, `waiting-edit`, `waiting-now`, `plan`, `fold`, `result`, `open-files`, `files-search`, `file`, `rail-settings`, `settings-search`, `settings-<page>`, `copy-remove`. `rail-phones` goes away, and `open-phones` opens Settings at Phones.
+
+## Checks
+
+As in sessions.md: one automatic test for each fact that can break, with the pretend agent, and **each suite runs once at the end**.

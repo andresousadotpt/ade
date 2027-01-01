@@ -1,13 +1,16 @@
 //! HTTP requests, and the checks that every request must pass.
 
+use std::io::ErrorKind;
+use std::path::PathBuf;
 use std::sync::Arc;
 
 use anyhow::anyhow;
+use axum::body::Body;
 use axum::extract::rejection::JsonRejection;
 use axum::extract::{Path, Query, Request, State, WebSocketUpgrade};
 use axum::http::header::{
     ACCESS_CONTROL_ALLOW_HEADERS, ACCESS_CONTROL_ALLOW_METHODS, ACCESS_CONTROL_ALLOW_ORIGIN,
-    ACCESS_CONTROL_MAX_AGE, AUTHORIZATION, CONTENT_TYPE, HOST, ORIGIN, VARY,
+    ACCESS_CONTROL_MAX_AGE, AUTHORIZATION, CACHE_CONTROL, CONTENT_TYPE, HOST, ORIGIN, VARY,
     X_CONTENT_TYPE_OPTIONS,
 };
 use axum::http::{HeaderMap, HeaderValue, Method, StatusCode};
@@ -15,20 +18,25 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
+use futures_util::StreamExt;
 use serde::Deserialize;
 use serde_json::{Value, json};
 
 use crate::agents::{Task, folder_state};
+use crate::copies::{self, Refusal};
 use crate::load::Load;
+use crate::model::Image;
 use crate::options::Chosen;
 use crate::store::Work;
-use crate::{App, changes, content, log, memory, store, ws};
+use crate::{App, changes, content, files, find, images, log, memory, store, turns, ws};
 
 const ORIGINS: [&str; 2] = ["app://ade", "http://localhost:5173"];
 /// Bounds a load to what the writer can surely save in time.
 const MAX_UPDATES_PER_SECOND: u32 = 20_000;
 /// Larger WebSocket messages end the connection.
 pub const MAX_MESSAGE: usize = 1024 * 1024;
+/// How much of a file that is too large is read and thrown away.
+const MAX_IGNORED: usize = 100 * 1024 * 1024;
 
 pub fn router(app: &Arc<App>) -> Router {
     let mut router = Router::new()
@@ -42,6 +50,15 @@ pub fn router(app: &Arc<App>) -> Router {
         .route("/sessions/{id}/settle", post(settle))
         .route("/sessions/{id}/rows", get(rows))
         .route("/sessions/{id}/rows/{row_id}/output", get(output))
+        .route("/sessions/{id}/turns", get(session_turns))
+        .route("/sessions/{id}/images", get(session_images))
+        .route("/sessions/{id}/files", get(list_files))
+        .route("/sessions/{id}/file", get(read_file))
+        .route("/sessions/{id}/find", get(find_files))
+        .route("/images", post(add_image))
+        .route("/images/{id}", get(image))
+        .route("/computer", get(computer))
+        .route("/copies/remove", post(remove_copy))
         .route("/diff/bench", get(diff))
         .route("/phones", get(phones))
         .route("/phones/code", post(phone_code))
@@ -158,13 +175,17 @@ pub async fn sessions(State(app): State<Arc<App>>) -> Json<Value> {
     Json(json!({ "sessions": app.store.list() }))
 }
 
-pub async fn agents(State(app): State<Arc<App>>) -> Json<Value> {
+pub async fn agents(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
+    let abilities = app.store.read(store::read_all_abilities).await?;
     let agents: Vec<_> = app
         .agents
         .list()
-        .map(|(id, name, icon)| json!({ "id": id, "name": name, "icon": icon }))
+        .map(|(id, name, icon)| {
+            let sees_images = abilities.get(id).map(|abilities| abilities.sees_images);
+            json!({ "id": id, "name": name, "icon": icon, "seesImages": sees_images })
+        })
         .collect();
-    Json(json!({ "agents": agents }))
+    Ok(Json(json!({ "agents": agents })))
 }
 
 #[derive(Deserialize)]
@@ -172,6 +193,8 @@ struct NewSession {
     agent: String,
     folder: String,
     text: String,
+    #[serde(default)]
+    images: Vec<String>,
     #[serde(default)]
     worktree: bool,
     #[serde(default)]
@@ -188,6 +211,7 @@ async fn create_session(
         agent: request.agent,
         folder: request.folder,
         text: request.text,
+        images: app.agents.images.find(request.images).await.map_err(bad)?,
         worktree: request.worktree,
         options: request.options,
     };
@@ -287,7 +311,7 @@ async fn settle(
         Some(session) if session.settled == settled => Ok(Json(json!({ "session": session }))),
         _ => Err(Failure(
             StatusCode::CONFLICT,
-            "only a session that is done can be settled".to_owned(),
+            "only a session that is done, and where no message waits, can be settled".to_owned(),
         )),
     }
 }
@@ -308,14 +332,225 @@ pub async fn rows(
         .session_num(&id)
         .ok_or_else(|| not_found("session"))?;
     let limit = page.limit.unwrap_or(100).clamp(1, 200);
-    let (session, rows) = app
+    let page = app
         .store
         .read(move |conn| store::read_rows(conn, num, page.start, limit))
         .await?;
-    let seq = session.last_seq;
-    Ok(Json(
-        json!({ "session": session, "rows": rows, "seq": seq }),
-    ))
+    Ok(Json(json!({
+        "seq": page.session.last_seq,
+        "session": page.session,
+        "rows": page.rows,
+        "plan": page.plan,
+    })))
+}
+
+pub async fn session_turns(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Failure> {
+    let num = app
+        .store
+        .session_num(&id)
+        .ok_or_else(|| not_found("session"))?;
+    let turns = app
+        .store
+        .read(move |conn| turns::read(conn, num, Some(0)))
+        .await?;
+    let turns: Vec<_> = turns.into_iter().map(|last| last.turn).collect();
+    Ok(Json(json!({ "turns": turns })))
+}
+
+// ---- Images ----
+
+pub async fn session_images(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Failure> {
+    let num = app
+        .store
+        .session_num(&id)
+        .ok_or_else(|| not_found("session"))?;
+    let images = app
+        .store
+        .read(move |conn| store::read_images(conn, num))
+        .await?;
+    let images: Vec<_> = images
+        .into_iter()
+        .map(|(row, image)| json!({ "row": row, "image": image }))
+        .collect();
+    Ok(Json(json!({ "images": images })))
+}
+
+#[derive(Deserialize)]
+pub struct Name {
+    #[serde(default)]
+    name: String,
+}
+
+pub async fn add_image(
+    State(app): State<Arc<App>>,
+    Query(Name { name }): Query<Name>,
+    body: Body,
+) -> Result<Json<Value>, Failure> {
+    let bad = |message: &str| Failure(StatusCode::BAD_REQUEST, message.to_owned());
+    let content = read_body(body).await.map_err(bad)?;
+    let image = app.agents.images.add(content, &name).await?;
+    let image = image.ok_or_else(|| {
+        bad("this is not a PNG, JPEG, GIF or WebP image, or it has too many pixels")
+    })?;
+    Ok(Json(json!({ "image": image })))
+}
+
+/// Reads a file that the app sends.
+async fn read_body(body: Body) -> Result<Vec<u8>, &'static str> {
+    let mut parts = body.into_data_stream();
+    let mut content = Vec::new();
+    let mut bytes = 0;
+    while let Some(part) = parts.next().await {
+        let part = part.map_err(|_| "the image did not arrive completely")?;
+        bytes += part.len();
+        if bytes <= images::MAX_BYTES {
+            content.extend_from_slice(&part);
+        } else if bytes > MAX_IGNORED {
+            break;
+        }
+        // Most clients read no answer before they have sent everything.
+    }
+    if bytes > images::MAX_BYTES {
+        return Err("the image is larger than 10 MiB");
+    }
+    Ok(content)
+}
+
+pub async fn image(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Response, Failure> {
+    let known = app.store.read(move |conn| store::read_image(conn, &id));
+    let image: Image = known.await?.ok_or_else(|| not_found("image"))?;
+    let content = app.agents.images.content(&image).await.map_err(|error| {
+        log(format_args!("cannot read an image: {error}"));
+        not_found("image")
+    })?;
+    let headers = [
+        (CONTENT_TYPE, image.kind.mime_type()),
+        // The id stands for this content, so it never changes.
+        (CACHE_CONTROL, "private, max-age=31536000, immutable"),
+    ];
+    Ok((headers, content).into_response())
+}
+
+// ---- The files of a session ----
+
+#[derive(Deserialize)]
+struct FilePath {
+    #[serde(default)]
+    path: String,
+}
+
+/// The folder of a session, and the path inside it that the app asks for.
+fn place(app: &App, id: &str, path: &str) -> Result<(PathBuf, PathBuf), Failure> {
+    let session = app.agents.session(id).ok_or_else(|| not_found("session"))?;
+    let bad = |message: &str| Failure(StatusCode::BAD_REQUEST, message.to_owned());
+    let folder = session
+        .folder
+        .ok_or_else(|| bad("this session has no folder"))?;
+    let path = files::relative(path).ok_or_else(|| bad("ADE does not open this path"))?;
+    Ok((folder.into(), path))
+}
+
+async fn in_folder<T: Send + 'static>(
+    work: impl FnOnce() -> std::io::Result<T> + Send + 'static,
+) -> Result<T, Failure> {
+    let done = tokio::task::spawn_blocking(work).await;
+    done.map_err(|error| anyhow!(error))?.map_err(|error| {
+        if error.kind() == ErrorKind::NotFound {
+            return Failure(
+                StatusCode::NOT_FOUND,
+                "this does not exist any more".to_owned(),
+            );
+        }
+        let message = format!("ADE cannot open this: {error}");
+        Failure(StatusCode::BAD_REQUEST, message)
+    })
+}
+
+async fn list_files(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(asked): Query<FilePath>,
+) -> Result<Json<Value>, Failure> {
+    let (folder, path) = place(&app, &id, &asked.path)?;
+    let listing = in_folder(move || files::list(&folder, &path, files::MAX_ENTRIES)).await?;
+    Ok(Json(json!(listing)))
+}
+
+async fn read_file(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(asked): Query<FilePath>,
+) -> Result<Json<Value>, Failure> {
+    let (folder, path) = place(&app, &id, &asked.path)?;
+    let shown = in_folder(move || files::read(&folder, &path, images::MAX_BYTES as u64)).await?;
+    let image = match shown.image {
+        Some(content) => app.agents.images.add(content, &asked.path).await?,
+        None => None,
+    };
+    Ok(Json(json!({
+        "text": shown.text,
+        "bytes": shown.bytes,
+        "cut": shown.cut,
+        "binary": shown.binary,
+        "image": image,
+    })))
+}
+
+#[derive(Deserialize)]
+struct Wanted {
+    q: String,
+}
+
+async fn find_files(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(wanted): Query<Wanted>,
+) -> Result<Json<Value>, Failure> {
+    let (folder, _) = place(&app, &id, "")?;
+    let found = find::find(&folder, &wanted.q).await.map_err(|problem| {
+        let message = format!("ADE cannot search in this folder: {problem}");
+        Failure(StatusCode::BAD_REQUEST, message)
+    })?;
+    Ok(Json(json!({ "paths": found.paths, "more": found.more })))
+}
+
+// ---- This computer ----
+
+async fn computer(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
+    Ok(Json(json!(copies::computer(&app.agents, &app.data).await?)))
+}
+
+#[derive(Deserialize)]
+struct RemoveCopy {
+    path: String,
+    lose: bool,
+}
+
+async fn remove_copy(
+    State(app): State<Arc<App>>,
+    request: Result<Json<RemoveCopy>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    let request = request.map_err(|error| Failure(StatusCode::BAD_REQUEST, error.body_text()))?;
+    let Json(RemoveCopy { path, lose }) = request;
+    // Goes on when the app is gone, so that no half of a copy stays behind.
+    let agents = Arc::clone(&app.agents);
+    let removing = app
+        .tasks
+        .spawn(async move { copies::remove(&agents, &path, lose).await });
+    match removing.await.map_err(|error| anyhow!(error))?? {
+        Ok(()) => Ok(Json(json!({ "ok": true }))),
+        Err(Refusal::Unknown) => Err(not_found("copy")),
+        Err(Refusal::No(message)) => Err(Failure(StatusCode::CONFLICT, message)),
+    }
 }
 
 pub async fn output(

@@ -48,6 +48,7 @@ pub struct Answer {
     /// The cookie it sets, as sent.
     pub cookie: Option<String>,
     pub body: String,
+    pub bytes: Vec<u8>,
 }
 
 impl Answer {
@@ -133,6 +134,13 @@ impl Server {
         self.raw("POST", path, &headers, &body.to_string())
     }
 
+    /// Sends a file as the body.
+    pub fn upload(&self, path: &str, file: &[u8]) -> Answer {
+        let auth = format!("Bearer {}", self.token);
+        let headers = [("Host", "localhost"), ("Authorization", auth.as_str())];
+        raw_bytes(self.port, "POST", path, &headers, file)
+    }
+
     pub fn load(&self, sessions: &[&str], rate: u32) {
         let body = json!({ "sessions": sessions, "updatesPerSecond": rate });
         self.post("/bench/load", &body);
@@ -163,23 +171,40 @@ impl Server {
 
 /// Sends one request with only these headers.
 pub fn raw(port: u16, method: &str, path: &str, headers: &[(&str, &str)], body: &str) -> Answer {
+    raw_bytes(port, method, path, headers, body.as_bytes())
+}
+
+pub fn raw_bytes(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Answer {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
     for (name, value) in headers {
         request.push_str(&format!("{name}: {value}\r\n"));
     }
-    request.push_str(&format!("Content-Length: {}\r\n\r\n{body}", body.len()));
-    stream.write_all(request.as_bytes()).unwrap();
-    let mut answer = String::new();
-    stream.read_to_string(&mut answer).unwrap();
-    let (head, body) = answer.split_once("\r\n\r\n").unwrap();
+    request.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
+    // In one piece, because the server can answer and close as soon as it has seen the headers.
+    stream
+        .write_all(&[request.as_bytes(), body].concat())
+        .unwrap();
+    let mut answer = Vec::new();
+    stream.read_to_end(&mut answer).unwrap();
+    let end = answer.windows(4).position(|part| part == b"\r\n\r\n");
+    let bytes = answer.split_off(end.unwrap() + 4);
+    let head = String::from_utf8(answer).unwrap();
+    let head = head.trim_end();
     Answer {
         status: head.split(' ').nth(1).unwrap().parse().unwrap(),
         head: head.to_ascii_lowercase(),
         cookie: head
             .lines()
             .find_map(|line| Some(line.split_once("set-cookie: ")?.1.to_owned())),
-        body: body.to_owned(),
+        body: String::from_utf8_lossy(&bytes).into_owned(),
+        bytes,
     }
 }
 

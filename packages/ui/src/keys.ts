@@ -1,5 +1,8 @@
 export type Key = Pick<KeyboardEvent, "code" | "altKey" | "metaKey" | "ctrlKey" | "shiftKey">;
-export type Command = "new" | "next" | "changes" | "terminal";
+export type Command = "new" | "next" | "changes" | "terminal" | "files";
+
+/** The tools beside the chat, by the key that opens them together with Option. */
+const TOOLS: Record<string, Command> = { KeyD: "changes", KeyT: "terminal", KeyF: "files" };
 
 /**
  * What a key does. With Option, a Mac types letters such as "∂", so those keys count only where nobody
@@ -10,5 +13,5 @@ export function commandFor({ code, altKey, metaKey, ctrlKey, shiftKey }: Key, ma
   if (main && !altKey && !shiftKey && code === "KeyN") return "new";
   if (main && !altKey && shiftKey && code === "KeyA") return "next";
   if (!altKey || metaKey || ctrlKey || shiftKey || typing) return undefined;
-  return code === "KeyD" ? "changes" : code === "KeyT" ? "terminal" : undefined;
+  return TOOLS[code];
 }

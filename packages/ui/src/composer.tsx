@@ -1,21 +1,35 @@
-import { memo, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
+import { memo, useEffect, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
+import { useAgent } from "./agent-icon.tsx";
+import { AttachButtons, Attached, useAttachments } from "./attach.tsx";
+import { attach, detach, readyToSend, sayAbout } from "./attachments.ts";
+import { composerIs } from "./composer-text.ts";
 import { client, entry, sendPrompt } from "./core.ts";
 import { withoutSent } from "./drafts.ts";
 import { grow } from "./grow.ts";
+import { imagesIn } from "./image-files.ts";
 import { drafts } from "./kept.ts";
 import { Model } from "./model.tsx";
 
 /** The agent may not answer a stop at once. After this time the button works again. */
 const STOP_AGAIN = 3_000;
+const mac = navigator.userAgent.includes("Mac");
 
-/** What the composer needs to know about its session: "no" when it is made up, or what its agent does. */
-function agentState(sessionId: string): "no" | "idle" | "working" {
+type AgentState = "no" | "idle" | "working" | "steers";
+/** What the composer needs to know about its session: "no" when it is made up, or what its agent does. "steers" means that it works and can read a message in between. */
+function agentState(sessionId: string): AgentState {
   const session = client.sessions().find((s) => s.id === sessionId);
   if (!session?.live) return "no";
-  return session.status === "done" ? "idle" : "working";
+  return session.status === "done" ? "idle" : session.steers ? "steers" : "working";
 }
 
-const PLACEHOLDER = { no: "Steer the agent", idle: "Send a message", working: "The agent is working. Write the next message" };
+const PLACEHOLDER: Record<AgentState, string> = { no: "Steer the agent", idle: "Send a message", working: "Write the next message", steers: "Steer the agent" };
+/** When the agent reads it: what Enter and the button do, and what Enter with Cmd does. */
+const SEND = {
+  no: { now: "Send", other: undefined },
+  idle: { now: "Send", other: undefined },
+  steers: { now: "Send at next step", other: "Send after this turn" },
+  working: { now: "Send after this turn", other: "Stop and send" },
+} as const;
 
 /**
  * The browser owns the text. React is not told about each key, so typing draws nothing else, and
@@ -26,13 +40,23 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
   const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
   const problem = useSyncExternalStore(client.subscribeRequests, () => client.problem(sessionId));
   const agent = useSyncExternalStore(client.subscribeSessions, () => agentState(sessionId));
+  const attached = useAttachments(sessionId).all.length > 0;
+  const [hasText, setHasText] = useState(false);
+  const [dragged, setDragged] = useState(false);
 
+  /** After each change of the text. React draws only when the field becomes empty or stops being so. */
+  const changed = () => {
+    grow(field.current!);
+    setHasText(field.current!.value.trim() !== "");
+  };
   useEffect(() => {
     const element = field.current!;
     element.value = drafts.get(sessionId) ?? "";
     element.dataset.session = sessionId;
-    grow(element);
+    changed();
+    const stop = composerIs({ sessionId, element, changed });
     return () => {
+      stop();
       if (element.value) drafts.set(sessionId, element.value);
       else drafts.delete(sessionId);
     };
@@ -45,16 +69,22 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
     return () => window.removeEventListener("resize", again);
   }, []);
 
-  const send = () => {
+  const works = agent === "working" || agent === "steers";
+  const send = (other = false) => {
     const text = field.current!.value.trim();
-    if (!text || client.isSending(sessionId)) return;
+    const ready = readyToSend(sessionId);
+    if (client.isSending(sessionId) || (!text && !attached)) return;
+    if ("problem" in ready) return sayAbout(sessionId, ready.problem);
+    const { images, keys } = ready;
+    const when = agent === "steers" && !other ? "next_step" : "after_turn";
     // The text stays until the server has it, so a refused message is never lost.
-    void sendPrompt(sessionId, text).then(({ ok }) => {
+    void sendPrompt(sessionId, text, { images, ...(works ? { when, now: agent === "working" && other } : {}) }, works).then(({ ok }) => {
       if (!ok) return;
+      detach(sessionId, keys);
       const element = field.current;
       if (element?.dataset.session === sessionId) {
         element.value = withoutSent(element.value, text);
-        grow(element);
+        changed();
       } else drafts.set(sessionId, withoutSent(drafts.get(sessionId) ?? "", text));
     });
   };
@@ -62,24 +92,54 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
     // While an input method is composing, Enter accepts its suggestion. A phone's keyboard has no Shift+Enter.
     if (entry.phone || event.key !== "Enter" || event.shiftKey || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.preventDefault();
-    send();
+    send(mac ? event.metaKey : event.ctrlKey);
   };
+
+  const live = agent !== "no";
+  const paste = (event: ClipboardEvent) => {
+    const files = live ? imagesIn(event.clipboardData) : [];
+    if (files.length === 0) return;
+    event.preventDefault();
+    attach(sessionId, files);
+  };
+  const drag = (event: DragEvent) => {
+    if (!live || !event.dataTransfer.types.includes("Files")) return;
+    event.preventDefault();
+    setDragged(event.type === "dragover");
+    if (event.type === "drop") attach(sessionId, [...event.dataTransfer.files]);
+  };
+  const full = hasText || attached;
+  const words = SEND[agent];
   return (
-    <div className="composer">
+    <div className="composer" data-dragged={dragged || undefined} onDragOver={drag} onDragLeave={drag} onDrop={drag}>
+      {live && <Blind sessionId={sessionId} />}
       <textarea
-        ref={field} data-testid="composer" aria-label="Message" placeholder={PLACEHOLDER[agent]} rows={1} spellCheck={entry.phone} onKeyDown={keyDown}
-        onInput={(event) => grow(event.currentTarget)}
+        ref={field} data-testid="composer" aria-label="Message" placeholder={PLACEHOLDER[agent]} rows={1} spellCheck={entry.phone} onKeyDown={keyDown} onPaste={paste}
+        onInput={changed}
       />
       <div className="composer-bar">
-        {!entry.phone && agent !== "no" && <Model sessionId={sessionId} />}
+        {!entry.phone && live && <Model sessionId={sessionId} />}
         <span role="status">{problem || (connected || entry.phone ? "" : "Reconnecting")}</span>
-        {agent === "working" && <Stop key={sessionId} sessionId={sessionId} connected={connected} />}
-        {/* While the agent works, the server takes no message, and the mockups show only Stop. */}
-        {(entry.phone || agent !== "working") && <button type="button" className={entry.phone ? "secondary" : "primary"} data-testid="send" onClick={send}>Send</button>}
+        {live && <AttachButtons draft={sessionId} />}
+        {works && <Stop key={sessionId} sessionId={sessionId} connected={connected} />}
+        {(!works || full) && (
+          <button
+            type="button" className={full ? "primary" : "secondary nothing"} data-testid="send" onClick={() => send()}
+            title={words.other && !entry.phone ? `${words.now}: Enter\n${words.other}: ${mac ? "⌘" : "Ctrl+"}Enter` : undefined}
+          >
+            {words.now}
+          </button>
+        )}
       </div>
     </div>
   );
 });
+
+function Blind({ sessionId }: { sessionId: string }) {
+  const session = useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === sessionId));
+  const agent = useAgent(session?.agent);
+  return <Attached draft={sessionId} blind={session?.seesImages === false ? (agent?.name ?? session.agent) : undefined} />;
+}
 
 function Stop({ sessionId, connected }: { sessionId: string; connected: boolean }) {
   const [stopping, setStopping] = useState(false);

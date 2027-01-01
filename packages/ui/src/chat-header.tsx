@@ -13,9 +13,10 @@ export const useSession = (id: string | undefined) => useSyncExternalStore(clien
 export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: string | undefined }) {
   const session = useSession(sessionId);
   const agent = useAgent(session?.agent);
+  const waits = useSyncExternalStore(client.subscribeRequests, () => sessionId !== undefined && client.waiting(sessionId).messages.length > 0);
   if (!session) return <header className="panel-header" />;
   const { id, title, branch, project, folder, settled } = session;
-  const canSettle = settled || (session.status === "done" && session.live);
+  const canSettle = settled || (session.status === "done" && session.live && !waits);
   return (
     <header className="panel-header">
       <AgentIcon name={agent?.name ?? session.agent} icon={agent?.icon} />

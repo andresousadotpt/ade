@@ -9,13 +9,12 @@ use std::ffi::{OsStr, OsString};
 use std::io::Read;
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::fs::MetadataExt;
-use std::path::{Component, Path, PathBuf};
+use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use anyhow::{Result, anyhow};
-use rustix::fs::{CWD, Mode, OFlags, openat};
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncBufReadExt;
@@ -23,9 +22,9 @@ use tokio::sync::{Notify, Semaphore};
 
 use crate::agents::{Agents, lock};
 use crate::git::{self, Git, Problem};
-use crate::log;
 use crate::model::ChangeCounts;
 use crate::store::{self, LiveSession, Look, Work};
+use crate::{files, log};
 
 /// The pause between two looks that nobody asked for.
 const PAUSE: Duration = Duration::from_secs(2);
@@ -699,27 +698,11 @@ fn read_new_files(
 }
 
 /// The content, and whether it is a program. Nothing if it is not a regular file, or too large.
-/// This never follows a link, not even one that takes the place of a folder on the way.
 fn read_new_file(folder: &Path, path: &Path, left: u64) -> Option<(Vec<u8>, bool)> {
-    let flags = OFlags::RDONLY | OFlags::NOFOLLOW | OFlags::CLOEXEC;
-    let mut place = openat(CWD, folder, flags | OFlags::DIRECTORY, Mode::empty()).ok()?;
-    let mut parts = path.components().peekable();
-    while let Some(part) = parts.next() {
-        let Component::Normal(name) = part else {
-            return None;
-        };
-        let kind = if parts.peek().is_some() {
-            OFlags::DIRECTORY
-        } else {
-            // Opening a pipe must not wait for the other end.
-            OFlags::NONBLOCK
-        };
-        place = openat(&place, name, flags | kind, Mode::empty()).ok()?;
-    }
-    let file = std::fs::File::from(place);
+    let file = files::open_file(folder, path).ok()?;
     let about = file.metadata().ok()?;
     let limit = left.min(MAX_NEW_FILE);
-    if !about.is_file() || about.len() > limit {
+    if about.len() > limit {
         return None;
     }
     let mut content = Vec::new();

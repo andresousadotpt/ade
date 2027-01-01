@@ -1,6 +1,7 @@
 //! Separate copies of a project, one for each task: Git worktrees on a branch of their own.
 //!
-//! ADE never deletes one. Only half a copy is removed, when the same request made it.
+//! Only half a copy is removed here, when the same request made it. `copies.rs` deletes one when the
+//! user asks for it.
 
 use std::io::ErrorKind;
 use std::path::{Path, PathBuf};
@@ -23,7 +24,8 @@ pub struct Copy {
     pub folder: PathBuf,
     pub branch: String,
     pub base: String,
-    top: PathBuf,
+    /// The top folder of the copy, without links.
+    pub top: PathBuf,
     git: Git,
 }
 

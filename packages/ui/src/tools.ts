@@ -1,28 +1,33 @@
 // The panel beside the chat: which tool each session had open, and how wide the panel is.
 
-export type Tool = "changes" | "terminal";
+export type Tool = "changes" | "terminal" | "files";
 
 const OPEN = "ade:changes-open";
 const WIDTH = "ade:side-width";
 const MAX_REMEMBERED = 100;
 export const WIDTHS = { least: 280, normal: 472, most: 1_600 };
 
-function readOpen(): Map<string, Tool> {
+/** Pairs of a session and its tool. Before there were files, it was a list of sessions with open changes. */
+export function readOpen(saved: string | null): Map<string, Tool> {
+  const open = new Map<string, Tool>();
   try {
-    const ids: unknown = JSON.parse(localStorage.getItem(OPEN) ?? "[]");
-    if (Array.isArray(ids)) return new Map(ids.filter((id) => typeof id === "string").map((id) => [id, "changes"]));
+    const list: unknown = JSON.parse(saved ?? "[]");
+    for (const item of Array.isArray(list) ? list : []) {
+      const [id, tool] = Array.isArray(item) ? item : [item, "changes"];
+      if (typeof id === "string" && (tool === "changes" || tool === "files")) open.set(id, tool);
+    }
   } catch { /* Something else wrote there. */ }
-  return new Map();
+  return open;
 }
 
-const tools = readOpen();
+const tools = readOpen(localStorage.getItem(OPEN));
 export const toolOf = (sessionId: string | undefined): Tool | undefined => (sessionId === undefined ? undefined : tools.get(sessionId));
 
-/** Only open changes outlive the app. A shell must not start by itself. */
+/** Open changes and files outlive the app. A shell must not start by itself. */
 export function rememberTool(sessionId: string, tool: Tool | undefined): void {
   tools.delete(sessionId);
   if (tool) tools.set(sessionId, tool);
-  const open = [...tools].filter(([, tool]) => tool === "changes").map(([id]) => id);
+  const open = [...tools].filter(([, tool]) => tool !== "terminal");
   localStorage.setItem(OPEN, JSON.stringify(open.slice(-MAX_REMEMBERED)));
 }
 

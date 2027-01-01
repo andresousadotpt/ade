@@ -1,7 +1,8 @@
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { backoff } from "../src/connection.ts";
-import { AdeClient, IndexedDbCache, SignedOut, type ClientOptions, type Option, type SignInMethod, type SignInState } from "../src/index.ts";
+import { AdeClient, IndexedDbCache, SignedOut, type ClientOptions, type Image, type Option, type SignInMethod, type SignInState, type Turn, type Waiting } from "../src/index.ts";
+import { Turns } from "../src/turns.ts";
 import { FakeServer } from "./fake-server.ts";
 
 let server: FakeServer;
@@ -20,6 +21,7 @@ function connect(options: Partial<ClientOptions> = {}): AdeClient {
 }
 
 const until = (check: () => boolean) => vi.waitFor(() => { if (!check()) throw new Error("not yet"); }, { timeout: 5_000, interval: 5 });
+const askedForRows = () => server.requests.filter((path) => path.includes("/rows")).length;
 const caughtUp = (client: AdeClient, id: string) => until(() => client.lastSeqs()[id] === server.lastSeq(id));
 
 /** Every row the client has must be the same as the server's. */
@@ -95,13 +97,13 @@ describe("after a drop", () => {
     client.open("s1");
     await caughtUp(client, "s1");
     const before = server.lastSeq("s1");
-    const requests = server.requests.length;
+    const requests = askedForRows();
     server.drop();
     reply("s1", 5);
     await until(() => client.reconnects === 1);
     await caughtUp(client, "s1");
     expect(server.received.filter((m) => m.type === "subscribe").at(-1)).toMatchObject({ sessionId: "s1", afterSeq: before });
-    expect(server.requests.length).toBe(requests);
+    expect(askedForRows()).toBe(requests);
     expectSameRows(client, "s1");
   });
 
@@ -182,7 +184,7 @@ describe("bad deliveries", () => {
     client.open("s1");
     await caughtUp(client, "s1");
     server.send({ type: "reset", sessionId: "s1", seq: server.lastSeq("s1") });
-    await until(() => server.requests.length === 2);
+    await until(() => askedForRows() === 2);
     reply("s1", 3);
     await caughtUp(client, "s1");
     expectSameRows(client, "s1");
@@ -254,7 +256,7 @@ describe("cache", () => {
     first.stop();
     const saved = server.lastSeq("s1");
     reply("s1", 4);
-    const requests = server.requests.length;
+    const requests = askedForRows();
 
     let allow = () => {};
     const gate = new Promise<void>((resolve) => (allow = resolve));
@@ -266,7 +268,7 @@ describe("cache", () => {
     expect(second.sessions().map((s) => s.id)).toEqual(["s1", "s2"]);
     allow();
     await caughtUp(second, "s1");
-    expect(server.requests.length).toBe(requests);
+    expect(askedForRows()).toBe(requests);
     expectSameRows(second, "s1");
   });
 
@@ -828,5 +830,148 @@ describe("a phone", () => {
     await cache.saveSessions([server.session("s1")]);
     db!.close();
     expect(await cache.sessions()).toHaveLength(1);
+  });
+});
+
+const image = (id: string): Image => ({ id, type: "image/png", width: 4, height: 3, bytes: 9, name: `${id}.png` });
+const waits = (id: string, text: string, images: Image[] = []): Waiting => ({ id, text, images, when: "after_turn" });
+
+describe("messages that wait", () => {
+  async function working() {
+    server.busy.add("s1");
+    const client = connect();
+    client.open("s1");
+    await until(() => client.canAnswer("s1"));
+    return client;
+  }
+  const sent = (type: string) => server.received.filter((m) => m.type === type);
+
+  it("counts as sent once it waits, and is no row before the agent has it", async () => {
+    const client = await working();
+    const rows = server.rows("s1").length;
+    expect(await client.prompt("s1", "next", { when: "after_turn" })).toEqual({ ok: true });
+    const [message] = client.waiting("s1").messages;
+    expect(message).toMatchObject({ text: "next", when: "after_turn" });
+    expect(client.open("s1").state.rowCount).toBe(rows);
+    // The same words again are another message.
+    expect(await client.prompt("s1", "next")).toEqual({ ok: true });
+    expect(client.waiting("s1").messages).toHaveLength(2);
+    server.deliver("s1", message!.id);
+    await caughtUp(client, "s1");
+    expect(client.open("s1").state.rowCount).toBe(rows + 1);
+  });
+
+  it("stops and sends with one request", async () => {
+    const client = await working();
+    await client.prompt("s1", "now", { now: true });
+    await until(() => sent("waiting_now").length === 1);
+    await until(() => client.waiting("s1").messages.length === 0);
+  });
+
+  it("knows after a drop whether it waits", async () => {
+    const client = await working();
+    server.lose = "prompt";
+    const lost = client.prompt("s1", "lost");
+    await until(() => sent("prompt").length === 1);
+    server.drop();
+    expect(await lost).toMatchObject({ ok: false });
+    server.lose = undefined;
+
+    await until(() => client.canAnswer("s1"));
+    server.lose = "prompt";
+    const arrived = client.prompt("s1", "arrived");
+    await until(() => sent("prompt").length === 2);
+    server.wait("s1", [], false);
+    server.drop();
+    server.wait("s1", [waits("w9", "arrived")]);
+    expect(await arrived).toEqual({ ok: true });
+  });
+
+  it("gives one back to change it, but not when the agent was faster", async () => {
+    const client = await working();
+    server.wait("s1", [waits("a", "first", [image("x")]), waits("b", "second")]);
+    await until(() => client.waiting("s1").messages.length === 2);
+    expect(await client.takeWaiting("s1", "a")).toMatchObject({ text: "first", images: [{ id: "x" }] });
+    expect(client.waiting("s1").messages.map(({ id }) => id)).toEqual(["b"]);
+
+    server.lose = "waiting_remove";
+    const late = client.takeWaiting("s1", "b");
+    await until(() => sent("waiting_remove").length === 2);
+    server.deliver("s1", "b");
+    expect(await late).toBeUndefined();
+    expect(await client.takeWaiting("s1", "gone")).toBeUndefined();
+  });
+});
+
+describe("turns", () => {
+  const turn = (start: number, end: number | null, part: Partial<Turn> = {}): Turn => ({ start, end, startedAt: 1, endedAt: end === null ? null : 2, steps: 1, images: 0, keep: [start], ...part });
+
+  it("are here with the first rows, and follow the server", async () => {
+    server.turns.set("s1", [turn(0, 9)]);
+    const client = connect({ cache: new IndexedDbCache("turns", new IDBFactory()) });
+    const view = client.open("s1");
+    await until(() => view.state.loaded);
+    expect(view.turns.all).toEqual([turn(0, 9)]);
+    await until(() => client.canAnswer("s1"));
+    server.turn("s1", turn(10, null));
+    server.turn("s1", turn(10, 20));
+    server.turn("s1", turn(10, 20, { changed: true }));
+    await until(() => view.turns.last?.changed === true);
+    expect(view.turns.all).toHaveLength(2);
+    const { version } = view.turns;
+    server.drop();
+    await until(() => client.reconnects === 1 && client.canAnswer("s1"));
+    await until(() => server.requests.filter((path) => path.endsWith("/turns")).length === 3);
+    await new Promise((resolve) => setTimeout(resolve, 30));
+    expect(view.turns.version).toBe(version);
+  });
+
+  it("keeps the newer one when an answer comes late", () => {
+    const turns = new Turns();
+    const answer = turns.asking();
+    turns.put(turn(5, 8));
+    answer([turn(0, 4), turn(5, null)]);
+    expect(turns.all).toEqual([turn(0, 4), turn(5, 8)]);
+    const old = turns.asking();
+    turns.asking()([turn(0, 4)]);
+    old([]);
+    expect(turns.all).toEqual([turn(0, 4)]);
+  });
+
+  it("asks only for rows that are not folded, and never forgets them", async () => {
+    for (let i = 0; i < 1_200; i++) server.add("s3", { kind: "text_start", rowId: `r${i}` }, { kind: "text_end", rowId: `r${i}` });
+    const client = connect({ maxRows: 200 });
+    const view = client.open("s3");
+    await until(() => view.state.loaded);
+    const runs: [number, number][] = [[0, 2], [650, 651], [1_190, 1_200]];
+    const all = () => runs.every(([from, to]) => { for (let i = from; i < to; i++) if (!view.state.row(i)) return false; return true; });
+    await until(() => { client.need(view, 0, 1_200, runs); return all(); });
+    const asked = server.requests.filter((path) => path.includes("s3/rows?start")).length;
+    expect(asked).toBe(2);
+    for (let i = 0; i < 10; i++) client.need(view, 0, 1_200, runs);
+    server.add("s3", { kind: "text_start", rowId: "more" });
+    await caughtUp(client, "s3");
+    expect(all()).toBe(true);
+    expect(server.requests.filter((path) => path.includes("s3/rows?start")).length).toBe(asked);
+  });
+});
+
+describe("files and news", () => {
+  it("reads an image as the type from the server's record", async () => {
+    const client = connect();
+    const data = Buffer.concat([Buffer.from([0x89, 0x50, 0x4e, 0x47]), Buffer.alloc(40)]);
+    const kept = server.keep("a.png", data)!;
+    const blob = await client.image(kept);
+    expect([blob.type, blob.size]).toEqual(["image/png", data.length]);
+    await expect(client.image(image("nothing"))).rejects.toThrow("404");
+  });
+  it("says news about sessions while nothing is drawn", async () => {
+    const client = connect({ visible: () => false });
+    let news = 0;
+    client.onSessionNews(() => news++);
+    await until(() => news === 1);
+    server.tell("s1", { title: "Another" });
+    await until(() => news === 2);
+    expect(client.sessions().find(({ id }) => id === "s1")?.title).toBe("Another");
   });
 });

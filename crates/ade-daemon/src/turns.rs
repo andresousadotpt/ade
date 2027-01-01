@@ -1,0 +1,211 @@
+//! The turns of a session: where each one starts and ends, and what stays visible when the app
+//! folds it.
+
+use std::sync::Arc;
+
+use anyhow::Result;
+use rusqlite::{Connection, OptionalExtension, params};
+use serde::{Deserialize, Serialize};
+
+use crate::model::{AskState, Level, OptionKind, RowBody, Turn};
+use crate::store::Entry;
+
+/// The look at the files that belongs to a turn is over by this long after its end. Later changes
+/// are not from the turn.
+const LAST_LOOK_MS: i64 = 15_000;
+
+/// The newest turn, with what only the server needs to know about it.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct LastTurn {
+    pub num: i64,
+    pub turn: Turn,
+    /// The `rev` of the changes when it started. Nothing before the first look.
+    base_rev: Option<i64>,
+    /// The row with its plan.
+    pub plan: Option<String>,
+}
+
+/// Starts a turn at the next row. `save` must follow.
+pub fn start(entry: &mut Entry, now: i64) {
+    let last = entry.turn.as_ref().map_or(0, |last| last.num);
+    entry.turn = Some(Arc::new(LastTurn {
+        num: last + 1,
+        turn: Turn {
+            start: entry.session.row_count,
+            end: None,
+            started_at: now,
+            ended_at: None,
+            steps: 0,
+            images: 0,
+            keep: Vec::new(),
+            changed: false,
+        },
+        base_rev: entry.session.changes.map(|changes| changes.rev),
+        plan: None,
+    }));
+}
+
+/// Counts what is in the running turn, and ends it if there is a time for that.
+pub fn save(conn: &Connection, entry: &mut Entry, ended_at: Option<i64>) -> Result<()> {
+    let Some(last) = entry.turn.as_mut().filter(|last| last.turn.end.is_none()) else {
+        return Ok(());
+    };
+    let last = Arc::make_mut(last);
+    if ended_at.is_some() {
+        last.turn.end = Some(entry.session.row_count - 1);
+        last.turn.ended_at = ended_at;
+    }
+    count(conn, entry.num, &mut last.turn)?;
+    write(conn, entry.num, last)
+}
+
+/// Remembers which row has the plan of the running turn.
+pub fn set_plan(
+    conn: &Connection,
+    session: i64,
+    turn: &mut Option<Arc<LastTurn>>,
+    row_id: &str,
+) -> Result<()> {
+    if let Some(last) = turn.as_mut().filter(|last| last.turn.end.is_none()) {
+        let last = Arc::make_mut(last);
+        last.plan = Some(row_id.to_owned());
+        write(conn, session, last)?;
+    }
+    Ok(())
+}
+
+/// Notes after a look at the files whether they changed during the last turn.
+pub fn note_changes(conn: &Connection, entry: &mut Entry, now: i64) -> Result<()> {
+    let (Some(last), Some(changes)) = (&mut entry.turn, entry.session.changes) else {
+        return Ok(());
+    };
+    let over = |at: i64| now - at > LAST_LOOK_MS;
+    if last.turn.changed || last.turn.ended_at.is_some_and(over) {
+        return Ok(());
+    }
+    let changed = match last.base_rev {
+        Some(base) => changes.rev > base,
+        // The first look of the session can find what was there before. So the agent must also have
+        // used a tool that can change files.
+        None => changes.files > 0 && may_have_written(conn, entry.num, &last.turn)?,
+    };
+    if changed || last.base_rev.is_none() {
+        let last = Arc::make_mut(last);
+        last.turn.changed = changed;
+        last.base_rev.get_or_insert(changes.rev);
+        write(conn, entry.num, last)?;
+    }
+    Ok(())
+}
+
+fn may_have_written(conn: &Connection, session: i64, turn: &Turn) -> Result<bool> {
+    Ok(conn.query_row(
+        "SELECT EXISTS (
+           SELECT 1 FROM rows WHERE session = ?1 AND idx >= ?2 AND body ->> 'type' = 'tool'
+              AND body ->> 'verb' NOT IN ('Read', 'Search', 'Fetch', 'Think'))",
+        params![session, turn.start],
+        |row| row.get(0),
+    )?)
+}
+
+fn write(conn: &Connection, session: i64, last: &LastTurn) -> Result<()> {
+    conn.prepare_cached("INSERT OR REPLACE INTO turns (session, num, json) VALUES (?1, ?2, ?3)")?
+        .execute(params![session, last.num, serde_json::to_string(last)?])?;
+    Ok(())
+}
+
+/// Finds out from its rows what a turn did, and which rows stay visible.
+fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
+    let mut statement = conn.prepare_cached(
+        "SELECT idx, body FROM rows WHERE session = ?1 AND idx >= ?2 ORDER BY idx",
+    )?;
+    let mut rows = statement.query([session, turn.start])?;
+    (turn.steps, turn.images) = (0, 0);
+    turn.keep.clear();
+    let mut last_text = None;
+    let mut last_row = None;
+    while let Some(row) = rows.next()? {
+        let index: i64 = row.get(0)?;
+        if turn.end.is_some_and(|end| index > end) {
+            break;
+        }
+        let body: RowBody = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+        let keep = match &body {
+            RowBody::User { .. } | RowBody::Question { .. } | RowBody::Images { .. } => true,
+            RowBody::Notice { level, .. } => *level == Level::Error,
+            RowBody::Ask {
+                state,
+                answer,
+                options,
+                ..
+            } => {
+                let refused = |id: &String| {
+                    options.iter().any(|option| {
+                        let rejects = matches!(
+                            option.kind,
+                            OptionKind::RejectOnce | OptionKind::RejectAlways
+                        );
+                        option.id == *id && rejects
+                    })
+                };
+                *state == AskState::Cancelled || answer.as_ref().is_some_and(refused)
+            }
+            RowBody::Text { .. } => {
+                last_text = Some(index);
+                false
+            }
+            RowBody::Tool { .. } | RowBody::Plan { .. } => false,
+        };
+        match &body {
+            RowBody::Tool { images, .. } => {
+                turn.steps += 1;
+                turn.images += images.len();
+            }
+            RowBody::Images { images } => turn.images += images.len(),
+            _ => {}
+        }
+        if keep {
+            turn.keep.push(index);
+        }
+        last_row = Some((index, body));
+    }
+    turn.keep.extend(last_text);
+    // The last row can say how the turn ended, such as "Stopped".
+    if let Some((index, RowBody::Notice { .. })) = last_row
+        && turn.end.is_some()
+    {
+        turn.keep.push(index);
+    }
+    turn.keep.sort_unstable();
+    turn.keep.dedup();
+    Ok(())
+}
+
+pub fn read_last(conn: &Connection, session: i64) -> Result<Option<LastTurn>> {
+    Ok(read(conn, session, None)?.pop())
+}
+
+/// Every turn from this number on, or only the last one. Counts again what is in a running one.
+pub fn read(conn: &Connection, session: i64, from: Option<i64>) -> Result<Vec<LastTurn>> {
+    let mut turns: Vec<LastTurn> = match from {
+        Some(from) => conn
+            .prepare_cached("SELECT json FROM turns WHERE session = ?1 AND num >= ?2 ORDER BY num")?
+            .query_map([session, from], |row| row.get::<_, String>(0))?
+            .map(|json| Ok(serde_json::from_str(&json?)?))
+            .collect::<Result<_>>()?,
+        None => conn
+            .prepare_cached("SELECT json FROM turns WHERE session = ?1 ORDER BY num DESC LIMIT 1")?
+            .query_row([session], |row| row.get::<_, String>(0))
+            .optional()?
+            .map(|json| serde_json::from_str(&json))
+            .transpose()?
+            .into_iter()
+            .collect(),
+    };
+    if from.is_some()
+        && let Some(last) = turns.last_mut().filter(|last| last.turn.end.is_none())
+    {
+        count(conn, session, &mut last.turn)?;
+    }
+    Ok(turns)
+}

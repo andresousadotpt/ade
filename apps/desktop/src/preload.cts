@@ -1,11 +1,34 @@
 // The only bridge between the page and Electron. Keep it this small.
 const electron: typeof import("electron") = require("electron");
 
+const argument = (name: string) => process.argv.find((word) => word.startsWith(name))?.slice(name.length) ?? "";
+const STATES = ["approval", "question", "done"];
+/** As many pixels for 14 as the name says: 13, 14 or 16. */
+const TEXT_SIZES = new Map<unknown, number>([["small", 13 / 14], ["normal", 1], ["large", 16 / 14]]);
+
 electron.contextBridge.exposeInMainWorld("ade", {
   bench: process.argv.includes("--ade-bench"),
+  version: argument("--ade-version="),
   connection: (): Promise<{ url: string; token: string }> => electron.ipcRenderer.invoke("ade:connection"),
   /** Opens the system's folder dialog. Gives the path that the user chose, or null. */
   pickFolder: (): Promise<string | null> => electron.ipcRenderer.invoke("ade:pick-folder"),
   /** Opens an https page in the user's browser. False when the address is not allowed, or did not open. */
   openLink: (address: string): Promise<boolean> => electron.ipcRenderer.invoke("ade:open-link", address),
+  /** Everything gets larger or smaller together, so sizes in pixels stay right. */
+  setTextSize(size: unknown): void {
+    const factor = TEXT_SIZES.get(size);
+    if (factor !== undefined && Math.abs(electron.webFrame.getZoomFactor() - factor) > 0.001) electron.webFrame.setZoomFactor(factor);
+  },
+  /** Only these three fields go on. The main process checks them again, and chooses the words. */
+  notify(notice: unknown): void {
+    const { sessionId, title, state } = (notice ?? {}) as Record<string, unknown>;
+    if (typeof sessionId !== "string" || typeof title !== "string" || !STATES.includes(state as string)) return;
+    void electron.ipcRenderer.invoke("ade:notify", { sessionId, title, state });
+  },
+  /** Runs when the user clicks a notification. */
+  onOpenSession(listener: (sessionId: string) => void): void {
+    electron.ipcRenderer.on("ade:open-session", (_event, sessionId: unknown) => {
+      if (typeof sessionId === "string") listener(sessionId);
+    });
+  },
 });

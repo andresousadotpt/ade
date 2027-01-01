@@ -78,7 +78,11 @@ impl Filler<'_> {
 
     fn user(&mut self) -> Result<()> {
         let (row_id, text) = (self.row_id(), content::request(self.rng));
-        self.add(EventBody::User { row_id, text })
+        self.add(EventBody::User {
+            row_id,
+            text,
+            images: Vec::new(),
+        })
     }
 
     fn tool(&mut self) -> Result<()> {
@@ -96,6 +100,7 @@ impl Filler<'_> {
             result: tool.result,
             preview: content::preview(&tool.output),
             output_bytes: tool.output.len() as i64,
+            images: Vec::new(),
         })
     }
 
@@ -132,9 +137,9 @@ fn fill_session(conn: &Connection, rng: &mut Rng, index: usize, total: i64) -> R
         _ if index % 5 == 2 => Status::NeedsYou,
         _ => Status::Done,
     };
-    let entry = Entry {
-        num: index as i64 + 1,
-        session: Session {
+    let entry = Entry::new(
+        index as i64 + 1,
+        Session {
             id: format!("s{}", index + 1),
             title: content::TITLES[index % content::TITLES.len()].to_owned(),
             project: content::PROJECTS[index % content::PROJECTS.len()].to_owned(),
@@ -152,9 +157,10 @@ fn fill_session(conn: &Connection, rng: &mut Rng, index: usize, total: i64) -> R
             worktree: false,
             changes: None,
             model: None,
+            steers: false,
+            sees_images: None,
         },
-        options_rev: 0,
-    };
+    );
     // Each session ends about 40 minutes before the previous one.
     let ts = NEWEST_MS - index as i64 * 2_400_000 - total * 210;
     let mut fill = Filler {

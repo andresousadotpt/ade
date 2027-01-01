@@ -12,6 +12,7 @@ use serde_json::value::RawValue;
 use similar::{ChangeTag, TextDiff};
 
 use crate::acp::{ToolContent, ToolPatch};
+use crate::model::Image;
 
 /// The longest `target` or heading, in characters. The detail of an approval has no such limit.
 const MAX_TARGET: usize = 1_000;
@@ -119,7 +120,7 @@ impl Tool {
             },
             _ => visible_line(&self.title).into_owned(),
         };
-        shorten(target)
+        shorten(target, MAX_TARGET)
     }
 
     /// The heading of an approval.
@@ -153,7 +154,7 @@ impl Tool {
         if !input.on.is_empty() {
             heading.push_str(&format!(" ({})", input.on.join(", ")));
         }
-        shorten(heading)
+        shorten(heading, MAX_TARGET)
     }
 
     /// The full command or change, with the agent's explanation if there is one. If the agent
@@ -227,9 +228,18 @@ impl Tool {
 
     fn texts(&self) -> impl Iterator<Item = &str> {
         self.content.iter().filter_map(|content| match content {
-            ToolContent::Text(text) => Some(text.as_str()),
-            ToolContent::Diff { .. } => None,
+            ToolContent::Text(text) if !text.is_empty() => Some(text.as_str()),
+            _ => None,
         })
+    }
+
+    /// The images that the server has taken over.
+    pub fn images(&self) -> Vec<Image> {
+        let images = self.content.iter().filter_map(|content| match content {
+            ToolContent::Image(image) => Some(image.clone()),
+            _ => None,
+        });
+        images.collect()
     }
 
     fn diffs(&self) -> impl Iterator<Item = (&str, &str, &str)> {
@@ -237,7 +247,7 @@ impl Tool {
             ToolContent::Diff { path, old, new } => {
                 Some((path.as_str(), old.as_deref().unwrap_or_default(), &**new))
             }
-            ToolContent::Text(_) => None,
+            _ => None,
         })
     }
 
@@ -300,8 +310,8 @@ pub fn start_of(text: &str, max: usize) -> &str {
 }
 
 /// Cuts a text that is only a label.
-fn shorten(text: String) -> String {
-    match text.char_indices().nth(MAX_TARGET) {
+pub fn shorten(text: String, max: usize) -> String {
+    match text.char_indices().nth(max) {
         Some((end, _)) => format!("{}…", &text[..end]),
         None => text,
     }

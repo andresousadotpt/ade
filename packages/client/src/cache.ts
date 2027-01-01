@@ -1,7 +1,7 @@
-import type { Session } from "./protocol.ts";
+import type { Session, Turn } from "./protocol.ts";
 import type { Snapshot } from "./session-state.ts";
 
-export type CachedRows = Snapshot & { sessionId: string; savedAt: number };
+export type CachedRows = Snapshot & { sessionId: string; savedAt: number; turns?: Turn[] };
 
 /** What the app needs from local storage. Every method treats a failure as "nothing cached". */
 export interface Cache {
@@ -16,7 +16,7 @@ export interface Cache {
 
 const MAX_CACHED_SESSIONS = 30;
 /** Raise this when the saved shape changes. Everything saved in an older shape is then thrown away. */
-const VERSION = 4;
+const VERSION = 5;
 
 function done<T>(request: IDBRequest<T>): Promise<T> {
   return new Promise((resolve, reject) => {

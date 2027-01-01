@@ -1,10 +1,11 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, protocol, session, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, screen, session, shell, type IpcMainInvokeEvent } from "electron";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { extname, join, resolve, sep } from "node:path";
 import { Daemon, givenEndpoint, phoneDoor, type Endpoint } from "./daemon.ts";
 import { mayOpen } from "./links.ts";
+import { Notices, readNotice } from "./notices.ts";
 
 const ORIGIN = "app://ade";
 const ROOT = resolve(import.meta.dirname, "../../..");
@@ -16,8 +17,9 @@ const POLICY = [
   "default-src 'none'",
   "script-src 'self'",
   "style-src 'self' 'unsafe-inline'",
-  // Agents' icons. They are SVG, and only ever in an <img>, where they can't run or load anything.
-  "img-src data:",
+  // data: is for agents' icons. They are SVG, and only ever in an <img>, where they can't run or load anything.
+  // blob: is for images that the page fetched from the server itself.
+  "img-src data: blob:",
   "connect-src http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:*",
   "base-uri 'none'",
   "form-action 'none'",
@@ -87,6 +89,32 @@ ipcMain.handle("ade:open-link", async (event, address: unknown): Promise<boolean
   return shell.openExternal(address).then(() => true, () => false);
 });
 
+/** Without this, a notification could be thrown away before it is clicked. */
+const onScreen = new Set<Notification>();
+const notices = new Notices(({ title, body, sessionId }) => {
+  const notification = new Notification({ title, body });
+  onScreen.add(notification);
+  notification.once("close", () => onScreen.delete(notification));
+  notification.once("click", () => {
+    onScreen.delete(notification);
+    const [window] = BrowserWindow.getAllWindows();
+    if (!window) return openWindow();
+    if (window.isMinimized()) window.restore();
+    window.show();
+    window.focus();
+    if (sessionId !== undefined) window.webContents.send("ade:open-session", sessionId);
+  });
+  notification.show();
+}, () => BrowserWindow.getFocusedWindow() !== null);
+
+/** The page knows the sessions, and the user's choice. What may be shown is decided here. */
+ipcMain.handle("ade:notify", (event, value: unknown): void => {
+  checkSender(event);
+  if (bench || !Notification.isSupported()) return;
+  const notice = readNotice(value);
+  if (notice) notices.add(notice);
+});
+
 app.on("web-contents-created", (_event, contents) => {
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-navigate", (event) => event.preventDefault());
@@ -108,10 +136,22 @@ async function serve(request: Request): Promise<Response> {
   }
 }
 
+/**
+ * Tests must not disturb whoever works on this computer. "hidden" shows no window at all. "second" is
+ * for measuring, which needs a real one: on another display than the main one, if there is one.
+ */
+const quiet = process.env.ADE_WINDOW === "hidden" || process.env.ADE_WINDOW === "second" ? process.env.ADE_WINDOW : undefined;
+// No icon in the Dock, and the keyboard stays with the app that has it.
+if (quiet && process.platform === "darwin") app.setActivationPolicy("accessory");
+
 function openWindow(): void {
+  const main = screen.getPrimaryDisplay().id;
+  const other = quiet === "second" ? screen.getAllDisplays().find(({ id }) => id !== main)?.workArea : undefined;
   const window = new BrowserWindow({
     width: 1440,
     height: 900,
+    show: !quiet,
+    ...(other && { x: other.x, y: other.y }),
     minWidth: 800,
     minHeight: 500,
     backgroundColor: "#0d0d0d",
@@ -124,16 +164,21 @@ function openWindow(): void {
       nodeIntegration: false,
       webviewTag: false,
       spellcheck: false,
-      additionalArguments: bench ? ["--ade-bench"] : [],
+      // Chromium stops drawing a window that nobody can see.
+      backgroundThrottling: quiet !== "hidden",
+      additionalArguments: [`--ade-version=${app.getVersion()}`, ...(bench ? ["--ade-bench"] : [])],
     },
   });
+  if (quiet === "second") window.showInactive();
   void window.loadURL(`${ORIGIN}/`);
 }
 
 void app.whenReady().then(() => {
   protocol.handle("app", serve);
-  session.defaultSession.setPermissionRequestHandler((_contents, _permission, answer) => answer(false));
-  session.defaultSession.setPermissionCheckHandler(() => false);
+  // Copying an image after a click is the only thing that the page may ask for.
+  const mayUse = (permission: string, from: string) => permission === "clipboard-sanitized-write" && from === `${ORIGIN}/`;
+  session.defaultSession.setPermissionRequestHandler((_contents, permission, answer, { requestingUrl, isMainFrame }) => answer(isMainFrame && mayUse(permission, requestingUrl)));
+  session.defaultSession.setPermissionCheckHandler((_contents, permission, origin) => mayUse(permission, origin));
   // The default menu can reload the page and open developer tools. Only the measuring script needs those.
   if (process.platform === "darwin") {
     Menu.setApplicationMenu(Menu.buildFromTemplate([{ role: "appMenu" }, { role: "editMenu" }, { role: "windowMenu" }]));

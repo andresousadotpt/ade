@@ -264,7 +264,8 @@ describe("cache", () => {
     const gate = new Promise<void>((resolve) => (allow = resolve));
     const second = connect({ cache: cache(), endpoint: async () => { await gate; return { url: server.url, token: server.token }; } });
     const view = second.open("s1");
-    await until(() => view.state.loaded);
+    // The list and the rows are two reads, and either can be first.
+    await until(() => view.state.loaded && second.sessions().length > 0);
     expect(view.source).toBe("cache");
     expect(view.state.lastSeq).toBe(saved);
     expect(second.sessions().map((s) => s.id)).toEqual(["s1", "s2"]);

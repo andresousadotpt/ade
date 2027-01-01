@@ -3,8 +3,7 @@
 
 use std::net::Ipv4Addr;
 use std::path::Path;
-use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Weak};
+use std::sync::Arc;
 use std::time::Duration;
 
 use anyhow::{Result, bail};
@@ -19,26 +18,19 @@ use axum::middleware::{Next, from_fn_with_state};
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
-use hyper_util::rt::TokioIo;
-use hyper_util::service::TowerToHyperService;
 use serde::Deserialize;
 use serde_json::{Value, json};
-use tokio::net::{TcpListener, TcpStream};
-use tokio::time::Instant;
-use tokio_util::sync::CancellationToken;
+use tokio::net::TcpListener;
 
-use crate::agents::lock;
 use crate::http::{
     Failure, MAX_MESSAGE, add_image, agents, find_files, image, output, refuse, rows,
     session_commands, session_images, session_turns, sessions,
 };
+use crate::lines::Line;
 use crate::phone_files::AppFiles;
 use crate::phones::{Known, clean_name};
-use crate::{App, log, ws};
+use crate::{App, lines, ws};
 
-const MAX_CONNECTIONS: usize = 50;
-/// How long a new connection gets to send its first request.
-const FIRST_REQUEST: Duration = Duration::from_secs(10);
 /// How long a request may take, with its answer and the pause after it. Not for WebSockets.
 const REQUEST: Duration = Duration::from_secs(60);
 /// The same for an image, which can take long over a slow connection.
@@ -183,9 +175,9 @@ async fn guard(
     request: Request,
     next: Next,
 ) -> Response {
-    *lock(&line.deadline) = Instant::now() + REQUEST;
+    line.give(REQUEST);
     // Tailscale Serve can send requests of several people over one connection.
-    line.trusted.store(false, Ordering::Relaxed);
+    line.trust(None);
     let door = door(&app);
     let headers = request.headers();
     let right_host = headers
@@ -232,7 +224,7 @@ async fn need_phone(
     let Some(phone) = door(&app).known_phone(&app, request.headers()) else {
         return refuse(StatusCode::UNAUTHORIZED, "this phone is not connected");
     };
-    line.trusted.store(true, Ordering::Relaxed);
+    line.trust(Some(&phone.id));
     request.extensions_mut().insert(phone);
     next.run(request).await
 }
@@ -243,7 +235,7 @@ async fn take_time(
     request: Request,
     next: Next,
 ) -> Response {
-    *lock(&line.deadline) = Instant::now() + UPLOAD;
+    line.give(UPLOAD);
     next.run(request).await
 }
 
@@ -319,89 +311,7 @@ async fn web_socket(
         })
 }
 
-// ---- Connections ----
-
-/// One open connection.
-struct Line {
-    /// Whether its last request had a valid cookie.
-    trusted: AtomicBool,
-    /// When it ends, unless a new request or a WebSocket starts.
-    deadline: Mutex<Instant>,
-    end: CancellationToken,
-}
-
-/// The open connections, oldest first. A line is open as long as something holds it.
-#[derive(Default)]
-struct Lines(Vec<Weak<Line>>);
-
-impl Lines {
-    /// Makes room by ending the oldest connection without a valid cookie. So nobody can
-    /// keep phones out by holding connections. None when all of them belong to phones.
-    fn add(&mut self) -> Option<Arc<Line>> {
-        self.0
-            .retain(|line| line.upgrade().is_some_and(|line| !line.end.is_cancelled()));
-        if self.0.len() >= MAX_CONNECTIONS {
-            let mut open = self.0.iter().filter_map(Weak::upgrade);
-            let stranger = open.find(|line| !line.trusted.load(Ordering::Relaxed))?;
-            stranger.end.cancel();
-        }
-        let line = Arc::new(Line {
-            trusted: AtomicBool::new(false),
-            deadline: Mutex::new(Instant::now() + FIRST_REQUEST),
-            end: CancellationToken::new(),
-        });
-        self.0.push(Arc::downgrade(&line));
-        Some(line)
-    }
-}
-
 /// Serves phones until the server stops.
 pub async fn serve(listener: TcpListener, app: Arc<App>) {
-    let router = router(&app);
-    let mut lines = Lines::default();
-    loop {
-        let accepted = tokio::select! {
-            () = app.stop.cancelled() => return,
-            accepted = listener.accept() => accepted,
-        };
-        let stream = match accepted {
-            Ok((stream, _)) => stream,
-            Err(error) => {
-                // Usually too many open files. Trying again at once would not help.
-                log(format_args!("cannot accept a phone connection: {error}"));
-                tokio::time::sleep(Duration::from_millis(200)).await;
-                continue;
-            }
-        };
-        // Without a line, the connection closes here.
-        if let Some(line) = lines.add() {
-            app.tasks
-                .spawn(serve_line(stream, router.clone(), line, app.stop.clone()));
-        }
-    }
-}
-
-async fn serve_line(stream: TcpStream, router: Router, line: Arc<Line>, stop: CancellationToken) {
-    // Small messages must not wait for the previous one to be confirmed. Without it, they do.
-    let _ = stream.set_nodelay(true);
-    let router = router.layer(Extension(Arc::clone(&line)));
-    let connection = hyper::server::conn::http1::Builder::new()
-        .serve_connection(TokioIo::new(stream), TowerToHyperService::new(router))
-        .with_upgrades();
-    tokio::pin!(connection);
-    loop {
-        let deadline = *lock(&line.deadline);
-        tokio::select! {
-            // Ends here when it becomes a WebSocket, which has its own limits. An error means
-            // that the other side is gone or does not speak HTTP.
-            _ = &mut connection => return,
-            () = line.end.cancelled() => return,
-            () = stop.cancelled() => return,
-            () = tokio::time::sleep_until(deadline) => {
-                if *lock(&line.deadline) <= Instant::now() {
-                    return;
-                }
-            }
-        }
-    }
+    lines::serve(listener, router(&app), app.tasks.clone(), app.stop.clone()).await;
 }

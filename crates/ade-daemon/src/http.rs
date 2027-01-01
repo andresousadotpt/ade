@@ -34,6 +34,7 @@ use crate::model::{Environment, Image};
 use crate::options::Chosen;
 use crate::search::{self, Finds};
 use crate::secret::Secret;
+use crate::shared;
 use crate::store::Work;
 use crate::variables::{self, Kind, New, Refusal};
 use crate::{
@@ -87,7 +88,8 @@ pub fn router(app: &Arc<App>) -> Router {
         .route("/phones", get(phones))
         .route("/phones/code", post(phone_code))
         .route("/phones/{id}/remove", post(remove_phone))
-        .route("/ws", get(web_socket));
+        .route("/ws", get(web_socket))
+        .merge(shared::app::routes());
     if app.bench {
         router = router
             .route("/bench/load", post(load))

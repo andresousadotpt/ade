@@ -14,6 +14,8 @@ axum = { version = "0.8.9", default-features = false, features = ["http1", "json
 # Images in the protocol of agents. axum already uses it.
 base64 = "0.22.1"
 clap = { version = "4.6.10", features = ["derive"] }
+# Signatures of machines.
+ed25519-dalek = { version = "3.0.0", default-features = false, features = ["fast", "zeroize"] }
 futures-util = { version = "0.3.34", default-features = false, features = ["sink", "std"] }
 getrandom = "0.4.4"
 # age already uses it.
@@ -27,7 +29,7 @@ memchr = "2.8.4"
 # The last release is from February 2025, but it is widely used and report 15 picks it.
 portable-pty = "0.9.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
-rustix = { version = "1.1.7", features = ["fs", "process", "termios"] }
+rustix = { version = "1.1.7", features = ["fs", "process", "system", "termios"] }
 serde = { version = "1.0.230", features = ["derive"] }
 serde_json = { version = "1.0.158", features = ["raw_value"] }
 sha2 = "0.11.0"

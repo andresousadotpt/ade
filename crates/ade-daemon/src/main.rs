@@ -19,6 +19,7 @@ mod git;
 mod http;
 mod image_header;
 mod images;
+mod lines;
 mod load;
 mod mcp;
 mod memory;
@@ -36,6 +37,7 @@ mod run;
 mod search;
 mod secret;
 mod seed;
+mod shared;
 mod shell;
 mod signin;
 mod store;
@@ -70,6 +72,7 @@ use crate::load::Load;
 use crate::mcp::Tools;
 use crate::phone_http::Door;
 use crate::phones::Phones;
+use crate::shared::Shared;
 use crate::store::Store;
 use crate::terminal::Terminals;
 use crate::variables::Variables;
@@ -125,6 +128,9 @@ struct ServeArgs {
     /// How long a code for a new phone lasts. Only for tests
     #[arg(long, hide = true, default_value_t = 300)]
     phone_code_seconds: u32,
+    /// Port on 127.0.0.1 for other machines with ADE. 0 picks a free one
+    #[arg(long)]
+    machine_port: Option<u16>,
 }
 
 #[derive(Subcommand)]
@@ -150,6 +156,7 @@ pub struct App {
     /// The folder of the database.
     data: PathBuf,
     phones: Arc<Phones>,
+    shared: Arc<Shared>,
     /// None without a port for phones.
     phone_door: Option<Door>,
     token: String,
@@ -268,9 +275,23 @@ async fn serve(args: ServeArgs) -> Result<()> {
     copies::add_older(&agents).await?;
     let phones = Phones::open(Arc::clone(&store), args.phone_code_seconds).await?;
     let terminals = Terminals::open(&args.data, port)?;
+    let machine_listener = match args.machine_port {
+        Some(port) => Some(TcpListener::bind((Ipv4Addr::LOCALHOST, port)).await?),
+        None => None,
+    };
+    let machine_port = machine_listener.as_ref().map(TcpListener::local_addr);
+    let machine_port = machine_port.transpose()?.map(|address| address.port());
+    let shared = Shared::new(
+        &args.data,
+        Arc::clone(&store),
+        machine_port,
+        tasks.clone(),
+        stop.clone(),
+    )?;
     let app = Arc::new(App {
         phones,
         terminals,
+        shared,
         phone_door,
         data: args.data,
         store,
@@ -292,6 +313,17 @@ async fn serve(args: ServeArgs) -> Result<()> {
         app.tasks
             .spawn(phone_http::serve(listener, Arc::clone(&app)));
     }
+    if let Some(listener) = machine_listener {
+        ready["machinePort"] = machine_port.into();
+        let router = shared::door::router(&app.shared);
+        app.tasks.spawn(lines::serve(
+            listener,
+            router,
+            app.tasks.clone(),
+            stop.clone(),
+        ));
+    }
+    app.tasks.spawn(Arc::clone(&app.shared).run());
     // Small messages must not wait for the previous one to be confirmed.
     let listener = listener.tap_io(|stream| {
         if let Err(error) = stream.set_nodelay(true) {

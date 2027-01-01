@@ -30,6 +30,7 @@ use crate::model::{
     Step, ToolState, Turn, Waiting,
 };
 use crate::options::{self, Chosen, Offer};
+use crate::shared;
 use crate::transcript::row_id;
 use crate::turns::{self, LastTurn};
 
@@ -427,6 +428,7 @@ impl Store {
         conn.pragma_update(None, "synchronous", "FULL")?;
         conn.pragma_update(None, "fullfsync", true)?;
         conn.execute_batch(SCHEMA)?;
+        conn.execute_batch(shared::SCHEMA)?;
         add_new_columns(&mut conn)?;
 
         let mut sessions = load_sessions(&conn)?;

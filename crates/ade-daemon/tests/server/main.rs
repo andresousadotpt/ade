@@ -1,16 +1,19 @@
 //! Tests of the real program, on a free port with made-up data.
 
 mod agents;
+mod attacks;
 mod changes;
 mod chat;
 mod events;
 mod files;
+mod hacked;
 mod options;
 mod phones;
 mod questions;
 mod safety;
 mod search;
 mod settle;
+mod shared;
 mod shell;
 mod signin;
 mod support;

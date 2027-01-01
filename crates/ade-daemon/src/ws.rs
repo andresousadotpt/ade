@@ -232,6 +232,8 @@ pub enum ToApp {
     Variables,
     /// Another command of a terminal waits, or one less. Apps ask again.
     Runs,
+    /// The shared settings, or the machines that share them. Apps ask again.
+    Shared,
     TermExit {
         term_id: u32,
         code: u32,
@@ -967,6 +969,7 @@ async fn send_loop(
 ) -> Result<()> {
     let mut variables = app.agents.variables.changes();
     let mut runs = app.terminals.changes();
+    let mut shared = app.shared.changes();
     let mut commits = app.store.sessions();
     let mut sender = Sender {
         sink,
@@ -1009,6 +1012,10 @@ async fn send_loop(
             changed = runs.changed(), if !is_phone => {
                 changed?;
                 send(sender.sink, &ToApp::Runs).await?;
+            }
+            changed = shared.changed(), if !is_phone => {
+                changed?;
+                send(sender.sink, &ToApp::Shared).await?;
             }
             () = tokio::time::sleep_until(at.unwrap_or_else(Instant::now)), if at.is_some() => {}
         }

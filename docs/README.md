@@ -130,7 +130,7 @@ Four rules do most of the work:
 1. The speed test above, with one real agent. The part with made-up sessions is done, and [every measure passed](speed-test.md#results-of-step-1). [Claude, Codex and OpenCode work](real-agent.md#results) through the server, and the app has [one sign-in for every agent](real-agent.md#part-two-signing-in-for-every-agent). A real login has not been tried yet. The [phone app](phone.md#results) works on a real Android phone by cable. Next: the same over Tailscale.
 2. Sessions on one machine: chat, approvals, changes and terminal. The first round is [done](sessions.md): the layout, real changes, separate copies, questions, model choice and terminals for each session. The second round is [done](chat.md): images, waiting messages, plans, folded runs, files and Settings. Both were [tried with real agents](chat.md#status). Since then, text can be [found in a whole session](find.md).
 3. Environment variables on one machine: the agent's request, approved commands and hidden output. [Built](variables.md#status), and a second agent did the security review. A try with real agents is still open.
-4. A second machine over Tailscale, with shared settings and variables, backup and restore.
+4. A second machine over Tailscale, with shared settings and variables, backup and restore. The server part of shared settings is [built](shared-settings.md#status), and a second agent did the security review. The pages for it, several servers in one app and the rest come next.
 5. Phone: session list, approvals, questions and results.
 6. GitHub and GitLab, connected apps, and the marketplace.
 7. Links between servers, starting with "build and test on another machine".

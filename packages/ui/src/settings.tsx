@@ -352,6 +352,7 @@ const SHORTCUTS: Record<string, Shortcut[]> = {
   "Anywhere": [
     ["new", "New session", "Opens the form", "⌘N", "Ctrl+N"],
     ["next", "Next session that needs you", "An approval, a question, a value or a command", "⌘⇧A", "Ctrl+Shift+A"],
+    ["find", "Find in session", "Searches all of the open session. In a terminal, Ctrl+F belongs to the shell", "⌘F", "Ctrl+F"],
     ["close", "Close", "A dialog, a menu, a search, an open file, or Settings", "Esc", "Esc"],
   ],
   "Beside the chat, when you are not typing": [

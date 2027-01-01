@@ -19,6 +19,7 @@ getrandom = "0.4.4"
 # axum already uses these two. The phone port needs them to put a time limit on a connection.
 hyper = { version = "1.13.1", features = ["http1", "server"] }
 hyper-util = { version = "0.1.23", default-features = false, features = ["service", "tokio"] }
+memchr = "2.8.4"
 # The last release is from February 2025, but it is widely used and report 15 picks it.
 portable-pty = "0.9.0"
 rusqlite = { version = "0.44.0", features = ["bundled"] }
@@ -30,6 +31,7 @@ similar = { version = "3.3.0", default-features = false, features = ["std", "tex
 subtle = "2.6.1"
 tokio = { version = "1.55.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
+unicode-normalization = "0.1.26"
 # Wipes secrets from memory. age already uses it.
 zeroize = "1.9.2"
 

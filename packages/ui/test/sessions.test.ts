@@ -1,6 +1,6 @@
 import type { Session } from "@ade/client";
 import { describe, expect, it } from "vitest";
-import { age, badge, groupSessions, nextWaiting, statusOf } from "../src/session-list.ts";
+import { age, badge, groupSessions, nextWaiting, statusOf, type Filter } from "../src/session-list.ts";
 import { commandFor, type Key } from "../src/keys.ts";
 
 const MINUTE = 60_000;
@@ -33,6 +33,12 @@ describe("the list of sessions", () => {
     expect(groupSessions(all, "VERSAO").done).toHaveLength(1);
     expect(groupSessions(all, "shop away").settled).toHaveLength(1);
     expect(Object.values(groupSessions(all, "nothing")).flat()).toEqual([]);
+  });
+  it("shows only what the filter lets through", () => {
+    const some = [session("a", { agent: "x" }), session("b", { project: "api" }), session("c", { project: "api", status: "running" }), session("d", { project: "api", settled: true })];
+    const ids = (filter: Filter, query = "") => Object.values(groupSessions(some, query, filter)).flat().map((s) => s.id);
+    expect([ids({}), ids({ project: "api" }), ids({ agent: "x" }), ids({ agent: "x", project: "api" })]).toEqual([["a", "b", "c", "d"], ["b", "c", "d"], ["a"], []]);
+    expect([ids({ state: "done" }), ids({ state: "working" }), ids({ state: "settled", project: "api" }), ids({ project: "api" }, "d")]).toEqual([["a", "b"], ["c"], ["d"], ["d"]]);
   });
   it("goes round the sessions that wait", () => {
     expect(nextWaiting(all, undefined)).toBe("new");

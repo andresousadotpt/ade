@@ -14,8 +14,8 @@ import { Side } from "./side.tsx";
 import { Transcript } from "./transcript.tsx";
 
 function App() {
-  const { sessionId, creating, signIn, list, tool, settings, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
-  const { SignIn, Settings } = panels;
+  const { sessionId, creating, signIn, list, tool, find, settings, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
+  const { SignIn, Settings, FindBar } = panels;
   const covered = creating || settings !== undefined;
   return (
     <>
@@ -29,6 +29,7 @@ function App() {
               <section key="chat" className="chat">
                 <ChatHeader sessionId={sessionId} />
                 <Transcript />
+                {sessionId && find > 0 && FindBar && <FindBar key={sessionId} sessionId={sessionId} asked={find} />}
                 {sessionId && <AboveComposer sessionId={sessionId} />}
                 {sessionId && <OpenCard sessionId={sessionId} />}
                 {sessionId && <Composer sessionId={sessionId} />}

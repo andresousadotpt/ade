@@ -1,6 +1,6 @@
 import { memo, useSyncExternalStore } from "react";
 import { AgentIcon, useAgent } from "./agent-icon.tsx";
-import { computer } from "./app.ts";
+import { computer, isMac, openFind } from "./app.ts";
 import { copyText } from "./copy.ts";
 import { client } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
@@ -23,18 +23,17 @@ export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: s
       <AgentIcon name={agent?.name ?? session.agent} icon={agent?.icon} />
       <h1>{title}</h1>
       <p>{computer}, <span className="code-order">{showHidden(branch ?? project).text}</span></p>
-      {(canSettle || folder) && (
-        <Menu button={<Icon name="more" />} label="More" testId="more" className="icon-button">
-          {(close) => (
-            <div role="menu" aria-label="Session" className="menu-items">
-              {canSettle && (
-                <button type="button" role="menuitem" data-testid="settle" onClick={() => { close(); void client.settle(id, !settled); }}>{settled ? "Move out of Settled" : "Settle"}</button>
-              )}
-              {folder && <button type="button" role="menuitem" data-testid="copy-folder" onClick={() => { copyText(folder); close(); }}>Copy folder path</button>}
-            </div>
-          )}
-        </Menu>
-      )}
+      <Menu button={<Icon name="more" />} label="More" testId="more" className="icon-button">
+        {(close) => (
+          <div role="menu" aria-label="Session" className="menu-items">
+            <button type="button" role="menuitem" data-testid="find-open" onClick={() => { close(); openFind(); }}><span>Find in session</span><small>{isMac ? "⌘F" : "Ctrl+F"}</small></button>
+            {canSettle && (
+              <button type="button" role="menuitem" data-testid="settle" onClick={() => { close(); void client.settle(id, !settled); }}>{settled ? "Move out of Settled" : "Settle"}</button>
+            )}
+            {folder && <button type="button" role="menuitem" data-testid="copy-folder" onClick={() => { copyText(folder); close(); }}>Copy folder path</button>}
+          </div>
+        )}
+      </Menu>
     </header>
   );
 });

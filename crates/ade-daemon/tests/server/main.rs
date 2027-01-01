@@ -9,6 +9,7 @@ mod options;
 mod phones;
 mod questions;
 mod safety;
+mod search;
 mod settle;
 mod signin;
 mod support;

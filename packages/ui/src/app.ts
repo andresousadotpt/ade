@@ -28,6 +28,8 @@ export type Screen = {
   list: boolean;
   /** What is open beside the chat of this session. */
   tool: Tool | undefined;
+  /** How often the user asked to find text in this session, or 0 when the bar is closed. */
+  find: number;
   /** The open page of Settings, which stands in front of everything else. */
   settings: PageId | undefined;
   /** The file that is open in the files of each session. */
@@ -45,7 +47,7 @@ const LAST_SESSION = "ade:last-session";
 
 // Which screens are open. Changes wait for the next frame, like everything else.
 
-let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, settings: undefined, files: {}, terminals: [], front: {} };
+let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, settings: undefined, files: {}, terminals: [], front: {} };
 let nextScreen = screen;
 const screenListeners = new Set<() => void>();
 export const getScreen = (): Screen => screen;
@@ -62,7 +64,7 @@ export function openSession(sessionId: string): void {
   showSession(sessionId);
   localStorage.setItem(LAST_SESSION, sessionId);
   const tool = isNarrow() && nextScreen.list ? undefined : toolOf(sessionId);
-  change({ sessionId, creating: false, settings: undefined, tool });
+  change({ sessionId, creating: false, settings: undefined, tool, ...(nextScreen.sessionId === sessionId ? {} : { find: 0 }) });
   // Nothing waits for the panel. It appears when it is here.
   if (tool === "files") withPart("Files", () => change({}));
   else if (tool) withPanels(() => change({}));
@@ -71,11 +73,13 @@ export function openSession(sessionId: string): void {
 /** The program's keys. They do nothing while a dialog is open. */
 function keyDown(event: KeyboardEvent): void {
   if (event.isComposing || event.repeat || document.querySelector("dialog[open]")) return;
-  const typing = (event.target as Element | null)?.closest?.("input, textarea, select, [contenteditable], .pty") != null;
-  const command = commandFor(event, isMac, typing);
+  const on = (places: string) => (event.target as Element | null)?.closest?.(places) != null;
+  const shell = on(".pty");
+  const command = commandFor(event, isMac, shell || on("input, textarea, select, [contenteditable]"), shell);
   if (!command) return;
   event.preventDefault();
   if (command === "new") return newSessionForm();
+  if (command === "find") return openFind();
   if (command === "next") {
     const next = nextWaiting(client.sessions(), nextScreen.creating ? undefined : nextScreen.sessionId);
     if (next !== undefined) openSession(next);
@@ -108,7 +112,7 @@ export const closeNewSession = (): void => change({ creating: false });
  * Panels are not needed for the first screen, so they load when the page has nothing to do.
  * React's lazy() is no help: it holds a panel back for 300 ms when it appears for the first time.
  */
-export const panels: { Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<{ agent: string; sessionId: string | undefined }>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId }> } = {};
+export const panels: { Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<{ agent: string; sessionId: string | undefined }>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId }>; FindBar?: ComponentType<{ sessionId: string; asked: number }> } = {};
 let loading: Promise<void> | undefined;
 export function loadPanels(): Promise<void> {
   loading ??= Promise.all([import("./diff.tsx"), import("./terminals.tsx"), import("./sign-in.tsx")]).then(([diff, terminals, signIn]) => {
@@ -127,6 +131,7 @@ function withPanels(open: () => void): void {
 /** These load only when they are opened. */
 const parts = {
   Files: async () => { panels.Files = (await import("./files.tsx")).default; },
+  FindBar: async () => { panels.FindBar = (await import("./find-bar.tsx")).FindBar; },
   Settings: async () => { panels.Settings = (await import("./settings.tsx")).default; },
 };
 function withPart(name: keyof typeof parts, open: () => void): void {
@@ -157,6 +162,11 @@ function flipTool(tool: Tool): void {
   showTool(open ? tool : undefined);
   if (open && tool === "terminal" && !nextScreen.terminals.some((t) => t.sessionId === nextScreen.sessionId)) addTerminal(false);
 }
+
+export const openFind = (): void => withPart("FindBar", () => {
+  if (!isCovered() && nextScreen.sessionId !== undefined) change({ find: nextScreen.find + 1 });
+});
+export const closeFind = (): void => change({ find: 0 });
 
 /** Shows a file of this session beside its chat. The path is relative to its folder. */
 export const openFile = (sessionId: string, path: string, line?: number): void => withPart("Files", () => {

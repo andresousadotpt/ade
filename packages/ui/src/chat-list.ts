@@ -1,7 +1,7 @@
 import type { Row, Runs, SessionView } from "@ade/client";
 import { answerWords } from "./answers.ts";
 import { askHeight, wrappedLines } from "./approval.ts";
-import { Folds } from "./folds.ts";
+import { Folds, type Fold } from "./folds.ts";
 import { HeightIndex } from "./height-index.ts";
 import { groupHeight, smallHeight } from "./image-layout.ts";
 import { openTurns } from "./kept.ts";
@@ -49,6 +49,8 @@ type Place = {
 
 const PADDING = 16;
 const UNKNOWN_HEIGHT = 64;
+/** The bar that finds text covers this much of the top. */
+const CLEAR = 56;
 const TOUCHES = ["touchstart", "touchend", "touchcancel"] as const;
 /** Pixels drawn before the edge you scroll towards, and behind the other one. */
 const LEAD = 700;
@@ -136,6 +138,8 @@ export class ChatList {
   #pulse: ScrollPulse | undefined;
 
   #height = 800;
+  /** The empty space before the first row. */
+  #above = PADDING;
   #width = 700;
   /** The position we last wrote or saw. A scroll event with another value came from the user. */
   #top = 0;
@@ -194,15 +198,18 @@ export class ChatList {
   toggleTurn(start: number): void {
     const place = this.#place();
     const fold = [...(place?.folds.lines.values() ?? [])].find(({ turn }) => turn.start === start);
-    if (!place || !fold) return;
+    if (place && fold) this.#toggle(place, fold);
+  }
+
+  #toggle(place: Place, { turn: { start }, line }: Fold): void {
     const { id } = this.#view!;
     const open = openTurns.get(id) ?? new Set();
     openTurns.set(id, open);
     if (!open.delete(start)) open.add(start);
     place.change++;
-    const delta = this.#top - this.#shift - PADDING - place.heights.offset(fold.line);
+    const delta = this.#top - this.#shift - this.#above - place.heights.offset(line);
     this.#fold(place, this.#view!);
-    const anchor: Anchor = { kind: "row", index: fold.line, delta, jump: false };
+    const anchor: Anchor = { kind: "row", index: line, delta, jump: false };
     place.anchor = anchor;
     if (this.#desired(place, anchor) > this.#realEnd(place)) anchor.hold = true;
     this.#speed = 0;
@@ -218,6 +225,45 @@ export class ChatList {
     place.anchor = { kind: "row", index: target, delta: 0, jump: true };
     this.#speed = 0;
     this.#requestFrame();
+  }
+
+  /** While the bar is there, the first rows can be scrolled out from under it. What is on screen stays. */
+  makeRoom(bar: boolean): void {
+    this.#above = bar ? CLEAR + 8 : PADDING;
+    this.#requestFrame();
+  }
+
+  /** The last row that is on screen. */
+  lastRow(): number {
+    const place = this.#place();
+    return place ? place.heights.at(this.#top - this.#shift - this.#above + this.#height - 1) : 0;
+  }
+
+  /** Opens the turn that hides a row, and brings the row on screen if it is not there. Nothing moves when it is. */
+  reveal(index: number): void {
+    const place = this.#place();
+    if (!place || index >= place.heights.size) return;
+    const { folds, heights } = place;
+    if (folds.isHidden(index) || folds.bare.has(index)) this.#toggle(place, folds.lines.get(folds.lineOf(index))!);
+    const top = heights.offset(index) + this.#above - this.#wanted(place);
+    if (top < CLEAR || top + Math.min(heights.get(index), metrics.tool) > this.#height) this.#put(place, index, 0);
+    this.#requestFrame();
+  }
+
+  /** The same for a part of a row that is in the page. */
+  showPart(index: number, { top, bottom }: { top: number; bottom: number }): void {
+    const place = this.#place();
+    if (!place || !this.#scroller) return;
+    const edge = this.#scroller.getBoundingClientRect().top;
+    if (top - edge >= CLEAR && bottom - edge <= this.#height) return;
+    this.#put(place, index, top - edge - (place.heights.offset(index) + this.#above - (this.#top - this.#shift)));
+    this.#requestFrame();
+  }
+
+  /** Puts a part of a row in the upper half of the screen. */
+  #put(place: Place, index: number, part: number): void {
+    place.anchor = { kind: "row", index, delta: Math.round(part - this.#height / 3), jump: false };
+    this.#speed = 0;
   }
 
   scrollToEnd(): void {
@@ -371,13 +417,13 @@ export class ChatList {
   layout(): void {
     const place = this.#place();
     if (!place || !this.#scroller || !this.#sizer || !this.#block || this.range.view !== this.#view) return;
-    const total = place.heights.total + PADDING * 2 + this.#end(place) - this.#realEnd(place);
+    const total = place.heights.total + this.#above + PADDING + this.#end(place) - this.#realEnd(place);
     const wanted = this.#wanted(place);
     const moving = this.#moving();
     // When the chat gets shorter, the browser itself pulls the position back to the new end.
     if (moving) this.#top = Math.min(this.#top, this.#end(place));
     this.#shift = moving ? this.#top - wanted : 0;
-    const offset = place.heights.offset(this.range.start) + PADDING + this.#shift;
+    const offset = place.heights.offset(this.range.start) + this.#above + this.#shift;
     if (total !== this.#drawnTotal) this.#sizer.style.height = `${(this.#drawnTotal = total)}px`;
     if (offset !== this.#drawnOffset) this.#block.style.transform = `translateY(${(this.#drawnOffset = offset)}px)`;
     if (this.#shift === 0 && Math.abs(wanted - this.#top) >= 0.5) {
@@ -387,7 +433,7 @@ export class ChatList {
     const { anchor } = place;
     if (anchor.kind === "row" && anchor.jump && place.measured.has(anchor.index) && this.#view!.state.row(anchor.index)) {
       // The target is drawn and real. If it ended up at the bottom, follow new text from here.
-      if (this.#end(place) <= place.heights.offset(anchor.index) + PADDING) place.anchor = { kind: "end" };
+      if (this.#end(place) <= place.heights.offset(anchor.index) + this.#above) place.anchor = { kind: "end" };
     }
     for (const listener of this.#moveListeners) listener();
   }
@@ -406,7 +452,7 @@ export class ChatList {
   }
 
   #realEnd({ heights }: Place): number {
-    return Math.max(0, heights.total + PADDING * 2 - this.#height);
+    return Math.max(0, heights.total + this.#above + PADDING - this.#height);
   }
 
   /** The last scroll position, with the empty space that a line needs to stay where it is. */
@@ -416,7 +462,7 @@ export class ChatList {
   }
 
   #desired({ heights }: Place, { index, delta }: Extract<Anchor, { kind: "row" }>): number {
-    return heights.offset(index) + PADDING + Math.min(delta, Math.max(0, heights.get(index) - 1));
+    return heights.offset(index) + this.#above + Math.min(delta, Math.max(0, heights.get(index) - 1));
   }
 
   /** The scroll position that keeps the anchor where it is. */
@@ -427,7 +473,7 @@ export class ChatList {
   }
 
   #choose({ heights, folds }: Place, top: number): { start: number; end: number } {
-    const y = top - PADDING;
+    const y = top - this.#above;
     const bottom = y + this.#height;
     const fast = this.#speed > this.#height;
     const above = fast ? TRAIL : this.#direction < 0 ? LEAD : TRAIL;
@@ -517,7 +563,7 @@ export class ChatList {
 
   /** The first row in view that has its content, because its height will not jump. */
   #anchorAt({ heights, measured, folds }: Place, top: number): Extract<Anchor, { kind: "row" }> {
-    const y = top - PADDING;
+    const y = top - this.#above;
     const first = heights.at(y);
     let index = first;
     for (let at = folds.place(first), i = first; i < heights.size && heights.offset(i) < y + this.#height; i = folds.row(++at)) {

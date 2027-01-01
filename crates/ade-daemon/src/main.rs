@@ -30,6 +30,7 @@ mod process;
 mod project;
 mod questions;
 mod run;
+mod search;
 mod secret;
 mod seed;
 mod signin;

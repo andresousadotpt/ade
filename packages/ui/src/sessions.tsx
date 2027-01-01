@@ -3,15 +3,22 @@ import { memo, useRef, useState, useSyncExternalStore, type KeyboardEvent } from
 import { computer, isMac, newSessionForm, openSession } from "./app.ts";
 import { client } from "./core.ts";
 import { Icon } from "./icons.tsx";
-import { groupSessions } from "./session-list.ts";
+import { FilterLine, FilterMenu, isFiltered } from "./session-filter.tsx";
+import { groupSessions, type Filter } from "./session-list.ts";
 import { SessionRow } from "./session-row.tsx";
+
+/** The list can go away and come back, and then it is the same one. */
+let kept: Filter = {};
 
 /** The list on the left. It is drawn apart from the chat and the composer. */
 export const Sessions = memo(function Sessions({ openId, creating }: { openId: string | undefined; creating: boolean }) {
   const sessions = useSyncExternalStore(client.subscribeSessions, client.sessions);
   const [query, setQuery] = useState("");
+  const [filter, setFilter] = useState(kept);
+  const limit = (next: Filter) => setFilter((kept = next));
+  const filtered = isFiltered(filter);
   const field = useRef<HTMLInputElement>(null);
-  const groups = groupSessions(sessions, query);
+  const groups = groupSessions(sessions, query, filter);
   const waiting = sessions.filter((s) => s.status === "needs_you" && !s.settled).length;
   const row = (session: Session) => <SessionRow key={session.id} session={session} computer={computer} open={session.id === openId && !creating} pick={openSession} />;
   const found = Object.values(groups).some((group) => group.length > 0);
@@ -28,6 +35,7 @@ export const Sessions = memo(function Sessions({ openId, creating }: { openId: s
           <Icon name="search" />
           <input ref={field} type="text" placeholder="Search" aria-label="Search sessions" data-testid="search-sessions" spellCheck={false} autoComplete="off" onInput={(event) => setQuery(event.currentTarget.value)} onKeyDown={keyDown} />
         </label>
+        <FilterMenu sessions={sessions} filter={filter} change={limit} />
         <button
           type="button" className="icon-button" data-testid="new-session" aria-label="New session" aria-pressed={creating} aria-keyshortcuts={isMac ? "Meta+N" : "Control+N"}
           title={`New session  ${isMac ? "⌘N" : "Ctrl+N"}`} onClick={newSessionForm}
@@ -36,13 +44,14 @@ export const Sessions = memo(function Sessions({ openId, creating }: { openId: s
         </button>
       </div>
       <p className="only-read" role="status" data-testid="needs-you">{waiting > 0 && `${waiting} ${waiting === 1 ? "needs" : "need"} you`}</p>
+      {filtered && <FilterLine filter={filter} clear={() => limit({})} />}
       <div className="session-list">
         {groups.needs_you.map(row)}
         {groups.done.map(row)}
-        {!found && query.trim() !== "" && <p className="note">Nothing found</p>}
+        {!found && (query.trim() !== "" || filtered) && <p className="note">Nothing found</p>}
         <div className="session-space" />
         <Group name="working" title="Working" sessions={groups.working} row={row} opened />
-        <Group name="settled" title="Settled" sessions={groups.settled} row={row} opened={false} searching={query.trim() !== ""} />
+        <Group name="settled" title="Settled" sessions={groups.settled} row={row} opened={false} searching={query.trim() !== "" || filter.state === "settled"} />
       </div>
     </nav>
   );

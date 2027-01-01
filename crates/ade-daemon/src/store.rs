@@ -1565,7 +1565,13 @@ pub fn read_images(conn: &Connection, num: i64) -> Result<Vec<(i64, Image)>> {
 }
 
 /// Joins the pieces of one text row from its events.
-fn join_text(conn: &Connection, num: i64, row_id: &str, first: i64, last: i64) -> Result<String> {
+pub fn join_text(
+    conn: &Connection,
+    num: i64,
+    row_id: &str,
+    first: i64,
+    last: i64,
+) -> Result<String> {
     let mut statement = conn.prepare_cached(
         "SELECT json ->> 'text' FROM events
          WHERE session = ?1 AND seq BETWEEN ?2 AND ?3

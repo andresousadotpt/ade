@@ -3,7 +3,7 @@ import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { AdeEvent, Agent, AgentCommand, Changes, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Folder, FolderInfo, FoundFiles, Image, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Row, RowsPage, SecretAnswer, ServerMessage, Session, Turn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { AdeEvent, Agent, AgentCommand, Changes, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, Image, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Row, RowsPage, SecretAnswer, ServerMessage, Session, Turn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -779,6 +779,10 @@ export class AdeClient {
     this.#look(`/sessions/${encodeURIComponent(sessionId)}/file?path=${encodeURIComponent(path)}`, signal);
   find = (sessionId: string, query: string, signal?: AbortSignal): Promise<FoundFiles> =>
     this.#look(`/sessions/${encodeURIComponent(sessionId)}/find?q=${encodeURIComponent(query)}`, signal);
+
+  /** Looks for a text in all rows and outputs of a session. */
+  searchText = (sessionId: string, text: string, signal?: AbortSignal): Promise<Finds> =>
+    this.#look(`/sessions/${encodeURIComponent(sessionId)}/search?q=${encodeURIComponent(text)}`, signal);
 
   // Images
 

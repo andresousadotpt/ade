@@ -608,6 +608,7 @@ async fn a_phone_should_have_only_the_listed_requests() {
             "/agents/fake/options",
             "/sessions/s1/options",
             "/sessions/s1/changes",
+            "/sessions/s1/search?q=a",
             "/sessions/s1/files",
             "/sessions/s1/file?path=a",
             "/computer",

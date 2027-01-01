@@ -32,6 +32,7 @@ use crate::copies;
 use crate::load::Load;
 use crate::model::{Environment, Image};
 use crate::options::Chosen;
+use crate::search::{self, Finds};
 use crate::secret::Secret;
 use crate::store::Work;
 use crate::variables::{self, Kind, New, Refusal};
@@ -65,6 +66,7 @@ pub fn router(app: &Arc<App>) -> Router {
         .route("/sessions/{id}/files", get(list_files))
         .route("/sessions/{id}/file", get(read_file))
         .route("/sessions/{id}/find", get(find_files))
+        .route("/sessions/{id}/search", get(search_text))
         .route("/images", post(add_image))
         .route("/images/{id}", get(image))
         .route("/sessions/{id}/secrets/{row_id}", post(answer_secret))
@@ -555,6 +557,20 @@ pub async fn find_files(
         Failure(StatusCode::BAD_REQUEST, message)
     })?;
     Ok(Json(json!({ "paths": found.paths, "more": found.more })))
+}
+
+async fn search_text(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(wanted): Query<Wanted>,
+) -> Result<Json<Finds>, Failure> {
+    let num = app.store.session_num(&id);
+    let num = num.ok_or_else(|| not_found("session"))?;
+    if wanted.q.chars().count() > search::MAX_QUESTION {
+        let message = format!("search for at most {} characters", search::MAX_QUESTION);
+        return Err(Failure(StatusCode::BAD_REQUEST, message));
+    }
+    Ok(Json(search::search(&app.store, num, &wanted.q).await?))
 }
 
 // ---- Variables and secrets ----

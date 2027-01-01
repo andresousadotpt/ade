@@ -15,6 +15,7 @@
     "phone-check": "node test/phone.ts",
     "settings-check": "node test/settings.ts",
     "chat-check": "node test/chat.ts",
+    "find-check": "node test/find.ts",
     "variables-check": "node test/variables.ts"
   },
   "devDependencies": {

@@ -20,6 +20,10 @@
 .sessions-header label { display: flex; flex: 1; align-items: center; gap: 12px; min-width: 0; color: var(--dim); }
 .sessions-header input { flex: 1; min-width: 0; padding: 4px 0; border: 0; outline: 0; font: inherit; color: var(--text); background: none; }
 .sessions-header label:focus-within .i { color: var(--text); }
+/* The same shape for what limits the list. */
+.icon-button.on { color: var(--text); background: var(--control); }
+.filter-line { display: flex; flex: none; align-items: center; gap: 8px; margin: 0 16px 6px 22px; font-size: 13px; color: var(--dim); }
+.filter-line .cut { flex: 1; }
 .session-list { display: flex; flex: 1; flex-direction: column; gap: 2px; min-height: 0; overflow-y: auto; padding: 0 12px 9px; scrollbar-width: none; }
 /* What works by itself stays at the bottom, as long as there is room. */
 .session-space { flex: 1 0 16px; }
@@ -39,6 +43,15 @@
 .chat > .panel-header { padding-left: 24px; }
 .chat > .transcript { flex: 1; min-height: 0; }
 .chat > .composer { flex: none; }
+/* In front of the chat, so that nothing there moves when it opens. */
+.chat { position: relative; }
+.find-bar { position: absolute; z-index: 2; top: 56px; right: 20px; display: flex; align-items: center; gap: 2px; width: min(400px, calc(100% - 40px)); height: 40px; padding: 0 6px 0 12px; border: 1px solid var(--border); border-radius: 12px; color: var(--dim); background: var(--raised); box-shadow: 0 8px 24px rgb(0 0 0 / 40%); }
+.find-bar:focus-within { border-color: #444444; }
+.find-bar input { flex: 1; min-width: 60px; padding: 4px 8px; border: 0; outline: 0; font: inherit; color: var(--text); background: none; }
+.find-count { flex: none; max-width: 50%; margin-right: 4px; font-size: 13px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+::highlight(find) { color: #ffffff; background-color: #6b5314; }
+::highlight(find-now) { color: #000000; background-color: #f0b429; }
+.row[data-found] { box-shadow: inset 2px 0 #f0b429; }
 .chat > .question-card { flex: 0 1 auto; min-height: 0; overflow: hidden; }
 
 .pill { display: flex; align-items: center; gap: 6px; min-width: 0; max-width: 220px; height: 28px; padding: 0 8px; border-radius: 8px; color: var(--dim); }

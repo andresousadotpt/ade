@@ -57,6 +57,11 @@ export type PlanEntry = { text: string; status: "pending" | "in_progress" | "com
 /** An image of a session, and the index of its row. */
 export type PlacedImage = { row: number; image: Image };
 
+/** A row with a text that somebody looks for. `count` is how often what it shows has it. */
+export type Found = { row: number; count: number; /** Its output has it, too. */ output?: true };
+/** With `more`, the search ended before the start of the session. */
+export type Finds = { finds: Found[]; more: boolean };
+
 /** One turn of a live session, in row indexes. `end` is the last row, and null while it runs. */
 export type Turn = {
   start: number;

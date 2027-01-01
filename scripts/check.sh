@@ -81,7 +81,8 @@ if [ "${1:-}" = --one ]; then
   if [ "$code" != 0 ]; then
     echo "$suite" >>"$CHECK_LOGS/failed"
     # The server of GitHub keeps no files, so what failed must be in these lines.
-    sed 's/\x1b\[[0-9;]*m//g' "$log" | grep -E '^FAIL |^test .* FAILED$|panicked at|^error|^ FAIL |^[A-Za-z]*Error: |^ +. [^ ]+\.test\.ts:[0-9]+' | head -20 | sed 's/^/       /' || true
+    # The reason of a Rust test is on the line after "panicked at".
+    sed 's/\x1b\[[0-9;]*m//g' "$log" | sed '/panicked at/{N;s/\n/ /;}' | cut -c1-600 | grep -E '^FAIL |^test .* FAILED$|panicked at|^error|^ FAIL |^[A-Za-z]*Error: |^ +. [^ ]+\.test\.ts:[0-9]+' | head -20 | sed 's/^/       /' || true
   fi
   exit 0
 fi

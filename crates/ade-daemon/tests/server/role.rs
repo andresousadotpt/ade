@@ -105,6 +105,8 @@ async fn the_group_should_know_what_a_computer_does_also_after_a_change() {
     // Another one that changes its name doesn't make a server of it.
     let name = json!({ "name": "laptop", "addresses": [] });
     hetzner.set(&format!("machine/{mac_id}"), name);
+    // Nobody can reach a client, so it hears of this with its next copy: after 30 seconds, or a change.
+    mac.set("setting/theme", json!("light"));
     let renamed = |now: &Value| machine_of(now, &mac_id)["name"] == "laptop";
     let now = mac.until("the new name", renamed).await;
     assert!(client_of(&now, &mac_id));

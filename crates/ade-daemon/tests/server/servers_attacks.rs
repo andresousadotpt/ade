@@ -419,23 +419,24 @@ async fn a_no_should_be_saved_later_when_its_app_closes_before_the_answer() {
     let other = rusqlite::Connection::open(&file).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
     let no = json!({ "machine": pretend.id, "allowed": false }).to_string();
-    {
-        let own = server.server();
-        let mut stream = TcpStream::connect(("127.0.0.1", own.port)).unwrap();
-        write!(
-            stream,
-            "POST /shared/control HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\n\
-             Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{no}",
-            own.token,
-            no.len()
-        )
-        .unwrap();
-    }
+    let own = server.server();
+    let mut stream = TcpStream::connect(("127.0.0.1", own.port)).unwrap();
+    write!(
+        stream,
+        "POST /shared/control HTTP/1.1\r\nHost: 127.0.0.1\r\nAuthorization: Bearer {}\r\n\
+         Content-Type: application/json\r\nContent-Length: {}\r\n\r\n{no}",
+        own.token,
+        no.len()
+    )
+    .unwrap();
     let ends = Instant::now() + PATIENCE;
     while get(server.port, "/about", pass) != 401 {
         assert!(Instant::now() < ends, "the no never counted");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }
+    // The server works on it, and its answer waits for the disk. A request that nobody read yet is
+    // lost when its app closes, and then nobody was told that it counts.
+    drop(stream);
     tokio::time::sleep(Duration::from_secs(8)).await;
     other.execute_batch("ROLLBACK").unwrap();
     drop(other);

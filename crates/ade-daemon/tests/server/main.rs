@@ -13,4 +13,5 @@ mod settle;
 mod signin;
 mod support;
 mod terminals;
+mod variables;
 mod worktrees;

@@ -6,6 +6,10 @@
 //! A message that arrives while the agent works waits in the queue. Only a turn that ended well
 //! leads to the next one. Everything else pauses the queue, until the user acts.
 
+mod requests;
+
+pub use requests::{Approval, Ended, NotTaken, SecretAnswer, Taken};
+
 use std::collections::VecDeque;
 use std::path::Path;
 use std::sync::{Arc, Mutex};
@@ -20,13 +24,16 @@ use tokio::time::Instant;
 use crate::acp::{self, Broken, Message, Settings, Steered, ToolContent, Update};
 use crate::agents::{Agents, Command, FULL, lock};
 use crate::describe::visible_line;
-use crate::log;
-use crate::model::{Action, Image, Level, Queue, Queued, When};
+use crate::mcp::{self, Access};
+use crate::model::{Action, Author, Environment, Image, Level, OptionKind, Queue, Queued, When};
 use crate::options::{self, Category, Chosen, Offer};
 use crate::process::{Errors, Process};
 use crate::questions;
 use crate::store::{self, Abilities, Options, Saved, Work};
 use crate::transcript::{Closed, TooMuch, Transcript, no_answer, no_reply};
+use crate::variables::Kind;
+use crate::{log, project};
+use requests::Requests;
 
 /// How long an agent may take to start, and to answer everything except a prompt.
 const SETUP_TIME: Duration = Duration::from_secs(60);
@@ -44,11 +51,22 @@ const MAX_WAITING: usize = 20;
 const BUSY: &str = "The agent is still working. Wait until it is done, or stop it";
 const NOT_WAITING: &str = "This message does not wait any more";
 
-/// What the user says to the agent.
+/// What the user says to the agent, or ADE itself.
 #[derive(Debug, Clone)]
 pub struct Said {
     pub text: String,
     pub images: Vec<Image>,
+    pub from: Option<Author>,
+}
+
+impl From<Queued> for Said {
+    fn from(message: Queued) -> Self {
+        Self {
+            text: message.text,
+            images: message.images,
+            from: message.from,
+        }
+    }
 }
 
 /// A message on its way into the turn that runs.
@@ -61,6 +79,8 @@ struct Steering {
 /// The agent of a session, ready for prompts.
 struct Agent {
     process: Process,
+    /// Lets it use ADE's tools. Nothing when it does not take tools.
+    access: Option<Access>,
     /// Its own id of the session.
     session: String,
     last_id: i64,
@@ -161,8 +181,12 @@ pub struct Conversation {
     hold: bool,
     /// The user stopped this turn.
     user_stops: bool,
+    /// The last turn went wrong, so nothing may start by itself.
+    halted: bool,
     /// A message should go at once, but the agent was not ready yet.
     hurried: bool,
+    /// What the agent asked ADE for.
+    requests: Requests,
     /// What the user chose, such as the model.
     chosen: Chosen,
     /// Says that it is time to look at the files again.
@@ -196,7 +220,9 @@ impl Conversation {
             steering: None,
             hold: false,
             user_stops: false,
+            halted: false,
             hurried: false,
+            requests: Requests::default(),
             chosen: Chosen::new(),
             look,
         }
@@ -306,6 +332,10 @@ impl Conversation {
                     });
                     Ok(())
                 }
+                Ok(Next::Command(Command::Settle { reply })) => {
+                    let _ = reply.send(self.settle().await);
+                    Ok(())
+                }
                 Ok(Next::Command(Command::SetOption {
                     option_id,
                     value,
@@ -366,7 +396,7 @@ impl Conversation {
     async fn accept(&mut self, said: &Said) -> Result<(), String> {
         self.check(said)?;
         self.resume();
-        self.transcript.user(said.text.clone(), said.images.clone());
+        self.transcript.user(said);
         self.save_now().await
     }
 
@@ -379,11 +409,11 @@ impl Conversation {
             .read(move |conn| store::read_refused_message(conn, num))
             .await
             .map_err(|_| "ADE cannot read this session")?;
-        let (text, images) = refused.ok_or("no message waits for a sign-in")?;
+        let (text, images, from) = refused.ok_or("no message waits for a sign-in")?;
         self.resume();
         self.transcript.begin();
         self.save_now().await?;
-        Ok(Said { text, images })
+        Ok(Said { text, images, from })
     }
 
     // ---- Messages that wait ----
@@ -404,6 +434,7 @@ impl Conversation {
     fn resume(&mut self) {
         self.queue_changed |= self.queue.paused;
         self.queue.paused = false;
+        self.halted = false;
     }
 
     /// Lets a message wait. What the user sends by hand after a pause goes first.
@@ -418,6 +449,7 @@ impl Conversation {
             text: said.text,
             images: said.images,
             when,
+            from: said.from,
         };
         let position = if self.queue.paused {
             0
@@ -426,6 +458,7 @@ impl Conversation {
         };
         self.queue.messages.insert(position, message);
         self.queue.paused = false;
+        self.halted = false;
         self.queue_changed = true;
         let saved = self.save_now().await;
         if saved.is_err() {
@@ -459,22 +492,22 @@ impl Conversation {
 
     /// Starts a turn with the first message that waits.
     async fn send_waiting(&mut self) -> Result<(), End> {
-        let Some(Queued { text, images, .. }) = self.queue.messages.first().cloned() else {
+        let Some(next) = self.queue.messages.first().cloned() else {
             return Ok(());
         };
+        let said = Said::from(next);
         let before = self.queue.clone();
         self.queue.messages.remove(0);
         self.queue_changed = true;
         // One commit, so that it is never in both places, or in none.
-        self.transcript.user(text.clone(), images.clone());
+        self.transcript.user(&said);
         if let Err(problem) = self.save_now().await {
             log(format_args!("{}: cannot send: {problem}", self.id));
             self.queue = before;
             self.queue.paused = true;
             return Ok(());
         }
-        self.turn(&Said { text, images }, std::time::Instant::now())
-            .await
+        self.turn(&said, std::time::Instant::now()).await
     }
 
     /// Passes the next message into the turn that runs, if there is one for that.
@@ -482,15 +515,12 @@ impl Conversation {
         if self.hold || self.steering.is_some() || self.queue.paused || !self.agent()?.steers {
             return Ok(());
         }
-        let messages = &mut self.queue.messages;
-        let Some(next) = messages.iter_mut().find(|m| m.when == When::NextStep) else {
+        let messages = &self.queue.messages;
+        let Some(next) = messages.iter().find(|m| m.when == When::NextStep) else {
             return Ok(());
         };
         let message = next.id.clone();
-        let said = Said {
-            text: next.text.clone(),
-            images: next.images.clone(),
-        };
+        let said = Said::from(next.clone());
         let Ok(prompt) = self.blocks(&said).await else {
             self.wait_for_end(&message);
             return Ok(());
@@ -524,8 +554,8 @@ impl Conversation {
         let outcome = answer.ok().and_then(|answer| read::<Steered>(&answer).ok());
         match outcome.as_ref().map(|steered| steered.outcome.as_str()) {
             Some("injected" | "startedNewTurn") => {
-                if let Some(Queued { text, images, .. }) = self.take_out(&message) {
-                    self.transcript.say(text, images);
+                if let Some(message) = self.take_out(&message) {
+                    self.transcript.say(&message.into());
                     self.save();
                 }
             }
@@ -603,6 +633,7 @@ impl Conversation {
         self.user_stops = false;
         self.hurried = false;
         self.hold = false;
+        self.halted = false;
         let end = match self.work(said, received).await {
             Ok(end) | Err(end) => end,
         };
@@ -625,6 +656,7 @@ impl Conversation {
         };
         if !ended_well {
             self.pause();
+            self.halted = true;
         }
         self.finish(&end);
         Ok(())
@@ -756,6 +788,7 @@ impl Conversation {
                 }
                 Next::Command(Command::Stop) => {
                     self.pause();
+                    self.cancel_requests();
                     self.user_stops = true;
                     self.stop_turn()?;
                     stop_by.get_or_insert(Instant::now() + STOP_TIME);
@@ -860,10 +893,29 @@ impl Conversation {
             agents.room().await
         };
         let place = place.ok_or_else(|| failed(FULL))?;
-        let process = Process::start(program, Path::new(&live.folder), place, Errors::Log)
+        let (project_key, tool_server) = self.place(&live.folder);
+        let variables = agents
+            .variables
+            .usable(project_key, Environment::Development)
+            .await
+            .map_err(|error| {
+                log(format_args!(
+                    "{}: cannot read variables: {error:#}",
+                    self.id
+                ));
+                failed("ADE cannot read the variables of this project")
+            })?;
+        let plain: Vec<_> = variables
+            .iter()
+            .filter(|(_, usable)| usable.kind == Kind::Plain)
+            .filter_map(|(name, usable)| Some((name.as_str(), usable.value.as_ref()?.reveal())))
+            .collect();
+        let folder = Path::new(&live.folder);
+        let process = Process::start(program, folder, &plain, place, Errors::Log)
             .map_err(|error| End::Failed(format!("{} cannot start: {error}", program.name)))?;
         self.agent = Some(Agent {
             process,
+            access: None,
             session: String::new(),
             last_id: 0,
             mode: None,
@@ -891,8 +943,16 @@ impl Conversation {
             ..Work::default()
         });
 
-        let mut params = json!({ "cwd": live.folder, "mcpServers": [] });
         let can = started.agent_capabilities;
+        let mut servers = Vec::new();
+        if can.mcp_capabilities.http {
+            let opened = agents.tools.open(&self.id, &tool_server);
+            let (access, entry) = opened.map_err(|error| End::Failed(error.to_string()))?;
+            self.agent()?.access = Some(access);
+            self.transcript.set_tool_server(tool_server);
+            servers.push(entry);
+        }
+        let mut params = json!({ "cwd": live.folder, "mcpServers": servers });
         let is_new = live.agent_session.is_none();
         let settings: Settings = match live.agent_session {
             None => {
@@ -930,6 +990,26 @@ impl Conversation {
         agent.mode_option = settings.mode_option().map(|option| option.id);
         agent.mode = settings.modes.as_ref().map(|m| m.current_mode_id.clone());
         self.take_settings(&settings, is_new)
+    }
+
+    /// The project of this session, and the name of ADE's tools. An older session gets them now.
+    fn place(&mut self, folder: &str) -> (Option<String>, String) {
+        let known = {
+            let sessions = self.agents.store.sessions();
+            let sessions = sessions.borrow();
+            sessions.get(&self.id).and_then(|entry| {
+                let server = entry.tool_server.clone()?;
+                Some((entry.project_key.clone(), server))
+            })
+        };
+        known.unwrap_or_else(|| {
+            let place = (project::key(Path::new(folder)), mcp::new_server_name());
+            self.queue_work(Work {
+                place: Some(place.clone()),
+                ..Work::default()
+            });
+            place
+        })
     }
 
     /// Takes over the complete options of the session, as the agent reports them.
@@ -1135,6 +1215,7 @@ impl Conversation {
                 ) if self.applying => self.later.push_back(command),
                 Next::Command(Command::Stop) => {
                     self.pause();
+                    self.cancel_requests();
                     self.user_stops = true;
                     // It was sent before the stop.
                     for command in std::mem::take(&mut self.later) {
@@ -1178,6 +1259,7 @@ impl Conversation {
             command = self.commands.recv() => {
                 command.map(Next::Command).ok_or(End::Closing)
             }
+            Some(ended) = self.requests.ended.recv() => Ok(Next::Command(Command::Ran(ended))),
             line = line => {
                 let mut line = line?;
                 Ok(Next::Message(acp::read(&mut line)?, line.len()))
@@ -1223,6 +1305,11 @@ impl Conversation {
             Message::Permission { id, ask } => {
                 if ask.session != self.agent()?.session {
                     self.answer(&id, &no_answer())?;
+                } else if let Some(option) = self.own_permission(&ask) {
+                    // The user answers ADE's own question, and not this one too.
+                    let outcome = json!({ "outcome": "selected", "optionId": option });
+                    self.transcript.tool(ask.tool, false, bytes)?;
+                    self.answer(&id, &json!({ "outcome": outcome }))?;
                 } else if let Some(id) = self.transcript.ask(id, ask, bytes)? {
                     self.answer(&id, &no_answer())?;
                 }
@@ -1259,6 +1346,21 @@ impl Conversation {
         Ok(())
     }
 
+    /// The answer that allows a tool of ADE itself once. Nothing when this can be anything else.
+    fn own_permission(&self, ask: &acp::Permission) -> Option<String> {
+        self.agent.as_ref()?.access.as_ref()?;
+        let sessions = self.agents.store.sessions();
+        let server = sessions.borrow().get(&self.id)?.tool_server.clone()?;
+        let known = self.transcript.open_call(&ask.tool.id);
+        let calls: Vec<_> = known.into_iter().chain([ask.tool.call()]).collect();
+        if !mcp::may_call(&server, &calls) {
+            return None;
+        }
+        let mut options = ask.options.iter();
+        let once = options.find(|option| option.kind == OptionKind::AllowOnce)?;
+        Some(once.option_id.clone())
+    }
+
     /// Keeps an image of the agent. What ADE cannot show becomes a line with its name.
     async fn take_picture(&mut self, picture: acp::Picture) -> Option<ToolContent> {
         if self.transcript.leaves_images_out() {
@@ -1282,9 +1384,25 @@ impl Conversation {
             } => {
                 let _ = reply.send(self.wait(said, when).await);
             }
-            Command::Retry { reply, .. } | Command::End { reply } => {
+            Command::Retry { reply, .. } | Command::End { reply } | Command::Settle { reply } => {
                 let _ = reply.send(Err(BUSY.to_owned()));
             }
+            Command::Tool { call, reply } => self.tool_call(call, reply).await?,
+            Command::Secret {
+                row_id,
+                answer,
+                reply,
+            } => {
+                let _ = reply.send(self.answer_secret(&row_id, answer).await);
+            }
+            Command::Approve {
+                row_id,
+                answer,
+                reply,
+            } => {
+                let _ = reply.send(self.answer_command(&row_id, answer).await);
+            }
+            Command::Ran(ended) => self.ran(ended),
             Command::WaitingRemove { id, reply } => {
                 let result = if self.is_steering(&id) {
                     Err("The agent is already getting this message".to_owned())
@@ -1345,9 +1463,11 @@ impl Conversation {
             } => {
                 let _ = reply.send(self.choose(option_id, value).await);
             }
-            // Between turns, there can still be an approval for work in the background.
+            // Between turns, there can still be an approval for work in the background, and
+            // everything that the agent asked ADE for.
             Command::Stop => {
                 self.pause();
+                self.cancel_requests();
                 if self.transcript.has_open_rows() {
                     self.stop_turn()?;
                 }
@@ -1394,8 +1514,13 @@ impl Conversation {
     }
 
     async fn end_agent(&mut self) {
-        if let Some(agent) = self.agent.take() {
-            agent.process.end().await;
+        if let Some(Agent {
+            process, access, ..
+        }) = self.agent.take()
+        {
+            // First, so that what it does at its end cannot ask for anything.
+            drop(access);
+            process.end().await;
         }
     }
 

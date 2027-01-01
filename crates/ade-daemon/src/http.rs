@@ -1,5 +1,6 @@
 //! HTTP requests, and the checks that every request must pass.
 
+use std::collections::HashSet;
 use std::io::ErrorKind;
 use std::path::PathBuf;
 use std::sync::Arc;
@@ -19,16 +20,22 @@ use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::StreamExt;
-use serde::Deserialize;
+use serde::de::DeserializeOwned;
+use serde::{Deserialize, Deserializer};
 use serde_json::{Value, json};
+use tokio::sync::oneshot;
+use zeroize::Zeroizing;
 
-use crate::agents::{Task, folder_state};
-use crate::copies::{self, Refusal};
+use crate::agents::{Command, Task, folder_state};
+use crate::conversation::{Approval, NotTaken, SecretAnswer, Taken};
+use crate::copies;
 use crate::load::Load;
-use crate::model::Image;
+use crate::model::{Environment, Image};
 use crate::options::Chosen;
+use crate::secret::Secret;
 use crate::store::Work;
-use crate::{App, changes, content, files, find, images, log, memory, store, turns, ws};
+use crate::variables::{self, Kind, New, Refusal};
+use crate::{App, changes, content, files, find, images, log, mcp, memory, store, turns, ws};
 
 const ORIGINS: [&str; 2] = ["app://ade", "http://localhost:5173"];
 /// Bounds a load to what the writer can surely save in time.
@@ -37,6 +44,8 @@ const MAX_UPDATES_PER_SECOND: u32 = 20_000;
 pub const MAX_MESSAGE: usize = 1024 * 1024;
 /// How much of a file that is too large is read and thrown away.
 const MAX_IGNORED: usize = 100 * 1024 * 1024;
+/// Room for 200 values of 32 KiB, also when JSON makes them longer.
+const MAX_VARIABLES_BODY: usize = 16 * 1024 * 1024;
 
 pub fn router(app: &Arc<App>) -> Router {
     let mut router = Router::new()
@@ -57,6 +66,11 @@ pub fn router(app: &Arc<App>) -> Router {
         .route("/sessions/{id}/find", get(find_files))
         .route("/images", post(add_image))
         .route("/images/{id}", get(image))
+        .route("/sessions/{id}/secrets/{row_id}", post(answer_secret))
+        .route("/sessions/{id}/commands/{row_id}", post(answer_command))
+        .route("/variables", get(list_variables).post(add_variables))
+        .route("/variables/{id}", post(change_variable))
+        .route("/variables/{id}/remove", post(remove_variable))
         .route("/computer", get(computer))
         .route("/copies/remove", post(remove_copy))
         .route("/diff/bench", get(diff))
@@ -72,8 +86,12 @@ pub fn router(app: &Arc<App>) -> Router {
             .route("/bench/memory", get(memory_use));
     }
     router
+        // Written out, so that the guard also stands before unknown addresses after the merge.
+        .fallback(async || StatusCode::NOT_FOUND)
         .layer(from_fn_with_state(Arc::clone(app), guard))
         .with_state(Arc::clone(app))
+        // Outside the guard: this has its own checks, and the app's token does not open it.
+        .merge(mcp::router(app))
 }
 
 /// Refuses requests with a wrong `Host`, `Origin` or token.
@@ -118,7 +136,7 @@ fn is_open(path: &str) -> bool {
     path == "/health" || path == "/ws"
 }
 
-fn host_is_local(headers: &HeaderMap) -> bool {
+pub fn host_is_local(headers: &HeaderMap) -> bool {
     let Some(host) = headers.get(HOST).and_then(|host| host.to_str().ok()) else {
         return false;
     };
@@ -299,6 +317,9 @@ async fn settle(
     if app.store.session_num(&id).is_none() {
         return Err(not_found("session"));
     }
+    if settled && let Err(problem) = app.agents.settle(&id).await {
+        return Err(Failure(StatusCode::CONFLICT, problem));
+    }
     let work = Work {
         settled: Some(settled),
         ..Work::default()
@@ -341,6 +362,7 @@ pub async fn rows(
         "session": page.session,
         "rows": page.rows,
         "plan": page.plan,
+        "open": page.open,
     })))
 }
 
@@ -523,6 +545,209 @@ async fn find_files(
     Ok(Json(json!({ "paths": found.paths, "more": found.more })))
 }
 
+// ---- Variables and secrets ----
+
+/// Reads a request that can hold a secret. The error says nothing about what was sent.
+async fn read_private<T: DeserializeOwned>(body: Body) -> Result<T, Failure> {
+    let bad = |message: &str| Failure(StatusCode::BAD_REQUEST, message.to_owned());
+    let mut parts = body.into_data_stream();
+    let mut json = Zeroizing::new(Vec::new());
+    while let Some(part) = parts.next().await {
+        let part = part.map_err(|_| bad("the request did not arrive completely"))?;
+        if json.len() + part.len() > MAX_VARIABLES_BODY {
+            let message = "the request is too large".to_owned();
+            return Err(Failure(StatusCode::PAYLOAD_TOO_LARGE, message));
+        }
+        if json.capacity() < json.len() + part.len() {
+            // Growing in place would leave a copy behind that nobody wipes.
+            let room = (json.len() + part.len()).max(2 * json.capacity());
+            let mut larger = Zeroizing::new(Vec::with_capacity(room));
+            larger.extend_from_slice(&json);
+            json = larger;
+        }
+        json.extend_from_slice(&part);
+    }
+    serde_json::from_slice(&json).map_err(|_| bad("ADE cannot read this request"))
+}
+
+/// Tells `null` apart from a field that is missing.
+fn given<'de, T: Deserialize<'de>, D: Deserializer<'de>>(from: D) -> Result<Option<T>, D::Error> {
+    T::deserialize(from).map(Some)
+}
+
+fn saved(result: Result<(), Refusal>) -> Result<Response, Failure> {
+    match result {
+        Ok(()) => Ok(Json(json!({ "ok": true })).into_response()),
+        Err(Refusal::Unknown) => Err(not_found("variable")),
+        Err(Refusal::Bad(message)) => Err(Failure(StatusCode::BAD_REQUEST, message)),
+        Err(Refusal::Exists(names)) => {
+            let error = "some of these exist already";
+            let answer = Json(json!({ "error": error, "names": names }));
+            Ok((StatusCode::CONFLICT, answer).into_response())
+        }
+    }
+}
+
+async fn list_variables(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
+    let list = app.agents.variables.list().await?;
+    Ok(Json(json!({
+        "variables": list.variables,
+        "projects": variables::projects(&app.store),
+        "broken": list.broken,
+        "uses": list.uses,
+    })))
+}
+
+#[derive(Deserialize)]
+struct AddVariables {
+    variables: Vec<New>,
+    #[serde(default)]
+    replace: bool,
+}
+
+async fn add_variables(State(app): State<Arc<App>>, body: Body) -> Result<Response, Failure> {
+    let AddVariables { variables, replace } = read_private(body).await?;
+    let projects = variables::projects(&app.store);
+    let projects: HashSet<_> = projects.into_iter().map(|project| project.key).collect();
+    let store = &app.agents.variables;
+    saved(store.save(variables, replace, &projects).await?)
+}
+
+#[derive(Deserialize)]
+struct ChangeVariable {
+    value: Option<Secret>,
+    kind: Option<Kind>,
+}
+
+async fn change_variable(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    body: Body,
+) -> Result<Response, Failure> {
+    let ChangeVariable { value, kind } = read_private(body).await?;
+    saved(app.agents.variables.change(id, value, kind).await?)
+}
+
+async fn remove_variable(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Response, Failure> {
+    let removed = app.agents.variables.remove(id).await?;
+    saved(if removed {
+        Ok(())
+    } else {
+        Err(Refusal::Unknown)
+    })
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "snake_case")]
+enum SecretResult {
+    Saved,
+    Session,
+    Declined,
+}
+
+#[derive(Deserialize)]
+#[serde(rename_all = "camelCase")]
+struct AnswerSecret {
+    result: SecretResult,
+    value: Option<Secret>,
+    #[serde(default)]
+    all_projects: bool,
+    /// Missing: the one that the agent asked for. `null`: both.
+    #[serde(default, deserialize_with = "given")]
+    environment: Option<Option<Environment>>,
+}
+
+async fn answer_secret(
+    State(app): State<Arc<App>>,
+    Path((id, row_id)): Path<(String, String)>,
+    body: Body,
+) -> Result<Json<Value>, Failure> {
+    let request: AnswerSecret = read_private(body).await?;
+    let asked = match open_row(&app, &id, &row_id).await? {
+        Some(store::OwnRow::Secret(asked)) => asked,
+        _ => return Err(not_found("request")),
+    };
+    let environment = request.environment.unwrap_or(Some(asked));
+    let value = request.value;
+    let value = || {
+        let message = "type a value first".to_owned();
+        value.ok_or(Failure(StatusCode::BAD_REQUEST, message))
+    };
+    let answer = match request.result {
+        SecretResult::Saved => SecretAnswer::Saved {
+            value: value()?,
+            all_projects: request.all_projects,
+            environment,
+        },
+        SecretResult::Session => SecretAnswer::Session {
+            value: value()?,
+            environment,
+        },
+        SecretResult::Declined => SecretAnswer::Declined,
+    };
+    answer_row(&app, &id, |reply| Command::Secret {
+        row_id,
+        answer,
+        reply,
+    })
+    .await
+}
+
+#[derive(Deserialize)]
+struct AnswerCommand {
+    answer: Approval,
+}
+
+async fn answer_command(
+    State(app): State<Arc<App>>,
+    Path((id, row_id)): Path<(String, String)>,
+    body: Body,
+) -> Result<Json<Value>, Failure> {
+    let AnswerCommand { answer } = read_private(body).await?;
+    if !matches!(
+        open_row(&app, &id, &row_id).await?,
+        Some(store::OwnRow::Command)
+    ) {
+        return Err(not_found("request"));
+    }
+    answer_row(&app, &id, |reply| Command::Approve {
+        row_id,
+        answer,
+        reply,
+    })
+    .await
+}
+
+async fn open_row(app: &App, id: &str, row_id: &str) -> Result<Option<store::OwnRow>, Failure> {
+    let num = app.store.session_num(id);
+    let num = num.ok_or_else(|| not_found("session"))?;
+    let row_id = row_id.to_owned();
+    let read = move |conn: &_| store::read_own_row(conn, num, &row_id);
+    Ok(app.store.read(read).await?)
+}
+
+/// Passes an answer of the user to the session.
+async fn answer_row(
+    app: &App,
+    id: &str,
+    command: impl FnOnce(Taken) -> Command,
+) -> Result<Json<Value>, Failure> {
+    let (reply, taken) = oneshot::channel();
+    app.agents.send(id, command(reply))?;
+    match taken.await {
+        Ok(Ok(())) => Ok(Json(json!({ "ok": true }))),
+        Ok(Err(NotTaken::Closed)) => {
+            let message = "this is not open any more".to_owned();
+            Err(Failure(StatusCode::CONFLICT, message))
+        }
+        Ok(Err(NotTaken::Bad(message))) => Err(Failure(StatusCode::BAD_REQUEST, message)),
+        Err(_) => Err(anyhow!("the server is stopping").into()),
+    }
+}
+
 // ---- This computer ----
 
 async fn computer(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
@@ -548,8 +773,8 @@ async fn remove_copy(
         .spawn(async move { copies::remove(&agents, &path, lose).await });
     match removing.await.map_err(|error| anyhow!(error))?? {
         Ok(()) => Ok(Json(json!({ "ok": true }))),
-        Err(Refusal::Unknown) => Err(not_found("copy")),
-        Err(Refusal::No(message)) => Err(Failure(StatusCode::CONFLICT, message)),
+        Err(copies::Refusal::Unknown) => Err(not_found("copy")),
+        Err(copies::Refusal::No(message)) => Err(Failure(StatusCode::CONFLICT, message)),
     }
 }
 

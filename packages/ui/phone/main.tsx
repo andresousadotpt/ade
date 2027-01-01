@@ -9,12 +9,12 @@ import { client } from "../src/core.ts";
 import { Dialog } from "../src/dialog.tsx";
 import { showHidden } from "../src/hidden-characters.ts";
 import { Icon } from "../src/icons.tsx";
-import { Question } from "../src/question.tsx";
 import { groupSessions } from "../src/session-list.ts";
 import { SessionRow, Status } from "../src/session-row.tsx";
 import { Transcript } from "../src/transcript.tsx";
 import { change, closeOffer, computer, disconnect, getScreen, goBack, install, openSession, phoneName, start, subscribeScreen, unreachable } from "./app.ts";
 import { CodeScreen, HomeScreenFirst } from "./connect.tsx";
+import { OpenCard } from "./open-card.tsx";
 
 /** First what needs the user. What is settled starts closed. */
 const GROUPS = [["needs_you", "Needs you"], ["done", "Done"], ["working", "Working"], ["settled", "Settled"]] as const;
@@ -86,7 +86,7 @@ function Chat({ sessionId }: { sessionId: string }) {
       <Unreachable />
       <Transcript />
       <AboveComposer sessionId={sessionId} />
-      <Question sessionId={sessionId} />
+      <OpenCard sessionId={sessionId} />
       <Composer sessionId={sessionId} />
     </section>
   );

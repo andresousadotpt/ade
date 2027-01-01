@@ -1,6 +1,6 @@
 //! A pretend agent for tests. It speaks ACP version 1 over standard input and output, and it copies
-//! the habits of several real agents. It uses no network and no account, and changes no file except
-//! with `write`.
+//! the habits of several real agents. It uses no account, and no network except for the tool server
+//! that it gets from ADE. It changes no file except with `write`.
 //!
 //! Build it with `cargo build --example fake_agent`. It is then `target/debug/examples/fake_agent`.
 //! An `--agents` file for it:
@@ -58,6 +58,14 @@
 //! | `endless` | Sends a message that never ends |
 //! | `garbage` | Sends a line that is not JSON |
 //! | `env` | Answers with the names of its environment variables, one on each line, and never values |
+//! | `printenv` | Answers with its environment variables as `NAME=value`, one on each line |
+//! | `secret NAME` | Calls `request_secret`, with the reason `to run the new migration` and `used_for` `pnpm db:migrate` |
+//! | `with-secret NAME COMMAND` | Calls `run_with_secrets`. Several names have commas between them |
+//! | `secret-list` | Calls `list_variables` |
+//! | `secret-result` `secret-result ID` | Calls `command_result`, for the last command that it heard of or for this id |
+//! | `tool NAME JSON` | Calls this tool of ADE with these arguments |
+//! | `secret-odd` | Asks for permission to call `request_secret` with an argument `command` that it does not have, and never calls it |
+//! | `tool-token` | Answers with the address and the token of the tool server, and a space between them |
 //! | `find TEXT` | Looks for the text in its own environment and arguments, and in what `ps` shows of the server. Answers with the places, or `nowhere` |
 //! | `files` | Answers with the numbers of its open files, one on each line |
 //! | `child` | Starts a program that ignores polite requests to end. Answers `child <pid>` and streams like `slow` |
@@ -85,6 +93,10 @@
 //!
 //! A prompt that arrives during a turn gets error -32600, and does not change the turn.
 //!
+//! After a call of a tool it says the answer as it came, or `Tool error: ` and the answer, and ends the
+//! turn. Without a tool server it says `no tools`. Before a call it asks for permission, and after a
+//! refusal it says `Answer: ` and the option.
+//!
 //! After an approval it runs or skips the tool, and ends with the text `Answer: <option id>`, or
 //! `Answer: cancelled`. With `ask-two`, both are on one line with a space between them. After a
 //! question it ends with `Reply: ` and the client's whole answer as JSON, or the code of its error.
@@ -103,6 +115,8 @@
 //! | `--no-images` | Cannot take images |
 //! | `--no-steering` | Does not support `_session/steering` |
 //! | `--steering=HOW` | `fail`: answers `failed` to every message. `late`: always answers `promptRequired`. `silent`: never answers |
+//! | `--no-tools` | Cannot use tool servers |
+//! | `--tool-permission=HOW` | How it asks before it calls a tool. `claude`, which is the default: with the name, the title and the arguments. `codex`: only with the id, and the rest is in the tool call before. `none`: not at all |
 //! | `--noisy` | Writes 1 MiB to standard error at the start |
 //!
 //! **Signing in.** Without these options it offers no methods and is always signed in. Nothing here
@@ -136,7 +150,8 @@
 //! the one of `wait`, shows `child <pid>`, and asks again. Anything else shows `Wrong code` and ends
 //! with code 1.
 
-use std::io::{BufRead, IsTerminal, Write};
+use std::io::{BufRead, IsTerminal, Read, Write};
+use std::net::{Shutdown, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
@@ -185,6 +200,8 @@ fn main() {
         calls: 0,
         signed_in: option("--signed-in=").is_none_or(|file| Path::new(&file).exists()),
         client: Value::Null,
+        tools: None,
+        last_command: String::new(),
     };
     while let Some(message) = agent.receive(None) {
         agent.handle(&message);
@@ -423,6 +440,86 @@ struct Agent {
     signed_in: bool,
     /// The `clientCapabilities`.
     client: Value,
+    tools: Option<ToolServer>,
+    /// The id of the last command that it heard of.
+    last_command: String,
+}
+
+/// The tools of ADE, as `mcpServers` describes them.
+#[derive(Clone)]
+struct ToolServer {
+    name: String,
+    /// Such as `127.0.0.1:4000`.
+    host: String,
+    path: String,
+    headers: Vec<(String, String)>,
+}
+
+impl ToolServer {
+    fn read(server: &Value) -> Self {
+        let text = |value: &Value| value.as_str().unwrap().to_owned();
+        assert_eq!(server["type"], "http");
+        let url = text(&server["url"]);
+        let (host, path) = url
+            .strip_prefix("http://")
+            .and_then(|rest| rest.split_once('/'))
+            .unwrap();
+        let headers = server["headers"].as_array().unwrap().iter();
+        Self {
+            name: text(&server["name"]),
+            host: host.to_owned(),
+            path: format!("/{path}"),
+            headers: headers
+                .map(|header| (text(&header["name"]), text(&header["value"])))
+                .collect(),
+        }
+    }
+
+    /// Sends one message. Gives the status and the answer.
+    fn send(&self, mut stream: TcpStream, message: &Value) -> std::io::Result<(String, Value)> {
+        let body = message.to_string();
+        let mut request = format!(
+            "POST {} HTTP/1.1\r\nHost: {}\r\nConnection: close\r\n\
+             Content-Type: application/json\r\n\
+             Accept: application/json, text/event-stream\r\nContent-Length: {}\r\n",
+            self.path,
+            self.host,
+            body.len()
+        );
+        for (name, value) in &self.headers {
+            request.push_str(&format!("{name}: {value}\r\n"));
+        }
+        stream.write_all(format!("{request}\r\n{body}").as_bytes())?;
+        let mut answer = String::new();
+        stream.read_to_string(&mut answer)?;
+        let (head, body) = answer.split_once("\r\n\r\n").unwrap_or_default();
+        let status = head.split(' ').nth(1).unwrap_or_default().to_owned();
+        Ok((status, serde_json::from_str(body).unwrap_or_default()))
+    }
+
+    fn connect(&self) -> TcpStream {
+        TcpStream::connect(&self.host).expect("the tool server does not answer")
+    }
+
+    /// What every client does before the first call.
+    fn greet(&self) {
+        let params = json!({
+            "protocolVersion": "2025-06-18",
+            "capabilities": {},
+            "clientInfo": { "name": "fake-agent", "version": "1.0.0" },
+        });
+        let hello = json!({
+            "jsonrpc": "2.0", "id": 1, "method": "initialize", "params": params
+        });
+        let (status, answer) = self.send(self.connect(), &hello).unwrap();
+        assert_eq!(status, "200");
+        assert_eq!(answer["result"]["protocolVersion"], "2025-06-18");
+        let ready = json!({ "jsonrpc": "2.0", "method": "notifications/initialized" });
+        assert_eq!(self.send(self.connect(), &ready).unwrap().0, "202");
+        let list = json!({ "jsonrpc": "2.0", "id": 2, "method": "tools/list" });
+        let (_, answer) = self.send(self.connect(), &list).unwrap();
+        assert_eq!(answer["result"]["tools"].as_array().unwrap().len(), 4);
+    }
 }
 
 impl Agent {
@@ -511,6 +608,7 @@ impl Agent {
                     "protocolVersion": 1,
                     "_meta": { "steering": { "supported": !flag("--no-steering") } },
                     "agentCapabilities": {
+                        "mcpCapabilities": { "http": !flag("--no-tools"), "sse": false },
                         "promptCapabilities": { "image": !flag("--no-images") },
                         "loadSession": !flag("--no-continue"),
                         "sessionCapabilities": sessions,
@@ -710,7 +808,12 @@ impl Agent {
     }
 
     fn start(&mut self, params: &Value, how: &'static str) {
-        assert_eq!(params["mcpServers"], json!([]));
+        let servers = params["mcpServers"].as_array().unwrap();
+        assert_eq!(servers.len(), usize::from(!flag("--no-tools")));
+        self.tools = servers.first().map(ToolServer::read);
+        if let Some(tools) = &self.tools {
+            tools.greet();
+        }
         self.started = how;
         self.folder = params["cwd"].as_str().unwrap().to_owned();
     }
@@ -984,6 +1087,105 @@ impl Agent {
         self.text(&format!("Answer: {}", answers.join(" ")));
     }
 
+    /// Announces a call of a tool of ADE, and asks for permission. Gives the id of the call, when it
+    /// is allowed.
+    fn ask_for_tool(&mut self, server: &str, tool: &str, arguments: &Value) -> Option<String> {
+        self.calls += 1;
+        let call = format!("call-{}-{}", std::process::id(), self.calls);
+        let title = format!("{server}: {tool}");
+        let codex = json!({ "server": server, "tool": tool, "arguments": arguments });
+        let how = option("--tool-permission=").unwrap_or_else(|| "claude".to_owned());
+        let (input, request) = match how.as_str() {
+            "claude" => {
+                let request = json!({
+                    "name": format!("mcp__{server}__{tool}"),
+                    "title": title,
+                    "rawInput": arguments,
+                });
+                (arguments, Some(request))
+            }
+            "codex" => (&codex, Some(json!({}))),
+            _ => (arguments, None),
+        };
+        self.update(json!({
+            "sessionUpdate": "tool_call",
+            "toolCallId": call,
+            "title": title,
+            "kind": "other",
+            "status": "pending",
+            "rawInput": input,
+        }));
+        if let Some(request) = request {
+            let answer = self.ask(&[(call.clone(), request)], None).remove(0);
+            if !answer.starts_with("allow") {
+                self.end_tool(&call, false, json!([]));
+                self.text(&format!("Answer: {answer}"));
+                return None;
+            }
+        }
+        Some(call)
+    }
+
+    /// Calls a tool of ADE, and says what comes back. Gives up when the client stops the turn.
+    fn call_tool(&mut self, tool: &str, arguments: Value) {
+        let Some(server) = self.tools.clone() else {
+            return self.text("no tools");
+        };
+        let Some(call) = self.ask_for_tool(&server.name, tool, &arguments) else {
+            return;
+        };
+        let params = json!({ "name": tool, "arguments": arguments });
+        let message = json!({
+            "jsonrpc": "2.0", "id": 3, "method": "tools/call", "params": params
+        });
+        let stream = server.connect();
+        let line = stream.try_clone().unwrap();
+        let (tell, answers) = channel();
+        std::thread::spawn(move || tell.send(server.send(stream, &message)));
+        let answer = loop {
+            match answers.try_recv() {
+                Ok(answer) => break answer,
+                Err(_) if self.pause(Duration::from_millis(10)) => {
+                    let _ = line.shutdown(Shutdown::Both);
+                    return self.end_tool(&call, false, json!([]));
+                }
+                Err(_) => {}
+            }
+        };
+        let text = match answer {
+            Ok((_, answer)) if answer["result"].is_object() => {
+                let result = &answer["result"];
+                let text = result["content"][0]["text"].as_str().unwrap().to_owned();
+                self.hear(&text);
+                if result["isError"] == true {
+                    format!("Tool error: {text}")
+                } else {
+                    text
+                }
+            }
+            Ok((status, answer)) => format!("Tool error: {status} {answer}"),
+            Err(error) => format!("Tool error: {error}"),
+        };
+        let content = json!({ "type": "text", "text": text });
+        self.end_tool(
+            &call,
+            true,
+            json!([{ "type": "content", "content": content }]),
+        );
+        self.text(&text);
+    }
+
+    /// Remembers the id of a command.
+    fn hear(&mut self, text: &str) {
+        let rest = ["Command ", "The command "]
+            .iter()
+            .find_map(|start| text.strip_prefix(start));
+        let id = rest.and_then(|rest| rest.split(' ').next());
+        if let Some(id) = id.filter(|id| id.len() == 16) {
+            self.last_command = id.to_owned();
+        }
+    }
+
     fn image(&self, content: Value) {
         self.update(json!({ "sessionUpdate": "agent_message_chunk", "content": content }));
     }
@@ -1027,7 +1229,62 @@ impl Agent {
             refuse(id, -32000, "Authentication required");
             return None;
         }
+        self.hear(text);
+        let after = |words: usize| {
+            let rest = text.splitn(words + 1, ' ').nth(words);
+            rest.unwrap_or_default().to_owned()
+        };
+        let word = |index: usize| text.split_whitespace().nth(index).unwrap_or_default();
         match text.split_whitespace().next().unwrap_or_default() {
+            "secret" => {
+                let arguments = json!({
+                    "name": word(1),
+                    "reason": "to run the new migration",
+                    "used_for": "pnpm db:migrate",
+                });
+                self.call_tool("request_secret", arguments);
+            }
+            "with-secret" => {
+                let names: Vec<_> = word(1).split(',').collect();
+                let arguments = json!({ "shell_command": after(2), "names": names });
+                self.call_tool("run_with_secrets", arguments);
+            }
+            "secret-list" => self.call_tool("list_variables", json!({})),
+            "secret-result" => {
+                let id = match word(1) {
+                    "" => self.last_command.clone(),
+                    id => id.to_owned(),
+                };
+                self.call_tool("command_result", json!({ "id": id }));
+            }
+            "tool" => {
+                let arguments = serde_json::from_str(&after(2)).expect("tool needs JSON");
+                self.call_tool(word(1), arguments);
+            }
+            "secret-odd" => {
+                let server = self.tools.as_ref().expect("no tools").name.clone();
+                let arguments = json!({
+                    "name": "DATABASE_URL", "reason": "none", "command": "rm -rf build",
+                });
+                if let Some(call) = self.ask_for_tool(&server, "request_secret", &arguments) {
+                    self.end_tool(&call, true, json!([]));
+                    self.text("Answer: allowed");
+                }
+            }
+            "tool-token" => {
+                let server = self.tools.as_ref().expect("no tools");
+                let token = server.headers[0].1.strip_prefix("Bearer ").unwrap();
+                self.text(&format!("{}{} {token}", server.host, server.path));
+            }
+            "printenv" => {
+                let mut variables: Vec<_> = std::env::vars_os()
+                    .map(|(name, value)| {
+                        format!("{}={}", name.to_string_lossy(), value.to_string_lossy())
+                    })
+                    .collect();
+                variables.sort();
+                self.text(&variables.join("\n"));
+            }
             "hello" => self.stream(HELLO),
             "tools" => {
                 self.stream("I will look at the file first.");

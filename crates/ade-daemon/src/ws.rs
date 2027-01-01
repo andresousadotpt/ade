@@ -219,6 +219,8 @@ pub enum ToApp {
         session_id: String,
         turn: Turn,
     },
+    /// The variables, or their last uses, are not what they were.
+    Variables,
     TermExit {
         term_id: u32,
         code: u32,
@@ -468,7 +470,7 @@ async fn serve(
     tokio::select! {
         // An error means that the connection is gone, and there is nobody left to tell.
         _ = read_loop(stream, app, &tasks, &output_ready, phone.is_some()) => {}
-        _ = send_loop(sink, app, queue, &output_ready) => {}
+        _ = send_loop(sink, app, queue, &output_ready, phone.is_some()) => {}
         _ = keep_alive(&tasks, phone) => {}
     }
 }
@@ -561,7 +563,11 @@ async fn read_loop(
                 let received = std::time::Instant::now();
                 match app.agents.images.find(images).await {
                     Ok(images) => {
-                        let said = Said { text, images };
+                        let said = Said {
+                            text,
+                            images,
+                            from: None,
+                        };
                         if app.agents.is_live(&session_id) {
                             ask_agent(app, tasks, session_id, |reply| Command::Prompt {
                                 said,
@@ -834,6 +840,7 @@ fn prompt(
         row_id,
         text: said.text,
         images: said.images,
+        from: said.from,
     };
     let queued = app.store.append(&session_id, vec![message]);
     let tasks = tasks.clone();
@@ -930,7 +937,9 @@ async fn send_loop(
     app: &App,
     mut queue: mpsc::Receiver<Task>,
     output_ready: &Notify,
+    is_phone: bool,
 ) -> Result<()> {
+    let mut variables = app.agents.variables.changes();
     let mut commits = app.store.sessions();
     let mut sender = Sender {
         sink,
@@ -965,6 +974,11 @@ async fn send_loop(
             () = std::future::ready(()), if now => {}
             () = output_ready.notified() => {}
             changed = commits.changed() => changed?,
+            // Phones have no business with them.
+            changed = variables.changed(), if !is_phone => {
+                changed?;
+                send(sender.sink, &ToApp::Variables).await?;
+            }
             () = tokio::time::sleep_until(at.unwrap_or_else(Instant::now)), if at.is_some() => {}
         }
         next = Next::WhenWoken;

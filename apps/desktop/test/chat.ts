@@ -239,7 +239,7 @@ try {
   await page.fill(composer, "half a thought");
   await waiting.last().locator(id("waiting-edit")).click();
   await until("editing keeps what was typed", async () => (await page.inputValue(composer)) === "Then add a page to the docs\n\nhalf a thought");
-  check("the message no longer waits", (await waiting.count()) === 1);
+  await until("the message no longer waits", async () => (await waiting.count()) === 1);
   for (const text of ["Two", "Three", "Four"]) server.wait("limits", [...server.waiting("limits").messages, { id: text, text, images: [], when: "after_turn" }]);
   await until("more than two are counted", async () => (await waiting.count()) === 2 && (await page.locator(".waiting-more").textContent()) === "2 more");
   await waiting.last().locator(id("waiting-now")).click();

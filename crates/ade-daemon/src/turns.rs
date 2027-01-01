@@ -101,8 +101,10 @@ pub fn note_changes(conn: &Connection, entry: &mut Entry, now: i64) -> Result<()
 fn may_have_written(conn: &Connection, session: i64, turn: &Turn) -> Result<bool> {
     Ok(conn.query_row(
         "SELECT EXISTS (
-           SELECT 1 FROM rows WHERE session = ?1 AND idx >= ?2 AND body ->> 'type' = 'tool'
-              AND body ->> 'verb' NOT IN ('Read', 'Search', 'Fetch', 'Think'))",
+           SELECT 1 FROM rows WHERE session = ?1 AND idx >= ?2
+              AND (body ->> 'type' = 'command' AND body ->> 'state' IN ('running', 'done')
+                   OR body ->> 'type' = 'tool'
+                      AND body ->> 'verb' NOT IN ('Read', 'Search', 'Fetch', 'Think')))",
         params![session, turn.start],
         |row| row.get(0),
     )?)
@@ -131,7 +133,11 @@ fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
         }
         let body: RowBody = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
         let keep = match &body {
-            RowBody::User { .. } | RowBody::Question { .. } | RowBody::Images { .. } => true,
+            RowBody::User { .. }
+            | RowBody::Question { .. }
+            | RowBody::Images { .. }
+            | RowBody::Secret { .. }
+            | RowBody::Command { .. } => true,
             RowBody::Notice { level, .. } => *level == Level::Error,
             RowBody::Ask {
                 state,

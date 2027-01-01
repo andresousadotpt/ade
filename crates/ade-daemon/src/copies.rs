@@ -75,9 +75,14 @@ pub struct InUse {
     /// The copies that are being deleted.
     removing: Mutex<HashSet<PathBuf>>,
     terminals: Mutex<Vec<Arc<Place>>>,
+    commands: Mutex<Vec<Arc<Running>>>,
     /// One copy at a time.
     turn: tokio::sync::Mutex<()>,
 }
+
+/// The folder of a command that runs. It counts for as long as the command holds it.
+#[derive(Default)]
+pub struct Running(PathBuf);
 
 /// The folder of a terminal.
 pub struct Place {
@@ -111,6 +116,22 @@ impl InUse {
         terminals.push(Arc::clone(&place));
         drop(terminals);
         (!self.is_going(folder)).then_some(place)
+    }
+
+    /// Notes that a command runs in a folder. Nothing when the folder is being deleted.
+    pub fn command(&self, folder: &Path) -> Option<Arc<Running>> {
+        let running = Arc::new(Running(folder.to_owned()));
+        let mut commands = lock(&self.commands);
+        commands.retain(|command| Arc::strong_count(command) > 1);
+        commands.push(Arc::clone(&running));
+        drop(commands);
+        (!self.is_going(folder)).then_some(running)
+    }
+
+    fn has_command(&self, top: &Path) -> bool {
+        lock(&self.commands)
+            .iter()
+            .any(|command| Arc::strong_count(command) > 1 && command.0.starts_with(top))
     }
 
     fn has_terminal(&self, top: &Path) -> bool {
@@ -460,6 +481,9 @@ pub async fn remove(agents: &Arc<Agents>, path: &str, lose: bool) -> Result<Resu
     }
     if agents.in_use.has_terminal(&top) {
         return no("A terminal is open in this copy. Close it first");
+    }
+    if agents.in_use.has_command(&top) {
+        return no("A command still runs in this copy. Stop it, or wait until it is done");
     }
     for entry in &inside {
         if let Err(problem) = agents.end_idle(&entry.session.id).await {

@@ -9,7 +9,9 @@ use serde_json::{Value, json};
 
 use crate::acp::{Permission, ToolPatch};
 use crate::content::preview;
+use crate::conversation::Said;
 use crate::describe::{Tool, shorten, start_of, visible_line};
+use crate::mcp::{self, Call};
 use crate::model::{
     Action, Choice, Content, EventBody, Field, Image, Level, Reply, Status, Step, Waiting,
 };
@@ -49,6 +51,8 @@ struct OpenTool {
     tool: Tool,
     /// The size of the messages about it.
     bytes: usize,
+    /// It is a tool of ADE, whose own row says more.
+    hidden: bool,
 }
 
 struct Ask {
@@ -63,6 +67,13 @@ struct OpenQuestion {
     fields: Vec<Field>,
 }
 
+/// A row of ADE itself that is open: a secret, or a command. It does not belong to the turn.
+struct OwnRow {
+    row_id: String,
+    /// Nothing while a command runs.
+    waits_for: Option<Waiting>,
+}
+
 /// A request of the agent that is over, with the result to send.
 pub struct Closed {
     pub request: Box<RawValue>,
@@ -72,12 +83,15 @@ pub struct Closed {
 #[derive(Default)]
 pub struct Transcript {
     folder: String,
-    /// During a turn, the status after an approval is `running`. Otherwise it is `done`.
+    /// The name of ADE's tools in this session.
+    tool_server: Option<String>,
+    /// A turn runs.
     working: bool,
     text: Option<Text>,
     tools: Vec<OpenTool>,
     asks: Vec<Ask>,
     questions: Vec<OpenQuestion>,
+    own: Vec<OwnRow>,
     /// The newest row, if it shows images. More of them can join it.
     gallery: Option<String>,
     plan: Option<(String, Vec<Step>)>,
@@ -103,7 +117,7 @@ impl Transcript {
         self.text.is_some()
     }
 
-    /// The agent waits for the user.
+    /// The agent waits for the user. This does not count the rows of ADE itself.
     pub fn has_open_asks(&self) -> bool {
         !self.asks.is_empty() || !self.questions.is_empty()
     }
@@ -122,21 +136,113 @@ impl Transcript {
         self.folder = folder;
     }
 
-    /// A message of the user that starts a turn.
-    pub fn user(&mut self, text: String, images: Vec<Image>) {
-        self.say(text, images);
+    /// Calls of these tools get no row.
+    pub fn set_tool_server(&mut self, name: String) {
+        self.tool_server = Some(name);
+    }
+
+    /// A message of the user, or of ADE, that starts a turn.
+    pub fn user(&mut self, said: &Said) {
+        self.say(said);
         self.begin();
     }
 
     /// A message that the agent reads in the middle of a turn.
-    pub fn say(&mut self, text: String, images: Vec<Image>) {
+    pub fn say(&mut self, said: &Said) {
         self.close_text();
         let row_id = row_id("user");
         self.add(EventBody::User {
             row_id,
-            text,
-            images,
+            text: said.text.clone(),
+            images: said.images.clone(),
+            from: said.from,
         });
+    }
+
+    // ---- The status ----
+
+    fn status(&self) -> Status {
+        let mut own = self.own.iter().map(|row| row.waits_for);
+        if self.waiting().is_some() {
+            Status::NeedsYou
+        } else if self.working || own.any(|waits_for| waits_for.is_none()) {
+            Status::Running
+        } else {
+            Status::Done
+        }
+    }
+
+    /// An approval holds up the agent more surely than a question, so it goes first. ADE's own rows
+    /// come last, the oldest one first.
+    fn waiting(&self) -> Option<Waiting> {
+        if !self.asks.is_empty() {
+            Some(Waiting::Approval)
+        } else if !self.questions.is_empty() {
+            Some(Waiting::Question)
+        } else {
+            self.own.iter().find_map(|row| row.waits_for)
+        }
+    }
+
+    /// Makes a change, and then tells the new status if it is another one.
+    fn change<T>(&mut self, change: impl FnOnce(&mut Self) -> T) -> T {
+        let before = self.status();
+        let result = change(self);
+        self.work.waiting = self.waiting();
+        let status = self.status();
+        if status != before {
+            self.look |= status == Status::NeedsYou;
+            self.add(EventBody::Status { status });
+        }
+        result
+    }
+
+    // ---- The rows of ADE itself ----
+
+    /// Opens a row for a secret or a command. `waits_for` is nothing when the command runs already.
+    pub fn open_own(&mut self, row_id: String, body: EventBody, waits_for: Option<Waiting>) {
+        self.close_text();
+        self.change(|this| {
+            this.add(body);
+            this.own.push(OwnRow { row_id, waits_for });
+        });
+    }
+
+    /// The user allowed a command.
+    pub fn start_own(&mut self, row_id: &str) {
+        self.change(|this| {
+            this.add(EventBody::CommandStart {
+                row_id: row_id.to_owned(),
+            });
+            for row in this.own.iter_mut().filter(|row| row.row_id == row_id) {
+                row.waits_for = None;
+            }
+        });
+    }
+
+    /// `body` says how it ended.
+    pub fn end_own(&mut self, row_id: &str, body: EventBody) {
+        self.change(|this| {
+            this.add(body);
+            this.own.retain(|row| row.row_id != row_id);
+        });
+    }
+
+    /// The output of a command, which may have changed files.
+    pub fn output(&mut self, row_id: String, output: String) {
+        self.work.outputs.push((row_id, output));
+        self.look = true;
+    }
+
+    /// What the agent has said so far about a tool call that is open.
+    pub fn open_call(&self, id: &str) -> Option<Call<'_>> {
+        let open = self.tools.iter().find(|open| open.id == id)?;
+        Some(open.tool.call())
+    }
+
+    fn is_own(&self, tool: &Tool) -> bool {
+        let server = self.tool_server.as_deref();
+        server.is_some_and(|server| mcp::own_tool(server, &[tool.call()]).is_some())
     }
 
     /// A turn starts.
@@ -148,9 +254,13 @@ impl Transcript {
         self.shown_bytes = 0;
         self.images_left_out = false;
         self.work.turn_starts = true;
-        self.add(EventBody::Status {
-            status: Status::Running,
-        });
+        self.tell_status();
+    }
+
+    fn tell_status(&mut self) {
+        self.work.waiting = self.waiting();
+        let status = self.status();
+        self.add(EventBody::Status { status });
     }
 
     pub fn text(&mut self, text: &str, message_id: Option<String>) {
@@ -268,15 +378,23 @@ impl Transcript {
             Some(position) => {
                 let mut open = self.tools.remove(position);
                 // Pieces of output come often, and never change these.
-                let described = patch.title.is_some()
+                let described = patch.name.is_some()
+                    || patch.title.is_some()
                     || patch.kind.is_some()
                     || patch.paths.is_some()
-                    || patch.input.is_some();
+                    || patch.input.is_some()
+                    || open.hidden;
                 let label = |tool: &Tool| (tool.verb(), tool.target(&self.folder));
                 let before = described.then(|| label(&open.tool));
                 open.tool.change(patch);
                 open.bytes = open.bytes.max(bytes);
-                if let Some(before) = before
+                if open.hidden {
+                    // It was not what it seemed to be.
+                    if !self.is_own(&open.tool) {
+                        open.hidden = false;
+                        self.start_tool(&open);
+                    }
+                } else if let Some(before) = before
                     && let (verb, target) = label(&open.tool)
                     && before != (verb, target.clone())
                 {
@@ -296,13 +414,13 @@ impl Transcript {
                     row_id: row_id("tool"),
                     tool: Tool::default(),
                     bytes,
+                    hidden: false,
                 };
                 open.tool.change(patch);
-                self.add(EventBody::ToolStart {
-                    row_id: open.row_id.clone(),
-                    verb: open.tool.verb().to_owned(),
-                    target: open.tool.target(&self.folder),
-                });
+                open.hidden = self.is_own(&open.tool);
+                if !open.hidden {
+                    self.start_tool(&open);
+                }
                 open
             }
             // A late word about a tool that has ended.
@@ -320,11 +438,22 @@ impl Transcript {
         self.check_held()
     }
 
+    fn start_tool(&mut self, open: &OpenTool) {
+        self.add(EventBody::ToolStart {
+            row_id: open.row_id.clone(),
+            verb: open.tool.verb().to_owned(),
+            target: open.tool.target(&self.folder),
+        });
+    }
+
     fn end_tool(&mut self, open: &OpenTool, ok: bool, last_content: bool) {
         if self.ended.len() > MAX_ENDED {
             self.ended.clear();
         }
         self.ended.insert(short(&open.id));
+        if open.hidden {
+            return;
+        }
         self.look |= !matches!(open.tool.verb(), "Read" | "Search" | "Fetch" | "Think");
         let (output, result) = open.tool.end(&self.folder, ok, last_content);
         self.add(EventBody::ToolEnd {
@@ -408,15 +537,15 @@ impl Transcript {
             detail_bytes: full.len() as i64,
             options: choices,
         };
-        self.add(event);
-        self.work.outputs.push((row_id.clone(), full));
-        self.wait_for_user();
-        self.asks.push(Ask {
-            row_id,
-            request,
-            options,
+        self.change(|this| {
+            this.add(event);
+            this.work.outputs.push((row_id.clone(), full));
+            this.asks.push(Ask {
+                row_id,
+                request,
+                options,
+            });
         });
-        self.set_waiting();
         self.check_held()?;
         Ok(None)
     }
@@ -424,40 +553,19 @@ impl Transcript {
     pub fn question(&mut self, request: Box<RawValue>, question: Question) -> Result<(), TooMuch> {
         self.close_text();
         let row_id = row_id("question");
-        self.add(EventBody::Question {
-            row_id: row_id.clone(),
-            message: question.message,
-            fields: question.fields.clone(),
-        });
-        self.wait_for_user();
-        self.questions.push(OpenQuestion {
-            row_id,
-            request,
-            fields: question.fields,
-        });
-        self.set_waiting();
-        self.check_held()
-    }
-
-    /// Call this before the approval or question is added to the open ones.
-    fn wait_for_user(&mut self) {
-        if !self.has_open_asks() {
-            self.look = true;
-            self.add(EventBody::Status {
-                status: Status::NeedsYou,
+        self.change(|this| {
+            this.add(EventBody::Question {
+                row_id: row_id.clone(),
+                message: question.message,
+                fields: question.fields.clone(),
             });
-        }
-    }
-
-    /// An approval holds up the agent more surely than a question, so it goes first.
-    fn set_waiting(&mut self) {
-        self.work.waiting = if !self.asks.is_empty() {
-            Some(Waiting::Approval)
-        } else if !self.questions.is_empty() {
-            Some(Waiting::Question)
-        } else {
-            None
-        };
+            this.questions.push(OpenQuestion {
+                row_id,
+                request,
+                fields: question.fields,
+            });
+        });
+        self.check_held()
     }
 
     /// Accepts the user's reply to a question. Without content, the user declined. An error is for
@@ -488,14 +596,15 @@ impl Transcript {
         result: Reply,
         content: Option<Content>,
     ) -> Box<RawValue> {
-        let question = self.questions.remove(position);
-        self.add(EventBody::QuestionEnd {
-            row_id: question.row_id,
-            result,
-            content,
-        });
-        self.user_is_done();
-        question.request
+        self.change(|this| {
+            let question = this.questions.remove(position);
+            this.add(EventBody::QuestionEnd {
+                row_id: question.row_id,
+                result,
+                content,
+            });
+            question.request
+        })
     }
 
     fn cancel_question(&mut self, position: usize) -> Closed {
@@ -548,26 +657,14 @@ impl Transcript {
     }
 
     fn end_ask(&mut self, position: usize, answer: Option<String>) -> Box<RawValue> {
-        let ask = self.asks.remove(position);
-        self.add(EventBody::AskEnd {
-            row_id: ask.row_id,
-            answer,
-        });
-        self.user_is_done();
-        ask.request
-    }
-
-    /// Call this after an approval or question has ended.
-    fn user_is_done(&mut self) {
-        self.set_waiting();
-        if !self.has_open_asks() {
-            let status = if self.working {
-                Status::Running
-            } else {
-                Status::Done
-            };
-            self.add(EventBody::Status { status });
-        }
+        self.change(|this| {
+            let ask = this.asks.remove(position);
+            this.add(EventBody::AskEnd {
+                row_id: ask.row_id,
+                answer,
+            });
+            ask.request
+        })
     }
 
     pub fn notice(&mut self, level: Level, text: impl Into<String>) {
@@ -619,9 +716,7 @@ impl Transcript {
         self.work.turn_ends = self.working;
         self.working = false;
         self.look = true;
-        self.add(EventBody::Status {
-            status: Status::Done,
-        });
+        self.tell_status();
         closed
     }
 

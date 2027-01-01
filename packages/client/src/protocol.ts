@@ -1,4 +1,4 @@
-// Message types from docs/speed-test.md, docs/real-agent.md, docs/sessions.md and docs/chat.md. Later these come from the Rust types.
+// Message types from docs/speed-test.md, docs/real-agent.md, docs/sessions.md, docs/chat.md and docs/variables.md. Later these come from the Rust types.
 
 export type SessionStatus = "running" | "needs_you" | "done";
 
@@ -17,7 +17,7 @@ export type Session = {
   /** When the status last changed. */
   statusAt: number;
   /** What a session with `needs_you` waits for. */
-  waiting: "approval" | "question" | null;
+  waiting: "approval" | "question" | "value" | "command" | null;
   /** The user decided that it needs nothing more. */
   settled: boolean;
   branch: string | null;
@@ -47,7 +47,8 @@ export type Image = {
 
 /** When the agent reads a message that waits. */
 export type When = "next_step" | "after_turn";
-export type Waiting = { id: string; text: string; images: Image[]; when: When };
+/** `from` is there when ADE wrote it, to tell the agent that something has an answer. */
+export type Waiting = { id: string; text: string; images: Image[]; when: When; from?: "ade" };
 export type PlanEntry = { text: string; status: "pending" | "in_progress" | "completed" };
 
 /** An image of a session, and the index of its row. */
@@ -66,6 +67,16 @@ export type Turn = {
   /** The changes of the session grew while it ran. */
   changed?: boolean;
 };
+
+export type Environment = "development" | "staging";
+/** Where a variable was saved. Without an environment, it is for both. */
+export type Place = { allProjects: boolean; environment: Environment | null };
+export type SecretEnd = "saved" | "session" | "declined" | "cancelled";
+export type CommandEnd = "done" | "refused" | "cancelled";
+/** What the agent wants to run with secrets. */
+export type Command = { command: string; names: string[]; environment: Environment; /** In the session's folder, and "" for that folder itself. */ folder: string; changedFiles: number };
+/** What the agent wants a secret for. The reason and the use are its own words. */
+export type SecretRequest = { name: string; reason: string; usedFor: string | null; environment: Environment; /** The name of the session's project. */ project: string };
 
 /** One choice in a question. */
 export type Pick = { value: string; title: string; description: string };
@@ -88,7 +99,7 @@ export type NoticeLevel = "info" | "error";
 export type NoticeAction = "sign_in";
 
 export type AdeEvent = { seq: number; ts: number } & (
-  | { kind: "user"; rowId: string; text: string; images?: Image[] }
+  | { kind: "user"; rowId: string; text: string; images?: Image[]; from?: "ade" }
   | { kind: "text_start"; rowId: string }
   | { kind: "text_delta"; rowId: string; text: string }
   | { kind: "text_end"; rowId: string }
@@ -103,11 +114,16 @@ export type AdeEvent = { seq: number; ts: number } & (
   | { kind: "question"; rowId: string; message: string; fields: Field[] }
   | { kind: "question_end"; rowId: string; result: "answered" | "declined" | "cancelled"; content: Content | null }
   | { kind: "notice"; rowId: string; level: NoticeLevel; text: string; action?: NoticeAction }
+  | ({ kind: "secret"; rowId: string } & SecretRequest)
+  | { kind: "secret_end"; rowId: string; state: SecretEnd; savedFor: Place | null }
+  | ({ kind: "command"; rowId: string; state: "waiting" | "running" } & Command)
+  | { kind: "command_start"; rowId: string }
+  | { kind: "command_end"; rowId: string; state: CommandEnd; exitCode: number | null; ms: number | null; hidden: number }
   | { kind: "status"; status: SessionStatus }
 );
 
 export type Row = { id: string; index: number; firstSeq: number; lastSeq: number; ts: number } & (
-  | { type: "user"; text: string; images?: Image[] }
+  | { type: "user"; text: string; images?: Image[]; from?: "ade" }
   | { type: "text"; text: string; done: boolean }
   | {
       type: "tool";
@@ -133,10 +149,13 @@ export type Row = { id: string; index: number; firstSeq: number; lastSeq: number
     }
   | { type: "question"; message: string; fields: Field[]; state: "open" | "answered" | "declined" | "cancelled"; content: Content | null }
   | { type: "notice"; level: NoticeLevel; text: string; action?: NoticeAction }
+  | ({ type: "secret"; state: "waiting" | SecretEnd; savedFor: Place | null } & SecretRequest)
+  /** `hidden` is how many times a value was taken out of the output. */
+  | ({ type: "command"; state: "waiting" | "running" | CommandEnd; exitCode: number | null; ms: number | null; hidden: number } & Command)
 );
 
-/** `plan` is the plan of the running turn. */
-export type RowsPage = { session: Session; rows: Row[]; seq: number; plan?: PlanEntry[] | null };
+/** `plan` is the plan of the running turn. `open` has every secret and command that waits, also when it is older than the page. */
+export type RowsPage = { session: Session; rows: Row[]; seq: number; plan?: PlanEntry[] | null; open?: Row[] };
 /** An agent that the server can start. The name is for people. The icon is a `data:` address. */
 export type Agent = { id: string; name: string; icon?: string | null; seesImages?: boolean | null };
 /** A choice that the agent offers for a session: its model, or how hard it thinks. */
@@ -217,6 +236,31 @@ export type Copy = {
 /** Where sessions and copies are kept, and how much space they take. */
 export type Computer = { data: string; dataBytes: number | null; worktrees: string; copies: Copy[] };
 
+/** A variable of the user. The value of a secret never comes back from the server. */
+export type Variable = {
+  id: string;
+  name: string;
+  kind: "plain" | "secret";
+  /** Null: all projects. */
+  project: Project | null;
+  /** Null: both. */
+  environment: Environment | null;
+  value: string | null;
+  createdAt: number;
+  updatedAt: number;
+  /** Only for secrets. */
+  usedAt: number | null;
+};
+/** The key is a path that the server chose. Two projects can have the same name. */
+export type Project = { key: string; name: string };
+/** One command that used secrets. */
+export type Use = { at: number; sessionId: string; agent: string; command: string; names: string[]; exitCode: number | null };
+/** `broken` has the ids of values that can't be opened any more. */
+export type Variables = { variables: Variable[]; projects: Project[]; broken: string[]; uses: Use[] };
+export type NewVariable = { name: string; kind: Variable["kind"]; value: string; /** The key of a project. */ project: string | null; environment: Environment | null };
+export type SecretAnswer = { result: "saved"; value: string } & Place | { result: "session"; value: string } | { result: "declined" };
+export type CommandAnswer = "once" | "session" | "no";
+
 export type TermMode = "shell" | "flood";
 
 export type ClientMessage =
@@ -253,6 +297,8 @@ export type ServerMessage =
   | { type: "waiting"; sessionId: string; paused: boolean; messages: Waiting[] }
   /** When a turn starts or ends. */
   | { type: "turn"; sessionId: string; turn: Turn }
+  /** Something about the variables changed, so ask for them again. */
+  | { type: "variables" }
   /** The choices of its agent changed, so ask for them again. */
   | { type: "options"; sessionId: string }
   | { type: "sign_in"; agent: string; state: SignInState }

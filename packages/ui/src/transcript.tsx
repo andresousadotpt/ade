@@ -14,7 +14,9 @@ import { Markdown } from "./markdown.tsx";
 import { ImageGroup, SmallImages } from "./picture.tsx";
 import { PlanList } from "./plan.tsx";
 import { age } from "./session-list.ts";
+import { shorten } from "./tool-output.ts";
 import { Chosen, FoldLine, Result } from "./turn-parts.tsx";
+import { CommandLine, FromAde, SecretLine } from "./variable-lines.tsx";
 import { closeViewer, getShown, subscribeViewer, type Shown } from "./viewer-store.ts";
 
 export const Transcript = memo(function Transcript() {
@@ -67,7 +69,7 @@ const RowView = memo(function RowView({ view, index, fold, bare, result }: { vie
   }
   const content = (
     <>
-      {row.type === "user" ? <UserMessage sessionId={view.id} row={row} />
+      {row.type === "user" ? row.from ? <FromAde sessionId={view.id} row={row} /> : <UserMessage sessionId={view.id} row={row} />
         : row.type === "text" ? <Markdown text={row.text} />
         : row.type === "images" ? <ImageGroup sessionId={view.id} row={row.index} images={row.images} />
         : row.type === "plan" ? <section className="plan-box" aria-label="Plan"><h2>Plan</h2><PlanList entries={row.entries} /></section>
@@ -75,12 +77,14 @@ const RowView = memo(function RowView({ view, index, fold, bare, result }: { vie
         // The key keeps a click for one approval from ever reaching another.
         : row.type === "ask" ? <Ask key={row.id} sessionId={view.id} row={row} />
         : row.type === "question" ? <Asked row={row} />
+        : row.type === "secret" ? <SecretLine row={row} />
+        : row.type === "command" ? <CommandLine key={row.id} sessionId={view.id} row={row} />
         : <Notice view={view} row={row} />}
       {result && <Result sessionId={view.id} />}
     </>
   );
   return (
-    <div ref={element} className={`row ${row.type}`} data-testid="row" data-index={index}>
+    <div ref={element} className={`row ${row.type === "user" && row.from ? "from-ade" : row.type}`} data-testid="row" data-index={index}>
       {line ? <>{line}<div className="under">{content}</div></> : content}
     </div>
   );
@@ -160,7 +164,6 @@ const TOOLS: Record<string, IconName> = { Read: "file", Edit: "edit", Delete: "r
 const FILES = new Set(["Read", "Edit"]);
 
 type ToolRow = Extract<Row, { type: "tool" }>;
-const LONGEST_OUTPUT = 200_000;
 
 function Tool({ sessionId, row }: { sessionId: string; row: ToolRow }) {
   const key = `${sessionId}:${row.id}`;
@@ -178,7 +181,7 @@ function Tool({ sessionId, row }: { sessionId: string; row: ToolRow }) {
     if (row.state === "running") return;
     client.output(sessionId, row.id).then((text) => {
       if (!outputs.has(key)) return;
-      const shown = text.length > LONGEST_OUTPUT ? `${text.slice(0, LONGEST_OUTPUT)}\n[${text.length - LONGEST_OUTPUT} more characters]` : text;
+      const shown = shorten(text);
       outputs.set(key, shown);
       setOutput(shown);
     }, () => setOutput(`${row.preview}\n[The full output could not be loaded]`));

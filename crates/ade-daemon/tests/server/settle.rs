@@ -73,7 +73,16 @@ async fn an_older_database_should_keep_its_sessions() {
         ),
         (
             "live",
-            &["base", "rev", "digest", "offers", "chosen", "queue"],
+            &[
+                "base",
+                "rev",
+                "digest",
+                "offers",
+                "chosen",
+                "queue",
+                "project_key",
+                "tool_server",
+            ],
         ),
     ] {
         for column in columns {
@@ -88,6 +97,8 @@ async fn an_older_database_should_keep_its_sessions() {
         "images",
         "image_uses",
         "copies",
+        "variables",
+        "uses",
     ] {
         conn.execute_batch(&format!("DROP TABLE {table}")).unwrap();
     }
@@ -105,6 +116,11 @@ async fn an_older_database_should_keep_its_sessions() {
     );
     chat.done().await;
     assert_eq!(crate::agents::text(&chat.say("session").await), "resume");
+    // Its project is known from now on, and the agent can use the tools.
+    let projects = home.server.get("/variables").json()["projects"].clone();
+    assert_eq!(projects[0]["key"], json!(home.project()));
+    let answer = chat.say("secret-list").await;
+    assert!(crate::agents::text(&answer).contains("no variables"));
 }
 
 #[test]

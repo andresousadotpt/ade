@@ -56,14 +56,21 @@ impl Mode {
     }
 }
 
-/// A program with its arguments, without a shell. `env` is added to this server's own variables.
+/// A program with its arguments, without a shell. It gets the variables of `clean` and `env`, and
+/// none of this server.
 pub fn program(
     command: &[String],
+    clean: Vec<(OsString, OsString)>,
     env: &BTreeMap<String, String>,
     folder: &Path,
 ) -> CommandBuilder {
     let command = command.iter().map(OsString::from).collect();
-    let mut command = prepared(CommandBuilder::from_argv(command));
+    let mut command = CommandBuilder::from_argv(command);
+    command.env_clear();
+    for (name, value) in clean {
+        command.env(name, value);
+    }
+    let mut command = prepared(command);
     command.cwd(folder);
     command.env("PWD", folder);
     for (name, value) in env {

@@ -198,3 +198,36 @@ button[aria-disabled] { opacity: 0.4; }
 .dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
 .dialog-actions .apart { margin-right: auto; }
 .dialog-error { color: var(--error); white-space: pre-wrap; }
+
+/* A value or a command from the agent, in the place of a question. */
+/* When the window is too low, all of it scrolls, and not each box in it. */
+.value-card .question-body { grid-auto-rows: max-content; gap: 10px; }
+.value-card .ask-detail { flex: none; margin: 0; }
+.value-card .ask-detail.open { max-height: 200px; }
+.value-card .question-body > [data-testid="secret-value"] { margin-top: -4px; }
+.value-card .question-actions .refuse { margin: 0; }
+.question-actions.to-end { justify-content: flex-end; }
+.question-actions { flex-wrap: wrap; }
+.facts { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.facts li { display: flex; align-items: start; gap: 10px; }
+.facts li > .i { margin-top: 3px; color: var(--dim); }
+.facts li.warn > .i { color: var(--warning); }
+.facts li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.facts li > button { flex: none; padding: 0 10px; }
+.value-field { display: block; width: 100%; min-width: 0; padding: 6px 12px; border: 1px solid var(--border); border-radius: 8px; outline: 0; font: inherit; color: var(--text); background: var(--surface); }
+.value-field:focus { border-color: #8e8e8e; }
+textarea.value-field { max-height: 120px; resize: none; font: 12px/18px var(--mono); }
+textarea.value-field[data-secret] { -webkit-text-security: disc; }
+
+/* Its heights are also in chat-list.ts: the line doesn't change its size when it is answered. */
+.row:is(.secret, .command, .from-ade) { padding-block: 2px; }
+.row:is(.secret, .command, .from-ade) > .under { padding-block: 2px; }
+.variable-line { color: var(--dim); }
+.variable-line[data-state="waiting"] > .i { color: var(--warning); }
+/* The names of the values stay readable longer than the command, which is whole when the line is open. */
+.variable-line .target { flex: 0 1 auto; min-width: 80px; color: var(--text); }
+.variable-line .verb.cut { flex: none; max-width: 40%; }
+.variable-line .result { flex: none; margin-left: auto; }
+.variable-line .result:empty { display: none; }
+@media (max-width: 1000px) { .variable-line .result { flex: 0 1 auto; min-width: 64px; } }
+.variable-line .since { flex: none; }

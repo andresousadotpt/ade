@@ -605,6 +605,8 @@ async fn a_phone_should_have_only_the_listed_requests() {
             "/sessions/s1/file?path=a",
             "/sessions/s1/find?q=a",
             "/computer",
+            "/variables",
+            "/mcp",
         ] {
             assert_eq!(caller.get(path).status, 404, "{path}");
         }
@@ -614,6 +616,11 @@ async fn a_phone_should_have_only_the_listed_requests() {
             "/sessions",
             "/sessions/s1/settle",
             "/copies/remove",
+            "/variables",
+            "/variables/x",
+            "/sessions/s1/secrets/x",
+            "/sessions/s1/commands/x",
+            "/mcp",
             "/bench/load",
             "/bench/drop",
         ] {

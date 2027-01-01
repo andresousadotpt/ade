@@ -55,3 +55,42 @@
 .copy-loss ul { max-height: 160px; margin: 8px 0 0; padding: 0; overflow-y: auto; list-style: none; font: 12px/20px var(--mono); overflow-wrap: anywhere; }
 .copy-loss .more { font-family: system-ui, sans-serif; color: var(--dim); }
 .licence { max-height: 50vh; margin: 0; padding: 12px; overflow: auto; border-radius: 8px; font: 12px/18px var(--mono); white-space: pre-wrap; background: var(--background); user-select: text; }
+
+/* Environment, from the mockups 32 and 33. */
+.settings-page header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.with-icon:is(button) { display: flex; flex: none; align-items: center; gap: 8px; }
+.setting .icon-button { margin-left: -4px; }
+.filters { display: flex; align-items: start; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
+.filters > div { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
+.filters > div button { max-width: 240px; padding: 2px 10px; border-radius: 8px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.filters > div button:hover { color: var(--text); }
+.filters > div button[aria-pressed="true"] { color: var(--text); background: var(--control); }
+dialog .value-label { display: flex; align-items: center; justify-content: space-between; min-height: 28px; margin-bottom: 4px; }
+.variable-form { display: grid; gap: 14px; }
+.variable-form label:not(.segments label) { display: grid; gap: 4px; }
+.variable-form .form-note { margin-top: 6px; }
+.dialog-error:empty { display: none; }
+.places { display: flex; flex-wrap: wrap; gap: 8px; min-width: 0; }
+.drop-zone { display: grid; justify-items: center; gap: 10px; padding: 28px 20px; border: 1px dashed #444444; border-radius: 12px; text-align: center; color: var(--dim); }
+.drop-zone[data-dragged] { border-color: var(--info); }
+.drop-zone p { color: var(--text); }
+.drop-zone .form-note { color: var(--dim); }
+.import-rows { display: grid; max-height: 40vh; margin: 0; padding: 0; overflow-y: auto; border: 1px solid var(--border); border-radius: 10px; list-style: none; }
+.import-rows li { display: flex; align-items: center; gap: 12px; min-height: 44px; padding: 6px 12px; }
+.import-rows li + li { border-top: 1px solid var(--line); }
+.import-rows li > label { display: flex; flex: 1; align-items: start; gap: 12px; min-width: 0; }
+.import-rows li > label > input { flex: none; width: 14px; height: 14px; margin: 4px 0 0; accent-color: var(--text); }
+.import-rows li > label > span { min-width: 0; overflow-wrap: anywhere; }
+.import-rows li > label:has(:disabled) .import-name { color: var(--dim); }
+.import-name { font: 12.5px/22px var(--mono); }
+.import-rows small { display: block; font-size: 12.5px; line-height: 18px; color: var(--dim); }
+.import-rows small.warning { color: var(--warning); }
+/* In a narrow window the name keeps its place, and what belongs to it is on a second line. */
+.settings-page > div { container-type: inline-size; }
+@container (max-width: 560px) {
+  .setting[data-name] { flex-wrap: wrap; row-gap: 4px; }
+  .setting[data-name] > div { flex-basis: calc(100% - 40px); }
+  .setting[data-name] > .setting-icon { align-self: start; margin-top: 10px; }
+  .setting[data-name] > .status { margin-left: 28px; }
+  .setting[data-name] > .secondary { margin-left: auto; }
+}

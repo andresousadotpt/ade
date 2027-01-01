@@ -1,5 +1,5 @@
 //! The server of ADE. `docs/speed-test.md`, `docs/real-agent.md`, `docs/phone.md`,
-//! `docs/sessions.md` and `docs/chat.md` are the contracts.
+//! `docs/sessions.md`, `docs/chat.md` and `docs/variables.md` are the contracts.
 
 mod acp;
 mod agents;
@@ -8,13 +8,16 @@ mod content;
 mod conversation;
 mod copies;
 mod describe;
+mod environment;
 mod files;
+mod filter;
 mod find;
 mod git;
 mod http;
 mod image_header;
 mod images;
 mod load;
+mod mcp;
 mod memory;
 mod methods;
 mod model;
@@ -23,13 +26,17 @@ mod phone_files;
 mod phone_http;
 mod phones;
 mod process;
+mod project;
 mod questions;
+mod run;
+mod secret;
 mod seed;
 mod signin;
 mod store;
 mod term;
 mod transcript;
 mod turns;
+mod variables;
 mod worktrees;
 mod ws;
 
@@ -49,12 +56,14 @@ use tokio::signal::unix::{SignalKind, signal};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
-use crate::agents::Agents;
+use crate::agents::{Agents, Parts};
 use crate::images::Images;
 use crate::load::Load;
+use crate::mcp::Tools;
 use crate::phone_http::Door;
 use crate::phones::Phones;
 use crate::store::Store;
+use crate::variables::Variables;
 
 /// How long open requests and terminals get to end when the server stops.
 const STOP_TIME: Duration = Duration::from_secs(3);
@@ -90,6 +99,9 @@ struct ServeArgs {
     /// How long a sign-in may go on without success. Only for tests
     #[arg(long, hide = true, default_value_t = 600)]
     sign_in_seconds: u64,
+    /// How long a call of ADE's tools waits for the user. Only for tests
+    #[arg(long, hide = true, default_value_t = 45, value_parser = clap::value_parser!(u64).range(1..=45))]
+    tool_seconds: u64,
     /// Port on 127.0.0.1 for phones. 0 picks a free one
     #[arg(long, requires_all = ["phone_origin", "phone_files"])]
     phone_port: Option<u16>,
@@ -210,16 +222,22 @@ async fn serve(args: ServeArgs) -> Result<()> {
     let tasks = TaskTracker::new();
     let store = Store::open(&args.data)?;
     let images = Images::open(&args.data, Arc::clone(&store)).await?;
-    let agents = Agents::new(
-        args.agents.as_deref(),
-        args.worktrees
+    // Before the agents, which must know where the tools are.
+    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, args.port)).await?;
+    let port = listener.local_addr()?.port();
+    let agents = Agents::new(Parts {
+        file: args.agents.as_deref(),
+        worktrees: args
+            .worktrees
             .unwrap_or_else(|| args.data.join("worktrees")),
-        Arc::clone(&store),
+        store: Arc::clone(&store),
         images,
-        tasks.clone(),
-        stop.clone(),
-        Duration::from_secs(args.sign_in_seconds),
-    )?;
+        tasks: tasks.clone(),
+        stop: stop.clone(),
+        sign_in_time: Duration::from_secs(args.sign_in_seconds),
+        variables: Variables::new(&args.data, Arc::clone(&store)),
+        tools: Tools::new(port, Duration::from_secs(args.tool_seconds)),
+    })?;
     copies::add_older(&agents).await?;
     let phones = Phones::open(Arc::clone(&store), args.phone_code_seconds).await?;
     let app = Arc::new(App {
@@ -236,8 +254,7 @@ async fn serve(args: ServeArgs) -> Result<()> {
         stop: stop.clone(),
     });
 
-    let listener = TcpListener::bind((Ipv4Addr::LOCALHOST, args.port)).await?;
-    let mut ready = serde_json::json!({ "ready": true, "port": listener.local_addr()?.port() });
+    let mut ready = serde_json::json!({ "ready": true, "port": port });
     if let Some(made) = made {
         ready["token"] = made.into();
     }

@@ -14,6 +14,7 @@ use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use tokio::io::{AsyncBufReadExt, AsyncRead, BufReader};
 
+use crate::mcp::Call;
 use crate::methods::{self, SignedIn};
 use crate::model::{Image, Step, StepStatus};
 
@@ -130,6 +131,8 @@ pub enum Update {
 #[derive(Debug, Default)]
 pub struct ToolPatch {
     pub id: String,
+    /// The agent's own name of the tool. This is not in ACP, but some agents send it.
+    pub name: Option<String>,
     pub title: Option<String>,
     pub kind: Option<String>,
     pub status: Option<String>,
@@ -171,6 +174,18 @@ pub enum ToolContent {
         old: Option<String>,
         new: String,
     },
+}
+
+impl ToolPatch {
+    /// What the agent says here that it calls.
+    pub fn call(&self) -> Call<'_> {
+        let mut content = self.content.iter().flatten();
+        Call {
+            names: [self.name.as_deref(), self.title.as_deref()],
+            input: self.input.as_deref(),
+            changes_files: content.any(|content| matches!(content, ToolContent::Diff { .. })),
+        }
+    }
 }
 
 #[derive(Debug)]
@@ -388,6 +403,8 @@ fn tool(json: &str) -> serde_json::Result<ToolPatch> {
     #[serde(rename_all = "camelCase")]
     struct Raw<'a> {
         tool_call_id: String,
+        #[serde(default, deserialize_with = "text")]
+        name: Option<String>,
         title: Option<String>,
         kind: Option<String>,
         status: Option<String>,
@@ -416,6 +433,11 @@ fn tool(json: &str) -> serde_json::Result<ToolPatch> {
     struct Exit {
         exit_code: Option<i64>,
     }
+    /// Something else than a text is no error, because it is not in ACP.
+    fn text<'de, D: serde::Deserializer<'de>>(given: D) -> Result<Option<String>, D::Error> {
+        let given = Value::deserialize(given)?;
+        Ok(given.as_str().map(str::to_owned))
+    }
     let raw: Raw = serde_json::from_str(json)?;
     // Its shape is free, so a surprise there is no error.
     let meta: Meta = raw
@@ -430,6 +452,7 @@ fn tool(json: &str) -> serde_json::Result<ToolPatch> {
     });
     Ok(ToolPatch {
         id: raw.tool_call_id,
+        name: raw.name,
         title: raw.title,
         kind: raw.kind,
         status: raw.status,
@@ -586,6 +609,7 @@ pub struct Capabilities {
     pub load_session: bool,
     pub session_capabilities: SessionCapabilities,
     pub prompt_capabilities: PromptCapabilities,
+    pub mcp_capabilities: McpCapabilities,
     pub auth: Option<AuthCapabilities>,
 }
 
@@ -593,6 +617,12 @@ pub struct Capabilities {
 #[serde(default)]
 pub struct PromptCapabilities {
     pub image: bool,
+}
+
+#[derive(Default, Deserialize)]
+#[serde(default)]
+pub struct McpCapabilities {
+    pub http: bool,
 }
 
 #[derive(Default, Deserialize)]

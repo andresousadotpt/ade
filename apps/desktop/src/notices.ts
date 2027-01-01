@@ -1,14 +1,14 @@
 /** What a session can tell someone who is not looking at it. */
-export type NoticeState = "approval" | "question" | "done";
+export type NoticeState = "approval" | "question" | "value" | "command" | "done";
 export type Notice = { sessionId: string; title: string; state: NoticeState };
 /** Without a session, it is about several. */
 export type Shown = { title: string; body: string; sessionId: string | undefined };
 
-const WORDS = new Map<unknown, string>([["approval", "Needs your approval"], ["question", "Has a question"], ["done", "Done"]]);
+const WORDS = new Map<unknown, string>([["approval", "Needs your approval"], ["question", "Has a question"], ["value", "Needs a value"], ["command", "Needs your approval"], ["done", "Done"]]);
 const LONGEST = { id: 200, title: 120 };
 const PAUSE = 5_000;
 
-/** Never trust the page here: only a title and one of three states get through, and our own words are shown. */
+/** Never trust the page here: only a title and one of these states get through, and our own words are shown. */
 export function readNotice(value: unknown): Notice | undefined {
   if (typeof value !== "object" || value === null) return undefined;
   const { sessionId, title, state } = value as Record<string, unknown>;

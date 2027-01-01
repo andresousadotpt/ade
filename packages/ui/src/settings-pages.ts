@@ -3,7 +3,7 @@ import { plain } from "./session-list.ts";
 
 // What Settings knows without drawing it.
 
-export type PageId = "computer" | "appearance" | "shortcuts" | "notifications" | "agents" | "phones" | "about";
+export type PageId = "computer" | "appearance" | "shortcuts" | "notifications" | "agents" | "environment" | "phones" | "about";
 
 /** The rows of each page that have every word of the search in their name, their description or `words`, in the order of the pages. */
 export function searchSettings<R extends { name: string; about: string; words?: string }, P>(pages: (P & { rows: R[] })[], query: string): { page: P; rows: R[] }[] {

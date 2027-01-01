@@ -82,6 +82,7 @@ impl Filler<'_> {
             row_id,
             text,
             images: Vec::new(),
+            from: None,
         })
     }
 

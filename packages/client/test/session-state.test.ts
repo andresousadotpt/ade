@@ -40,15 +40,38 @@ describe("folding events into rows", () => {
     const fields = [{ key: "a", title: "A", description: "", required: true, type: "yes_no" as const, default: null }];
     const question = (seq: number, rowId: string): AdeEvent => ({ seq, ts: 0, kind: "question", rowId, message: "Which?", fields });
     for (const event of [question(1, "q1"), question(2, "q2")]) state.apply(event);
-    expect(state.question).toMatchObject({ id: "q1", state: "open", fields, content: null });
+    expect(state.card).toMatchObject({ id: "q1", state: "open", fields, content: null });
     state.apply({ seq: 3, ts: 0, kind: "question_end", rowId: "q1", result: "answered", content: { a: true } });
     expect(state.row(0)).toMatchObject({ state: "answered", content: { a: true } });
-    expect(state.question?.id).toBe("q2");
+    expect(state.card?.id).toBe("q2");
     state.apply({ seq: 4, ts: 0, kind: "question_end", rowId: "q2", result: "cancelled", content: null });
-    expect(state.question).toBeUndefined();
+    expect(state.card).toBeUndefined();
     state.apply(question(5, "q3"));
     state.loadTail({ rows: [], seq: 9, rowCount: 3 });
-    expect(state.question).toBeUndefined();
+    expect(state.card).toBeUndefined();
+  });
+
+  it("builds values and commands, and never forgets one that waits", () => {
+    const { state } = empty();
+    const secret = { kind: "secret", rowId: "s", name: "DATABASE_URL", reason: "to migrate", usedFor: null, environment: "development", project: "acme-api" } as const;
+    const command = { kind: "command", rowId: "c", command: "pnpm db:migrate", names: ["DATABASE_URL"] as string[], environment: "development", folder: "", changedFiles: 2, state: "waiting" } as const;
+    const events: AdeEvent[] = [{ seq: 1, ts: 5, ...secret }, { seq: 2, ts: 5, ...command }, ...Array.from({ length: 400 }, (_, i): AdeEvent => ({ seq: i + 3, ts: 0, kind: "notice", rowId: `n${i}`, level: "info", text: "x" }))];
+    for (const event of events) state.apply(event);
+    state.trim(400, 200);
+    expect([state.card, state.row(5)]).toMatchObject([{ type: "secret", state: "waiting", project: "acme-api", savedFor: null }, undefined]);
+    // A saved copy of the end has them too, and so has an answer of the server.
+    const saved = state.tail();
+    expect([saved.rows.length, saved.open?.map(({ id }) => id)]).toEqual([100, ["s", "c"]]);
+    const again = empty().state;
+    again.loadTail(saved);
+    expect(again.card?.id).toBe("s");
+    again.apply({ seq: 403, ts: 0, kind: "secret_end", rowId: "s", state: "saved", savedFor: { allProjects: true, environment: null } });
+    expect([again.row(0), again.card?.id]).toMatchObject([{ state: "saved", savedFor: { allProjects: true, environment: null } }, "c"]);
+    again.apply({ seq: 404, ts: 0, kind: "command_start", rowId: "c" });
+    expect([again.row(1), again.card]).toMatchObject([{ state: "running" }, undefined]);
+    again.apply({ seq: 405, ts: 0, kind: "command_end", rowId: "c", state: "done", exitCode: 0, ms: 90, hidden: 1 });
+    expect(again.row(1)).toMatchObject({ state: "done", exitCode: 0, ms: 90, hidden: 1, changedFiles: 2 });
+    expect(again.tail().open).toBeUndefined();
   });
 
   it("builds approvals and notices, and changes the target of a tool", () => {

@@ -1,5 +1,5 @@
 import type { Field, QuestionRow } from "@ade/client";
-import { memo, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from "react";
 import { OWN, read, readAll, startDraft, type Draft } from "./answers.ts";
 import { SETTLE } from "./click-guard.ts";
 import { client, entry } from "./core.ts";
@@ -13,17 +13,11 @@ const words = (text: string) => showHidden(text).text;
 const SAVED = "Don't type passwords or keys here. The answer is saved in the chat.";
 const YES_NO = [{ value: "true", title: "Yes", description: "" }, { value: "false", title: "No", description: "" }];
 
-/** The oldest question that waits, above the composer. */
-export const Question = memo(function Question({ sessionId }: { sessionId: string }) {
-  const row = useSyncExternalStore(client.onFrame, () => client.question(sessionId));
-  return row ? <Card key={`${sessionId}:${row.id}`} sessionId={sessionId} row={row} /> : null;
-});
-
 /**
  * All words come from the agent, so they are plain text. The card never takes the focus when it appears,
  * and no click counts that was meant for what was here before.
  */
-function Card({ sessionId, row }: { sessionId: string; row: QuestionRow }) {
+export function QuestionCard({ sessionId, row }: { sessionId: string; row: QuestionRow }) {
   const key = `${sessionId}:${row.id}`;
   const { fields } = row;
   const ready = useSyncExternalStore(client.subscribeRequests, () => client.canAnswer(sessionId));

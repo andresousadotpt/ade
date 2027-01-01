@@ -20,6 +20,7 @@ use tokio::time::Instant;
 
 use crate::acp::{self, Broken, Elicitation, Message, RpcError};
 use crate::agents::{Agents, Claim, FULL};
+use crate::environment;
 use crate::methods::{Kind, Method, SignedIn, Status, check_link, label, paragraph, read_methods};
 use crate::process::{Errors, Process};
 use crate::term::{self, Ended, Screen};
@@ -256,7 +257,7 @@ impl SignIn {
             .ok_or_else(|| failed("This server does not have this agent".to_owned()))?;
         let room = agents.room().await.ok_or_else(|| failed(FULL.to_owned()))?;
         // Its errors can have links and names in them, so nobody sees them.
-        let process = Process::start(program, &folder.0, room, Errors::Hide)
+        let process = Process::start(program, &folder.0, &[], room, Errors::Hide)
             .map_err(|error| failed(format!("{} cannot start: {error}", program.name)))?;
         self.process = Some(process);
 
@@ -526,7 +527,10 @@ impl SignIn {
         folder: &Folder,
     ) -> Result<Running, String> {
         let terminals = self.terminals.upgrade().ok_or("The connection has ended")?;
-        let command = term::program(&method.command, &method.env, &folder.0);
+        let passed = self.agents.program(&self.claim.agent);
+        let passed = passed.map_or(&[][..], |program| &program.env);
+        let clean = environment::for_agent(passed);
+        let command = term::program(&method.command, clean, &method.env, &folder.0);
         let screen = terminals
             .open(
                 place.term_id,

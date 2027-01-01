@@ -110,6 +110,7 @@ impl Home {
             socket,
             id: id.to_owned(),
             events: Vec::new(),
+            seen: 0,
         }
     }
 }
@@ -120,6 +121,8 @@ pub struct Chat<'a> {
     pub socket: Socket,
     pub id: String,
     pub events: Vec<Value>,
+    /// How many of the events a test has looked at, in `variables.rs`.
+    pub seen: usize,
 }
 
 impl Chat<'_> {
@@ -178,6 +181,7 @@ impl Chat<'_> {
     }
 
     pub async fn command(&mut self, mut command: Value) {
+        self.seen = self.events.len();
         command["sessionId"] = self.id.clone().into();
         self.socket.send(command).await;
     }
@@ -205,7 +209,7 @@ impl Chat<'_> {
         rows
     }
 
-    fn output(&self, row: &Value) -> String {
+    pub fn output(&self, row: &Value) -> String {
         let id = row["id"].as_str().or(row["rowId"].as_str()).unwrap();
         let answer = self
             .server

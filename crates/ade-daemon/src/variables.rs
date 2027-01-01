@@ -1,0 +1,907 @@
+//! Variables and secrets, for one project or for all. `docs/variables.md` is the contract.
+//!
+//! Each value is sealed for the key of this machine, which is in a file next to the database. This
+//! helps against a copy of the database, and not against a program of the same user.
+//!
+//! The sealed text also says what the value is for. So an entry whose value was swapped for the one
+//! of another entry cannot be opened.
+
+use std::collections::{BTreeMap, HashMap, HashSet};
+use std::fs::{DirBuilder, File, OpenOptions, Permissions};
+use std::io::{ErrorKind, Read, Write};
+use std::os::unix::fs::{DirBuilderExt, OpenOptionsExt, PermissionsExt};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+
+use age::pq::Identity;
+use age::secrecy::ExposeSecret;
+use anyhow::{Context, Result, anyhow, bail};
+use rusqlite::{Connection, Row, params};
+use serde::{Deserialize, Serialize};
+use tokio::sync::watch;
+use zeroize::Zeroizing;
+
+use crate::environment::check_name;
+use crate::model::Environment;
+use crate::secret::{MAX_VALUE, Secret};
+use crate::store::{Store, now_ms};
+use crate::{log, project};
+
+const KEY_FILE: &str = "variables.key";
+const MAX_KEY_FILE: u64 = 64 * 1024;
+/// How many variables one request can add, and how many there can be.
+pub const MAX_ADDED: usize = 200;
+const MAX_VARIABLES: usize = 1_000;
+/// How many uses are kept, and how many the app gets.
+const MAX_USES: i64 = 500;
+const MAX_SHOWN_USES: i64 = 50;
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Kind {
+    Plain,
+    Secret,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize)]
+pub struct Project {
+    pub key: String,
+    pub name: String,
+}
+
+impl Project {
+    pub fn new(key: String) -> Self {
+        let name = project::name(&key);
+        Self { key, name }
+    }
+}
+
+/// A variable as the app sees it.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Variable {
+    id: String,
+    name: String,
+    kind: Kind,
+    project: Option<Project>,
+    environment: Option<Environment>,
+    /// Only of a plain one.
+    value: Option<String>,
+    created_at: i64,
+    updated_at: i64,
+    used_at: Option<i64>,
+}
+
+/// A command that used secrets.
+#[derive(Debug, Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Use {
+    pub at: i64,
+    pub session_id: String,
+    pub agent: String,
+    pub command: String,
+    pub names: Vec<String>,
+    pub exit_code: Option<i32>,
+}
+
+/// The answer to `GET /variables`, without the projects.
+pub struct List {
+    pub variables: Vec<Variable>,
+    /// The ids of those that cannot be opened.
+    pub broken: Vec<String>,
+    pub uses: Vec<Use>,
+}
+
+/// A variable to save. No `Debug`, because it has a value.
+#[derive(Deserialize)]
+pub struct New {
+    pub name: String,
+    pub kind: Kind,
+    pub value: Secret,
+    pub project: Option<String>,
+    pub environment: Option<Environment>,
+}
+
+/// Why nothing was changed. The texts are for the user to read.
+#[derive(Debug)]
+pub enum Refusal {
+    Unknown,
+    Bad(String),
+    /// These exist already.
+    Exists(Vec<String>),
+}
+
+/// Whether it is for one project, and whether it is for one environment. The project counts more.
+pub type Rank = (bool, bool);
+
+/// A variable that wins over all others of its name in one project and environment.
+pub struct Usable {
+    pub kind: Kind,
+    /// A higher one wins.
+    pub rank: Rank,
+    /// Nothing when it cannot be opened.
+    pub value: Option<Arc<Secret>>,
+    /// Another one after each change.
+    pub stamp: Stamp,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum Stamp {
+    Saved {
+        id: String,
+        rev: i64,
+    },
+    /// Only in the memory of a session.
+    Session(u64),
+}
+
+/// A variable as it is in the database.
+#[derive(Clone)]
+struct Entry {
+    id: String,
+    name: String,
+    kind: Kind,
+    project: Option<String>,
+    environment: Option<Environment>,
+    sealed: Vec<u8>,
+    rev: i64,
+    created_at: i64,
+    updated_at: i64,
+    used_at: Option<i64>,
+}
+
+/// What the sealed text says about its value.
+#[derive(PartialEq, Serialize, Deserialize)]
+struct Label {
+    id: String,
+    name: String,
+    kind: Kind,
+    project: Option<String>,
+    environment: Option<Environment>,
+}
+
+pub struct Variables {
+    store: Arc<Store>,
+    /// The folder of the key.
+    keys: PathBuf,
+    /// One change at a time, because sealing happens away from the database.
+    changing: tokio::sync::Mutex<()>,
+    changes: watch::Sender<u64>,
+}
+
+impl Variables {
+    pub fn new(data: &Path, store: Arc<Store>) -> Self {
+        Self {
+            store,
+            keys: data.join("keys"),
+            changing: tokio::sync::Mutex::default(),
+            changes: watch::Sender::new(0),
+        }
+    }
+
+    /// Changes after every change and every use.
+    pub fn changes(&self) -> watch::Receiver<u64> {
+        self.changes.subscribe()
+    }
+
+    fn changed(&self) {
+        self.changes.send_modify(|count| *count += 1);
+    }
+
+    /// Everything that the app shows. Values only of plain ones.
+    pub async fn list(&self) -> Result<List> {
+        let keys = self.keys.clone();
+        let read = self.store.read(move |conn| {
+            let entries = entries(conn)?;
+            let key = if entries.is_empty() {
+                None
+            } else {
+                read_key(&keys)
+            };
+            let mut broken = Vec::new();
+            let variables = entries.into_iter().map(|entry| {
+                let value = key.as_ref().and_then(|key| entry.open(key));
+                if value.is_none() {
+                    broken.push(entry.id.clone());
+                }
+                let shown = value.filter(|_| entry.kind == Kind::Plain);
+                Variable {
+                    value: shown.map(|value| value.reveal().to_owned()),
+                    id: entry.id,
+                    name: entry.name,
+                    kind: entry.kind,
+                    project: entry.project.map(Project::new),
+                    environment: entry.environment,
+                    created_at: entry.created_at,
+                    updated_at: entry.updated_at,
+                    used_at: entry.used_at,
+                }
+            });
+            Ok(List {
+                variables: variables.collect(),
+                broken,
+                uses: uses(conn)?,
+            })
+        });
+        read.await
+    }
+
+    /// For each name, the most specific variable of this project and environment.
+    pub async fn usable(
+        &self,
+        project: Option<String>,
+        environment: Environment,
+    ) -> Result<BTreeMap<String, Usable>> {
+        let keys = self.keys.clone();
+        let read = self.store.read(move |conn| {
+            let mut winners: BTreeMap<String, Entry> = BTreeMap::new();
+            for entry in entries(conn)? {
+                let fits = (entry.project.is_none() || entry.project == project)
+                    && entry.environment.is_none_or(|wanted| wanted == environment);
+                let wins = |other: &Entry| entry.rank() > other.rank();
+                if fits && winners.get(&entry.name).is_none_or(wins) {
+                    winners.insert(entry.name.clone(), entry);
+                }
+            }
+            let key = if winners.is_empty() {
+                None
+            } else {
+                read_key(&keys)
+            };
+            let usable = winners.into_iter().map(|(name, entry)| {
+                let value = key.as_ref().and_then(|key| entry.open(key));
+                let usable = Usable {
+                    kind: entry.kind,
+                    rank: entry.rank(),
+                    value: value.map(Arc::new),
+                    stamp: Stamp::Saved {
+                        id: entry.id,
+                        rev: entry.rev,
+                    },
+                };
+                (name, usable)
+            });
+            Ok(usable.collect())
+        });
+        read.await
+    }
+
+    /// Saves all of them, or none. `projects` are the keys that the app can choose from.
+    pub async fn save(
+        &self,
+        new: Vec<New>,
+        replace: bool,
+        projects: &HashSet<String>,
+    ) -> Result<Result<(), Refusal>> {
+        let bad = |text: &str| Ok(Err(Refusal::Bad(text.to_owned())));
+        if !(1..=MAX_ADDED).contains(&new.len()) {
+            return bad("Save 1 to 200 variables at a time");
+        }
+        let _turn = self.changing.lock().await;
+        let known = self.store.read(entries).await?;
+        let mut places = HashSet::new();
+        for new in &new {
+            if let Err(problem) = check_name(&new.name) {
+                return bad(&problem);
+            }
+            if let Err(problem) = new.value.check() {
+                return bad(&format!("{}: {problem}", new.name));
+            }
+            let is_known = |key: &String| {
+                projects.contains(key) || known.iter().any(|e| e.project.as_ref() == Some(key))
+            };
+            if new.project.as_ref().is_some_and(|key| !is_known(key)) {
+                return bad("This project is not known. Start a session in it first");
+            }
+            if !places.insert((&new.name, &new.project, new.environment)) {
+                return bad(&format!("{} is there twice", new.name));
+            }
+        }
+        let same = |new: &New| known.iter().find(|entry| entry.is_at(new)).cloned();
+        let exists: Vec<_> = new.iter().filter(|new| same(new).is_some()).collect();
+        if !exists.is_empty() && !replace {
+            let names = exists.iter().map(|new| new.name.clone()).collect();
+            return Ok(Err(Refusal::Exists(names)));
+        }
+        if known.len() + new.len() - exists.len() > MAX_VARIABLES {
+            return bad("There is room for 1,000 variables. Delete some first");
+        }
+        let now = now_ms();
+        let entries = new.into_iter().map(|new| {
+            let old = same(&new);
+            let entry = Entry {
+                id: old
+                    .as_ref()
+                    .map_or_else(crate::random_id, |old| old.id.clone()),
+                name: new.name,
+                kind: new.kind,
+                project: new.project,
+                environment: new.environment,
+                sealed: Vec::new(),
+                rev: old.as_ref().map_or(0, |old| old.rev + 1),
+                created_at: old.as_ref().map_or(now, |old| old.created_at),
+                updated_at: now,
+                used_at: old.and_then(|old| old.used_at),
+            };
+            (entry, new.value)
+        });
+        self.seal_and_write(entries.collect()).await?;
+        Ok(Ok(()))
+    }
+
+    /// Changes the value, the kind, or both.
+    pub async fn change(
+        &self,
+        id: String,
+        value: Option<Secret>,
+        kind: Option<Kind>,
+    ) -> Result<Result<(), Refusal>> {
+        let bad = |text: &str| Ok(Err(Refusal::Bad(text.to_owned())));
+        let _turn = self.changing.lock().await;
+        let known = self.store.read(entries).await?;
+        let Some(mut entry) = known.into_iter().find(|entry| entry.id == id) else {
+            return Ok(Err(Refusal::Unknown));
+        };
+        if value.is_none() && kind.is_none() {
+            return bad("Give a new value or a kind");
+        }
+        if entry.kind == Kind::Secret && kind == Some(Kind::Plain) {
+            return bad("A secret cannot become plain, because plain values are shown");
+        }
+        let value = match value {
+            Some(value) => value,
+            None => {
+                let (keys, entry) = (self.keys.clone(), entry.clone());
+                let open = move || Ok(read_key(&keys).and_then(|key| entry.open(&key)));
+                match blocking(open).await? {
+                    Some(value) => value,
+                    None => return bad("This variable cannot be opened. Give it a new value"),
+                }
+            }
+        };
+        if let Err(problem) = value.check() {
+            return bad(problem);
+        }
+        entry.kind = kind.unwrap_or(entry.kind);
+        entry.rev += 1;
+        entry.updated_at = now_ms();
+        self.seal_and_write(vec![(entry, value)]).await?;
+        Ok(Ok(()))
+    }
+
+    async fn seal_and_write(&self, entries: Vec<(Entry, Secret)>) -> Result<()> {
+        let keys = self.keys.clone();
+        let sealing = blocking(move || {
+            let key = key_for_sealing(&keys)?;
+            let sealed = entries.into_iter().map(|(mut entry, value)| {
+                entry.sealed = entry.seal(&key, &value)?;
+                Ok(entry)
+            });
+            sealed.collect::<Result<Vec<_>>>()
+        });
+        let entries = sealing.await?;
+        let written = self.store.write(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            for entry in &entries {
+                entry.write(&tx)?;
+            }
+            Ok(tx.commit()?)
+        })?;
+        written.await.map_err(|error| anyhow!(error))??;
+        self.changed();
+        Ok(())
+    }
+
+    /// False when there is no such variable.
+    pub async fn remove(&self, id: String) -> Result<bool> {
+        let _turn = self.changing.lock().await;
+        let removed = self.store.write(move |conn| {
+            let count = conn.execute("DELETE FROM variables WHERE id = ?1", [id])?;
+            Ok(count > 0)
+        })?;
+        let removed = removed.await.map_err(|error| anyhow!(error))??;
+        if removed {
+            self.changed();
+        }
+        Ok(removed)
+    }
+
+    /// Notes that a command starts to use secrets, and gives the number of this use.
+    pub async fn used(&self, new: Use, ids: Vec<String>) -> Result<i64> {
+        let written = self.store.write(move |conn| {
+            let tx = conn.unchecked_transaction()?;
+            tx.execute(
+                "INSERT INTO uses (at, session, agent, command, names) VALUES (?1, ?2, ?3, ?4, ?5)",
+                params![
+                    new.at,
+                    new.session_id,
+                    new.agent,
+                    new.command,
+                    serde_json::to_string(&new.names)?
+                ],
+            )?;
+            let num = tx.last_insert_rowid();
+            tx.execute("DELETE FROM uses WHERE num <= ?1", [num - MAX_USES])?;
+            for id in ids {
+                tx.execute(
+                    "UPDATE variables SET used_at = ?2 WHERE id = ?1",
+                    params![id, new.at],
+                )?;
+            }
+            tx.commit()?;
+            Ok(num)
+        })?;
+        let num = written.await.map_err(|error| anyhow!(error))??;
+        self.changed();
+        Ok(num)
+    }
+
+    pub async fn use_ended(&self, num: i64, exit_code: Option<i32>) -> Result<()> {
+        let written = self.store.write(move |conn| {
+            conn.execute(
+                "UPDATE uses SET exit_code = ?2 WHERE num = ?1",
+                params![num, exit_code],
+            )?;
+            Ok(())
+        })?;
+        written.await.map_err(|error| anyhow!(error))??;
+        self.changed();
+        Ok(())
+    }
+}
+
+/// Runs work that takes a while away from the async threads.
+async fn blocking<T: Send + 'static>(
+    work: impl FnOnce() -> Result<T> + Send + 'static,
+) -> Result<T> {
+    tokio::task::spawn_blocking(work).await?
+}
+
+impl Entry {
+    fn rank(&self) -> Rank {
+        (self.project.is_some(), self.environment.is_some())
+    }
+
+    fn is_at(&self, new: &New) -> bool {
+        self.name == new.name && self.project == new.project && self.environment == new.environment
+    }
+
+    fn label(&self) -> Label {
+        Label {
+            id: self.id.clone(),
+            name: self.name.clone(),
+            kind: self.kind,
+            project: self.project.clone(),
+            environment: self.environment,
+        }
+    }
+
+    /// The label on one line, and then the value.
+    fn seal(&self, key: &Identity, value: &Secret) -> Result<Vec<u8>> {
+        let label = serde_json::to_vec(&self.label())?;
+        let room = label.len() + 1 + value.reveal().len();
+        let mut text = Zeroizing::new(Vec::with_capacity(room));
+        text.extend_from_slice(&label);
+        text.push(b'\n');
+        text.extend_from_slice(value.reveal().as_bytes());
+        age::encrypt(&key.to_public(), &text).map_err(|_| anyhow!("cannot seal a value"))
+    }
+
+    /// Nothing when this is not the right key, or when the value belongs to something else.
+    fn open(&self, key: &Identity) -> Option<Secret> {
+        let sealed = age::Decryptor::new_buffered(&self.sealed[..]).ok()?;
+        let key: &dyn age::Identity = key;
+        let reader = sealed.decrypt(std::iter::once(key)).ok()?;
+        // Large enough from the start, because growing would leave a copy behind.
+        let mut text = Zeroizing::new(Vec::with_capacity(self.sealed.len() + 1));
+        reader
+            .take(self.sealed.len() as u64)
+            .read_to_end(&mut text)
+            .ok()?;
+        let end = text.iter().position(|&byte| byte == b'\n')?;
+        let label: Label = serde_json::from_slice(&text[..end]).ok()?;
+        let value = &text[end + 1..];
+        if label != self.label() || value.len() > MAX_VALUE {
+            return None;
+        }
+        Some(Secret::new(std::str::from_utf8(value).ok()?.to_owned()))
+    }
+
+    fn write(&self, conn: &Connection) -> Result<()> {
+        conn.execute(
+            "INSERT OR REPLACE INTO variables
+                 (id, name, kind, project, environment, sealed, rev, created_at, updated_at, used_at)
+             VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9,
+                 (SELECT used_at FROM variables WHERE id = ?1))",
+            params![
+                self.id,
+                self.name,
+                word(&self.kind)?,
+                self.project,
+                self.environment.as_ref().map(word).transpose()?,
+                self.sealed,
+                self.rev,
+                self.created_at,
+                self.updated_at
+            ],
+        )?;
+        Ok(())
+    }
+
+    fn read(row: &Row<'_>) -> Result<Self> {
+        let kind: String = row.get("kind")?;
+        let environment: Option<String> = row.get("environment")?;
+        Ok(Self {
+            id: row.get("id")?,
+            name: row.get("name")?,
+            kind: serde_json::from_value(kind.into())?,
+            project: row.get("project")?,
+            environment: environment
+                .map(|word| serde_json::from_value(word.into()))
+                .transpose()?,
+            sealed: row.get("sealed")?,
+            rev: row.get("rev")?,
+            created_at: row.get("created_at")?,
+            updated_at: row.get("updated_at")?,
+            used_at: row.get("used_at")?,
+        })
+    }
+}
+
+/// The word that stands for this in JSON and in the database.
+fn word(value: &impl Serialize) -> Result<String> {
+    match serde_json::to_value(value)? {
+        serde_json::Value::String(word) => Ok(word),
+        _ => bail!("this has no word"),
+    }
+}
+
+fn entries(conn: &Connection) -> Result<Vec<Entry>> {
+    let mut statement = conn.prepare_cached(
+        "SELECT * FROM variables
+          ORDER BY name, coalesce(project, ''), coalesce(environment, '')",
+    )?;
+    let mut rows = statement.query([])?;
+    let mut entries = Vec::new();
+    while let Some(row) = rows.next()? {
+        entries.push(Entry::read(row)?);
+    }
+    Ok(entries)
+}
+
+/// The last uses, newest first.
+fn uses(conn: &Connection) -> Result<Vec<Use>> {
+    let mut statement = conn.prepare_cached("SELECT * FROM uses ORDER BY num DESC LIMIT ?1")?;
+    let uses = statement.query_map([MAX_SHOWN_USES], |row| {
+        let names: String = row.get("names")?;
+        Ok(Use {
+            at: row.get("at")?,
+            session_id: row.get("session")?,
+            agent: row.get("agent")?,
+            command: row.get("command")?,
+            names: serde_json::from_str(&names).unwrap_or_default(),
+            exit_code: row.get("exit_code")?,
+        })
+    })?;
+    Ok(uses.collect::<rusqlite::Result<_>>()?)
+}
+
+// ---- The key ----
+
+/// The key of this machine. Nothing when there is none, or when the file cannot be used. The values
+/// are then shown as closed.
+fn read_key(folder: &Path) -> Option<Identity> {
+    match read_key_file(folder) {
+        Ok(text) => text?.trim().parse().ok(),
+        Err(error) => {
+            log(format_args!("{error:#}"));
+            None
+        }
+    }
+}
+
+fn read_key_file(folder: &Path) -> Result<Option<Zeroizing<String>>> {
+    let nofollow = rustix::fs::OFlags::NOFOLLOW.bits().cast_signed();
+    let file = OpenOptions::new()
+        .read(true)
+        .custom_flags(nofollow)
+        .open(folder.join(KEY_FILE));
+    let file = match file {
+        Ok(file) => file,
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(None),
+        Err(error) => return Err(error).context("cannot read the key for variables"),
+    };
+    let mut bytes = Zeroizing::new(Vec::with_capacity(MAX_KEY_FILE as usize + 1));
+    file.take(MAX_KEY_FILE)
+        .read_to_end(&mut bytes)
+        .context("cannot read the key for variables")?;
+    let text = std::str::from_utf8(&bytes).unwrap_or_default();
+    Ok(Some(Zeroizing::new(text.to_owned())))
+}
+
+/// The key, which is made now if there is none. A file that holds something else is kept under
+/// another name, so that nothing is ever lost.
+fn key_for_sealing(folder: &Path) -> Result<Identity> {
+    let private = |path: &Path, mode| -> Result<()> {
+        if path.symlink_metadata()?.permissions().mode() & 0o077 != 0 {
+            std::fs::set_permissions(path, Permissions::from_mode(mode))?;
+        }
+        Ok(())
+    };
+    match DirBuilder::new().mode(0o700).create(folder) {
+        Err(error) if error.kind() != ErrorKind::AlreadyExists => return Err(error.into()),
+        _ => {}
+    }
+    if !folder.symlink_metadata()?.is_dir() {
+        bail!("the place for keys is not a folder");
+    }
+    private(folder, 0o700)?;
+    let file = folder.join(KEY_FILE);
+    if let Some(text) = read_key_file(folder)? {
+        private(&file, 0o600)?;
+        if let Ok(key) = text.trim().parse() {
+            return Ok(key);
+        }
+        let kept = folder.join(format!("{KEY_FILE}.broken-{}", crate::random_id()));
+        std::fs::rename(&file, kept)?;
+        log(format_args!(
+            "the key for variables was not readable, so ADE keeps that file and makes a new key"
+        ));
+    }
+    let key = Identity::generate();
+    let text = key.to_string();
+    let mut new = OpenOptions::new()
+        .write(true)
+        // Never overwrites a file.
+        .create_new(true)
+        .mode(0o600)
+        .open(&file)
+        .context("cannot make the key for variables")?;
+    new.write_all(text.expose_secret().as_bytes())?;
+    new.write_all(b"\n")?;
+    // On the disk before anything depends on it.
+    new.sync_all()?;
+    File::open(folder)?.sync_all()?;
+    Ok(key)
+}
+
+/// The keys of the projects that sessions belong to.
+pub fn projects(store: &Store) -> Vec<Project> {
+    let sessions = store.sessions();
+    let sessions = sessions.borrow();
+    let keys: HashMap<&String, ()> = sessions
+        .values()
+        .filter_map(|entry| Some((entry.project_key.as_ref()?, ())))
+        .collect();
+    let mut projects: Vec<_> = keys.into_keys().cloned().map(Project::new).collect();
+    projects.sort_by(|a, b| (&a.name, &a.key).cmp(&(&b.name, &b.key)));
+    projects
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    const VALUE: &str = "made-up-value-4711";
+
+    struct Place {
+        folder: tempfile::TempDir,
+        variables: Variables,
+    }
+
+    impl Place {
+        fn new() -> Self {
+            let folder = tempfile::tempdir().unwrap();
+            let store = Store::open(folder.path()).unwrap();
+            let variables = Variables::new(folder.path(), store);
+            Self { folder, variables }
+        }
+
+        fn key_file(&self) -> PathBuf {
+            self.folder.path().join("keys").join(KEY_FILE)
+        }
+
+        async fn add(
+            &self,
+            name: &str,
+            value: &str,
+            project: Option<&str>,
+            environment: Option<Environment>,
+        ) {
+            let new = new(name, value, project, environment);
+            let projects = HashSet::from(["/p/a".to_owned(), "/p/b".to_owned()]);
+            let saved = self.variables.save(vec![new], false, &projects).await;
+            saved.unwrap().unwrap();
+        }
+
+        async fn value(
+            &self,
+            name: &str,
+            project: &str,
+            environment: Environment,
+        ) -> Option<String> {
+            let usable = self.variables.usable(Some(project.to_owned()), environment);
+            let usable = usable.await.unwrap();
+            let value = usable.get(name)?.value.as_ref()?;
+            Some(value.reveal().to_owned())
+        }
+    }
+
+    fn new(
+        name: &str,
+        value: &str,
+        project: Option<&str>,
+        environment: Option<Environment>,
+    ) -> New {
+        New {
+            name: name.to_owned(),
+            kind: Kind::Secret,
+            value: Secret::new(value.to_owned()),
+            project: project.map(str::to_owned),
+            environment,
+        }
+    }
+
+    use Environment::{Development, Staging};
+
+    #[tokio::test]
+    async fn the_most_specific_variable_should_win() {
+        let place = Place::new();
+        place.add("X", "all", None, None).await;
+        place.add("X", "all staging", None, Some(Staging)).await;
+        place.add("X", "a", Some("/p/a"), None).await;
+        place
+            .add("X", "a staging", Some("/p/a"), Some(Staging))
+            .await;
+        let value = async |project, environment| place.value("X", project, environment).await;
+        assert_eq!(value("/p/a", Staging).await.unwrap(), "a staging");
+        assert_eq!(value("/p/a", Development).await.unwrap(), "a");
+        assert_eq!(value("/p/b", Staging).await.unwrap(), "all staging");
+        assert_eq!(value("/p/b", Development).await.unwrap(), "all");
+    }
+
+    #[tokio::test]
+    async fn saving_should_be_all_or_nothing() {
+        let place = Place::new();
+        place.add("A", VALUE, None, None).await;
+        let projects = HashSet::new();
+        let save = async |names: &[&str], replace| {
+            let new = names.iter().map(|name| new(name, "other", None, None));
+            let saved = place.variables.save(new.collect(), replace, &projects);
+            saved.await.unwrap()
+        };
+        let refused = save(&["B", "A"], false).await;
+        assert!(matches!(refused, Err(Refusal::Exists(names)) if names == ["A"]));
+        assert!(matches!(
+            save(&["B", "PATH"], true).await,
+            Err(Refusal::Bad(_))
+        ));
+        assert!(matches!(
+            save(&["B", "B"], true).await,
+            Err(Refusal::Bad(_))
+        ));
+        assert!(matches!(save(&[], true).await, Err(Refusal::Bad(_))));
+        let unknown = vec![new("B", VALUE, Some("/p/c"), None)];
+        let refused = place.variables.save(unknown, true, &projects).await;
+        assert!(matches!(refused.unwrap(), Err(Refusal::Bad(_))));
+        let list = place.variables.list().await.unwrap();
+        assert_eq!(list.variables.len(), 1);
+        assert_eq!(place.value("A", "/p/a", Development).await.unwrap(), VALUE);
+
+        let before = &list.variables[0];
+        save(&["B", "A"], true).await.unwrap();
+        let list = place.variables.list().await.unwrap();
+        assert_eq!(list.variables.len(), 2);
+        assert_eq!(list.variables[0].id, before.id);
+        assert!(list.variables[0].value.is_none());
+        assert_eq!(
+            place.value("A", "/p/a", Development).await.unwrap(),
+            "other"
+        );
+    }
+
+    #[tokio::test]
+    async fn the_key_should_be_private_and_survive_everything() {
+        let place = Place::new();
+        // Nothing needs it yet.
+        assert!(place.variables.list().await.unwrap().variables.is_empty());
+        assert!(!place.key_file().exists());
+        place.add("A", VALUE, None, None).await;
+        let mode = |path: &Path| path.metadata().unwrap().permissions().mode() & 0o777;
+        assert_eq!(mode(&place.key_file()), 0o600);
+        assert_eq!(mode(place.key_file().parent().unwrap()), 0o700);
+        let key = std::fs::read(place.key_file()).unwrap();
+        place.add("B", VALUE, None, None).await;
+        assert_eq!(std::fs::read(place.key_file()).unwrap(), key);
+
+        // Without the key, nothing opens. Replacing and deleting still work.
+        for broken in [None, Some("garbage")] {
+            std::fs::remove_file(place.key_file()).unwrap();
+            if let Some(text) = broken {
+                std::fs::write(place.key_file(), text).unwrap();
+            }
+            let list = place.variables.list().await.unwrap();
+            assert_eq!(list.broken.len(), 2);
+            assert!(place.value("A", "/p/a", Development).await.is_none());
+            let id = list.broken[0].clone();
+            let kind = place.variables.change(id.clone(), None, Some(Kind::Secret));
+            assert!(matches!(kind.await.unwrap(), Err(Refusal::Bad(_))));
+            let value = Some(Secret::new("new".into()));
+            let changed = place.variables.change(id.clone(), value, None).await;
+            changed.unwrap().unwrap();
+            assert_eq!(place.value("A", "/p/a", Development).await.unwrap(), "new");
+            assert_eq!(place.variables.list().await.unwrap().broken.len(), 1);
+        }
+        let kept = std::fs::read_dir(place.key_file().parent().unwrap()).unwrap();
+        let kept = kept
+            .flatten()
+            .map(|entry| std::fs::read(entry.path()).unwrap());
+        assert!(kept.into_iter().any(|content| content == b"garbage"));
+        let broken = place.variables.list().await.unwrap().broken.remove(0);
+        assert!(place.variables.remove(broken.clone()).await.unwrap());
+        assert!(!place.variables.remove(broken).await.unwrap());
+    }
+
+    #[tokio::test]
+    async fn swapped_entries_should_not_open() {
+        let place = Place::new();
+        place.add("A", "value of A", Some("/p/a"), None).await;
+        place.add("A", "value of B", Some("/p/b"), None).await;
+        let conn = Connection::open(place.folder.path().join(crate::store::DB_FILE)).unwrap();
+        conn.execute_batch(
+            "UPDATE variables SET sealed =
+                 (SELECT sealed FROM variables WHERE project = '/p/b') WHERE project = '/p/a'",
+        )
+        .unwrap();
+        assert!(place.value("A", "/p/a", Development).await.is_none());
+        assert!(place.value("A", "/p/b", Development).await.is_some());
+        // Another kind would show the value.
+        conn.execute_batch("UPDATE variables SET kind = 'plain'")
+            .unwrap();
+        let list = place.variables.list().await.unwrap();
+        assert_eq!(list.broken.len(), 2);
+        assert!(
+            list.variables
+                .iter()
+                .all(|variable| variable.value.is_none())
+        );
+    }
+
+    #[tokio::test]
+    async fn a_secret_should_never_become_plain() {
+        let place = Place::new();
+        place.add("A", VALUE, None, None).await;
+        let id = place.variables.list().await.unwrap().variables[0]
+            .id
+            .clone();
+        for value in [None, Some(Secret::new("x".into()))] {
+            let changed = place.variables.change(id.clone(), value, Some(Kind::Plain));
+            assert!(matches!(changed.await.unwrap(), Err(Refusal::Bad(_))));
+        }
+    }
+
+    #[tokio::test]
+    async fn uses_should_have_a_limit() {
+        let place = Place::new();
+        let mut last = 0;
+        for at in 0..MAX_USES + 5 {
+            let new = Use {
+                at,
+                session_id: "s".into(),
+                agent: "a".into(),
+                command: "c".into(),
+                names: vec!["A".into()],
+                exit_code: None,
+            };
+            last = place.variables.used(new, Vec::new()).await.unwrap();
+        }
+        place.variables.use_ended(last, Some(3)).await.unwrap();
+        let uses = place.variables.list().await.unwrap().uses;
+        assert_eq!(uses.len() as i64, MAX_SHOWN_USES);
+        assert_eq!((uses[0].at, uses[0].exit_code), (MAX_USES + 4, Some(3)));
+        let count = |conn: &Connection| {
+            Ok(conn.query_row("SELECT count(*) FROM uses", [], |row| row.get::<_, i64>(0))?)
+        };
+        assert_eq!(place.variables.store.read(count).await.unwrap(), MAX_USES);
+    }
+}

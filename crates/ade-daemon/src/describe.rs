@@ -12,6 +12,7 @@ use serde_json::value::RawValue;
 use similar::{ChangeTag, TextDiff};
 
 use crate::acp::{ToolContent, ToolPatch};
+use crate::mcp::Call;
 use crate::model::Image;
 
 /// The longest `target` or heading, in characters. The detail of an approval has no such limit.
@@ -25,6 +26,7 @@ const MAX_STREAMED: usize = 4 * 1024 * 1024;
 /// What the agent has said about one tool call so far.
 #[derive(Default)]
 pub struct Tool {
+    name: String,
     title: String,
     kind: String,
     paths: Vec<String>,
@@ -59,6 +61,7 @@ impl Tool {
                 *old = new;
             }
         }
+        set(&mut self.name, patch.name);
         set(&mut self.title, patch.title);
         set(&mut self.kind, patch.kind);
         set(&mut self.paths, patch.paths);
@@ -70,6 +73,16 @@ impl Tool {
             let kept = start_of(&more, room);
             self.streamed.push_str(kept);
             self.streamed_cut |= kept.len() < more.len();
+        }
+    }
+
+    /// What the agent says that it calls.
+    pub fn call(&self) -> Call<'_> {
+        let given = |text| Some(text).filter(|text: &&str| !text.is_empty());
+        Call {
+            names: [given(&self.name), given(&self.title)],
+            input: self.input.as_deref(),
+            changes_files: self.diffs().next().is_some(),
         }
     }
 

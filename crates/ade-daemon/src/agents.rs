@@ -15,16 +15,18 @@ use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
 
 use crate::changes::{self, Looks};
-use crate::conversation::{Conversation, Said};
+use crate::conversation::{Approval, Conversation, Ended, Said, SecretAnswer, Taken};
 use crate::copies::InUse;
 use crate::git::{self, Git, Place};
 use crate::images::Images;
+use crate::mcp::{self, Told, ToolCall, Tools};
 use crate::model::{Content, Image, Session, When};
 use crate::options::{self, Chosen, Offer};
 use crate::process::Program;
 use crate::store::{self, NewSession, Store, Work};
 use crate::transcript::Transcript;
-use crate::{log, worktrees};
+use crate::variables::Variables;
+use crate::{environment, log, project, worktrees};
 
 /// How many agents may run at the same time.
 const MAX_PROCESSES: usize = 4;
@@ -82,6 +84,30 @@ pub enum Command {
         reply: Reply,
     },
     Stop,
+    /// A call of one of ADE's tools, from the agent.
+    Tool {
+        call: ToolCall,
+        reply: oneshot::Sender<Told>,
+    },
+    /// The user answers a request for a secret.
+    Secret {
+        row_id: String,
+        answer: SecretAnswer,
+        reply: Taken,
+    },
+    /// The user answers a request to run a command.
+    Approve {
+        row_id: String,
+        answer: Approval,
+        reply: Taken,
+    },
+    /// A command that the user approved has ended.
+    Ran(Ended),
+    /// Gives up what is open, and forgets what counts only for this session, because the user
+    /// settles it. An error when it works.
+    Settle {
+        reply: Reply,
+    },
     /// Ends an idle agent, because another one needs the room, or because it does not know about
     /// a sign-in or sign-out.
     Release,
@@ -124,12 +150,29 @@ pub struct Agents {
     pub store: Arc<Store>,
     pub tasks: TaskTracker,
     pub stop: CancellationToken,
+    pub variables: Variables,
+    /// The agents that may use ADE's tools now.
+    pub tools: Arc<Tools>,
     room: Arc<Semaphore>,
     contacts: Mutex<HashMap<String, Contact>>,
     /// The last sign-in for each agent.
     claims: Mutex<HashMap<String, Claimed>>,
     /// How long a sign-in may go on without success.
     pub sign_in_time: Duration,
+}
+
+/// What is needed to make `Agents`.
+pub struct Parts<'a> {
+    /// The file of `--agents`.
+    pub file: Option<&'a Path>,
+    pub worktrees: PathBuf,
+    pub store: Arc<Store>,
+    pub images: Images,
+    pub tasks: TaskTracker,
+    pub stop: CancellationToken,
+    pub sign_in_time: Duration,
+    pub variables: Variables,
+    pub tools: Tools,
 }
 
 struct Claimed {
@@ -176,15 +219,8 @@ impl Drop for Claim {
 }
 
 impl Agents {
-    pub fn new(
-        file: Option<&Path>,
-        worktrees: PathBuf,
-        store: Arc<Store>,
-        images: Images,
-        tasks: TaskTracker,
-        stop: CancellationToken,
-        sign_in_time: Duration,
-    ) -> Result<Self> {
+    pub fn new(parts: Parts<'_>) -> Result<Self> {
+        let Parts { file, .. } = parts;
         let programs: BTreeMap<String, Program> = match file {
             Some(file) => {
                 let json = std::fs::read(file)
@@ -194,6 +230,12 @@ impl Agents {
             }
             None => BTreeMap::new(),
         };
+        for (id, program) in &programs {
+            for name in &program.env {
+                environment::check_passed(name)
+                    .map_err(|problem| anyhow!("the agent {id} has a wrong env: {problem}"))?;
+            }
+        }
         let folder = file.and_then(Path::parent).unwrap_or(Path::new(""));
         let icons = programs
             .iter()
@@ -208,17 +250,19 @@ impl Agents {
         Ok(Self {
             programs,
             icons,
-            worktrees,
+            worktrees: parts.worktrees,
             in_use: InUse::default(),
-            images,
+            images: parts.images,
             looks: Looks::default(),
-            store,
-            tasks,
-            stop,
+            store: parts.store,
+            tasks: parts.tasks,
+            stop: parts.stop,
+            variables: parts.variables,
+            tools: Arc::new(parts.tools),
             room: Arc::new(Semaphore::new(MAX_PROCESSES)),
             contacts: Mutex::default(),
             claims: Mutex::default(),
-            sign_in_time,
+            sign_in_time: parts.sign_in_time,
         })
     }
 
@@ -275,6 +319,7 @@ impl Agents {
         let said = Said {
             text: task.text,
             images: task.images,
+            from: None,
         };
         if self.program(&agent).is_none() {
             return Ok(Err(format!("this server has no agent \"{agent}\"")));
@@ -300,6 +345,9 @@ impl Agents {
             project: project.to_string_lossy().into_owned(),
             title,
             agent,
+            // Before there is a copy, which has the key of its project.
+            project_key: project::key(Path::new(&folder)),
+            tool_server: mcp::new_server_name(),
             folder,
             worktree: task.worktree,
             branch: None,
@@ -338,7 +386,7 @@ impl Agents {
 
         let id = format!("live-{}", crate::random_id());
         let mut transcript = Transcript::default();
-        transcript.user(said.text.clone(), said.images.clone());
+        transcript.user(&said);
         let work = Work {
             create: Some(new),
             ..transcript.take()
@@ -440,6 +488,20 @@ impl Agents {
 
     /// Ends the agent of a session that has no work. An error is for the user to read.
     pub async fn end_idle(&self, id: &str) -> Result<(), String> {
+        self.ask_idle(id, |reply| Command::End { reply }).await
+    }
+
+    /// Gives up what a session has open, before the user settles it.
+    pub async fn settle(&self, id: &str) -> Result<(), String> {
+        self.ask_idle(id, |reply| Command::Settle { reply }).await
+    }
+
+    /// Asks a session for something, if anyone looks after it.
+    async fn ask_idle(
+        &self,
+        id: &str,
+        command: impl FnOnce(Reply) -> Command,
+    ) -> Result<(), String> {
         let commands = lock(&self.contacts)
             .get(id)
             .map(|contact| contact.commands.clone());
@@ -448,9 +510,7 @@ impl Agents {
         };
         let (reply, ended) = oneshot::channel();
         let busy = "A session in this folder is busy. Try again";
-        commands
-            .try_send(Command::End { reply })
-            .map_err(|_| busy)?;
+        commands.try_send(command(reply)).map_err(|_| busy)?;
         match tokio::time::timeout(END_TIME, ended).await {
             Ok(Ok(ended)) => ended,
             _ => Err(busy.to_owned()),
@@ -605,6 +665,7 @@ mod tests {
             title(&Said {
                 text: text.to_owned(),
                 images: Vec::new(),
+                from: None,
             })
         };
         assert_eq!(title("\n  Fix it \nnow").as_deref(), Some("Fix it"));

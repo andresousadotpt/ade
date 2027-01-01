@@ -15,6 +15,8 @@ describe("the list of sessions", () => {
     expect([0, NOW, NOW + MINUTE, NOW - 59_000, NOW - MINUTE, NOW - 60 * MINUTE, NOW - 1_440 * MINUTE].map((since) => age(since, NOW))).toEqual(["", "", "", "", "1m", "1h", "1d"]);
     expect(statusOf(session("a", { status: "needs_you", waiting: "question", statusAt: NOW - 3 * MINUTE }), NOW).words).toBe("Answer 3m");
     expect(statusOf(session("a", { status: "needs_you", waiting: "approval" }), NOW).words).toBe("Approve");
+    expect(statusOf(session("a", { status: "needs_you", waiting: "value" }), NOW)).toMatchObject({ words: "Needs value", icon: "key" });
+    expect(statusOf(session("a", { status: "needs_you", waiting: "command" }), NOW).words).toBe("Approve");
     expect(statusOf(session("a", { status: "needs_you" }), NOW).words).toBe("Needs you");
     expect(statusOf(session("a", { status: "running", statusAt: NOW - MINUTE }), NOW).words).toBe("Running 1m");
   });

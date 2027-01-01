@@ -1,0 +1,994 @@
+//! What the agent of a session asks ADE for with its tools: secrets, and commands that use them.
+//! `docs/variables.md` is the contract.
+//!
+//! A request stays open until the user answers, also when the turn ends before. Whoever waits for
+//! it in a tool call gets the answer there. When nobody waits any more, the agent gets a message
+//! from ADE instead. So no answer of the user is lost.
+
+use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
+use std::path::{Path, PathBuf};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+use serde::Deserialize;
+use tokio::sync::{mpsc, oneshot};
+use tokio_util::sync::CancellationToken;
+
+use super::{BUSY, Conversation, End};
+use crate::describe::{shorten, visible_line, visible_text};
+use crate::environment::check_name;
+use crate::filter::Filter;
+use crate::mcp::{Answer, Later, RunCall, SecretCall, Told, ToolCall, What};
+use crate::model::{
+    Author, CommandState, Environment, EventBody, Queued, RowBody, SavedFor, SecretState, Waiting,
+    When,
+};
+use crate::run::{self, Done, Job};
+use crate::secret::Secret;
+use crate::store::{now_ms, read_body, read_output};
+use crate::transcript::row_id;
+use crate::variables::{Kind, New, Refusal, Stamp, Usable, Use};
+use crate::{files, log, project};
+
+/// How many requests of one session can be open, and how many there can be in an hour.
+const MAX_OPEN: usize = 3;
+const MAX_IN_AN_HOUR: usize = 30;
+const HOUR: Duration = Duration::from_secs(60 * 60);
+/// How long a command may run.
+const RUN_TIME: Duration = Duration::from_secs(30 * 60);
+const MAX_REASON: usize = 500;
+const MAX_COMMAND: usize = 4_000;
+const MAX_NAMES: usize = 20;
+/// How much of the output the agent gets, in characters.
+const MAX_OUTPUT: usize = 30_000;
+/// What comes before the id in the id of a row.
+const COMMAND: &str = "command";
+
+const NO_ANSWER: &str = "ADE cannot read the variables. Try again";
+
+/// What the user does with a request for a secret. Nothing in here can be printed.
+pub enum SecretAnswer {
+    Saved {
+        value: Secret,
+        all_projects: bool,
+        environment: Option<Environment>,
+    },
+    /// Only for this session.
+    Session {
+        value: Secret,
+        environment: Option<Environment>,
+    },
+    Declined,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Approval {
+    Once,
+    /// The same command again, too.
+    Session,
+    No,
+}
+
+/// Why an answer of the user did not count.
+#[derive(Debug)]
+pub enum NotTaken {
+    /// The request is not open any more.
+    Closed,
+    /// For the user to read.
+    Bad(String),
+}
+
+pub type Taken = oneshot::Sender<Result<(), NotTaken>>;
+
+type Waiters = Vec<oneshot::Sender<Answer>>;
+
+struct OpenSecret {
+    row_id: String,
+    name: String,
+    environment: Environment,
+    waiters: Waiters,
+}
+
+/// A command with everything that the user approves.
+#[derive(Clone, PartialEq)]
+struct Task {
+    command: String,
+    names: Vec<String>,
+    environment: Environment,
+    /// Inside the folder of the session.
+    folder: PathBuf,
+}
+
+struct OpenCommand {
+    row_id: String,
+    task: Task,
+    waiters: Waiters,
+    runs: Arc<AtomicBool>,
+    stop: CancellationToken,
+}
+
+/// A command has ended.
+pub struct Ended {
+    row_id: String,
+    done: Done,
+}
+
+pub struct Requests {
+    secrets: Vec<OpenSecret>,
+    commands: Vec<OpenCommand>,
+    /// Values only for this session. They win over every other one.
+    values: HashMap<(String, Option<Environment>), (Arc<Secret>, Stamp)>,
+    /// Commands that may run again, for as long as these values stay the same.
+    allowed: Vec<(Task, Vec<Stamp>)>,
+    /// When the last requests came.
+    times: VecDeque<Instant>,
+    last_stamp: u64,
+    tell: mpsc::UnboundedSender<Ended>,
+    pub ended: mpsc::UnboundedReceiver<Ended>,
+}
+
+impl Default for Requests {
+    fn default() -> Self {
+        let (tell, ended) = mpsc::unbounded_channel();
+        Self {
+            secrets: Vec::new(),
+            commands: Vec::new(),
+            values: HashMap::new(),
+            allowed: Vec::new(),
+            times: VecDeque::new(),
+            last_stamp: 0,
+            tell,
+            ended,
+        }
+    }
+}
+
+impl Requests {
+    /// Counts a new request. An error is for the agent to read.
+    fn count(&mut self) -> Result<(), Answer> {
+        if self.secrets.len() + self.commands.len() >= MAX_OPEN {
+            return Err(Answer::error(format!(
+                "{MAX_OPEN} requests of this session are open already. Wait until one is done"
+            )));
+        }
+        self.times.retain(|time| time.elapsed() < HOUR);
+        if self.times.len() >= MAX_IN_AN_HOUR {
+            return Err(Answer::error(format!(
+                "This session has asked {MAX_IN_AN_HOUR} times in the last hour. That is the \
+                 limit, so try again later"
+            )));
+        }
+        self.times.push_back(Instant::now());
+        Ok(())
+    }
+}
+
+/// The values for a command, and what they are worth later.
+struct Values {
+    plain: Vec<(String, Arc<Secret>)>,
+    secrets: Vec<(String, Arc<Secret>)>,
+    stamps: Vec<Stamp>,
+}
+
+fn now(answer: Answer) -> Told {
+    Told::Now(answer)
+}
+
+fn wrong(text: impl Into<String>) -> Told {
+    Told::Now(Answer::error(text))
+}
+
+fn later(waiters: &mut Waiters, what: What) -> Told {
+    let (waiter, news) = oneshot::channel();
+    // Those who have gone do not wait any more.
+    waiters.retain(|waiter| !waiter.is_closed());
+    waiters.push(waiter);
+    Told::Later(Later { news, what })
+}
+
+impl OpenCommand {
+    fn wait(&mut self) -> Told {
+        let what = What::Command {
+            id: shown_id(&self.row_id).to_owned(),
+            runs: Arc::clone(&self.runs),
+        };
+        later(&mut self.waiters, what)
+    }
+}
+
+/// The id of a command as the agent knows it.
+fn shown_id(row_id: &str) -> &str {
+    row_id
+        .strip_prefix(COMMAND)
+        .and_then(|id| id.strip_prefix('-'))
+        .unwrap_or(row_id)
+}
+
+fn is_available(name: &str) -> String {
+    format!("{name} is available")
+}
+
+fn has_ended(row_id: &str) -> String {
+    let id = shown_id(row_id);
+    format!("The command {id} has ended. Call command_result.")
+}
+
+const STOPPED: &str = "The user stopped this";
+const REFUSED: &str = "The user did not allow this command";
+
+impl Conversation {
+    // ---- Calls of the agent ----
+
+    /// Handles a call of one of ADE's tools.
+    pub(super) async fn tool_call(
+        &mut self,
+        call: ToolCall,
+        reply: oneshot::Sender<Told>,
+    ) -> Result<(), End> {
+        let told = match call {
+            ToolCall::List(environment) => now(self.names(environment).await),
+            // The turn is on its way to its end, and nothing new may start in it.
+            ToolCall::Secret(_) | ToolCall::Run(_) if self.user_stops => {
+                wrong("The user stopped the agent, so ADE does nothing. End your turn now")
+            }
+            ToolCall::Secret(call) => self.ask_for_secret(call).await,
+            ToolCall::Run(call) => self.ask_to_run(call).await,
+            ToolCall::Result(id) => self.result_of(&id).await?,
+        };
+        // When the caller has gone, the answer of the user becomes a message.
+        let _ = reply.send(told);
+        self.save();
+        Ok(())
+    }
+
+    /// Everything that the project of this session can use, with the values only for this session.
+    async fn usable(&self, environment: Environment) -> Option<BTreeMap<String, Usable>> {
+        let found = self
+            .agents
+            .variables
+            .usable(self.project_key(), environment);
+        let mut usable = match found.await {
+            Ok(usable) => usable,
+            Err(error) => {
+                log(format_args!(
+                    "{}: cannot read variables: {error:#}",
+                    self.id
+                ));
+                return None;
+            }
+        };
+        let mut own: Vec<_> = self.requests.values.iter().collect();
+        // The one for this environment comes last, and wins.
+        own.sort_by_key(|((_, for_environment), _)| for_environment.is_some());
+        for ((name, for_environment), (value, stamp)) in own {
+            if for_environment.is_none_or(|wanted| wanted == environment) {
+                let own = Usable {
+                    kind: Kind::Secret,
+                    rank: (true, true),
+                    value: Some(Arc::clone(value)),
+                    stamp: stamp.clone(),
+                };
+                usable.insert(name.clone(), own);
+            }
+        }
+        Some(usable)
+    }
+
+    fn project_key(&self) -> Option<String> {
+        let sessions = self.agents.store.sessions();
+        let sessions = sessions.borrow();
+        sessions.get(&self.id)?.project_key.clone()
+    }
+
+    async fn names(&self, environment: Environment) -> Answer {
+        let Some(usable) = self.usable(environment).await else {
+            return Answer::error(NO_ANSWER);
+        };
+        let list = |title: &str, kind: Kind, can_open: bool| {
+            let fits = |usable: &Usable| usable.kind == kind && usable.value.is_some() == can_open;
+            let names = usable.iter().filter(|(_, usable)| fits(usable));
+            let names: Vec<_> = names.map(|(name, _)| format!("- {name}\n")).collect();
+            if names.is_empty() {
+                String::new()
+            } else {
+                format!("{title}\n{}", names.concat())
+            }
+        };
+        let text = [
+            list("Secrets, for run_with_secrets:", Kind::Secret, true),
+            list(
+                "Plain variables, which each command has already:",
+                Kind::Plain,
+                true,
+            ),
+            list(
+                "Secrets that need a new value. Ask with request_secret:",
+                Kind::Secret,
+                false,
+            ),
+        ]
+        .concat();
+        Answer::ok(if text.is_empty() {
+            "This project has no variables yet"
+        } else {
+            text.trim_end()
+        })
+    }
+
+    async fn ask_for_secret(&mut self, call: SecretCall) -> Told {
+        let SecretCall {
+            name,
+            reason,
+            used_for,
+            environment,
+        } = call;
+        let environment = environment.unwrap_or(Environment::Development);
+        if let Err(problem) = check_name(&name) {
+            return wrong(problem);
+        }
+        let plain = |text: &str| shorten(visible_line(text.trim()).into_owned(), MAX_REASON);
+        let reason = plain(&reason);
+        if reason.is_empty() {
+            return wrong("Write a reason for the user");
+        }
+        let Some(usable) = self.usable(environment).await else {
+            return wrong(NO_ANSWER);
+        };
+        match usable.get(&name) {
+            Some(Usable {
+                kind: Kind::Plain,
+                value: Some(_),
+                ..
+            }) => {
+                return now(Answer::ok(format!(
+                    "{name} is a plain variable, so each command has it already. It is in your own \
+                     environment after your next start"
+                )));
+            }
+            Some(Usable { value: Some(_), .. }) => {
+                let text = is_available(&name);
+                self.forget_news(&text);
+                return now(Answer::ok(text));
+            }
+            _ => {}
+        }
+        let same = |open: &&mut OpenSecret| open.name == name && open.environment == environment;
+        if let Some(open) = self.requests.secrets.iter_mut().find(same) {
+            return later(&mut open.waiters, What::Secret(name));
+        }
+        if let Err(answer) = self.requests.count() {
+            return now(answer);
+        }
+        let row_id = row_id("secret");
+        let body = EventBody::Secret {
+            row_id: row_id.clone(),
+            name: name.clone(),
+            reason,
+            used_for: used_for
+                .as_deref()
+                .map(plain)
+                .filter(|text| !text.is_empty()),
+            environment,
+            project: self.project_name(),
+        };
+        self.transcript
+            .open_own(row_id.clone(), body, Some(Waiting::Value));
+        let mut open = OpenSecret {
+            row_id,
+            name: name.clone(),
+            environment,
+            waiters: Vec::new(),
+        };
+        let told = later(&mut open.waiters, What::Secret(name));
+        self.requests.secrets.push(open);
+        told
+    }
+
+    fn project_name(&self) -> String {
+        match self.project_key() {
+            Some(key) => project::name(&key),
+            None => self
+                .agents
+                .session(&self.id)
+                .map(|session| session.project)
+                .unwrap_or_default(),
+        }
+    }
+
+    async fn ask_to_run(&mut self, call: RunCall) -> Told {
+        let task = match self.read_task(call) {
+            Ok(task) => task,
+            Err(problem) => return wrong(problem),
+        };
+        // First, because a command that runs already may have changed what it needs.
+        let same = |open: &&mut OpenCommand| open.task == task;
+        if let Some(open) = self.requests.commands.iter_mut().find(same) {
+            return open.wait();
+        }
+        if let Err(problem) = self.open_folder(&task) {
+            return wrong(problem);
+        }
+        let values = match self.values(&task).await {
+            Ok(values) => values,
+            Err(problem) => return wrong(problem),
+        };
+        if let Err(answer) = self.requests.count() {
+            return now(answer);
+        }
+        let allowed = (self.requests.allowed.iter())
+            .any(|(other, stamps)| *other == task && *stamps == values.stamps);
+        let session = self.agents.session(&self.id);
+        let changes = session.and_then(|session| session.changes);
+        let row_id = row_id(COMMAND);
+        let shown = shown_command(&task, &values);
+        let mut open = OpenCommand {
+            row_id: row_id.clone(),
+            task,
+            waiters: Vec::new(),
+            runs: Arc::default(),
+            stop: self.agents.stop.child_token(),
+        };
+        let told = open.wait();
+        if allowed && let Err(problem) = self.start(&open, values).await {
+            return wrong(problem);
+        }
+        let body = EventBody::Command {
+            row_id: row_id.clone(),
+            command: shown,
+            names: open.task.names.clone(),
+            environment: open.task.environment,
+            folder: visible_line(&open.task.folder.to_string_lossy()).into_owned(),
+            changed_files: changes.map_or(0, |changes| changes.files),
+            state: if allowed {
+                CommandState::Running
+            } else {
+                CommandState::Waiting
+            },
+        };
+        let waits = (!allowed).then_some(Waiting::Command);
+        self.transcript.open_own(row_id, body, waits);
+        self.requests.commands.push(open);
+        told
+    }
+
+    /// An error is for the agent to read.
+    fn read_task(&self, call: RunCall) -> Result<Task, String> {
+        let command = call.shell_command;
+        if command.trim().is_empty() {
+            return Err("Write a command".to_owned());
+        }
+        if command.contains('\0') {
+            return Err("A command cannot contain a zero character".to_owned());
+        }
+        if command.chars().count() > MAX_COMMAND {
+            return Err(format!(
+                "The command is longer than {MAX_COMMAND} characters, which is too much for the \
+                 user to read. Write it into a script"
+            ));
+        }
+        let mut names = call.names;
+        names.sort_unstable();
+        names.dedup();
+        if names.is_empty() {
+            return Err(
+                "Name the secrets that it needs. Run a command without secrets yourself".to_owned(),
+            );
+        }
+        if names.len() > MAX_NAMES {
+            return Err(format!("A command can use {MAX_NAMES} secrets"));
+        }
+        for name in &names {
+            check_name(name)?;
+        }
+        let given = call.folder.unwrap_or_default();
+        let inside = self
+            .session_folder()
+            .and_then(|folder| inside(&folder, &given));
+        let folder = inside.ok_or("The folder must be inside the folder of this session")?;
+        Ok(Task {
+            command,
+            names,
+            environment: call.environment.unwrap_or(Environment::Development),
+            folder,
+        })
+    }
+
+    fn session_folder(&self) -> Option<PathBuf> {
+        let folder = self.agents.session(&self.id)?.folder?;
+        Some(folder.into())
+    }
+
+    /// An error is for the user or the agent to read.
+    fn open_folder(&self, task: &Task) -> Result<(PathBuf, std::os::fd::OwnedFd), String> {
+        let top = self.session_folder().ok_or("This session has no folder")?;
+        let open = files::open_inside(&top, &task.folder);
+        let open = open.map_err(|error| format!("ADE cannot open the folder: {error}"))?;
+        // Without a `/` at the end.
+        let path = top.join(&task.folder).components().collect();
+        Ok((path, open))
+    }
+
+    /// The values that a command needs now. An error is for the user or the agent to read.
+    async fn values(&self, task: &Task) -> Result<Values, String> {
+        let usable = self.usable(task.environment).await.ok_or(NO_ANSWER)?;
+        let mut values = Values {
+            plain: Vec::new(),
+            secrets: Vec::new(),
+            stamps: Vec::new(),
+        };
+        let mut missing = Vec::new();
+        for name in &task.names {
+            match usable.get(name) {
+                Some(Usable {
+                    kind: Kind::Plain, ..
+                }) => {
+                    return Err(format!(
+                        "{name} is a plain variable, which each command has already. Leave it out \
+                         of the names"
+                    ));
+                }
+                Some(Usable {
+                    value: Some(value),
+                    stamp,
+                    ..
+                }) => {
+                    values.secrets.push((name.clone(), Arc::clone(value)));
+                    values.stamps.push(stamp.clone());
+                }
+                _ => missing.push(name.as_str()),
+            }
+        }
+        if !missing.is_empty() {
+            return Err(format!(
+                "These secrets are missing: {}. Ask for them with request_secret first",
+                missing.join(", ")
+            ));
+        }
+        for (name, usable) in usable {
+            if let (Kind::Plain, Some(value)) = (usable.kind, usable.value) {
+                values.plain.push((name, value));
+            }
+        }
+        Ok(values)
+    }
+
+    /// Starts a command that the user approved. An error is for the user or the agent to read.
+    async fn start(&self, open: &OpenCommand, values: Values) -> Result<(), String> {
+        let (path, folder) = self.open_folder(&open.task)?;
+        let in_use = self.agents.in_use.command(&path);
+        let in_use = in_use.ok_or("ADE is deleting the folder of this session")?;
+        let note = Use {
+            at: now_ms(),
+            session_id: self.id.clone(),
+            agent: self.agent_id(),
+            command: shown_command(&open.task, &values),
+            names: open.task.names.clone(),
+            exit_code: None,
+        };
+        let ids = values.stamps.iter().filter_map(|stamp| match stamp {
+            Stamp::Saved { id, .. } => Some(id.clone()),
+            Stamp::Session(_) => None,
+        });
+        let agents = Arc::clone(&self.agents);
+        let num = agents.variables.used(note, ids.collect()).await;
+        let num = num.map_err(|error| {
+            log(format_args!(
+                "{}: cannot note a command: {error:#}",
+                self.id
+            ));
+            "ADE cannot save that this command runs, so it did not start it"
+        })?;
+        let job = Job {
+            command: open.task.command.clone(),
+            folder,
+            path,
+            plain: values.plain,
+            secrets: values.secrets,
+            stop: open.stop.clone(),
+            time: RUN_TIME,
+            in_use,
+        };
+        let (row_id, tell) = (open.row_id.clone(), self.requests.tell.clone());
+        // Tracked, so that the server waits for the command to end.
+        self.agents.tasks.spawn(async move {
+            let done = run::run(job).await;
+            if let Err(error) = agents.variables.use_ended(num, done.exit_code).await {
+                log(format_args!("cannot note the end of a command: {error:#}"));
+            }
+            // Without a listener, the server stops. The next one closes the row.
+            let _ = tell.send(Ended { row_id, done });
+        });
+        open.runs.store(true, Ordering::Relaxed);
+        Ok(())
+    }
+
+    async fn result_of(&mut self, id: &str) -> Result<Told, End> {
+        let row_id = format!("{COMMAND}-{}", shown_id(id));
+        let open = &mut self.requests.commands;
+        if let Some(open) = open.iter_mut().find(|open| open.row_id == row_id) {
+            return Ok(open.wait());
+        }
+        // Its end may still be on the way to the disk.
+        while !self.unsaved.is_empty() {
+            self.saved().await?;
+        }
+        let num = self.agents.store.session_num(&self.id).unwrap_or_default();
+        let wanted = row_id.clone();
+        let read = self.agents.store.read(move |conn| {
+            let body = read_body(conn, num, &wanted).ok();
+            Ok((body, read_output(conn, num, &wanted)?))
+        });
+        let (body, output) = match read.await {
+            Ok(found) => found,
+            Err(error) => {
+                log(format_args!("{}: cannot read a result: {error:#}", self.id));
+                return Ok(wrong("ADE cannot read this result. Try again"));
+            }
+        };
+        let Some(RowBody::Command {
+            state,
+            exit_code,
+            ms,
+            hidden,
+            ..
+        }) = body
+        else {
+            return Ok(wrong("This session has no command with this id"));
+        };
+        self.forget_news(&has_ended(&row_id));
+        Ok(now(match state {
+            CommandState::Done => {
+                let output = output.unwrap_or_default();
+                Answer::ok(result(exit_code, ms.unwrap_or_default(), hidden, &output))
+            }
+            CommandState::Refused => Answer::ok(REFUSED),
+            _ => Answer::ok(STOPPED),
+        }))
+    }
+
+    // ---- Answers of the user ----
+
+    pub(super) async fn answer_secret(
+        &mut self,
+        row_id: &str,
+        answer: SecretAnswer,
+    ) -> Result<(), NotTaken> {
+        let secrets = &self.requests.secrets;
+        let position = secrets.iter().position(|open| open.row_id == row_id);
+        let position = position.ok_or(NotTaken::Closed)?;
+        let (name, asked) = (
+            secrets[position].name.clone(),
+            secrets[position].environment,
+        );
+        let check = |value: &Secret, environment: Option<Environment>| {
+            value
+                .check()
+                .map_err(|problem| NotTaken::Bad(problem.into()))?;
+            if environment.is_some_and(|environment| environment != asked) {
+                let text = "The agent needs this value for the other environment";
+                return Err(NotTaken::Bad(text.to_owned()));
+            }
+            Ok(())
+        };
+        let (state, saved_for) = match answer {
+            SecretAnswer::Saved {
+                value,
+                all_projects,
+                environment,
+            } => {
+                check(&value, environment)?;
+                let place = SavedFor {
+                    all_projects,
+                    environment,
+                };
+                self.save_secret(&name, asked, value, place).await?;
+                (SecretState::Saved, Some(place))
+            }
+            SecretAnswer::Session { value, environment } => {
+                check(&value, environment)?;
+                self.requests.last_stamp += 1;
+                let stamp = Stamp::Session(self.requests.last_stamp);
+                let place = (name.clone(), environment);
+                self.requests.values.insert(place, (Arc::new(value), stamp));
+                (SecretState::Session, None)
+            }
+            SecretAnswer::Declined => (SecretState::Declined, None),
+        };
+        let open = self.requests.secrets.remove(position);
+        self.end_secret(&open.row_id, state, saved_for);
+        let text = if state == SecretState::Declined {
+            format!("The user declined {name}")
+        } else {
+            is_available(&name)
+        };
+        self.tell_agent(open.waiters, Answer::ok(text.clone()), text);
+        self.save();
+        Ok(())
+    }
+
+    async fn save_secret(
+        &self,
+        name: &str,
+        asked: Environment,
+        value: Secret,
+        place: SavedFor,
+    ) -> Result<(), NotTaken> {
+        let bad = |text: String| NotTaken::Bad(text);
+        let project = match self.project_key() {
+            _ if place.all_projects => None,
+            Some(key) => Some(key),
+            None => return Err(bad("ADE does not know the project of this session".into())),
+        };
+        let usable = self.usable(asked).await;
+        let usable = usable.ok_or_else(|| bad(NO_ANSWER.to_owned()))?;
+        let rank = (project.is_some(), place.environment.is_some());
+        if usable.get(name).is_some_and(|other| other.rank > rank) {
+            return Err(bad(format!(
+                "There is another {name} that wins over this one, for this project or this \
+                 environment. Save this one in the same place"
+            )));
+        }
+        let new = New {
+            name: name.to_owned(),
+            kind: Kind::Secret,
+            value,
+            project: project.clone(),
+            environment: place.environment,
+        };
+        let known: HashSet<_> = project.into_iter().collect();
+        match self.agents.variables.save(vec![new], true, &known).await {
+            Ok(Ok(())) => Ok(()),
+            Ok(Err(Refusal::Bad(problem))) => Err(bad(problem)),
+            Ok(Err(_)) => Err(bad("ADE cannot save this value".to_owned())),
+            Err(error) => {
+                log(format_args!("{}: cannot save a secret: {error:#}", self.id));
+                Err(bad("ADE cannot save this value".to_owned()))
+            }
+        }
+    }
+
+    fn end_secret(&mut self, row_id: &str, state: SecretState, saved_for: Option<SavedFor>) {
+        let body = EventBody::SecretEnd {
+            row_id: row_id.to_owned(),
+            state,
+            saved_for,
+        };
+        self.transcript.end_own(row_id, body);
+    }
+
+    pub(super) async fn answer_command(
+        &mut self,
+        row_id: &str,
+        answer: Approval,
+    ) -> Result<(), NotTaken> {
+        let waits =
+            |open: &OpenCommand| open.row_id == row_id && !open.runs.load(Ordering::Relaxed);
+        let position = self.requests.commands.iter().position(waits);
+        let position = position.ok_or(NotTaken::Closed)?;
+        if answer == Approval::No {
+            let open = self.requests.commands.remove(position);
+            self.end_command(&open.row_id, CommandState::Refused, None);
+            self.tell_agent(open.waiters, Answer::ok(REFUSED), has_ended(&open.row_id));
+        } else {
+            let open = &self.requests.commands[position];
+            let values = self.values(&open.task).await.map_err(NotTaken::Bad)?;
+            let allowed = (open.task.clone(), values.stamps.clone());
+            self.start(open, values).await.map_err(NotTaken::Bad)?;
+            if answer == Approval::Session {
+                self.requests.allowed.retain(|(task, _)| *task != allowed.0);
+                self.requests.allowed.push(allowed);
+            }
+            self.transcript.start_own(row_id);
+        }
+        self.save();
+        Ok(())
+    }
+
+    fn end_command(&mut self, row_id: &str, state: CommandState, done: Option<&Done>) {
+        let body = EventBody::CommandEnd {
+            row_id: row_id.to_owned(),
+            state,
+            exit_code: done.and_then(|done| done.exit_code),
+            ms: done.map(|done| done.ms),
+            hidden: done.map_or(0, |done| done.hidden),
+        };
+        self.transcript.end_own(row_id, body);
+    }
+
+    /// A command has ended, by itself or because it had to.
+    pub(super) fn ran(&mut self, Ended { row_id, done }: Ended) {
+        let commands = &mut self.requests.commands;
+        let Some(position) = commands.iter().position(|open| open.row_id == row_id) else {
+            return;
+        };
+        let open = commands.remove(position);
+        let state = if done.stopped {
+            CommandState::Cancelled
+        } else {
+            CommandState::Done
+        };
+        self.end_command(&row_id, state, Some(&done));
+        self.transcript.output(row_id.clone(), done.output.clone());
+        // After a stop, those who waited know it already.
+        if !open.stop.is_cancelled() {
+            let text = result(done.exit_code, done.ms, done.hidden, &done.output);
+            self.tell_agent(open.waiters, Answer::ok(text), has_ended(&row_id));
+        }
+        self.save();
+    }
+
+    // ---- The end of requests ----
+
+    /// Gives up everything that is open. A command that runs gets its last row when it has ended.
+    pub(super) fn cancel_requests(&mut self) {
+        let told = |waiters: Waiters| {
+            for waiter in waiters {
+                let _ = waiter.send(Answer::ok(STOPPED));
+            }
+        };
+        for open in std::mem::take(&mut self.requests.secrets) {
+            self.end_secret(&open.row_id, SecretState::Cancelled, None);
+            told(open.waiters);
+        }
+        for mut open in std::mem::take(&mut self.requests.commands) {
+            told(std::mem::take(&mut open.waiters));
+            if open.runs.load(Ordering::Relaxed) {
+                open.stop.cancel();
+                self.requests.commands.push(open);
+            } else {
+                self.end_command(&open.row_id, CommandState::Cancelled, None);
+            }
+        }
+    }
+
+    /// Ends everything that belongs to this session only. An error is for the user to read.
+    pub(super) async fn settle(&mut self) -> Result<(), String> {
+        if self.transcript.has_open_asks() || !self.queue.messages.is_empty() {
+            return Err(BUSY.to_owned());
+        }
+        self.cancel_requests();
+        while !self.requests.commands.is_empty() {
+            match self.requests.ended.recv().await {
+                Some(ended) => self.ran(ended),
+                None => break,
+            }
+        }
+        self.requests.values.clear();
+        self.requests.allowed.clear();
+        self.save_now().await
+    }
+
+    // ---- Messages from ADE ----
+
+    /// Answers the calls that wait. If there is none, the agent gets `news` as a message.
+    fn tell_agent(&mut self, waiters: Waiters, answer: Answer, news: String) {
+        let mut heard = false;
+        for waiter in waiters {
+            heard |= waiter.send(answer.clone()).is_ok();
+        }
+        if heard || self.queue.messages.iter().any(|m| is_news(m, &news)) {
+            return;
+        }
+        self.queue.messages.push(Queued {
+            id: crate::random_id(),
+            text: news,
+            images: Vec::new(),
+            when: When::NextStep,
+            from: Some(Author::Ade),
+        });
+        // Nothing starts by itself after a turn that went wrong.
+        self.queue.paused |= self.halted;
+        self.queue_changed = true;
+    }
+
+    /// The agent has just found this out, so it needs no message.
+    fn forget_news(&mut self, news: &str) {
+        let found = self.queue.messages.iter().find(|m| is_news(m, news));
+        if let Some(id) = found.map(|message| message.id.clone())
+            && !self.is_steering(&id)
+        {
+            self.take_out(&id);
+        }
+    }
+}
+
+fn is_news(message: &Queued, news: &str) -> bool {
+    message.from == Some(Author::Ade) && message.text == news
+}
+
+/// The command as people see it, without the values, should it contain one.
+fn shown_command(task: &Task, values: &Values) -> String {
+    let secrets = values.secrets.iter();
+    let mut filter = Filter::new(secrets.map(|(name, value)| (name.as_str(), &**value)));
+    visible_text(&filter.clean(&task.command)).into_owned()
+}
+
+/// The path inside the folder of a session that an agent means.
+fn inside(top: &Path, given: &str) -> Option<PathBuf> {
+    let path = Path::new(given);
+    let path = if path.is_absolute() {
+        path.strip_prefix(top).ok()?
+    } else {
+        path
+    };
+    // Without each `.` and each double `/`.
+    let path: PathBuf = (path.components())
+        .filter(|part| !matches!(part, std::path::Component::CurDir))
+        .collect();
+    files::relative(path.to_str()?)
+}
+
+/// What the agent reads about a command that has ended.
+fn result(exit_code: Option<i32>, ms: u64, hidden: usize, output: &str) -> String {
+    let mut text = match exit_code {
+        Some(code) => format!("The command ended with exit code {code}"),
+        None => "The command ended without an exit code".to_owned(),
+    };
+    let seconds = Duration::from_millis(ms).as_secs_f64();
+    text.push_str(&format!(" after {seconds:.1} s."));
+    match hidden {
+        0 => {}
+        1 => text.push_str(" 1 value was hidden in the output."),
+        count => text.push_str(&format!(" {count} values were hidden in the output.")),
+    }
+    if output.trim().is_empty() {
+        text.push_str(" It printed nothing.");
+        return text;
+    }
+    let start = (output.char_indices().rev())
+        .nth(MAX_OUTPUT - 1)
+        .map_or(0, |(start, _)| start);
+    if start > 0 {
+        text.push_str(&format!(
+            " These are the last {MAX_OUTPUT} characters of its output."
+        ));
+    }
+    text.push_str("\n\n");
+    text.push_str(&output[start..]);
+    text
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_folder_should_stay_inside_the_session() {
+        let inside = |given: &str| inside(Path::new("/p/acme-api"), given);
+        for (given, expected) in [
+            ("", ""),
+            (".", ""),
+            ("./web//src/", "web/src"),
+            ("/p/acme-api", ""),
+            ("/p/acme-api/web", "web"),
+        ] {
+            assert_eq!(inside(given), Some(expected.into()), "{given}");
+        }
+        for bad in [
+            "..",
+            "web/../..",
+            "/p",
+            "/p/acme-api2",
+            "/",
+            ".git/hooks",
+            "a\0b",
+        ] {
+            assert_eq!(inside(bad), None, "{bad}");
+        }
+    }
+
+    #[test]
+    fn a_result_should_end_with_the_end_of_the_output() {
+        let short = result(Some(0), 1_234, 1, "done\n");
+        assert_eq!(
+            short,
+            "The command ended with exit code 0 after 1.2 s. 1 value was hidden in the output.\
+             \n\ndone\n"
+        );
+        let long = result(None, 0, 0, &format!("start{}", "é".repeat(MAX_OUTPUT)));
+        assert!(!long.contains("start") && long.ends_with(&"é".repeat(MAX_OUTPUT)));
+        assert!(result(Some(1), 0, 0, "\n").ends_with("It printed nothing."));
+    }
+}

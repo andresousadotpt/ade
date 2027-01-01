@@ -14,9 +14,10 @@ export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: s
   const session = useSession(sessionId);
   const agent = useAgent(session?.agent);
   const waits = useSyncExternalStore(client.subscribeRequests, () => sessionId !== undefined && client.waiting(sessionId).messages.length > 0);
+  const ended = useSyncExternalStore(client.onFrame, () => sessionId !== undefined && client.turnEnded(sessionId));
   if (!session) return <header className="panel-header" />;
   const { id, title, branch, project, folder, settled } = session;
-  const canSettle = settled || (session.status === "done" && session.live && !waits);
+  const canSettle = settled || (session.live && !waits && (session.status === "done" || ((session.waiting === "value" || session.waiting === "command") && ended)));
   return (
     <header className="panel-header">
       <AgentIcon name={agent?.name ?? session.agent} icon={agent?.icon} />

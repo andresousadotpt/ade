@@ -151,3 +151,10 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 .viewer header button span { display: none; }
 .viewer > footer { padding-inline: 16px; }
 .rows .card.result { font-size: 1rem; line-height: 1.55; }
+
+/* A value or a command. It is answered on the computer. */
+.question-card.elsewhere { flex-direction: row; gap: 12px; padding: 12px 16px; }
+.elsewhere > .i { margin-top: 2px; color: var(--warning); }
+.elsewhere h2 { font-size: 1rem; line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
+.elsewhere p { margin: 0; color: var(--dim); }
+.variable-line { font-size: calc(13 * var(--u)); }

@@ -52,6 +52,8 @@ describe("notifications", () => {
     const running = session();
     expect(newsOf(running, session({ status: "done", statusAt: 2 }))).toBe("done");
     expect(newsOf(running, session({ status: "needs_you", statusAt: 2, waiting: "question" }))).toBe("question");
+    expect(newsOf(running, session({ status: "needs_you", statusAt: 2, waiting: "value" }))).toBe("value");
+    expect(newsOf(running, session({ status: "needs_you", statusAt: 2, waiting: "command" }))).toBe("command");
     const asks = session({ status: "needs_you", statusAt: 2, waiting: "approval" });
     expect([newsOf(asks, { ...asks, title: "Other" }), newsOf(asks, session({ statusAt: 3 })), newsOf(undefined, asks)]).toEqual([undefined, undefined, undefined]);
     // A whole turn between two looks.

@@ -14,7 +14,8 @@
     "sign-in-check": "node test/sign-in.ts",
     "phone-check": "node test/phone.ts",
     "settings-check": "node test/settings.ts",
-    "chat-check": "node test/chat.ts"
+    "chat-check": "node test/chat.ts",
+    "variables-check": "node test/variables.ts"
   },
   "devDependencies": {
     "@types/node": "^26.6.12",

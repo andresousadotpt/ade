@@ -25,8 +25,9 @@ use tokio::sync::{oneshot, watch};
 
 use crate::log;
 use crate::model::{
-    AskState, ChangeCounts, Event, EventBody, Image, Level, QuestionState, Queue, Reply, Row,
-    RowBody, Session, Status, Step, ToolState, Turn, Waiting,
+    AskState, Author, ChangeCounts, CommandState, Environment, Event, EventBody, Image, Level,
+    QuestionState, Queue, Reply, Row, RowBody, SecretState, Session, Status, Step, ToolState, Turn,
+    Waiting,
 };
 use crate::options::{self, Chosen, Offer};
 use crate::transcript::row_id;
@@ -95,7 +96,8 @@ CREATE TABLE IF NOT EXISTS outputs (
 );
 -- Sessions with a real agent. agent_session is the agent's own id, needed to continue it.
 -- base is the commit that was current at the start, or empty when there was none. rev and digest
--- belong to the last look at the changes. offers, chosen and queue are JSON.
+-- belong to the last look at the changes. offers, chosen and queue are JSON. project_key is the
+-- real path of the main repository. tool_server is the name of ADE's tools in this session.
 CREATE TABLE IF NOT EXISTS live (
     session       INTEGER PRIMARY KEY,
     folder        TEXT NOT NULL,
@@ -105,7 +107,9 @@ CREATE TABLE IF NOT EXISTS live (
     digest        TEXT,
     offers        TEXT,
     chosen        TEXT,
-    queue         TEXT
+    queue         TEXT,
+    project_key   TEXT,
+    tool_server   TEXT
 );
 -- What each agent offered for its last new session, as JSON.
 CREATE TABLE IF NOT EXISTS offers (
@@ -152,6 +156,31 @@ CREATE TABLE IF NOT EXISTS phones (
     added_at     INTEGER NOT NULL,
     last_seen_at INTEGER NOT NULL
 );
+-- Variables. sealed holds the value and everything that says what it is for, encrypted.
+CREATE TABLE IF NOT EXISTS variables (
+    id          TEXT PRIMARY KEY,
+    name        TEXT NOT NULL,
+    kind        TEXT NOT NULL,
+    project     TEXT,
+    environment TEXT,
+    sealed      BLOB NOT NULL,
+    rev         INTEGER NOT NULL,
+    created_at  INTEGER NOT NULL,
+    updated_at  INTEGER NOT NULL,
+    used_at     INTEGER
+);
+CREATE UNIQUE INDEX IF NOT EXISTS variables_by_place
+    ON variables (name, coalesce(project, ''), coalesce(environment, ''));
+-- The commands that used secrets. command never has a value in it.
+CREATE TABLE IF NOT EXISTS uses (
+    num       INTEGER PRIMARY KEY,
+    at        INTEGER NOT NULL,
+    session   TEXT NOT NULL,
+    agent     TEXT NOT NULL,
+    command   TEXT NOT NULL,
+    names     TEXT NOT NULL,
+    exit_code INTEGER
+);
 ";
 
 /// Columns that older databases do not have: the table, the name, and the rest.
@@ -171,6 +200,8 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("live", "offers", "TEXT"),
     ("live", "chosen", "TEXT"),
     ("live", "queue", "TEXT"),
+    ("live", "project_key", "TEXT"),
+    ("live", "tool_server", "TEXT"),
 ];
 
 /// A session and its number in the database.
@@ -184,6 +215,10 @@ pub struct Entry {
     pub queue: Arc<Queue>,
     /// The turn that runs, or the last one.
     pub turn: Option<Arc<LastTurn>>,
+    /// Which project its secrets belong to, and the name of ADE's tools. Nothing for a made-up
+    /// session, and for an older one until its agent starts.
+    pub project_key: Option<String>,
+    pub tool_server: Option<String>,
 }
 
 impl Entry {
@@ -194,6 +229,8 @@ impl Entry {
             options_rev: 0,
             queue: Arc::default(),
             turn: None,
+            project_key: None,
+            tool_server: None,
         }
     }
 }
@@ -227,6 +264,8 @@ pub struct Work {
     /// The turn ends with the last of these events.
     pub turn_ends: bool,
     pub abilities: Option<Abilities>,
+    /// The project and the name of ADE's tools, for a session from before they were noted.
+    pub place: Option<(Option<String>, String)>,
 }
 
 /// What an agent said that it can do.
@@ -286,6 +325,7 @@ impl Work {
             && !self.turn_starts
             && !self.turn_ends
             && self.abilities.is_none()
+            && self.place.is_none()
     }
 }
 
@@ -302,6 +342,9 @@ pub struct NewSession {
     pub model: Option<String>,
     /// The top folder of the copy that ADE made for it.
     pub copy: Option<String>,
+    /// Of the project, also when the session works in a copy.
+    pub project_key: Option<String>,
+    pub tool_server: String,
 }
 
 /// What the server must know to continue a session with a real agent.
@@ -610,6 +653,14 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
                 tx.prepare_cached("UPDATE live SET agent_session = ?2 WHERE session = ?1")?
                     .execute(params![entry.num, agent_session])?;
             }
+            if let Some((project_key, tool_server)) = &job.work.place {
+                tx.prepare_cached(
+                    "UPDATE live SET project_key = ?2, tool_server = ?3 WHERE session = ?1",
+                )?
+                .execute(params![entry.num, project_key, tool_server])?;
+                entry.project_key.clone_from(project_key);
+                entry.tool_server = Some(tool_server.clone());
+            }
             if let Some(abilities) = job.work.abilities {
                 save_abilities(&tx, entry, abilities)?;
             }
@@ -670,19 +721,22 @@ fn create_session(
     let used = sessions.values().chain(changed.values()).map(|e| e.num);
     let num = used.max().unwrap_or(0) + 1;
     conn.execute(
-        "INSERT INTO live (session, folder, base, chosen) VALUES (?1, ?2, ?3, ?4)",
+        "INSERT INTO live (session, folder, base, chosen, project_key, tool_server)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
         params![
             num,
             new.folder,
             new.base,
-            serde_json::to_string(&new.chosen)?
+            serde_json::to_string(&new.chosen)?,
+            new.project_key,
+            new.tool_server,
         ],
     )?;
     if let Some(copy) = &new.copy {
         save_copy(conn, copy, &new.project, id)?;
     }
     let abilities = read_abilities(conn, &new.agent)?;
-    Ok(Entry::new(
+    let mut entry = Entry::new(
         num,
         Session {
             id: id.to_owned(),
@@ -705,7 +759,10 @@ fn create_session(
             steers: abilities.is_some_and(|abilities| abilities.steers),
             sees_images: abilities.map(|abilities| abilities.sees_images),
         },
-    ))
+    );
+    entry.project_key.clone_from(&new.project_key);
+    entry.tool_server = Some(new.tool_server.clone());
+    Ok(entry)
 }
 
 fn save_abilities(conn: &Connection, entry: &mut Entry, new: Abilities) -> Result<()> {
@@ -798,7 +855,8 @@ fn save_options(conn: &Connection, entry: &mut Entry, new: &Options) -> Result<(
     Ok(())
 }
 
-/// Ends the turns that a previous server left open. Made-up sessions are left alone.
+/// Ends the turns that a previous server left open, and everything that waits for the user. Made-up
+/// sessions are left alone.
 fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions) -> Result<()> {
     let tx = conn.transaction()?;
     let working = |entry: &&mut Entry| entry.session.live && entry.session.status != Status::Done;
@@ -806,7 +864,8 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions) -> Result<()>
         let open: Vec<(String, String)> = tx
             .prepare(
                 "SELECT id, body ->> 'type' FROM rows WHERE session = ?1
-                   AND (body ->> 'done' = 0 OR body ->> 'state' IN ('running', 'open'))
+                   AND (body ->> 'done' = 0
+                        OR body ->> 'state' IN ('running', 'open', 'waiting'))
                  ORDER BY idx",
             )?
             .query_map([entry.num], |row| Ok((row.get(0)?, row.get(1)?)))?
@@ -824,6 +883,18 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions) -> Result<()>
                     result: Reply::Cancelled,
                     content: None,
                 },
+                "secret" => EventBody::SecretEnd {
+                    row_id,
+                    state: SecretState::Cancelled,
+                    saved_for: None,
+                },
+                "command" => EventBody::CommandEnd {
+                    row_id,
+                    state: CommandState::Cancelled,
+                    exit_code: None,
+                    ms: None,
+                    hidden: 0,
+                },
                 _ => EventBody::ToolEnd {
                     row_id,
                     ok: false,
@@ -834,12 +905,19 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions) -> Result<()>
                 },
             })
             .collect();
-        bodies.push(EventBody::Notice {
-            row_id: row_id("notice"),
-            level: Level::Error,
-            text: "ADE stopped while the agent was working".to_owned(),
-            action: None,
-        });
+        // A secret or a command can stay open after the turn. Then the agent lost no work.
+        let worked = entry
+            .turn
+            .as_ref()
+            .is_none_or(|last| last.turn.end.is_none());
+        if worked {
+            bodies.push(EventBody::Notice {
+                row_id: row_id("notice"),
+                level: Level::Error,
+                text: "ADE stopped while the agent was working".to_owned(),
+                action: None,
+            });
+        }
         bodies.push(EventBody::Status {
             status: Status::Done,
         });
@@ -864,10 +942,12 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             row_id,
             text,
             images,
+            from,
         } => {
             let row = RowBody::User {
                 text: text.clone(),
                 images: images.clone(),
+                from: *from,
             };
             session.settled = false;
             save_uses(conn, num, session.row_count, images)?;
@@ -1079,6 +1159,91 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             saved.clone_from(content);
             finish_row(conn, num, row_id, seq, &row)?;
         }
+        EventBody::Secret {
+            row_id,
+            name,
+            reason,
+            used_for,
+            environment,
+            project,
+        } => {
+            let row = RowBody::Secret {
+                name: name.clone(),
+                reason: reason.clone(),
+                used_for: used_for.clone(),
+                environment: *environment,
+                project: project.clone(),
+                state: SecretState::Waiting,
+                saved_for: None,
+            };
+            insert_row(conn, num, session, row_id, seq, ts, &row)?;
+        }
+        EventBody::SecretEnd {
+            row_id,
+            state: new,
+            saved_for: place,
+        } => {
+            let mut row = read_body(conn, num, row_id)?;
+            let RowBody::Secret {
+                state, saved_for, ..
+            } = &mut row
+            else {
+                bail!("a secret ended in a row that is not a secret");
+            };
+            (*state, *saved_for) = (*new, *place);
+            finish_row(conn, num, row_id, seq, &row)?;
+        }
+        EventBody::Command {
+            row_id,
+            command,
+            names,
+            environment,
+            folder,
+            changed_files,
+            state,
+        } => {
+            let row = RowBody::Command {
+                command: command.clone(),
+                names: names.clone(),
+                environment: *environment,
+                folder: folder.clone(),
+                state: *state,
+                exit_code: None,
+                ms: None,
+                hidden: 0,
+                changed_files: *changed_files,
+            };
+            insert_row(conn, num, session, row_id, seq, ts, &row)?;
+        }
+        EventBody::CommandStart { row_id } => {
+            let mut row = read_body(conn, num, row_id)?;
+            let RowBody::Command { state, .. } = &mut row else {
+                bail!("a command started in a row that is not a command");
+            };
+            *state = CommandState::Running;
+            finish_row(conn, num, row_id, seq, &row)?;
+        }
+        EventBody::CommandEnd {
+            row_id,
+            state: new,
+            exit_code: code,
+            ms: time,
+            hidden: count,
+        } => {
+            let mut row = read_body(conn, num, row_id)?;
+            let RowBody::Command {
+                state,
+                exit_code,
+                ms,
+                hidden,
+                ..
+            } = &mut row
+            else {
+                bail!("a command ended in a row that is not a command");
+            };
+            (*state, *exit_code, *ms, *hidden) = (*new, *code, *time, *count);
+            finish_row(conn, num, row_id, seq, &row)?;
+        }
         EventBody::Status { status } => {
             if session.status != *status {
                 session.status_at = ts;
@@ -1141,7 +1306,7 @@ fn save_uses(conn: &Connection, num: i64, index: i64, images: &[Image]) -> Resul
     Ok(())
 }
 
-fn read_body(conn: &Connection, num: i64, row_id: &str) -> Result<RowBody> {
+pub fn read_body(conn: &Connection, num: i64, row_id: &str) -> Result<RowBody> {
     let body: String = conn
         .prepare_cached("SELECT body FROM rows WHERE session = ?1 AND id = ?2")?
         .query_row(params![num, row_id], |row| row.get(0))?;
@@ -1184,6 +1349,8 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
         s.waiting.map(|waiting| match waiting {
             Waiting::Approval => "approval",
             Waiting::Question => "question",
+            Waiting::Value => "value",
+            Waiting::Command => "command",
         }),
         s.settled,
         s.branch,
@@ -1225,6 +1392,8 @@ const SESSION_COLUMNS: &str =
     "num, id, title, project, agent, status, last_seq, row_count, updated_at,
      (SELECT folder FROM live WHERE live.session = sessions.num) AS folder,
      (SELECT queue FROM live WHERE live.session = sessions.num) AS queue,
+     (SELECT project_key FROM live WHERE live.session = sessions.num) AS project_key,
+     (SELECT tool_server FROM live WHERE live.session = sessions.num) AS tool_server,
      status_at, waiting, settled, branch, worktree, changes, model, steers, sees_images";
 
 fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
@@ -1240,6 +1409,8 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     queue.paused = !queue.messages.is_empty();
     Ok(Entry {
         queue: Arc::new(queue),
+        project_key: row.get("project_key")?,
+        tool_server: row.get("tool_server")?,
         ..Entry::new(
             row.get("num")?,
             Session {
@@ -1259,6 +1430,8 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
                 status_at: row.get("status_at")?,
                 waiting: waiting.map(|waiting| match waiting.as_str() {
                     "question" => Waiting::Question,
+                    "value" => Waiting::Value,
+                    "command" => Waiting::Command,
                     _ => Waiting::Approval,
                 }),
                 settled: row.get("settled")?,
@@ -1292,6 +1465,8 @@ pub struct Page {
     pub rows: Vec<Row>,
     /// Of the running turn.
     pub plan: Option<Vec<Step>>,
+    /// The secrets and commands that wait for the user, also when they are not in `rows`.
+    pub open: Vec<Row>,
 }
 
 /// Rows from `start`, or the last rows.
@@ -1312,18 +1487,23 @@ pub fn read_rows(conn: &Connection, num: i64, start: Option<i64>, limit: i64) ->
     let mut found = statement.query(params![num, start, start.saturating_add(limit)])?;
     let mut rows = Vec::new();
     while let Some(row) = found.next()? {
-        let mut row = Row {
-            id: row.get(0)?,
-            index: row.get(1)?,
-            first_seq: row.get(2)?,
-            last_seq: row.get(3)?,
-            ts: row.get(4)?,
-            body: serde_json::from_str(row.get_ref(5)?.as_str()?)?,
-        };
+        let mut row = read_row(row)?;
         if let RowBody::Text { text, done: false } = &mut row.body {
             *text = join_text(&tx, num, &row.id, row.first_seq, row.last_seq)?;
         }
         rows.push(row);
+    }
+    // Nothing waits in a session that is done, and this looks at every row.
+    let mut open = Vec::new();
+    if session.live && session.status == Status::NeedsYou {
+        let mut statement = tx.prepare_cached(
+            "SELECT id, idx, first_seq, last_seq, ts, body FROM rows
+             WHERE session = ?1 AND body ->> 'state' = 'waiting' ORDER BY idx",
+        )?;
+        let mut found = statement.query([num])?;
+        while let Some(row) = found.next()? {
+            open.push(read_row(row)?);
+        }
     }
     let plan = match turns::read_last(&tx, num)? {
         Some(LastTurn {
@@ -1340,6 +1520,18 @@ pub fn read_rows(conn: &Connection, num: i64, start: Option<i64>, limit: i64) ->
         session,
         rows,
         plan,
+        open,
+    })
+}
+
+fn read_row(row: &rusqlite::Row<'_>) -> Result<Row> {
+    Ok(Row {
+        id: row.get(0)?,
+        index: row.get(1)?,
+        first_seq: row.get(2)?,
+        last_seq: row.get(3)?,
+        ts: row.get(4)?,
+        body: serde_json::from_str(row.get_ref(5)?.as_str()?)?,
     })
 }
 
@@ -1373,6 +1565,28 @@ fn join_text(conn: &Connection, num: i64, row_id: &str, first: i64, last: i64) -
         text.push_str(piece.get_ref(0)?.as_str()?);
     }
     Ok(text)
+}
+
+/// A row of ADE itself, for an answer of the user.
+pub enum OwnRow {
+    /// With the environment that the agent asked for.
+    Secret(Environment),
+    Command,
+}
+
+/// Nothing when the session has no such row.
+pub fn read_own_row(conn: &Connection, num: i64, row_id: &str) -> Result<Option<OwnRow>> {
+    let body: Option<String> = conn
+        .prepare_cached("SELECT body FROM rows WHERE session = ?1 AND id = ?2")?
+        .query_row(params![num, row_id], |row| row.get(0))
+        .optional()?;
+    Ok(
+        match body.as_deref().map(serde_json::from_str).transpose()? {
+            Some(RowBody::Secret { environment, .. }) => Some(OwnRow::Secret(environment)),
+            Some(RowBody::Command { .. }) => Some(OwnRow::Command),
+            _ => None,
+        },
+    )
 }
 
 pub fn read_output(conn: &Connection, num: i64, row_id: &str) -> Result<Option<String>> {
@@ -1414,9 +1628,12 @@ pub fn read_offers(conn: &Connection, agent: &str) -> Result<Vec<Offer>> {
         .unwrap_or_default())
 }
 
-/// The last message of the user, if the agent refused it because nobody was signed in. This looks
-/// at how the last turn ended, so it also works after a restart, and only once.
-pub fn read_refused_message(conn: &Connection, num: i64) -> Result<Option<(String, Vec<Image>)>> {
+/// A message that can go to the agent again.
+pub type Message = (String, Vec<Image>, Option<Author>);
+
+/// The last message of the user or of ADE, if the agent refused it because nobody was signed in.
+/// This looks at how the last turn ended, so it also works after a restart, and only once.
+pub fn read_refused_message(conn: &Connection, num: i64) -> Result<Option<Message>> {
     let refused: bool = conn.query_row(
         "SELECT EXISTS (
            SELECT 1
@@ -1443,7 +1660,7 @@ pub fn read_refused_message(conn: &Connection, num: i64) -> Result<Option<(Strin
         .optional()?;
     Ok(
         match body.map(|body| serde_json::from_str(&body)).transpose()? {
-            Some(RowBody::User { text, images }) => Some((text, images)),
+            Some(RowBody::User { text, images, from }) => Some((text, images, from)),
             _ => None,
         },
     )

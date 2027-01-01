@@ -7,7 +7,7 @@ import { getScreen, loadPanels, panels, start, subscribeScreen } from "./app.ts"
 import { ChatHeader } from "./chat-header.tsx";
 import { Composer } from "./composer.tsx";
 import { NewSession } from "./new-session.tsx";
-import { Question } from "./question.tsx";
+import { OpenCard } from "./open-card.tsx";
 import { LeftRail, RightRail } from "./rails.tsx";
 import { Sessions } from "./sessions.tsx";
 import { Side } from "./side.tsx";
@@ -30,7 +30,7 @@ function App() {
                 <ChatHeader sessionId={sessionId} />
                 <Transcript />
                 {sessionId && <AboveComposer sessionId={sessionId} />}
-                {sessionId && <Question sessionId={sessionId} />}
+                {sessionId && <OpenCard sessionId={sessionId} />}
                 {sessionId && <Composer sessionId={sessionId} />}
               </section>
             )}

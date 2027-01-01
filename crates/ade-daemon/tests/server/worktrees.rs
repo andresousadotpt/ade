@@ -8,12 +8,12 @@ use serde_json::{Value, json};
 use crate::agents::{Home, text};
 use crate::changes::{commit_all, git, repository};
 
-fn copies(home: &Home) -> PathBuf {
+pub fn copies(home: &Home) -> PathBuf {
     let data = home.folder.path().canonicalize().unwrap();
     data.join("worktrees/project")
 }
 
-fn task(text: &str) -> Value {
+pub fn task(text: &str) -> Value {
     json!({ "agent": "fake", "text": text, "worktree": true })
 }
 

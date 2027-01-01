@@ -14,19 +14,24 @@ import { Model } from "./model.tsx";
 const STOP_AGAIN = 3_000;
 const mac = navigator.userAgent.includes("Mac");
 
-type AgentState = "no" | "idle" | "working" | "steers";
-/** What the composer needs to know about its session: "no" when it is made up, or what its agent does. "steers" means that it works and can read a message in between. */
+type AgentState = "no" | "idle" | "waits" | "working" | "steers";
+/**
+ * What the composer needs to know about its session: "no" when it is made up, or what its agent does. "steers" means that it
+ * works and can read a message in between. "waits" means that the turn is over, and a value or a command is still open.
+ */
 function agentState(sessionId: string): AgentState {
   const session = client.sessions().find((s) => s.id === sessionId);
   if (!session?.live) return "no";
+  if (session.status === "needs_you" && (session.waiting === "value" || session.waiting === "command") && client.turnEnded(sessionId)) return "waits";
   return session.status === "done" ? "idle" : session.steers ? "steers" : "working";
 }
 
-const PLACEHOLDER: Record<AgentState, string> = { no: "Steer the agent", idle: "Send a message", working: "Write the next message", steers: "Steer the agent" };
+const PLACEHOLDER: Record<AgentState, string> = { no: "Steer the agent", idle: "Send a message", waits: "Send a message", working: "Write the next message", steers: "Steer the agent" };
 /** When the agent reads it: what Enter and the button do, and what Enter with Cmd does. */
 const SEND = {
   no: { now: "Send", other: undefined },
   idle: { now: "Send", other: undefined },
+  waits: { now: "Send", other: undefined },
   steers: { now: "Send at next step", other: "Send after this turn" },
   working: { now: "Send after this turn", other: "Stop and send" },
 } as const;
@@ -39,7 +44,7 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
   const field = useRef<HTMLTextAreaElement>(null);
   const connected = useSyncExternalStore(client.subscribeConnected, client.isConnected);
   const problem = useSyncExternalStore(client.subscribeRequests, () => client.problem(sessionId));
-  const agent = useSyncExternalStore(client.subscribeSessions, () => agentState(sessionId));
+  const agent = useSyncExternalStore(client.onFrame, () => agentState(sessionId));
   const attached = useAttachments(sessionId).all.length > 0;
   const [hasText, setHasText] = useState(false);
   const [dragged, setDragged] = useState(false);
@@ -121,7 +126,7 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
         {!entry.phone && live && <Model sessionId={sessionId} />}
         <span role="status">{problem || (connected || entry.phone ? "" : "Reconnecting")}</span>
         {live && <AttachButtons draft={sessionId} />}
-        {works && <Stop key={sessionId} sessionId={sessionId} connected={connected} />}
+        {(works || agent === "waits") && <Stop key={sessionId} sessionId={sessionId} connected={connected} />}
         {(!works || full) && (
           <button
             type="button" className={full ? "primary" : "secondary nothing"} data-testid="send" onClick={() => send()}

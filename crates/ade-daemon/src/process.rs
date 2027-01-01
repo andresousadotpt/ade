@@ -1,19 +1,20 @@
-//! The process of one agent: how it starts, and how it surely ends.
+//! The process of one agent, or of one command that the user approved: how it starts, and how it
+//! surely ends.
 //!
-//! The agent leads its own process group. Its number stays reserved until the process is
+//! It leads its own process group. Its number stays reserved until the process is
 //! collected, so the group is always ended before that. Otherwise a signal could reach a
 //! stranger that got the same number.
 
 use std::ffi::OsString;
 use std::io;
-use std::os::fd::BorrowedFd;
+use std::os::fd::{BorrowedFd, OwnedFd};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
 use std::time::Duration;
 
 use rustix::io::{Errno, FdFlags, fcntl_setfd};
-use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, kill_process_group, waitid};
+use rustix::process::{Pid, Signal, WaitId, WaitIdOptions, fchdir, kill_process_group, waitid};
 use serde::Deserialize;
 use tokio::io::{AsyncReadExt, AsyncWriteExt};
 use tokio::process::{Child, ChildStderr, ChildStdout};
@@ -21,10 +22,12 @@ use tokio::sync::{OwnedSemaphorePermit, mpsc, watch};
 
 use crate::acp::{Broken, Lines};
 use crate::describe::visible_text;
-use crate::log;
+use crate::{environment, log};
 
 /// How long an agent gets to end by itself. The server gives all its tasks 3 seconds.
 const GRACE: Duration = Duration::from_millis(1_500);
+/// How long output may still arrive after the program has ended.
+pub const LAST_OUTPUT: Duration = Duration::from_millis(500);
 /// How much of the agent's errors goes to standard error.
 const MAX_ERRORS: usize = 64 * 1024;
 /// How many messages may wait for an agent that does not read.
@@ -43,6 +46,9 @@ pub struct Program {
     pub ask_mode: Option<String>,
     /// A picture of the agent: an SVG file, seen from the folder of the file of `--agents`.
     pub icon: Option<PathBuf>,
+    /// The names of variables of this server that the agent needs for its own sign-in.
+    #[serde(default)]
+    pub env: Vec<String>,
 }
 
 /// The names of the variables that are only for ADE. No program that it starts may get them.
@@ -60,21 +66,87 @@ pub enum Errors {
     Hide,
 }
 
-/// A running agent. Dropping it ends its process group at once.
-pub struct Process {
+/// A program and everything that it starts. Dropping it ends its process group at once.
+pub struct Group {
     child: Child,
-    group: Pid,
+    leader: Pid,
+    exited: watch::Receiver<bool>,
+}
+
+impl Group {
+    /// `folder` is an open folder to start in, when the path alone is not safe enough.
+    pub fn start(mut command: std::process::Command, folder: Option<OwnedFd>) -> io::Result<Self> {
+        command.process_group(0);
+        prepare(&mut command, folder)?;
+        let child = tokio::process::Command::from(command).spawn()?;
+        let leader = child
+            .id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(Pid::from_raw)
+            .ok_or_else(|| io::Error::other("the process has no number"))?;
+        let (tell, exited) = watch::channel(false);
+        std::thread::Builder::new()
+            .name("agent-wait".into())
+            .stack_size(256 * 1024)
+            .spawn(move || {
+                end_group_after(leader);
+                let _ = tell.send(true);
+            })
+            .inspect_err(|_| {
+                let _ = kill_process_group(leader, Signal::KILL);
+            })?;
+        Ok(Self {
+            child,
+            leader,
+            exited,
+        })
+    }
+
+    /// Waits until the leader has ended, and its whole group with it.
+    pub fn ended(&self) -> impl Future<Output = ()> + use<> {
+        let mut exited = self.exited.clone();
+        async move {
+            let _ = exited.wait_for(|exited| *exited).await;
+        }
+    }
+
+    /// Asks the whole group to end, and forces what is left after a moment. Gives the exit code,
+    /// unless a signal ended the leader.
+    pub async fn end(mut self) -> Option<i32> {
+        if !*self.exited.borrow() {
+            let _ = kill_process_group(self.leader, Signal::TERM);
+        }
+        if tokio::time::timeout(GRACE, self.ended()).await.is_err() {
+            let _ = kill_process_group(self.leader, Signal::KILL);
+            self.ended().await;
+        }
+        self.child.wait().await.ok()?.code()
+    }
+}
+
+impl Drop for Group {
+    fn drop(&mut self) {
+        if !*self.exited.borrow() {
+            let _ = kill_process_group(self.leader, Signal::KILL);
+        }
+    }
+}
+
+/// A running agent.
+pub struct Process {
+    group: Group,
     lines: Lines<ChildStdout>,
     input: mpsc::Sender<Vec<u8>>,
-    exited: watch::Receiver<bool>,
     /// Its place among the agents that may run at the same time.
     _slot: OwnedSemaphorePermit,
 }
 
 impl Process {
+    /// `variables` are added to the clean environment of an agent.
     pub fn start(
         program: &Program,
         folder: &Path,
+        variables: &[(&str, &str)],
         slot: OwnedSemaphorePermit,
         errors: Errors,
     ) -> io::Result<Self> {
@@ -82,40 +154,21 @@ impl Process {
         command
             .args(&program.args)
             .current_dir(folder)
+            .env_clear()
+            .envs(variables.iter().copied())
+            .envs(environment::for_agent(&program.env))
             .env("PWD", folder)
-            .process_group(0)
             .stdin(Stdio::piped())
             .stdout(Stdio::piped())
             .stderr(match errors {
                 Errors::Log => Stdio::piped(),
                 Errors::Hide => Stdio::null(),
             });
-        for variable in own_variables() {
-            command.env_remove(variable);
-        }
-        close_other_files(&mut command)?;
-
-        let mut child = tokio::process::Command::from(command).spawn()?;
-        let missing = || io::Error::other("the process has no number or streams");
-        let group = child
-            .id()
-            .and_then(|id| i32::try_from(id).ok())
-            .and_then(Pid::from_raw)
-            .ok_or_else(missing)?;
-        let (tell, exited) = watch::channel(false);
-        std::thread::Builder::new()
-            .name("agent-wait".into())
-            .stack_size(256 * 1024)
-            .spawn(move || {
-                end_group_after(group);
-                let _ = tell.send(true);
-            })
-            .inspect_err(|_| {
-                let _ = kill_process_group(group, Signal::KILL);
-            })?;
+        let mut group = Group::start(command, None)?;
+        let missing = || io::Error::other("the process has no streams");
 
         let (input, mut waiting) = mpsc::channel::<Vec<u8>>(MAX_WAITING);
-        let mut stdin = child.stdin.take().ok_or_else(missing)?;
+        let mut stdin = group.child.stdin.take().ok_or_else(missing)?;
         tokio::spawn(async move {
             while let Some(line) = waiting.recv().await {
                 if stdin.write_all(&line).await.is_err() {
@@ -124,22 +177,20 @@ impl Process {
                 }
             }
         });
-        let stdout = child.stdout.take().ok_or_else(missing)?;
-        if let Some(stderr) = child.stderr.take() {
+        let stdout = group.child.stdout.take().ok_or_else(missing)?;
+        if let Some(stderr) = group.child.stderr.take() {
             tokio::spawn(copy_errors(program.name.clone(), stderr));
         }
         Ok(Self {
-            child,
             group,
             lines: Lines::new(stdout),
             input,
-            exited,
             _slot: slot,
         })
     }
 
     pub fn id(&self) -> i32 {
-        self.group.as_raw_nonzero().get()
+        self.group.leader.as_raw_nonzero().get()
     }
 
     /// Queues one message. Fails when the agent does not read.
@@ -151,12 +202,12 @@ impl Process {
 
     /// The next line. Nothing is lost when the caller stops waiting and calls again.
     pub async fn next_line(&mut self) -> Result<Vec<u8>, Broken> {
-        let mut exited = self.exited.clone();
+        let exited = self.group.ended();
         let ended = async move {
-            let _ = exited.wait_for(|exited| *exited).await;
+            exited.await;
             // Its last output arrives first, and then the end of it. Only a program that left
             // the group could still hold the output open.
-            tokio::time::sleep(Duration::from_millis(500)).await;
+            tokio::time::sleep(LAST_OUTPUT).await;
         };
         tokio::select! {
             biased;
@@ -165,30 +216,11 @@ impl Process {
         }
     }
 
-    /// Asks the whole group to end, and forces what is left after a moment.
-    pub async fn end(mut self) {
+    /// Ends the agent and everything that it started.
+    pub async fn end(self) {
         // Closes the agent's input, which is how a client says goodbye.
-        self.input = mpsc::channel(1).0;
-        if !*self.exited.borrow() {
-            let _ = kill_process_group(self.group, Signal::TERM);
-        }
-        let mut exited = self.exited.clone();
-        if tokio::time::timeout(GRACE, exited.wait_for(|exited| *exited))
-            .await
-            .is_err()
-        {
-            let _ = kill_process_group(self.group, Signal::KILL);
-            let _ = exited.wait_for(|exited| *exited).await;
-        }
-        let _ = self.child.wait().await;
-    }
-}
-
-impl Drop for Process {
-    fn drop(&mut self) {
-        if !*self.exited.borrow() {
-            let _ = kill_process_group(self.group, Signal::KILL);
-        }
+        drop(self.input);
+        self.group.end().await;
     }
 }
 
@@ -208,15 +240,19 @@ pub fn end_group_after(leader: Pid) {
     }
 }
 
-/// Makes sure that the agent gets no file of this server except its own three streams. Files are
-/// normally marked for this when they are opened, but on a Mac the mark of a socket comes a moment
-/// later, and a process that starts in between would keep the socket.
-fn close_other_files(command: &mut std::process::Command) -> io::Result<()> {
+/// Makes sure that the program starts in this folder, if there is one, and that it gets no file of
+/// this server except its own three streams. Files are normally marked for this when they are
+/// opened, but on a Mac the mark of a socket comes a moment later, and a process that starts in
+/// between would keep the socket.
+fn prepare(command: &mut std::process::Command, folder: Option<OwnedFd>) -> io::Result<()> {
     let highest = std::fs::read_dir("/dev/fd")?
         .filter_map(|entry| entry.ok()?.file_name().to_str()?.parse::<i32>().ok())
         .max()
         .unwrap_or(0);
     let mark = move || {
+        if let Some(folder) = &folder {
+            fchdir(folder)?;
+        }
         // Files opened since then get the lowest free numbers, so a small margin is enough.
         for number in 3..highest + 256 {
             // SAFETY: the number is used only for this call, which fails if no file has it.

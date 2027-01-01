@@ -3,11 +3,11 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { PhoneDoor } from "./fake-phone-door.ts";
-import type { AdeEvent, Agent, AgentOption, Changes, ClientMessage, FolderInfo, Image, NewSession, PlanEntry, Row, ServerMessage, Session, Turn, Waiting } from "../src/protocol.ts";
+import type { AdeEvent, Agent, AgentOption, Changes, ClientMessage, FolderInfo, Image, NewSession, NewVariable, PlanEntry, Project, Row, SecretAnswer, ServerMessage, Session, Turn, Use, Variable, Waiting } from "../src/protocol.ts";
 
 type NewEvent = AdeEvent extends infer E ? (E extends unknown ? Omit<E, "seq" | "ts"> : never) : never;
 
-/** The contracts from docs/speed-test.md, docs/real-agent.md, docs/phone.md, docs/sessions.md and docs/chat.md, kept in memory, with ways to misbehave. */
+/** The contracts from docs/speed-test.md, docs/real-agent.md, docs/phone.md, docs/sessions.md, docs/chat.md and docs/variables.md, kept in memory, with ways to misbehave. */
 export class FakeServer {
   readonly token = "test-token";
   url = "";
@@ -40,6 +40,14 @@ export class FakeServer {
   readonly texts = new Map<string, string>();
   readonly requests: string[] = [];
   readonly received: ClientMessage[] = [];
+  variables: Variable[] = [];
+  projects: Project[] = [];
+  broken: string[] = [];
+  uses: Use[] = [];
+  /** The values that came in, by the name of the variable or the id of the row. The real server never gives them back. */
+  readonly values = new Map<string, string>();
+  /** What a command prints, and how often a value was taken out of it. */
+  command = { output: "", hidden: 0, exitCode: 0, ms: 4_100 };
   /** Where phones connect, if there is such a place. */
   phones: PhoneDoor | undefined;
 
@@ -61,10 +69,62 @@ export class FakeServer {
         const [status, body] = this.phones?.manage(req.method!, url.pathname) ?? (url.pathname === "/phones" ? [200, { address: null, port: null, phones: [] }] : [409, { error: "Phones are off" }]);
         return void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(body));
       }
+      // Not for a phone.
+      if (url.pathname.startsWith("/variables") || /^\/sessions\/[^/]+\/(secrets|commands)\//.test(url.pathname)) {
+        const body = Buffer.concat(await req.toArray()).toString();
+        const [status, answer] = req.method === "GET" ? [200, { variables: this.variables, projects: this.projects, broken: this.broken, uses: this.uses }] : this.#change(url.pathname, body === "" ? {} : JSON.parse(body));
+        return void res.writeHead(status, { "content-type": "application/json" }).end(JSON.stringify(answer));
+      }
       await this.handle(req, res, url);
     });
     this.#ws = new WebSocketServer({ server: this.#http, path: "/ws" });
     this.#ws.on("connection", (socket) => this.accept(socket));
+  }
+
+  #change(path: string, body: any): [number, object] {
+    const [, place, id, kind, rowId] = path.split("/");
+    if (place === "variables" && id === undefined) {
+      const { variables, replace } = body as { variables: NewVariable[]; replace: boolean };
+      const same = ({ name, project, environment }: NewVariable) => this.variables.find((v) => v.name === name && (v.project?.key ?? null) === project && v.environment === environment);
+      const names = variables.filter(same).map(({ name }) => name);
+      if (names.length > 0 && !replace) return [409, { error: "They exist already", names }];
+      for (const one of variables) this.#store(same(one), one);
+    } else if (place === "variables") {
+      const variable = this.variables.find((v) => v.id === id);
+      if (!variable) return [404, { error: "This variable is not there any more" }];
+      if (kind === "remove") this.variables = this.variables.filter((v) => v !== variable);
+      else if (variable.kind === "secret" && body.kind === "plain") return [400, { error: "A secret can't become plain" }];
+      else this.#store(variable, { name: variable.name, kind: variable.kind, value: variable.value ?? "", ...body });
+    } else {
+      const row = this.rows(id!).find((r) => r.id === rowId);
+      if (row?.type !== "secret" && row?.type !== "command") return [404, { error: "This is not there any more" }];
+      if (row.state !== "waiting") return [409, { error: "This is not open any more" }];
+      if (row.type === "secret") {
+        const answer = body as SecretAnswer;
+        if (answer.result !== "declined") this.values.set(row.id, answer.value);
+        this.add(id!, { kind: "secret_end", rowId: row.id, state: answer.result, savedFor: answer.result === "saved" ? { allProjects: answer.allProjects, environment: answer.environment } : null });
+        if (answer.result === "saved") this.#store(undefined, { name: row.name, kind: "secret", value: answer.value, project: answer.allProjects ? null : (this.projects[0]?.key ?? null), environment: answer.environment });
+      } else if (body.answer === "no") this.add(id!, { kind: "command_end", rowId: row.id, state: "refused", exitCode: null, ms: null, hidden: 0 });
+      else {
+        const { output, ...end } = this.command;
+        this.texts.set(row.id, output);
+        this.add(id!, { kind: "command_start", rowId: row.id }, { kind: "command_end", rowId: row.id, state: "done", ...end });
+      }
+    }
+    this.send({ type: "variables" });
+    return [200, { ok: true }];
+  }
+
+  #store(old: Variable | undefined, { name, kind, value, project, environment }: Pick<NewVariable, "name" | "kind" | "value"> & Partial<NewVariable>): void {
+    const at = Date.now();
+    this.values.set(name, value);
+    const variable: Variable = {
+      id: old?.id ?? `v${this.values.size}-${this.variables.length}`, name, kind, value: kind === "plain" ? value : null,
+      project: old ? old.project : (this.projects.find(({ key }) => key === project) ?? null), environment: old ? old.environment : (environment ?? null),
+      createdAt: old?.createdAt ?? at, updatedAt: at, usedAt: null,
+    };
+    this.broken = this.broken.filter((id) => id !== variable.id);
+    this.variables = old ? this.variables.map((v) => (v === old ? variable : v)) : [...this.variables, variable];
   }
 
   /** Answers what the desktop and a phone may both ask, and making a session. */
@@ -112,7 +172,7 @@ export class FakeServer {
     const all = this.rows(id);
     const limit = Math.min(200, Number(url.searchParams.get("limit") ?? 100));
     const start = url.searchParams.has("start") ? Number(url.searchParams.get("start")) : Math.max(0, all.length - limit);
-    const body = JSON.stringify({ session: this.session(id), rows: all.slice(start, start + limit), seq: this.lastSeq(id), plan: this.plans.get(id) ?? null });
+    const body = JSON.stringify({ session: this.session(id), rows: all.slice(start, start + limit), seq: this.lastSeq(id), plan: this.plans.get(id) ?? null, open: all.filter((row) => (row.type === "secret" || row.type === "command") && row.state === "waiting") });
     await this.beforeRows();
     res.writeHead(200, { "content-type": "application/json" }).end(body);
   }
@@ -229,7 +289,7 @@ export class FakeServer {
     for (const e of this.#events.get(id) ?? []) {
       if (e.kind === "status") continue;
       const base = { id: e.rowId, index: rows.length, firstSeq: e.seq, lastSeq: e.seq, ts: e.ts };
-      if (e.kind === "user") rows.push({ ...base, type: "user", text: e.text, ...(e.images ? { images: e.images } : {}) });
+      if (e.kind === "user") rows.push({ ...base, type: "user", text: e.text, ...(e.images ? { images: e.images } : {}), ...(e.from ? { from: e.from } : {}) });
       else if (e.kind === "plan" && !find(e.rowId)) rows.push({ ...base, type: "plan", entries: e.entries });
       else if (e.kind === "image" && !find(e.rowId)) rows.push({ ...base, type: "images", images: [e.image] });
       else if (e.kind === "text_start") rows.push({ ...base, type: "text", text: "", done: false });
@@ -238,6 +298,8 @@ export class FakeServer {
       else if (e.kind === "ask")
         rows.push({ ...base, type: "ask", title: e.title, detail: e.detail, detailBytes: e.detailBytes, options: e.options, state: "open", answer: null });
       else if (e.kind === "question") rows.push({ ...base, type: "question", message: e.message, fields: e.fields, state: "open", content: null });
+      else if (e.kind === "secret") rows.push({ ...base, type: "secret", name: e.name, reason: e.reason, usedFor: e.usedFor, environment: e.environment, project: e.project, state: "waiting", savedFor: null });
+      else if (e.kind === "command") rows.push({ ...base, type: "command", command: e.command, names: e.names, environment: e.environment, folder: e.folder, changedFiles: e.changedFiles, state: e.state, exitCode: null, ms: null, hidden: 0 });
       else if (e.kind === "notice") rows.push({ ...base, type: "notice", level: e.level, text: e.text, ...(e.action ? { action: e.action } : {}) });
       else {
         const row = find(e.rowId);
@@ -247,6 +309,9 @@ export class FakeServer {
         if (e.kind === "tool_update" && row.type === "tool") Object.assign(row, { verb: e.verb, target: e.target });
         if (e.kind === "ask_end" && row.type === "ask") Object.assign(row, { state: e.answer === null ? "cancelled" : "answered", answer: e.answer });
         if (e.kind === "question_end" && row.type === "question") Object.assign(row, { state: e.result, content: e.content });
+        if (e.kind === "secret_end" && row.type === "secret") Object.assign(row, { state: e.state, savedFor: e.savedFor });
+        if (e.kind === "command_start" && row.type === "command") row.state = "running";
+        if (e.kind === "command_end" && row.type === "command") Object.assign(row, { state: e.state, exitCode: e.exitCode, ms: e.ms, hidden: e.hidden });
         if (e.kind === "tool_end" && row.type === "tool")
           Object.assign(row, { state: e.ok ? "ok" : "failed", result: e.result, preview: e.preview, outputBytes: e.outputBytes, ...(e.images ? { images: e.images } : {}) });
         if (e.kind === "plan" && row.type === "plan") row.entries = e.entries;
@@ -321,6 +386,8 @@ export class FakeServer {
       for (const row of this.rows(message.sessionId)) {
         if (row.type === "question" && row.state === "open") this.add(message.sessionId, { kind: "question_end", rowId: row.id, result: "cancelled", content: null });
         if (row.type === "ask" && row.state === "open") this.add(message.sessionId, { kind: "ask_end", rowId: row.id, answer: null });
+        if (row.type === "secret" && row.state === "waiting") this.add(message.sessionId, { kind: "secret_end", rowId: row.id, state: "cancelled", savedFor: null });
+        if (row.type === "command" && (row.state === "waiting" || row.state === "running")) this.add(message.sessionId, { kind: "command_end", rowId: row.id, state: "cancelled", exitCode: null, ms: null, hidden: 0 });
       }
     }
   }

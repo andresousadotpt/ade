@@ -12,17 +12,27 @@ function finished(row: Row): boolean {
     case "tool": return row.state !== "running";
     case "ask":
     case "question": return row.state !== "open";
+    case "secret": return row.state !== "waiting";
+    case "command": return row.state !== "waiting" && row.state !== "running";
     default: return true;
   }
+}
+
+/** A card above the composer waits for the user because of this row. An approval is answered in the chat. */
+function needsCard(row: Row): row is CardRow {
+  return row.type === "question" ? row.state === "open" : (row.type === "secret" || row.type === "command") && row.state === "waiting";
 }
 
 /** Parts of a list of rows, each from a start up to an end that is not in it. */
 export type Runs = [start: number, end: number][];
 export type QuestionRow = Extract<Row, { type: "question" }>;
+export type SecretRow = Extract<Row, { type: "secret" }>;
+export type CommandRow = Extract<Row, { type: "command" }>;
+export type CardRow = QuestionRow | SecretRow | CommandRow;
 export type ApplyResult = "applied" | "ignored" | "gap";
 
 /** A saved copy of the end of a session. Rows, number and count always belong together. */
-export type Snapshot = { rows: Row[]; seq: number; rowCount: number; plan?: PlanEntry[] | null };
+export type Snapshot = { rows: Row[]; seq: number; rowCount: number; plan?: PlanEntry[] | null; /** Rows that wait for the user, also when they are older than `rows`. */ open?: Row[] };
 
 /**
  * The rows of one session that are in memory, by index. Most of a long session is missing.
@@ -43,8 +53,8 @@ export class SessionState {
   countChanged = false;
   /** The plan of the running turn. */
   plan: PlanEntry[] | null = null;
-  /** Indexes of the questions that wait for an answer. */
-  readonly #questions = new Set<number>();
+  /** Indexes of the rows that have a card. They are never forgotten. */
+  readonly #cards = new Set<number>();
 
   #rows = new Map<number, Row>();
   #indexById = new Map<string, number>();
@@ -68,10 +78,10 @@ export class SessionState {
     return this.#rows.get(index);
   }
 
-  /** The oldest question that waits for an answer. */
-  get question(): QuestionRow | undefined {
-    if (this.#questions.size === 0) return undefined;
-    return this.#rows.get(Math.min(...this.#questions)) as QuestionRow;
+  /** The oldest row that has a card. */
+  get card(): CardRow | undefined {
+    if (this.#cards.size === 0) return undefined;
+    return this.#rows.get(Math.min(...this.#cards)) as CardRow;
   }
 
   apply(event: AdeEvent): ApplyResult {
@@ -90,7 +100,7 @@ export class SessionState {
     }
     const { seq, ts, rowId } = event;
     if (event.kind === "user") {
-      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "user", text: event.text, ...(event.images?.length ? { images: event.images } : {}) });
+      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "user", text: event.text, ...(event.images?.length ? { images: event.images } : {}), ...(event.from ? { from: event.from } : {}) });
       return;
     }
     if (event.kind === "plan") this.plan = event.entries;
@@ -129,6 +139,17 @@ export class SessionState {
       return;
     }
 
+    if (event.kind === "secret") {
+      const { name, reason, usedFor, environment, project } = event;
+      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "secret", name, reason, usedFor, environment, project, state: "waiting", savedFor: null });
+      return;
+    }
+    if (event.kind === "command") {
+      const { command, names, environment, folder, changedFiles, state } = event;
+      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "command", command, names, environment, folder, changedFiles, state, exitCode: null, ms: null, hidden: 0 });
+      return;
+    }
+
     const index = this.#indexById.get(rowId);
     const row = index === undefined ? undefined : this.#rows.get(index);
     if (index === undefined || !row) {
@@ -152,6 +173,9 @@ export class SessionState {
       };
     } else if (event.kind === "plan" && row.type === "plan") next = { ...row, entries: event.entries, lastSeq: seq };
     else if (event.kind === "image" && row.type === "images") next = { ...row, images: [...row.images, event.image], lastSeq: seq };
+    else if (event.kind === "secret_end" && row.type === "secret") next = { ...row, state: event.state, savedFor: event.savedFor, lastSeq: seq };
+    else if (event.kind === "command_start" && row.type === "command") next = { ...row, state: "running", lastSeq: seq };
+    else if (event.kind === "command_end" && row.type === "command") next = { ...row, state: event.state, exitCode: event.exitCode, ms: event.ms, hidden: event.hidden, lastSeq: seq };
     if (next) this.#put(next);
   }
 
@@ -165,15 +189,15 @@ export class SessionState {
     this.#rows.set(row.index, row);
     this.#indexById.set(row.id, row.index);
     this.dirtyRows.add(row.index);
-    if (row.type === "question" && row.state === "open") this.#questions.add(row.index);
-    else this.#questions.delete(row.index);
+    if (needsCard(row)) this.#cards.add(row.index);
+    else this.#cards.delete(row.index);
   }
 
   #drop(index: number): void {
     const row = this.#rows.get(index);
     if (!row) return;
     this.#rows.delete(index);
-    this.#questions.delete(index);
+    this.#cards.delete(index);
     this.#indexById.delete(row.id);
   }
 
@@ -194,7 +218,7 @@ export class SessionState {
     this.countChanged = true;
     this.#touched.clear();
     this.#ledger?.rebase(this.id, snapshot.seq);
-    for (const row of snapshot.rows) this.#put(row);
+    for (const row of [...(snapshot.open ?? []), ...snapshot.rows]) this.#put(row);
   }
 
   /** Call when a page request starts, and call the returned function when it ends. */
@@ -233,7 +257,7 @@ export class SessionState {
     if (this.#rows.size <= maxRows) return;
     const pages = new Map<number, number[]>();
     for (const index of this.#rows.keys()) {
-      if (index >= this.rowCount - TAIL_ROWS) continue;
+      if (index >= this.rowCount - TAIL_ROWS || this.#cards.has(index)) continue;
       const page = Math.floor(index / PAGE_SIZE);
       const list = pages.get(page);
       if (list) list.push(index);
@@ -256,7 +280,9 @@ export class SessionState {
       rows.push(row);
     }
     rows.reverse();
-    return { rows, seq: this.lastSeq, rowCount: this.rowCount, plan: this.plan };
+    const first = rows[0]?.index ?? 0;
+    const open = [...this.#cards].filter((index) => index < first).map((index) => this.#rows.get(index)!);
+    return { rows, seq: this.lastSeq, rowCount: this.rowCount, plan: this.plan, ...(open.length > 0 ? { open } : {}) };
   }
 
   takeChanges(): { rows: number[]; count: boolean } {

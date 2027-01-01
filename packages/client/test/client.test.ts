@@ -1,7 +1,7 @@
 import { IDBFactory } from "fake-indexeddb";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { backoff } from "../src/connection.ts";
-import { AdeClient, IndexedDbCache, SignedOut, type ClientOptions, type Image, type Option, type SignInMethod, type SignInState, type Turn, type Waiting } from "../src/index.ts";
+import { AdeClient, IndexedDbCache, SignedOut, VariablesExist, type ClientOptions, type Image, type Option, type SignInMethod, type SignInState, type Turn, type Waiting } from "../src/index.ts";
 import { Turns } from "../src/turns.ts";
 import { FakeServer } from "./fake-server.ts";
 
@@ -441,7 +441,7 @@ describe("questions", () => {
     const view = client.open("s1");
     await caughtUp(client, "s1");
     server.add("s1", { kind: "question", rowId: "q", message: "Which?", fields });
-    await until(() => view.state.question !== undefined);
+    await until(() => view.state.card !== undefined);
     server.lose = "reply";
     expect(client.reply("s1", "q", "answered", { a: "one" })).toBe(true);
     expect(client.reply("s1", "q", "declined")).toBe(false);
@@ -451,7 +451,7 @@ describe("questions", () => {
     server.lose = undefined;
     await until(() => client.canAnswer("s1") && client.picked("s1", "q") === undefined);
     expect(client.reply("s1", "q", "answered", { a: "two" })).toBe(true);
-    await until(() => view.state.question === undefined);
+    await until(() => view.state.card === undefined);
     await caughtUp(client, "s1");
     expectSameRows(client, "s1");
     expect(view.state.row(30)).toMatchObject({ state: "answered", content: { a: "two" } });
@@ -463,11 +463,88 @@ describe("questions", () => {
     const view = client.open("s1");
     await caughtUp(client, "s1");
     server.add("s1", { kind: "question", rowId: "q", message: "Which?", fields });
-    await until(() => view.state.question !== undefined);
+    await until(() => view.state.card !== undefined);
     server.refuse = "reply";
     client.reply("s1", "q", "answered", { a: "" });
     await until(() => client.problem("s1") !== "");
-    expect([client.picked("s1", "q"), view.state.question?.id]).toEqual([undefined, "q"]);
+    expect([client.picked("s1", "q"), view.state.card?.id]).toEqual([undefined, "q"]);
+  });
+});
+
+describe("values and commands", () => {
+  const secret = { kind: "secret", rowId: "v", name: "DATABASE_URL", reason: "to migrate", usedFor: null, environment: "development", project: "demo" } as const;
+  const command = { kind: "command", rowId: "c", command: "pnpm db:migrate", names: ["DATABASE_URL"] as string[], environment: "development", folder: "", changedFiles: 0, state: "waiting" } as const;
+  const VALUE = "made-up-value-1234";
+
+  it("sends a value once, and keeps it nowhere", async () => {
+    const warn = vi.spyOn(console, "warn").mockImplementation(() => {});
+    const factory = new IDBFactory();
+    const client = connect({ cache: new IndexedDbCache("values", factory) });
+    const view = client.open("s1");
+    await caughtUp(client, "s1");
+    server.add("s1", secret, { kind: "status", status: "needs_you" });
+    await until(() => client.card("s1")?.id === "v");
+    expect(client.sessions().find((s) => s.id === "s1")?.waiting).toBe("value");
+    const answer = { result: "saved", value: VALUE, allProjects: false, environment: "development" } as const;
+    const [first, second] = [client.answerSecret("s1", "v", answer), client.answerSecret("s1", "v", { result: "declined" })];
+    expect(client.picked("s1", "v")).toBe("saved");
+    expect([await first, await second]).toEqual([{ ok: true }, { ok: false, message: "" }]);
+    await until(() => client.card("s1") === undefined && client.picked("s1", "v") === undefined);
+    expect(server.values.get("v")).toBe(VALUE);
+    // Too late, and the error says nothing about the value.
+    expect(await client.answerSecret("s1", "v", answer)).toEqual({ ok: false, message: "This is not open any more" });
+    await client.save();
+    const cached = await new IndexedDbCache("values", factory).rows("s1");
+    expect(JSON.stringify([cached, await new IndexedDbCache("values", factory).sessions(), server.received, warn.mock.calls, client.problem("s1"), view.state.tail()])).not.toContain(VALUE);
+    expect(cached?.rows.at(-1)).toMatchObject({ type: "secret", state: "saved" });
+  });
+
+  it("lets a command run, and can answer again after the server was away", async () => {
+    const client = connect();
+    client.open("s1");
+    await caughtUp(client, "s1");
+    server.add("s1", command);
+    await until(() => client.card("s1") !== undefined);
+    const away = connect({ fetch: async (input, init) => { if (init?.method === "POST") throw new TypeError("no"); return fetch(input, init); } });
+    away.open("s1");
+    await until(() => away.card("s1") !== undefined && away.canAnswer("s1"));
+    expect(await away.answerCommand("s1", "c", "once")).toEqual({ ok: false, message: "The server did not answer" });
+    expect(away.picked("s1", "c")).toBeUndefined();
+    expect(await client.answerCommand("s1", "c", "once")).toEqual({ ok: true });
+    await until(() => client.card("s1") === undefined);
+    expectSameRows(client, "s1");
+  });
+
+  it("does not take a message from ADE for one of the user", async () => {
+    const client = connect();
+    client.open("s1");
+    await caughtUp(client, "s1");
+    server.lose = "prompt";
+    void client.prompt("s1", "DATABASE_URL is available");
+    server.add("s1", { kind: "user", rowId: "ade", text: "DATABASE_URL is available", from: "ade" });
+    await caughtUp(client, "s1");
+    expect(client.isSending("s1")).toBe(true);
+    expectSameRows(client, "s1");
+  });
+
+  it("lists, adds, changes and removes variables", async () => {
+    const client = connect();
+    const news = vi.fn();
+    client.onVariables(news);
+    await until(() => client.connected);
+    server.projects = [{ key: "/work/demo", name: "demo" }];
+    const entry = { name: "DATABASE_URL", kind: "secret", value: VALUE, project: "/work/demo", environment: null } as const;
+    await client.addVariables([entry], false);
+    const refused = await client.addVariables([entry], false).catch((error: unknown) => error);
+    expect(refused).toBeInstanceOf(VariablesExist);
+    expect((refused as VariablesExist).names).toEqual(["DATABASE_URL"]);
+    await client.addVariables([entry], true);
+    const { variables } = await client.variables();
+    expect(variables).toMatchObject([{ name: "DATABASE_URL", value: null, project: { name: "demo" } }]);
+    await expect(client.changeVariable(variables[0]!.id, { kind: "plain" })).rejects.toThrow("A secret can't become plain");
+    await client.removeVariable(variables[0]!.id);
+    expect((await client.variables()).variables).toEqual([]);
+    await until(() => news.mock.calls.length === 3);
   });
 });
 

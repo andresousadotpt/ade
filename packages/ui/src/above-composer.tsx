@@ -41,11 +41,12 @@ function WaitingMessages({ sessionId }: { sessionId: string }) {
           const words = { Edit: () => edit(message.id), Remove: () => client.removeWaiting(sessionId, message.id) };
           return (
             <li key={message.id} data-testid="waiting">
-              <Icon name="clock" />
+              <Icon name={message.from ? "bot" : "clock"} />
               <span className="waiting-text cut">{textOf(message)}</span>
               <span className="since">{paused ? whyPaused(sessionId) : message.when === "next_step" && steers ? "Reads this at the next step" : "Reads this when the turn ends"}</span>
               <span className="waiting-buttons">
-                <button type="button" className="icon-button" data-testid="waiting-edit" aria-label="Edit" title="Edit" disabled={!connected} onClick={words.Edit}><Icon name="edit" size={14} /></button>
+                {/* What ADE wrote is not for the composer. */}
+                {!message.from && <button type="button" className="icon-button" data-testid="waiting-edit" aria-label="Edit" title="Edit" disabled={!connected} onClick={words.Edit}><Icon name="edit" size={14} /></button>}
                 <button type="button" className="icon-button" data-testid="waiting-remove" aria-label="Remove" title="Remove" disabled={!connected} onClick={words.Remove}><Icon name="close" size={14} /></button>
                 {paused ? i === 0 && <button type="button" className="secondary" data-testid="waiting-now" disabled={!connected} onClick={() => client.resumeWaiting(sessionId)}>Send</button>
                   : !(steers && message.when === "next_step") && (

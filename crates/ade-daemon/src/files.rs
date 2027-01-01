@@ -127,6 +127,11 @@ fn open(folder: &Path, path: &Path, want: OFlags) -> Result<OwnedFd> {
     Ok(place)
 }
 
+/// Opens a folder in the folder of a session, so that a program can start in it.
+pub fn open_inside(folder: &Path, path: &Path) -> Result<OwnedFd> {
+    open(folder, path, OFlags::DIRECTORY)
+}
+
 /// Opens a regular file.
 pub fn open_file(folder: &Path, path: &Path) -> Result<File> {
     // Opening a pipe must not wait for the other end.

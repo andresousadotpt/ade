@@ -83,6 +83,8 @@ export function estimateHeight(row: Row | undefined, width: number): number {
     const answers = row.state === "answered" ? row.fields.reduce((sum, field) => sum + wrappedLines(answerWords(field, row.content?.[field.key]), wide * 0.65) * line + 4, 6) : line;
     return 42 + (row.message ? wrappedLines(row.message, wide) * line : 0) + answers;
   }
+  // As high before the answer as after it.
+  if (row.type === "secret" || row.type === "command" || (row.type === "user" && row.from)) return tool + 4;
   if (row.type === "notice") return wrappedLines(row.text, Math.max(20, (width - 14) / letter)) * line + (row.action ? 20 : 12);
   if (row.type === "images") return groupHeight(row.images, width) + 16;
   if (row.type === "plan") return row.entries.reduce((sum, { text }) => sum + wrappedLines(text, Math.max(20, (width - 54) / letter)) * line + 4, 54);

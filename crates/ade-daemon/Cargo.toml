@@ -7,6 +7,8 @@ license = "MIT"
 publish = false
 
 [dependencies]
+# Seals variables. Its words for people are in many languages, which makes it large.
+age = { version = "0.13.0", default-features = false }
 anyhow = "1.0.105"
 axum = { version = "0.8.9", default-features = false, features = ["http1", "json", "query", "tokio", "ws"] }
 # Images in the protocol of agents. axum already uses it.
@@ -28,6 +30,8 @@ similar = { version = "3.3.0", default-features = false, features = ["std", "tex
 subtle = "2.6.1"
 tokio = { version = "1.55.1", features = ["io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
+# Wipes secrets from memory. age already uses it.
+zeroize = "1.9.2"
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2.192"

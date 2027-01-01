@@ -1,5 +1,5 @@
 //! The data types of the contracts in `docs/speed-test.md`, `docs/real-agent.md`,
-//! `docs/sessions.md` and `docs/chat.md`.
+//! `docs/sessions.md`, `docs/chat.md` and `docs/variables.md`.
 
 use std::collections::BTreeMap;
 
@@ -91,6 +91,13 @@ pub enum When {
     AfterTurn,
 }
 
+/// Who wrote a message, when it was not the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Author {
+    Ade,
+}
+
 /// A message that waits while the agent works. `Waiting` in the contract.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
 pub struct Queued {
@@ -98,6 +105,8 @@ pub struct Queued {
     pub text: String,
     pub images: Vec<Image>,
     pub when: When,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub from: Option<Author>,
 }
 
 /// The messages that wait in one session. It is only paused when there is at least one.
@@ -144,6 +153,49 @@ pub struct Turn {
 pub enum Waiting {
     Approval,
     Question,
+    /// For the value of a secret.
+    Value,
+    /// For the approval of a command that uses secrets.
+    Command,
+}
+
+/// Where a variable is used. Without one, it is used in both.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, PartialOrd, Ord, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Environment {
+    Development,
+    Staging,
+}
+
+/// What became of a request for a secret.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum SecretState {
+    Waiting,
+    Saved,
+    /// Only for this session, and only in memory.
+    Session,
+    Declined,
+    Cancelled,
+}
+
+/// The place of a secret that the user just saved.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SavedFor {
+    pub all_projects: bool,
+    pub environment: Option<Environment>,
+}
+
+/// What became of a command that uses secrets.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum CommandState {
+    Waiting,
+    Running,
+    Done,
+    Refused,
+    Cancelled,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -279,6 +331,8 @@ pub enum EventBody {
         text: String,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         images: Vec<Image>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        from: Option<Author>,
     },
     /// Adds an image to a row, which is new unless the event before it had the same one.
     Image {
@@ -345,6 +399,41 @@ pub enum EventBody {
         result: Reply,
         content: Option<Content>,
     },
+    /// The agent asks for the value of a secret.
+    Secret {
+        row_id: String,
+        name: String,
+        reason: String,
+        used_for: Option<String>,
+        environment: Environment,
+        /// The name of the project.
+        project: String,
+    },
+    SecretEnd {
+        row_id: String,
+        state: SecretState,
+        saved_for: Option<SavedFor>,
+    },
+    /// The agent asks to run a command with secrets, or the user has allowed it before.
+    Command {
+        row_id: String,
+        command: String,
+        names: Vec<String>,
+        environment: Environment,
+        folder: String,
+        changed_files: usize,
+        state: CommandState,
+    },
+    CommandStart {
+        row_id: String,
+    },
+    CommandEnd {
+        row_id: String,
+        state: CommandState,
+        exit_code: Option<i32>,
+        ms: Option<u64>,
+        hidden: usize,
+    },
     Notice {
         row_id: String,
         level: Level,
@@ -380,6 +469,8 @@ pub enum RowBody {
         text: String,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<Image>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        from: Option<Author>,
     },
     Images {
         images: Vec<Image>,
@@ -414,6 +505,26 @@ pub enum RowBody {
         fields: Vec<Field>,
         state: QuestionState,
         content: Option<Content>,
+    },
+    Secret {
+        name: String,
+        reason: String,
+        used_for: Option<String>,
+        environment: Environment,
+        project: String,
+        state: SecretState,
+        saved_for: Option<SavedFor>,
+    },
+    Command {
+        command: String,
+        names: Vec<String>,
+        environment: Environment,
+        folder: String,
+        state: CommandState,
+        exit_code: Option<i32>,
+        ms: Option<u64>,
+        hidden: usize,
+        changed_files: usize,
     },
     Notice {
         level: Level,

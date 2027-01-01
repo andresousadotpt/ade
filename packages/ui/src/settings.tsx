@@ -10,6 +10,7 @@ import { closeSettings, computer as thisComputer, isMac, openSettings, openSignI
 import { copyText } from "./copy.ts";
 import { client } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
+import { environmentPage, useVariables, VariableDialogs } from "./environment.tsx";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { shortPath } from "./links.ts";
@@ -23,7 +24,7 @@ const shown = (text: string) => showHidden(text).text;
 const words = (error: unknown) => (error instanceof TypeError ? "The server did not answer" : (error as Error).message);
 
 /** One setting. The search finds its name and its description, and shows the same row. */
-type Row = {
+export type Row = {
   id: string;
   name: string;
   about: string;
@@ -34,13 +35,26 @@ type Row = {
   words?: string;
   /** Only the search shows it, because the page has more than rows. */
   found?: true;
+  /** A filter of the page leaves it out. The search still finds it. */
+  hidden?: boolean;
+  testId?: string;
+  dataName?: string;
 };
 type Section = { title: string; rows: Row[]; note?: ReactNode };
-type Page = { id: PageId; name: string; about: string; icon: IconName; sections: Section[]; rows: Row[]; body?: ReactNode };
+export type Page = {
+  id: PageId; name: string; about: string; icon: IconName; sections: Section[];
+  /** What the search looks at. */
+  rows: Row[];
+  body?: ReactNode;
+  /** A button beside the title, and what stands above the first section. */
+  action?: ReactNode;
+  before?: ReactNode;
+  testId?: string;
+};
 
 const GROUPS: { title: string; pages: PageId[] }[] = [
   { title: isMac ? "On this Mac" : "On this computer", pages: ["computer", "appearance", "shortcuts", "notifications"] },
-  { title: "Agents and devices", pages: ["agents", "phones"] },
+  { title: "Agents and devices", pages: ["agents", "environment", "phones"] },
   { title: "", pages: ["about"] },
 ];
 
@@ -50,6 +64,7 @@ export default function Settings({ page }: { page: PageId }) {
   const nav = useRef<HTMLElement>(null);
   const [licence, setLicence] = useState<{ name: string; text: string }>();
   const copies = useComputer();
+  const variables = useVariables();
   const clear = () => {
     setQuery("");
     field.current!.value = "";
@@ -58,7 +73,7 @@ export default function Settings({ page }: { page: PageId }) {
     clear();
     openSettings(id);
   };
-  const pages: Page[] = [computerPage(copies), appearancePage(useTextSize()), shortcutsPage(), notificationsPage(useNotifications()), agentsPage(useAgents()), phonesPage(go), aboutPage(setLicence)];
+  const pages: Page[] = [computerPage(copies), appearancePage(useTextSize()), shortcutsPage(), notificationsPage(useNotifications()), agentsPage(useAgents()), environmentPage(variables, () => go("environment")), phonesPage(go), aboutPage(setLicence)];
   const searching = query.trim() !== "";
   const found = searchSettings<Row, Page>(pages, query);
   const open = pages.find(({ id }) => id === page)!;
@@ -114,24 +129,29 @@ export default function Settings({ page }: { page: PageId }) {
           {found.map(({ page: { id, name }, rows }) => <SectionView key={id} section={{ title: name, rows }} />)}
         </PageView>
       ) : (
-        <PageView key={open.id} name={open.name} about={open.about}>
-          {open.sections.map((section) => <SectionView key={section.title} section={{ ...section, rows: section.rows.filter((row) => !row.found) }} />)}
+        <PageView key={open.id} name={open.name} about={open.about} action={open.action} testId={open.testId}>
+          {open.before}
+          {open.sections.map((section) => <SectionView key={section.title} section={{ ...section, rows: section.rows.filter((row) => !row.found && !row.hidden) }} />)}
           {open.body}
         </PageView>
       )}
       {copies.removing && <RemoveCopy copies={copies} path={copies.removing} />}
+      <VariableDialogs state={variables} />
       {licence && <Dialog name="licence" title={licence.name} about="Licence" close={() => setLicence(undefined)}><pre className="licence">{licence.text}</pre></Dialog>}
     </div>
   );
 }
 
-function PageView({ name, about, live = false, children }: { name: string; about: string; live?: boolean; children: ReactNode }) {
+function PageView({ name, about, live = false, action, testId, children }: { name: string; about: string; live?: boolean; action?: ReactNode; testId?: string; children: ReactNode }) {
   return (
     <section className="settings-page" data-testid="settings-page" aria-label={name}>
-      <div>
+      <div data-testid={testId}>
         <header>
-          <h1>{name}</h1>
-          <p role={live ? "status" : undefined}>{about}</p>
+          <div>
+            <h1>{name}</h1>
+            <p role={live ? "status" : undefined}>{about}</p>
+          </div>
+          {action}
         </header>
         {children}
       </div>
@@ -143,16 +163,16 @@ function SectionView({ section: { title, rows, note } }: { section: Section }) {
   if (rows.length === 0 && !note) return null;
   return (
     <section>
-      <h2>{title}</h2>
+      {title && <h2>{title}</h2>}
       {rows.length > 0 && <ul className="settings-rows">{rows.map((row) => <RowView key={row.id} row={row} />)}</ul>}
       {note}
     </section>
   );
 }
 
-function RowView({ row: { id, name, about, icon, state, control } }: { row: Row }) {
+function RowView({ row: { id, name, about, icon, state, control, testId = "setting", dataName } }: { row: Row }) {
   return (
-    <li className="setting" data-testid="setting" data-setting={id}>
+    <li className="setting" data-testid={testId} data-setting={id} data-name={dataName}>
       <span className={`setting-icon ${state?.tone === "info" ? "" : (state?.tone ?? "")}`}>{icon}</span>
       <div>
         <p className="code-order">{shown(name)}</p>
@@ -331,7 +351,7 @@ type Shortcut = [id: string, name: string, about: string, mac: string, other: st
 const SHORTCUTS: Record<string, Shortcut[]> = {
   "Anywhere": [
     ["new", "New session", "Opens the form", "⌘N", "Ctrl+N"],
-    ["next", "Next session that needs you", "An approval or a question", "⌘⇧A", "Ctrl+Shift+A"],
+    ["next", "Next session that needs you", "An approval, a question, a value or a command", "⌘⇧A", "Ctrl+Shift+A"],
     ["close", "Close", "A dialog, a menu, a search, an open file, or Settings", "Esc", "Esc"],
   ],
   "Beside the chat, when you are not typing": [

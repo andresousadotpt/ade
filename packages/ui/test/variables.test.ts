@@ -1,0 +1,114 @@
+import type { CommandRow, SecretRow, Variable } from "@ade/client";
+import { describe, expect, it } from "vitest";
+import { readEnv, startsPlain } from "../src/env-file.ts";
+import { allProjects, commandWords, doubts, list, nameProblem, placeWords, projectNames, sameAs, secretWords, usableBy, valueProblem, whenWords } from "../src/variables.ts";
+
+/** Names with their values. */
+const values = (text: string) => Object.fromEntries(readEnv(text).entries.map(({ name, value }) => [name, value]));
+
+describe("reading a .env file", () => {
+  it("reads lines with and without quotes, export and comments", () => {
+    expect(values(`# a comment
+PLAIN=one
+export  EXPORTED = two words   # a comment
+  INDENTED="a # in quotes" # and one after
+SINGLE='it stays \\n "as" $it $(is)'
+BACK=\`it's "both"\`
+EMPTY=
+ONLY_COMMENT= # nothing
+#NOT=there
+
+URL=postgres://user:pa=ss#word@localhost:5432/app?a=b&c=d==
+COLOUR=#ffffff
+`)).toEqual({
+      PLAIN: "one", EXPORTED: "two words", INDENTED: "a # in quotes", SINGLE: 'it stays \\n "as" $it $(is)', BACK: `it's "both"`, EMPTY: "", ONLY_COMMENT: "",
+      URL: "postgres://user:pa=ss#word@localhost:5432/app?a=b&c=d==", COLOUR: "#ffffff",
+    });
+  });
+
+  it("reads several lines in quotes, and knows which line comes next", () => {
+    const { entries, unread } = readEnv(`KEY="-----BEGIN-----\nabc=\n-----END-----"\nnonsense\nNEXT='a\nb'\nLAST=1`);
+    expect(entries.map(({ name, value, line }) => [name, value, line])).toEqual([["KEY", "-----BEGIN-----\nabc=\n-----END-----", 1], ["NEXT", "a\nb", 5], ["LAST", "1", 7]]);
+    expect(unread).toEqual([4]);
+    expect(values('A="one\\ntwo\\t\\"three\\" \\\\ \\d \\$x"')).toEqual({ A: 'one\ntwo\t"three" \\ \\d $x' });
+  });
+
+  it("takes files from Windows, and a mark at the start", () => {
+    expect(values('\uFEFFA=one\r\nB="two\r\nlines"\r\nC=three \r\n')).toEqual({ A: "one", B: "two\nlines", C: "three" });
+  });
+
+  it("never fills in a name, and says where another program would", () => {
+    const { entries } = readEnv('A=$HOME/x\nB="${A}b"\nC=\'$A\'\nD=cost$\nE="$(whoami)"');
+    expect(entries.map(({ value, refers }) => [value, refers])).toEqual([["$HOME/x", true], ["${A}b", true], ["$A", false], ["cost$", false], ["$(whoami)", true]]);
+  });
+
+  it("counts only the last one of the same name", () => {
+    expect(readEnv("A=1\nB=2\nA=3").entries.map(({ name, value, line, again }) => [name, value, line, again])).toEqual([["B", "2", 2, false], ["A", "3", 3, true]]);
+  });
+
+  it("says which lines it did not understand, and goes on after them", () => {
+    const { entries, unread } = readEnv('A="never closed\nB=2\nexport C\nD="x"y\n=5\nE=5');
+    expect([entries.map(({ name }) => name), unread]).toEqual([["B", "E"], [1, 3, 4, 5]]);
+    expect(readEnv("")).toEqual({ entries: [], unread: [] });
+  });
+
+  it("starts with a secret, except for a few harmless names", () => {
+    expect(["PORT", "node_env", "LOG_LEVEL", "DATABASE_URL", "PORT_KEY", "DEBUG"].map(startsPlain)).toEqual([true, true, true, false, false, false]);
+  });
+});
+
+describe("before saving", () => {
+  it("refuses names that no variable may have", () => {
+    for (const good of ["DATABASE_URL", "_x", "a1", "x".repeat(100), "HOMEPAGE", "PATHS", "GITHUB_TOKEN"]) expect(nameProblem(good)).toBeUndefined();
+    for (const bad of ["", "1A", "A-B", "A B", "É", "x".repeat(101), "path", "Ld_Preload", "DYLD_X", "GIT_DIR", "PYTHONPATH", "npm_config_registry", "ADE_TOKEN", "XDG_CONFIG_HOME", "logname", "SSL_CERT_FILE", "NODE_EXTRA_CA_CERTS", "https_proxy", "NODE_OPTIONS"]) expect(nameProblem(bad), bad).toBeTypeOf("string");
+  });
+  it("knows the limits of a value", () => {
+    expect([valueProblem(""), valueProblem("a\0b"), valueProblem("é".repeat(16_385))].every((problem) => problem !== undefined)).toBe(true);
+    expect([valueProblem(" "), valueProblem("a\nb"), valueProblem("é".repeat(16_384))]).toEqual([undefined, undefined, undefined]);
+  });
+  it("doubts live keys, spaces at the ends, and short secrets", () => {
+    const ids = (value: string, kind: Variable["kind"] = "secret") => doubts(value, kind).map(({ id }) => id);
+    expect([ids("sk_live_made_up"), ids("rk_live_made_up", "plain"), ids("sk_test_made_up")]).toEqual([["live"], ["live"], []]);
+    expect([ids("long enough "), ids("\nlong enough"), ids("long enough")]).toEqual([["space"], ["space"], []]);
+    expect([ids("1234567"), ids("12345678"), ids("1234567", "plain"), ids(" sk_live")]).toEqual([["short"], [], [], ["space"]]);
+    // A doubt never repeats the value.
+    expect(JSON.stringify(doubts(" sk_live_hush", "secret"))).not.toContain("hush");
+  });
+});
+
+const variable = (part: Partial<Variable>): Variable => ({ id: "v", name: "A", kind: "secret", project: null, environment: null, value: null, createdAt: 0, updatedAt: 0, usedAt: null, ...part });
+describe("where a variable counts", () => {
+  const [one, two] = [{ key: "/home/me/work/api", name: "api" }, { key: "/srv/api", name: "api" }];
+  const all = [variable({ id: "all" }), variable({ id: "one", project: one!, environment: "staging" }), variable({ id: "two", project: two! })];
+  it("says it in words", () => {
+    expect([placeWords("acme-api", "development"), placeWords("acme\u202E", null), placeWords(null, "staging"), placeWords(null, null)]).toEqual(["acme-api, development", "acme<U+202E>", "all projects, staging", "all projects"]);
+    expect([...projectNames([one!, two!, { key: "/x", name: "shop" }]).values()]).toEqual(["api (~/work/api)", "api (/srv/api)", "shop"]);
+  });
+  it("finds the same one, and what a project can use", () => {
+    expect([sameAs(all, "A", null, null)?.id, sameAs(all, "A", one!.key, null), sameAs(all, "A", one!.key, "staging")?.id]).toEqual(["all", undefined, "one"]);
+    expect([usableBy(all, undefined), usableBy(all, one!.key)].map((some) => some.map(({ id }) => id))).toEqual([["all", "one", "two"], ["all", "one"]]);
+    expect(allProjects([two!], all)).toEqual([two, one]);
+  });
+});
+
+describe("lines in the chat", () => {
+  const base = { id: "r", index: 0, firstSeq: 1, lastSeq: 1, ts: 0 };
+  const secret = (part: Partial<SecretRow>): SecretRow => ({ ...base, type: "secret", name: "DATABASE_URL", reason: "", usedFor: null, environment: "development", project: "acme-api", state: "waiting", savedFor: null, ...part });
+  const command = (part: Partial<CommandRow>): CommandRow => ({ ...base, type: "command", command: "pnpm db:migrate", names: ["A", "B", "C"], environment: "development", folder: "", changedFiles: 0, state: "done", exitCode: 0, ms: 4_100, hidden: 1, ...part });
+  it("say what happened to a value", () => {
+    expect(secretWords(secret({ state: "saved", savedFor: { allProjects: false, environment: "development" } }))).toBe("You added DATABASE_URL for acme-api, development");
+    expect(secretWords(secret({ state: "saved", savedFor: { allProjects: true, environment: null } }))).toBe("You added DATABASE_URL for all projects");
+    expect((["waiting", "session", "declined", "cancelled"] as const).map((state) => secretWords(secret({ state })))).toEqual(["Waiting for a value", "You gave DATABASE_URL only for this session", "You declined DATABASE_URL", "The request for DATABASE_URL was cancelled"]);
+  });
+  it("say how a command ended", () => {
+    expect(commandWords(command({}))).toEqual({ before: "Ran", after: "with A, B and C", end: "exit 0, 4.1 s, 1 value hidden", failed: false });
+    expect(commandWords(command({ exitCode: 1, hidden: 3, ms: 125_000 }))).toMatchObject({ end: "exit 1, 2 min, values hidden 3 times", failed: true });
+    expect(commandWords(command({ exitCode: null, hidden: 0 }))).toMatchObject({ end: "ended early, 4.1 s", failed: true });
+    expect([commandWords(command({ state: "refused" })).before, commandWords(command({ state: "cancelled", ms: null })).before, commandWords(command({ state: "cancelled" })).before]).toEqual(["You didn't allow", "Cancelled", "Stopped"]);
+    expect([list([]), list(["A"]), list(["A", "B"])]).toEqual(["", "A", "A and B"]);
+  });
+  it("say when", () => {
+    const now = new Date(2027, 0, 3, 15, 0).getTime();
+    expect([now - 5_000, now - 240_000, new Date(2027, 0, 3, 9, 2).getTime(), new Date(2027, 0, 1, 14, 2).getTime()].map((at) => whenWords(at, now))).toEqual(["just now", "4 min ago", "today at 09:02", "1 Jan at 14:02"]);
+  });
+});

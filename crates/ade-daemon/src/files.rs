@@ -5,12 +5,14 @@
 
 use std::ffi::OsStr;
 use std::fs::File;
-use std::io::{Error, ErrorKind, Read, Result, Seek, SeekFrom};
+use std::io::{Error, ErrorKind, Read, Result, Seek, SeekFrom, Write};
 use std::os::fd::{AsFd, OwnedFd};
 use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::path::{Component, Path, PathBuf};
 
-use rustix::fs::{AtFlags, Dir, FileType, Mode, OFlags, fstat, openat, statat};
+use rustix::fs::{
+    AtFlags, Dir, FileType, Mode, OFlags, fstat, mkdirat, openat, renameat, statat, unlinkat,
+};
 use serde::Serialize;
 
 use crate::describe::{shorten, start_of, visible_line};
@@ -142,6 +144,45 @@ pub fn open_file(folder: &Path, path: &Path) -> Result<File> {
         return Err(Error::other("this is not a file"));
     }
     Ok(file)
+}
+
+/// Writes a file, and makes the folders for it. A file that is there is replaced and not changed,
+/// because other places can have the same one.
+pub fn write_inside(folder: &Path, path: &Path, text: &[u8]) -> Result<()> {
+    let name = path.file_name().filter(|name| !is_git(name));
+    let name = name.ok_or(ErrorKind::InvalidInput)?;
+    let mut made = PathBuf::new();
+    for part in path.parent().into_iter().flat_map(Path::components) {
+        let place = open_inside(folder, &made)?;
+        let Component::Normal(part) = part else {
+            return Err(ErrorKind::InvalidInput.into());
+        };
+        match mkdirat(&place, part, Mode::from_raw_mode(0o777)) {
+            Ok(()) => {}
+            Err(error) if error == rustix::io::Errno::EXIST => {}
+            Err(error) => return Err(error.into()),
+        }
+        made.push(part);
+    }
+    let place = open_inside(folder, &made)?;
+    let mut mode = Mode::from_raw_mode(0o666);
+    if let Ok(before) = statat(&place, name, AtFlags::SYMLINK_NOFOLLOW) {
+        match FileType::from_raw_mode(before.st_mode) {
+            FileType::RegularFile => mode = Mode::from_raw_mode(before.st_mode & 0o777),
+            FileType::Symlink => {}
+            _ => return Err(Error::other("something else has this name")),
+        }
+    }
+    let other = format!(".ade-{}", crate::random_id());
+    let flags = OFlags::WRONLY | OFlags::CREATE | OFlags::EXCL | OFlags::NOFOLLOW | OFlags::CLOEXEC;
+    let mut file = File::from(openat(&place, &other, flags, mode)?);
+    let written = file
+        .write_all(text)
+        .and_then(|()| Ok(renameat(&place, &other, &place, name)?));
+    if written.is_err() {
+        let _ = unlinkat(&place, &other, AtFlags::empty());
+    }
+    written
 }
 
 /// Checks the files that the user chose for a message. An error is for the user to read.

@@ -10,6 +10,7 @@ use std::time::Duration;
 use tokio_util::sync::CancellationToken;
 
 use crate::git::{self, Git, Problem};
+use crate::links::code;
 use crate::log;
 
 /// Writing all files of a large project, with Git LFS, takes a while.
@@ -17,6 +18,14 @@ const TIME: Duration = Duration::from_secs(120);
 const MAX_NAME: usize = 40;
 /// How many numbers are tried for a name that is taken.
 const MAX_TRIES: usize = 1_000;
+
+/// The code for a new copy.
+pub enum From {
+    /// What the project has now.
+    Head,
+    /// This commit came from another server, so no filter of the user runs on it.
+    Elsewhere(String),
+}
 
 /// A new copy. It is removed unless the caller keeps it.
 pub struct Copy {
@@ -29,28 +38,41 @@ pub struct Copy {
     git: Git,
 }
 
-/// Copies the repository of `folder` into `<worktrees>/<project>/<name>`, from its current commit.
+/// Copies the repository of `folder` into `<worktrees>/<project>/<name>`.
 /// An error is for the user to read.
 pub async fn make(
     worktrees: &Path,
     project: &str,
     folder: &Path,
     title: &str,
+    from: From,
     stop: &CancellationToken,
 ) -> Result<Copy, String> {
     let failed = |problem: Problem| format!("ADE cannot make a separate copy: {problem}");
     let mut git = Git::new(folder, git::TIME).await.map_err(failed)?;
     let place = git.place().await.map_err(failed)?;
     let place = place.ok_or("this folder has no Git, so ADE cannot make a separate copy of it")?;
-    let base = place
-        .head
-        .ok_or("this project has no commit yet, so there is nothing to copy")?;
+    // A copy of such a copy has the same code.
+    let is_foreign = matches!(from, From::Elsewhere(_)) || git::is_foreign(folder);
+    let most = match &from {
+        From::Elsewhere(commit) => Some(code::most(&git, commit).await.map_err(failed)?),
+        From::Head => None,
+    };
+    let base = match from {
+        From::Elsewhere(commit) => Some(commit),
+        From::Head => place.head,
+    };
+    let base = base.ok_or("this project has no commit yet, so there is nothing to copy")?;
     let inside = folder.strip_prefix(&place.root).unwrap_or(Path::new(""));
 
     let parent = parent(worktrees, project)
         .map_err(|error| format!("ADE cannot use the folder for separate copies: {error}"))?;
     let (top, branch) = claim(&git, &parent, &name(title), &base).await?;
     git.allow(TIME);
+    if is_foreign {
+        git.without_filters();
+        git::keep_filters_out(&top);
+    }
     let mut copy = Copy {
         folder: top.join(inside),
         branch,
@@ -59,7 +81,7 @@ pub async fn make(
         git,
     };
     let filled = tokio::select! {
-        filled = copy.fill() => filled,
+        filled = copy.fill(is_foreign, most) => filled,
         () = stop.cancelled() => Err(Problem::Failed("the server is stopping".to_owned())),
     };
     match filled {
@@ -122,12 +144,21 @@ async fn claim(
 }
 
 impl Copy {
-    async fn fill(&mut self) -> Result<(), Problem> {
-        let args = ["worktree", "add", "--quiet", "--"].map(AsRef::as_ref);
-        let args = args
-            .into_iter()
-            .chain([self.top.as_os_str(), self.branch.as_ref()]);
+    async fn fill(&mut self, is_foreign: bool, most: Option<u64>) -> Result<(), Problem> {
+        let later = is_foreign.then_some("--no-checkout");
+        let args = ["worktree", "add", "--quiet"].into_iter().chain(later);
+        let args = args.chain(["--"]).map(AsRef::as_ref);
+        let args = args.chain([self.top.as_os_str(), self.branch.as_ref()]);
         self.git.answer(args).await?;
+        if is_foreign {
+            // The settings can be other ones on this branch, so Git looks for filters again.
+            let git = Git::new(&self.top, TIME).await?;
+            let write = git.answer(["reset", "--quiet", "--hard"]);
+            match most {
+                Some(most) => code::within(write, &self.top, most).await?,
+                None => write.await?,
+            };
+        }
         // The chosen folder may be missing in the commit, or a link there.
         let folder = self.folder.canonicalize().ok();
         self.folder = folder

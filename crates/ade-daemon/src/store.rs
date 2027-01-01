@@ -24,11 +24,12 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::{oneshot, watch};
 
 use crate::backup;
+use crate::git;
 use crate::log;
 use crate::model::{
     AgentCommand, AskState, ChangeCounts, CommandState, Environment, Event, EventBody, Exposed,
-    Image, Level, ProposalState, QuestionState, Queue, Reply, Row, RowBody, Said, SecretState,
-    Session, Status, Step, ToolState, Turn, Waiting,
+    Image, Level, Linked, ProposalState, QuestionState, Queue, Reply, Row, RowBody, Said,
+    SecretState, SentCode, Session, Status, Step, ToolState, Turn, Waiting,
 };
 use crate::options::{self, Chosen, Offer};
 use crate::outside::{CodeRef, MAX_ITEMS};
@@ -73,6 +74,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     steers     INTEGER NOT NULL DEFAULT 0,
     sees_images INTEGER,
     guarded    INTEGER NOT NULL DEFAULT 0,
+    link       TEXT,
     items      TEXT
 );
 -- json is the complete event, exactly as it is sent.
@@ -278,6 +280,28 @@ CREATE TABLE IF NOT EXISTS variable_boxes (
     rev     INTEGER NOT NULL,
     gone    INTEGER NOT NULL
 );
+-- The sessions that agents of other servers use, for each of their own sessions and each project.
+CREATE TABLE IF NOT EXISTS link_sessions (
+    machine     TEXT NOT NULL,
+    far_session TEXT NOT NULL,
+    project     TEXT NOT NULL,
+    session     TEXT NOT NULL,
+    branch      TEXT NOT NULL,
+    PRIMARY KEY (machine, far_session, project)
+);
+-- When each link was last used.
+CREATE TABLE IF NOT EXISTS link_uses (
+    machine TEXT PRIMARY KEY,
+    used_at INTEGER NOT NULL
+);
+-- The commands that a link may run again, when its rule is the automatic one.
+CREATE TABLE IF NOT EXISTS link_commands (
+    machine TEXT NOT NULL,
+    project TEXT NOT NULL,
+    command TEXT NOT NULL,
+    folder  TEXT NOT NULL,
+    PRIMARY KEY (machine, project, command, folder)
+);
 -- The commands that used secrets. command never has a value in it.
 CREATE TABLE IF NOT EXISTS uses (
     num       INTEGER PRIMARY KEY,
@@ -303,8 +327,10 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "steers", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "sees_images", "INTEGER"),
     ("sessions", "guarded", "INTEGER NOT NULL DEFAULT 0"),
+    ("sessions", "link", "TEXT"),
     ("sessions", "items", "TEXT"),
     ("live", "base", "TEXT"),
+    ("copies", "is_foreign", "INTEGER NOT NULL DEFAULT 0"),
     ("phones", "push", "TEXT"),
     ("variables", "unseen", "INTEGER NOT NULL DEFAULT 0"),
     ("variables", "value_at", "INTEGER NOT NULL DEFAULT 0"),
@@ -476,6 +502,8 @@ pub struct NewSession {
     /// Of the project, also when the session works in a copy.
     pub project_key: Option<String>,
     pub tool_server: String,
+    /// It is for agents of another server.
+    pub link: Option<Linked>,
 }
 
 /// What the server must know to continue a session with a real agent.
@@ -893,7 +921,11 @@ fn create_session(
             title: new.title.clone(),
             project: new.project.clone(),
             agent: new.agent.clone(),
-            status: Status::Running,
+            // Nothing starts by itself when it is for somebody else.
+            status: match new.link {
+                Some(_) => Status::Done,
+                None => Status::Running,
+            },
             last_seq: 0,
             row_count: 0,
             updated_at: 0,
@@ -911,6 +943,7 @@ fn create_session(
             sees_images: abilities.map(|abilities| abilities.sees_images),
             guarded: false,
             items: Vec::new(),
+            link: new.link.clone(),
         },
     );
     entry.project_key.clone_from(&new.project_key);
@@ -968,9 +1001,15 @@ pub fn read_image(conn: &Connection, id: &str) -> Result<Option<Image>> {
 
 pub fn save_copy(conn: &Connection, path: &str, project: &str, session: &str) -> Result<()> {
     conn.prepare_cached(
-        "INSERT OR REPLACE INTO copies (path, project, session) VALUES (?1, ?2, ?3)",
+        "INSERT OR REPLACE INTO copies (path, project, session, is_foreign)
+         VALUES (?1, ?2, ?3, ?4)",
     )?
-    .execute([path, project, session])?;
+    .execute(params![
+        path,
+        project,
+        session,
+        git::is_foreign(Path::new(path))
+    ])?;
     Ok(())
 }
 
@@ -1052,6 +1091,7 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions) -> Result<()>
                     exit_code: None,
                     ms: None,
                     hidden: 0,
+                    problem: None,
                 },
                 _ => EventBody::ToolEnd {
                     row_id,
@@ -1069,7 +1109,7 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions) -> Result<()>
             .turn
             .as_ref()
             .is_none_or(|last| last.turn.end.is_none());
-        if worked {
+        if worked && entry.session.link.is_none() {
             bodies.push(EventBody::Notice {
                 row_id: row_id("notice"),
                 level: Level::Error,
@@ -1369,6 +1409,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             folder,
             state,
             cautions,
+            place,
         } => {
             let row = RowBody::Command {
                 command: command.clone(),
@@ -1380,6 +1421,8 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
                 ms: None,
                 hidden: 0,
                 cautions: cautions.clone(),
+                place: place.clone(),
+                problem: None,
             };
             insert_row(conn, num, session, row_id, seq, ts, &row)?;
         }
@@ -1424,12 +1467,32 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             *state = CommandState::Running;
             finish_row(conn, num, row_id, seq, &row)?;
         }
+        EventBody::CommandAway {
+            row_id,
+            stage: new,
+            session: far,
+            code: sent,
+        } => {
+            let mut row = read_body(conn, num, row_id)?;
+            let RowBody::Command { place, .. } = &mut row else {
+                bail!("a command went on in a row that is not a command");
+            };
+            if let Some(server) = &mut place.server {
+                server.stage = *new;
+                server.session = far.clone().or(server.session.take());
+            }
+            if let Some(sent) = sent {
+                place.code = Some(SentCode::clone(sent));
+            }
+            finish_row(conn, num, row_id, seq, &row)?;
+        }
         EventBody::CommandEnd {
             row_id,
             state: new,
             exit_code: code,
             ms: time,
             hidden: count,
+            problem: why,
         } => {
             let mut row = read_body(conn, num, row_id)?;
             let RowBody::Command {
@@ -1437,12 +1500,14 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
                 exit_code,
                 ms,
                 hidden,
+                problem,
                 ..
             } = &mut row
             else {
                 bail!("a command ended in a row that is not a command");
             };
             (*state, *exit_code, *ms, *hidden) = (*new, *code, *time, *count);
+            problem.clone_from(why);
             finish_row(conn, num, row_id, seq, &row)?;
         }
         EventBody::Status { status } => {
@@ -1530,9 +1595,9 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
         "INSERT INTO sessions
              (num, id, title, project, agent, worktree, status, last_seq, row_count, updated_at,
               status_at, waiting, settled, branch, changes, model, steers, sees_images, exposed,
-              guarded, items)
+              guarded, items, link)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21)
+             ?19, ?20, ?21, ?22)
          ON CONFLICT (num) DO UPDATE SET status = ?7, last_seq = ?8, row_count = ?9,
              updated_at = ?10, status_at = ?11, waiting = ?12, settled = ?13, branch = ?14,
              changes = ?15, model = ?16, steers = ?17, sees_images = ?18,
@@ -1572,6 +1637,7 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
         (!s.items.is_empty())
             .then(|| serde_json::to_string(&s.items))
             .transpose()?,
+        s.link.as_ref().map(serde_json::to_string).transpose()?,
     ])?;
     Ok(())
 }
@@ -1607,7 +1673,7 @@ const SESSION_COLUMNS: &str =
      (SELECT project_key FROM live WHERE live.session = sessions.num) AS project_key,
      (SELECT tool_server FROM live WHERE live.session = sessions.num) AS tool_server,
      status_at, waiting, settled, branch, worktree, changes, model, steers, sees_images, exposed,
-     guarded, items";
+     guarded, items, link";
 
 fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let status: String = row.get("status")?;
@@ -1617,6 +1683,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let exposed: Option<String> = row.get("exposed")?;
     let queue: Option<String> = row.get("queue")?;
     let items: Option<String> = row.get("items")?;
+    let link: Option<String> = row.get("link")?;
     let mut queue: Queue = queue
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
@@ -1663,6 +1730,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
                 items: items
                     .and_then(|json| serde_json::from_str(&json).ok())
                     .unwrap_or_default(),
+                link: link.and_then(|json| serde_json::from_str(&json).ok()),
             },
         )
     })

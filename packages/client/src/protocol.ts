@@ -42,7 +42,11 @@ export type Session = {
   steers: boolean;
   /** Its agent takes images. Otherwise it gets the path of the file. Missing while the server doesn't know. */
   seesImages?: boolean | null;
+  /** Agents of another server use it. Nobody here answers in it. `docs/links.md` says more. */
+  link?: Linked | null;
 };
+/** `name` is what that server was called here when the session began. */
+export type Linked = { machine: string; name: string; session: string; title: string };
 
 /** `more` is the number of files that were left out. */
 export type Exposed = { files: { path: string; names: string[] }[]; more: number };
@@ -111,7 +115,23 @@ export type Place = { allProjects: boolean; environment: Environment | null };
 export type SecretEnd = "saved" | "session" | "declined" | "cancelled";
 export type CommandEnd = "done" | "refused" | "cancelled";
 /** What the agent wants to run with secrets. */
-export type Command = { command: string; names: string[]; environment: Environment; /** In the session's folder, and "" for that folder itself. */ folder: string; cautions?: Cautions };
+export type Command = { command: string; names: string[]; environment: Environment; /** In the session's folder, and "" for that folder itself. */ folder: string; cautions?: Cautions } & CommandPlace;
+/** More about a command that has to do with a link. */
+export type CommandPlace = {
+  /** It writes this file, and the command is the content. */
+  write?: string;
+  /** It is on another server. */
+  server?: OnServer;
+  code?: SentCode;
+  /** After a yes, the same command needs no other one. */
+  again?: boolean;
+};
+/** `session` is the one there. */
+export type OnServer = { machine: string; name: string; stage: Stage; session: string | null };
+/** The code is on its way, the other server makes its copy ready, somebody has to say yes there, or it runs. */
+export type Stage = "sends" | "prepares" | "waits" | "runs";
+/** `leftOut`: the first files that stayed behind, because they look like secrets. */
+export type SentCode = { commit: string; uncommitted: number; leftOut: string[]; more: number };
 export type ProposalEnd = "sent" | "declined" | "cancelled";
 /** What the agent wrote for GitHub or GitLab. Nothing of it was sent: the user changes it and sends it, or not. */
 export type Proposal = {
@@ -168,7 +188,8 @@ export type AdeEvent = { seq: number; ts: number } & (
   | { kind: "secret_end"; rowId: string; state: SecretEnd; savedFor: Place | null }
   | ({ kind: "command"; rowId: string; state: "waiting" | "running" } & Command)
   | { kind: "command_start"; rowId: string }
-  | { kind: "command_end"; rowId: string; state: CommandEnd; exitCode: number | null; ms: number | null; hidden: number }
+  | { kind: "command_away"; rowId: string; stage: Stage; session: string | null; code: SentCode | null }
+  | { kind: "command_end"; rowId: string; state: CommandEnd; exitCode: number | null; ms: number | null; hidden: number; problem?: string }
   | ({ kind: "proposal"; rowId: string } & Proposal)
   | { kind: "proposal_end"; rowId: string; state: ProposalEnd; url: string | null }
   | { kind: "status"; status: SessionStatus }
@@ -204,7 +225,7 @@ export type Row = { id: string; index: number; firstSeq: number; lastSeq: number
   | { type: "notice"; level: NoticeLevel; text: string; action?: NoticeAction }
   | ({ type: "secret"; state: "waiting" | SecretEnd; savedFor: Place | null } & SecretRequest)
   /** `hidden` is how many times a value was taken out of the output. */
-  | ({ type: "command"; state: "waiting" | "running" | CommandEnd; exitCode: number | null; ms: number | null; hidden: number } & Command)
+  | ({ type: "command"; state: "waiting" | "running" | CommandEnd; exitCode: number | null; ms: number | null; hidden: number; /** Why it could not run to its end. */ problem?: string } & Command)
   | ({ type: "proposal"; state: "waiting" | ProposalEnd; /** Where it is now. */ url: string | null } & Proposal)
 );
 
@@ -439,7 +460,22 @@ export type Shared = {
   variables?: { id: string; machine: string; at: number; /** How old the value is, when it isn't as new as its box. 0: nobody knows. */ since?: number | null; /** Only that server says it, and this computer can't tell whether it is true. */ claimed?: boolean }[];
   /** Servers that were removed, and had variables. */
   removed?: { id: string; name: string; at: number }[];
+  /** All settings of the group. */
+  items?: { item: string; content: unknown }[];
+  /** More access to this server, which waits for a yes. */
+  waiting?: WaitingAccess[];
 };
+/** What agents of one server may do on another one. More is later in this list. */
+export type Level = "none" | "read" | "ask" | "edit" | "auto" | "full";
+/** Null: all projects. An id is from the server that is opened up. */
+export type Access = { level: Level; projects: LinkProject[] | null };
+export type LinkProject = { id: string; name: string };
+/** `now` is what counts, and `by` is the computer that wants it. */
+export type WaitingAccess = Access & { from: string; now: Access; by: string };
+/** A command that runs again without a yes. `project` is its id. */
+export type AllowedCommand = { project: string; command: string; folder: string };
+/** The links that lead to one server, as it enforces them now. */
+export type Links = { links: (Access & { from: string; lastUsed: number | null; commands: AllowedCommand[] })[]; projects: LinkProject[] };
 /** A text, and who stands behind it. */
 export type Signed = { body: string; signature: string };
 /** The backups of this computer, as `docs/backup.md` says. */

@@ -9,7 +9,7 @@
 mod requests;
 
 pub use requests::{
-    Approval, Ended, MAX_PROPOSED, MAX_REQUEST_TITLE, NotTaken, SecretAnswer, Taken,
+    Approval, MAX_PROPOSED, MAX_REQUEST_TITLE, News, NotTaken, SecretAnswer, Taken,
 };
 
 use std::collections::VecDeque;
@@ -392,6 +392,11 @@ impl Conversation {
 
     /// An error is for the user to read.
     fn check(&self, said: &Said) -> Result<(), String> {
+        if self.is_linked() {
+            return Err(
+                "Agents of another server use this session. Nobody here answers".to_owned(),
+            );
+        }
         let agent = self.agent_id();
         if self.agents.program(&agent).is_none() {
             return Err(format!("this server has no agent \"{agent}\""));
@@ -406,6 +411,12 @@ impl Conversation {
             return self.agents.may_read(&agent);
         }
         Ok(())
+    }
+
+    /// Agents of another server use this session, and no agent of this one.
+    fn is_linked(&self) -> bool {
+        let session = self.agents.session(&self.id);
+        session.is_some_and(|session| session.link.is_some())
     }
 
     /// The session has text that other people wrote.
@@ -1369,7 +1380,7 @@ impl Conversation {
             command = self.commands.recv() => {
                 command.map(Next::Command).ok_or(End::Closing)
             }
-            Some(ended) = self.requests.ended.recv() => Ok(Next::Command(Command::Ran(ended))),
+            Some(news) = self.requests.news.recv() => Ok(Next::Command(Command::News(news))),
             Some(call) = self.calls.recv() => Ok(Next::Command(call)),
             line = line => {
                 let mut line = line?;
@@ -1540,7 +1551,7 @@ impl Conversation {
             } => {
                 let _ = reply.send(self.answer_proposal(&row_id, state, url));
             }
-            Command::Ran(ended) => self.ran(ended),
+            Command::News(news) => self.hear(news),
             Command::WaitingRemove { id, reply } => {
                 let result = if self.is_steering(&id) {
                     Err("The agent is already getting this message".to_owned())

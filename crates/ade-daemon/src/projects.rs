@@ -11,16 +11,17 @@ use serde::Serialize;
 use crate::project;
 use crate::store::Store;
 
-const MOST: usize = 50;
+/// For the list of the app.
+pub const MOST: usize = 50;
 
 #[derive(Serialize)]
 pub struct Project {
-    path: String,
-    name: String,
+    pub path: String,
+    pub name: String,
 }
 
-/// The last used first. Without those whose folder is gone.
-pub async fn list(store: &Arc<Store>) -> Result<Vec<Project>> {
+/// The last used first, at most so many. Without those whose folder is gone.
+pub async fn list(store: &Arc<Store>, most: usize) -> Result<Vec<Project>> {
     let mut used: HashMap<String, i64> = HashMap::new();
     for entry in store.sessions().borrow().values() {
         if let Some(path) = &entry.project_key {
@@ -34,7 +35,7 @@ pub async fn list(store: &Arc<Store>) -> Result<Vec<Project>> {
         let there = used
             .into_iter()
             .filter(|(path, _)| Path::new(path).is_dir());
-        let named = there.take(MOST).map(|(path, _)| Project {
+        let named = there.take(most).map(|(path, _)| Project {
             name: project::name(&path),
             path,
         });

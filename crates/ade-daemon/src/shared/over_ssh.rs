@@ -275,7 +275,8 @@ mod tests {
     }
 
     async fn shown(shared: &Shared) -> serde_json::Value {
-        serde_json::from_str(&shared.describe(true).await.unwrap()).unwrap()
+        let all = shared.describe(true, &Default::default()).await;
+        serde_json::from_str(&all.unwrap()).unwrap()
     }
 
     #[tokio::test]

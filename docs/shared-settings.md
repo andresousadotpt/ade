@@ -38,7 +38,7 @@ The app uses it for its [list of servers](servers.md). It shows no shared settin
 | Item | Content | Two changes at the same time |
 | --- | --- | --- |
 | `machine/<id>` | `{name, addresses: string[]}`, or `{removed: true}` | Removal wins, always. Of two names, the later one wins |
-| `access/<target>/<from>` | `{level: "none" \| "ask" \| "allow"}`. What the machine `from` may do on `target` | Less access wins |
+| `access/<target>/<from>` | `{level, projects}`. What agents on the machine `from` may do on `target`, see [links.md](links.md#what-a-link-allows) | Less access wins |
 | `setting/<name>` | Any JSON. A setting that the user chose to share | The later one wins. The other is kept |
 | `key/<machine>`, `variable/<id>/<machine>` | Variables, see [server-variables.md](server-variables.md#the-items) | Who may say it counts first, and then the later one |
 | Anything else | Any JSON. A machine that doesn't know a kind keeps it and passes it on | The later one wins. The other is kept |
@@ -107,7 +107,7 @@ Nobody can have seen a change that there isn't yet. So a number in `seen` that i
 - When the shared item gives more, it waits. The app of that machine asks. **Less access counts at once.**
 - A change that the user makes in the app of the machine that is opened up counts as the yes. So does setting the same level again there.
 
-Nothing uses access yet. The links between servers will.
+The [links between servers](links.md) use it.
 
 ## The door for machines
 

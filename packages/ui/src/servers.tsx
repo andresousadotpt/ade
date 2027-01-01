@@ -17,6 +17,10 @@ import { InstallServer, type Wanted } from "./install.tsx";
 import { isOlder } from "./install-words.ts";
 import { runsHere } from "./role.ts";
 import { addressProblem, addressWords, awayWords, behindWords, clientsOf, countSessions, countWords, cpuWords, facts, isClient, keyWords, memoryWords, seenWords, serverName, span, STATES } from "./server-words.ts";
+import { Yes } from "./link-panel.tsx";
+import { countLinks, linkKey, linksOf, linkWords, projectWords, type LinkLook } from "./server-links.ts";
+import { MapPage } from "./server-map.tsx";
+import { useLinks } from "./use-links.ts";
 import { SharedPage } from "./shared-page.tsx";
 import { groupSessions } from "./session-list.ts";
 import { useAllVariables } from "./use-variables.ts";
@@ -80,8 +84,8 @@ export default function Servers({ page }: { page: ServersPage }) {
   const [removing, setRemoving] = useState<Server>();
   const [installing, setInstalling] = useState<Wanted>();
   const nav = useRef<HTMLElement>(null);
-  const on = typeof page === "object" ? servers.find(({ key }) => key === page.server) : undefined;
-  const isSelf = typeof page === "object" && page.server === "" && !runsHere();
+  const on = typeof page === "object" && "server" in page ? servers.find(({ key }) => key === page.server) : undefined;
+  const isSelf = typeof page === "object" && "server" in page && page.server === "" && !runsHere();
 
   useLayoutEffect(() => nav.current!.querySelector<HTMLElement>("[aria-current]")?.focus(), []);
   useEffect(() => {
@@ -95,7 +99,8 @@ export default function Servers({ page }: { page: ServersPage }) {
     return () => window.removeEventListener("keydown", keyDown);
   }, []);
   const move = (event: KeyboardEvent) => moveFocus(event, [...nav.current!.querySelectorAll<HTMLElement>("button")]);
-  const item = (name: string, icon: "servers" | "sync" | "key" | "laptop" | "server", to: ServersPage, current: boolean, testId: string, side: string) => (
+  const onMap = page === "map" || (typeof page === "object" && "link" in page);
+  const item = (name: string, icon: "servers" | "link" | "sync" | "key" | "laptop" | "server", to: ServersPage, current: boolean, testId: string, side: string) => (
     <button key={testId + name} type="button" data-testid={testId} data-name={name} aria-current={current || undefined} onClick={() => openServers(to)}>
       <Icon name={icon} /><span className="cut">{name}</span>{side && <small>{side}</small>}
     </button>
@@ -111,20 +116,53 @@ export default function Servers({ page }: { page: ServersPage }) {
         <h1>Servers</h1>
         <div className="settings-group">
           {item("All servers", "servers", "all", page === "all", "servers-all", String(servers.length))}
+          {item("Map", "link", "map", onMap, "servers-map", countLinks(linksOf(servers, client.shared()?.items, NO_LOOKS).length))}
           {item("Shared settings", "sync", "shared", page === "shared", "servers-shared", behindWords(servers))}
           {item("Environment", "key", "environment", page === "environment", "servers-environment", "")}
           {servers.map((server) => item(serverName(server), server.key === "" ? "laptop" : "server", { server: server.key }, on === server, "servers-one", side(server)))}
           {!runsHere() && item(serverName(self), "laptop", { server: "" }, isSelf, "servers-self", "")}
         </div>
       </nav>
-      {page === "environment" ? <EnvironmentPage servers={servers} />
+      {onMap ? <MapOfServers servers={servers} sessions={sessions} open={typeof page === "object" && "link" in page ? page.link : undefined} />
+        : page === "environment" ? <EnvironmentPage servers={servers} />
         : page === "shared" ? <SharedPage servers={servers} remove={setRemoving} />
         : isSelf ? <ThisClient self={self} />
-        : on ? <OneServer key={on.key} server={on} sessions={sessions} remove={() => setRemoving(on)} install={(task) => setInstalling({ task, server: on })} />
+        : on ? <OneServer key={on.key} server={on} servers={servers} sessions={sessions} remove={() => setRemoving(on)} install={(task) => setInstalling({ task, server: on })} />
         : <AllServers servers={servers} sessions={sessions} add={() => openAdd("choose")} remove={setRemoving} />}
       {installing && <InstallServer wanted={installing} close={() => setInstalling(undefined)} />}
       {removing && <RemoveServer server={removing} servers={servers} close={() => setRemoving(undefined)} />}
     </div>
+  );
+}
+
+const NO_LOOKS: ReadonlyMap<string, LinkLook> = new Map();
+
+function MapOfServers({ servers, sessions, open }: { servers: Server[]; sessions: Session[]; open: string | undefined }) {
+  return <MapPage servers={servers} sessions={sessions} looks={useLooks(servers)} open={open} now={useNow()} />;
+}
+
+/** The links that lead to this server, and more access that waits for a yes here. */
+function Visitors({ server, servers }: { server: Server; servers: Server[] }) {
+  const { links, reload } = useLinks(servers);
+  const own = links.filter(({ to }) => to === server.id);
+  const nameOf = (id: string) => servers.find((one) => one.id === id)!;
+  return (
+    <section data-testid="server-visitors">
+      <h2>Agents of other servers</h2>
+      {own.map((link) => link.wants && <Yes key={link.from} wants={link.wants} from={nameOf(link.from)} to={server} servers={servers} done={reload} />)}
+      {own.some(({ access }) => access.level !== "none") && (
+        <ul className="settings-rows">
+          {own.filter(({ access }) => access.level !== "none").map((link) => (
+            <li key={link.from} className="setting" data-testid="server-visitor" data-name={nameOf(link.from).name}>
+              <span className="setting-icon"><Icon name="link" /></span>
+              <div><p>Agents on {serverName(nameOf(link.from))}</p><p className="setting-about">{linkWords(link)}. {projectWords(link.access)}</p></div>
+              <button type="button" className="secondary" aria-label={`Change what agents on ${serverName(nameOf(link.from))} may do`} onClick={() => openServers({ link: linkKey(link) })}>Change</button>
+            </li>
+          ))}
+        </ul>
+      )}
+      {own.length === 0 && <p className="settings-note">None may use {serverName(server)}. You can let them on the map of your servers.</p>}
+    </section>
   );
 }
 
@@ -202,7 +240,7 @@ function WaitingRow({ session, server, now }: { session: Session; server: Server
   const name = agent?.name ?? session.agent;
   return (
     <SessionLine
-      testId="waiting" session={session} title={`${shown(name)} ${session.waiting ? WANTS[session.waiting] : "needs you"}`} about={`${shown(session.title)}, ${shown(session.project)} on ${serverName(server)}`}
+      testId="waiting" session={session} title={`${shown(name)} ${session.link ? "wants to use this server" : session.waiting ? WANTS[session.waiting] : "needs you"}`} about={`${shown(session.title)}, ${shown(session.project)} on ${serverName(server)}`}
       icon={<AgentIcon name={name} icon={agent?.icon} />} state={span(session.statusAt, now)} tone="needs_you" button="Review"
     />
   );
@@ -221,7 +259,7 @@ function SessionLine({ testId, session, title, about, icon, state, tone, button 
 
 // One server
 
-function OneServer({ server, sessions, remove, install }: { server: Server; sessions: Session[]; remove: () => void; install: (task: "update" | "remove") => void }) {
+function OneServer({ server, servers, sessions, remove, install }: { server: Server; servers: Server[]; sessions: Session[]; remove: () => void; install: (task: "update" | "remove") => void }) {
   const now = useNow();
   const look = useLooks([server]).get(server.key);
   const newest = useOwnVersion();
@@ -264,6 +302,7 @@ function OneServer({ server, sessions, remove, install }: { server: Server; sess
       }} />
       {server.machine && <Card key={JSON.stringify([server.machine.name, server.machine.addresses])} server={server} />}
       {(ready || server.state === "connecting") && <Apps server={server} />}
+      {servers.length > 1 && <Visitors server={server} servers={servers} />}
       {!home && (
         <section>
           <h2>Remove</h2>

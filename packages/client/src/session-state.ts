@@ -147,8 +147,9 @@ export class SessionState {
       return;
     }
     if (event.kind === "command") {
-      const { command, names, environment, folder, state } = event;
-      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "command", command, names, environment, folder, state, exitCode: null, ms: null, hidden: 0 });
+      const { command, names, environment, folder, state, write, server, code, again } = event;
+      const place = { ...(write === undefined ? {} : { write }), ...(server ? { server } : {}), ...(code ? { code } : {}), ...(again ? { again } : {}) };
+      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "command", command, names, environment, folder, state, exitCode: null, ms: null, hidden: 0, ...place });
       return;
     }
 
@@ -184,7 +185,8 @@ export class SessionState {
     else if (event.kind === "secret_end" && row.type === "secret") next = { ...row, state: event.state, savedFor: event.savedFor, lastSeq: seq };
     else if (event.kind === "proposal_end" && row.type === "proposal") next = { ...row, state: event.state, url: event.url, lastSeq: seq };
     else if (event.kind === "command_start" && row.type === "command") next = { ...row, state: "running", lastSeq: seq };
-    else if (event.kind === "command_end" && row.type === "command") next = { ...row, state: event.state, exitCode: event.exitCode, ms: event.ms, hidden: event.hidden, lastSeq: seq };
+    else if (event.kind === "command_away" && row.type === "command" && row.server) next = { ...row, server: { ...row.server, stage: event.stage, session: event.session ?? row.server.session }, ...(event.code ? { code: event.code } : {}), lastSeq: seq };
+    else if (event.kind === "command_end" && row.type === "command") next = { ...row, state: event.state, exitCode: event.exitCode, ms: event.ms, hidden: event.hidden, ...(event.problem === undefined ? {} : { problem: event.problem }), lastSeq: seq };
     if (next) this.#put(next);
   }
 

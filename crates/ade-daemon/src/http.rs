@@ -109,6 +109,7 @@ fn routes() -> Router<Arc<App>> {
         .route("/phones/{id}/remove", post(remove_phone))
         .route("/about", get(about))
         .merge(shared::app::routes())
+        .merge(crate::links::app::routes())
         .merge(connected::routes())
         .merge(crate::market::routes())
 }
@@ -411,7 +412,7 @@ async fn start_with(
 }
 
 pub async fn projects(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
-    let projects = crate::projects::list(&app.store).await?;
+    let projects = crate::projects::list(&app.store, crate::projects::MOST).await?;
     Ok(Json(json!({ "projects": projects })))
 }
 

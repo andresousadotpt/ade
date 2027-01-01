@@ -1,3 +1,4 @@
+import { taskWords } from "./task-words.ts";
 import type { Row, Runs, SessionView } from "@ade/client";
 import { answerWords } from "./answers.ts";
 import { askHeight, wrappedLines } from "./approval.ts";
@@ -85,6 +86,7 @@ export function estimateHeight(row: Row | undefined, width: number): number {
     const answers = row.state === "answered" ? row.fields.reduce((sum, field) => sum + wrappedLines(answerWords(field, row.content?.[field.key]), wide * 0.65) * line + 4, 6) : line;
     return 42 + (row.message ? wrappedLines(row.message, wide) * line : 0) + answers;
   }
+  if (row.type === "command" && row.server) return (96 + 30 * taskWords(row, row.server).steps.length + (row.code?.leftOut.length ? 30 : 0) + (row.state === "running" ? 0 : 30)) * scale;
   // As high before the answer as after it.
   if (row.type === "secret" || row.type === "command" || row.type === "proposal" || (row.type === "user" && row.from)) return tool + 4;
   if (row.type === "notice") return wrappedLines(row.text, Math.max(20, (width - 14) / letter)) * line + (row.action ? 20 : 12);

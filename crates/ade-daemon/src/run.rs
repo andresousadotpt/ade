@@ -53,7 +53,8 @@ pub struct Job {
 pub struct Done {
     /// Nothing when a signal ended it, or when it did not start.
     pub exit_code: Option<i32>,
-    pub ms: u64,
+    /// Nothing when it did not start.
+    pub ms: Option<u64>,
     pub hidden: usize,
     /// Without the secrets.
     pub output: String,
@@ -108,7 +109,7 @@ pub async fn run(job: Job) -> Done {
     }
     Done {
         exit_code,
-        ms: u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX),
+        ms: Some(u64::try_from(started.elapsed().as_millis()).unwrap_or(u64::MAX)),
         hidden: filter.hidden(),
         output,
         stopped: matches!(end, End::Stopped),

@@ -835,7 +835,8 @@ impl Agent {
         self.tools = servers.first().map(ToolServer::read);
         self.apps = servers.iter().skip(1).map(ToolServer::read).collect();
         if let Some(tools) = &self.tools {
-            assert_eq!(tools.greet().0.len(), 6);
+            // More when a link leads to another server.
+            assert!([6, 10].contains(&tools.greet().0.len()));
         }
         self.started = how;
         self.folder = params["cwd"].as_str().unwrap().to_owned();

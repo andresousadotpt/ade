@@ -25,13 +25,14 @@ entry.other = async (machine) => {
 };
 entry.signIn = (agent, sessionId) => openSignIn(agent, { sessionId });
 entry.openFile = (sessionId, path, line) => openFile(sessionId, path, line);
+entry.openSession = (sessionId) => openSession(sessionId);
 entry.openRequest = (request) => openRequest(request);
 entry.seeChanges = () => withPanels(() => showTool("changes"));
 
 /** A sign-in dialog. The session is the one that waits for it, if there is one. */
 export type SignInScreen = { agent: string; sessionId: string | undefined; /** By its key. */ server: string };
-/** A page of Servers: all of them, what they share, their variables, or one server by its key. */
-export type ServersPage = "all" | "shared" | "environment" | { server: string };
+/** A page of Servers: all of them, what they share, their variables, the map, a link on it, or one server by its key. */
+export type ServersPage = "all" | "map" | "shared" | "environment" | { server: string } | { link: string };
 /** A page of Marketplace: all apps, all agents, an app that ADE has itself, a connected one on a server, by its key, one of the registry, or the apps of a category. */
 export type MarketPage = "apps" | "agents" | App["id"] | { server: string; app: string } | { entry: string } | { category: string };
 /** A list of Issues and reviews, and the item that is open in it. */
@@ -334,7 +335,7 @@ function leaveGone(): void {
   if (terminals.some((t) => !client.knows(t.sessionId))) change({ terminals: terminals.filter((t) => client.knows(t.sessionId)) });
   if (request && !client.knows(request.sessionId)) change({ request: undefined });
   if (signIn && gone(signIn.server)) change({ signIn: undefined });
-  if (typeof servers === "object" && gone(servers.server)) change({ servers: "all" });
+  if (typeof servers === "object" && "server" in servers && gone(servers.server)) change({ servers: "all" });
   const other = client.has(newSession.server) ? newSession.server : (client.servers()[0]?.key ?? "");
   if (other !== newSession.server) {
     changeServer(other);

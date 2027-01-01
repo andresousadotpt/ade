@@ -291,3 +291,27 @@ textarea.value-field[data-secret] { -webkit-text-security: disc; }
 .guarded { display: flex; flex: none; align-items: center; gap: 6px; font-size: 13px; color: var(--dim); }
 .proposal-to { max-height: 120px; margin: 0; padding: 2px 0 2px 12px; overflow-y: auto; border-left: 2px solid var(--border); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dim); user-select: text; }
 .proposal-to p { font-size: 13px; }
+/* What an agent does on another server, from the mockup 22. */
+.away-card { display: grid; gap: 8px; margin: 6px 0; padding: 12px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--raised); }
+.away-card header { display: flex; align-items: center; gap: 12px; min-height: 28px; }
+.away-card h3 { flex: 1; min-width: 0; margin: 0; font-size: inherit; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
+.away-card .since { color: var(--dim); font-variant-numeric: tabular-nums; }
+.away-card ul { display: grid; gap: 8px; margin: 0; padding: 0; list-style: none; }
+.away-card li { display: flex; align-items: start; gap: 10px; line-height: 22px; }
+.away-card li > .i { flex: none; margin-top: 3px; color: var(--dim); }
+.away-card li > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
+.away-card li > small { flex: none; max-width: 50%; font-size: 13px; line-height: 22px; color: var(--dim); text-align: end; }
+.away-card li.running > .i { color: var(--info); }
+.away-card li.warn > .i { color: var(--warning); }
+.away-card li.failed > .i, .away-card li.failed > small { color: var(--error); }
+.away-command { display: -webkit-box; overflow: hidden; font: 12.5px/20px var(--mono); -webkit-box-orient: vertical; -webkit-line-clamp: 3; white-space: pre-wrap; }
+.away-card footer { display: flex; align-items: center; gap: 12px; }
+.away-card footer:empty { display: none; }
+.away-card .form-note { margin: 0; }
+.away-output { display: inline-flex; align-items: center; gap: 6px; padding: 0; color: var(--dim); }
+.away-output:hover { color: var(--text); }
+.away-card .output { margin: 0; }
+.command-problem { margin: 0 0 6px 24px; }
+.composer.linked { display: flex; flex-direction: row; align-items: center; gap: 12px; min-height: 52px; padding: 10px 12px 10px 16px; color: var(--dim); }
+.composer.linked p { flex: 1; min-width: 0; margin: 0; overflow-wrap: anywhere; }
+.composer.linked b { font-weight: 400; color: var(--text); }

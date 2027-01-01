@@ -21,7 +21,9 @@ use serde::de::DeserializeOwned;
 use sha2::Sha256;
 
 use super::change::{ANSWER, MAX_MACHINES, Signed, request_to, sign, verify};
-use super::link::{self, AskPass, Challenge, GivePass, Join, Me, Reply, Sync};
+use super::link::{
+    self, AskLink, AskPass, Challenge, GivePass, Join, Me, Reply, Sync, TellLink, Told,
+};
 use super::{Shared, Stranger};
 use crate::agents::lock;
 use crate::http::{Failure, refuse};
@@ -46,7 +48,11 @@ pub fn router(shared: &Arc<Shared>) -> Router {
 
 /// The name in `Host` is the one that the other machine uses, so it can be anything. But each `POST`
 /// of a browser has an `Origin`, and no web page has business here.
-async fn guard(Extension(line): Extension<Arc<Line>>, request: Request, next: Next) -> Response {
+pub async fn guard(
+    Extension(line): Extension<Arc<Line>>,
+    request: Request,
+    next: Next,
+) -> Response {
     line.give(REQUEST_TIME);
     line.trust(None);
     if request.headers().contains_key(ORIGIN) {
@@ -250,6 +256,54 @@ async fn pass(
         expires_at,
     };
     answer(&me, &given)
+}
+
+/// A question of an agent on another machine, and everything that the answer needs.
+pub struct Asked {
+    me: Me,
+    pub from: String,
+    nonce: String,
+    pub ask: serde_json::Value,
+}
+
+/// Reads a question that came over a link. What it may do is not looked at here.
+pub async fn read_link(
+    shared: &Shared,
+    line: &Line,
+    headers: &HeaderMap,
+    body: Body,
+) -> Result<Asked, Failure> {
+    let from = sender(headers)?;
+    if !shared.state().await?.can_come_in(&from) {
+        return Err(forbidden());
+    }
+    let body = body_of(link::LINK, &from, headers, body, link::MAX_BODY).await?;
+    let me = shared.me().await?;
+    let request: AskLink = read(&body)?;
+    shared.is_for(&me, &request.to, &request.challenge)?;
+    line.trust(Some(&from));
+    Ok(Asked {
+        me,
+        from,
+        nonce: request.nonce,
+        ask: request.ask,
+    })
+}
+
+impl Asked {
+    pub fn answer(self, told: Told) -> Result<Response, Failure> {
+        let (ok, no) = match told {
+            Ok(answer) => (Some(answer), None),
+            Err(words) => (None, Some(words)),
+        };
+        let told = TellLink {
+            to: self.from,
+            nonce: self.nonce,
+            ok,
+            no,
+        };
+        answer(&self.me, &told)
+    }
 }
 
 #[cfg(test)]

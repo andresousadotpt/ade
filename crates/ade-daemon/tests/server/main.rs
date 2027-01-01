@@ -16,6 +16,8 @@ mod hacked;
 mod install;
 mod install_attacks;
 mod issues;
+mod links;
+mod links_attacks;
 mod market;
 mod options;
 mod phone_attacks;

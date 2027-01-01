@@ -6,7 +6,7 @@
 use std::collections::{BTreeMap, HashMap};
 use std::io::Read;
 use std::path::{Path, PathBuf};
-use std::sync::{Arc, Mutex, MutexGuard, PoisonError, RwLock};
+use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
@@ -16,11 +16,12 @@ use tokio_util::task::TaskTracker;
 
 use crate::changes::{self, Looks};
 use crate::connected::{Asked, Connected, Verdict};
-use crate::conversation::{Approval, Conversation, Ended, SecretAnswer, Taken};
+use crate::conversation::{Approval, Conversation, News, SecretAnswer, Taken};
 use crate::copies::InUse;
 use crate::describe::visible_line;
 use crate::git::{self, Git, Place};
 use crate::images::Images;
+use crate::links::Links;
 use crate::mcp::{self, Told, ToolCall, Tools};
 use crate::model::{AgentCommand, Content, Image, ProposalState, Said, Session, Status, When};
 use crate::options::{self, Chosen, Offer};
@@ -116,8 +117,8 @@ pub enum Command {
         url: Option<String>,
         reply: Taken,
     },
-    /// A command that the user approved has ended.
-    Ran(Ended),
+    /// A command that the user approved went on, or has ended.
+    News(News),
     /// Gives up what is open, and forgets what counts only for this session, because the user
     /// settles it. An error when it works.
     Settle {
@@ -186,6 +187,8 @@ pub struct Agents {
     pub tools: Arc<Tools>,
     /// The apps whose tools agents can use.
     pub connected: Arc<Connected>,
+    /// The way to other servers. It is there before the first session.
+    pub links: OnceLock<Arc<Links>>,
     room: Arc<Semaphore>,
     contacts: Mutex<HashMap<String, Contact>>,
     /// The last sign-in for each agent.
@@ -298,6 +301,7 @@ impl Agents {
             variables: parts.variables,
             tools: Arc::new(parts.tools),
             connected: Arc::new(parts.connected),
+            links: OnceLock::new(),
             room: Arc::new(Semaphore::new(MAX_PROCESSES)),
             contacts: Mutex::default(),
             claims: Mutex::default(),
@@ -462,6 +466,7 @@ impl Agents {
             // Before there is a copy, which has the key of its project.
             project_key: project::key(Path::new(&folder)),
             tool_server: mcp::new_server_name(),
+            link: None,
             folder,
             worktree: task.worktree,
             branch: None,
@@ -477,6 +482,7 @@ impl Agents {
                 &new.project,
                 folder,
                 &new.title,
+                worktrees::From::Head,
                 &self.stop,
             );
             let copy = match made.await {

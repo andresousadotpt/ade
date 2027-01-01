@@ -5,15 +5,16 @@
 //! it in a tool call gets the answer there. When nobody waits any more, the agent gets a message
 //! from ADE instead. So no answer of the user is lost.
 
+mod links;
+
 use std::collections::{BTreeMap, HashMap, HashSet, VecDeque};
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::time::{Duration, Instant};
 
 use serde::Deserialize;
 use serde_json::Value;
-use tokio::sync::{mpsc, oneshot};
+use tokio::sync::{mpsc, oneshot, watch};
 use tokio_util::sync::CancellationToken;
 
 use super::{BUSY, Conversation, End};
@@ -27,8 +28,9 @@ use crate::mcp::{
     Answer, Later, ReplyCall, RequestCall, RunCall, SecretCall, Told, ToolCall, What,
 };
 use crate::model::{
-    Author, Cautions, Choice, CommandState, Environment, EventBody, OptionKind, ProposalState,
-    Proposed, Queued, RowBody, SavedFor, SecretState, Waiting, When,
+    Author, Cautions, Choice, CommandState, Environment, EventBody, OptionKind, Place,
+    ProposalState, Proposed, Queued, RowBody, SavedFor, SecretState, SentCode, Stage, Waiting,
+    When,
 };
 use crate::outside::CodeRef;
 use crate::run::{self, Done, Job};
@@ -119,16 +121,24 @@ struct Task {
     environment: Environment,
     /// Inside the folder of the session.
     folder: PathBuf,
+    /// Write the command into this file instead.
+    write: Option<PathBuf>,
+    /// On this server, in this project there.
+    server: Option<(String, Option<String>)>,
 }
 
 struct OpenCommand {
     row_id: String,
     task: Task,
+    /// More for the card, when it has to do with another server.
+    place: Place,
     /// The secrets that the card shows as added in a terminal.
     unseen: Vec<String>,
     waiters: Waiters,
-    runs: Arc<AtomicBool>,
+    runs: Arc<watch::Sender<bool>>,
     stop: CancellationToken,
+    /// After a yes, this command needs no other one: of this machine, in this project.
+    remember: Option<(String, String)>,
 }
 
 /// A tool of an account, as the user saw it.
@@ -160,10 +170,34 @@ struct OpenCall {
     waiter: Option<oneshot::Sender<Verdict>>,
 }
 
-/// A command has ended.
-pub struct Ended {
-    row_id: String,
-    done: Done,
+/// What a command says while it goes on by itself.
+pub enum News {
+    Ended {
+        row_id: String,
+        done: Done,
+        /// Somebody said no on the other server.
+        refused: bool,
+        /// Why it could not run to its end.
+        problem: Option<String>,
+    },
+    /// It is on another server, and went on there.
+    Away {
+        row_id: String,
+        stage: Stage,
+        session: Option<String>,
+        code: Option<Box<SentCode>>,
+    },
+}
+
+impl News {
+    fn ended(row_id: String, done: Done) -> Self {
+        Self::Ended {
+            row_id,
+            done,
+            refused: false,
+            problem: None,
+        }
+    }
 }
 
 pub struct Requests {
@@ -186,13 +220,13 @@ pub struct Requests {
     /// The same for the calls of apps.
     app_times: VecDeque<Instant>,
     last_stamp: u64,
-    tell: mpsc::UnboundedSender<Ended>,
-    pub ended: mpsc::UnboundedReceiver<Ended>,
+    tell: mpsc::UnboundedSender<News>,
+    pub news: mpsc::UnboundedReceiver<News>,
 }
 
 impl Default for Requests {
     fn default() -> Self {
-        let (tell, ended) = mpsc::unbounded_channel();
+        let (tell, news) = mpsc::unbounded_channel();
         Self {
             proposals: Vec::new(),
             app_calls: Vec::new(),
@@ -206,7 +240,7 @@ impl Default for Requests {
             app_times: VecDeque::new(),
             last_stamp: 0,
             tell,
-            ended,
+            news,
         }
     }
 }
@@ -244,6 +278,7 @@ impl Requests {
 }
 
 /// The values for a command, and what they are worth later.
+#[derive(Default)]
 struct Values {
     plain: Vec<(String, Arc<Secret>)>,
     secrets: Vec<(String, Arc<Secret>)>,
@@ -275,6 +310,11 @@ fn later(waiters: &mut Waiters, what: What) -> Told {
 }
 
 impl OpenCommand {
+    /// The user has nothing to say about it any more.
+    fn goes(&self) -> bool {
+        self.task.server.is_some() || *self.runs.borrow()
+    }
+
     fn wait(&mut self) -> Told {
         let what = What::Command {
             id: shown_id(&self.row_id).to_owned(),
@@ -308,6 +348,7 @@ fn has_ended(row_id: &str) -> String {
 
 const STOPPED: &str = "The user stopped this";
 const REFUSED: &str = "The user did not allow this command";
+const DELETING: &str = "ADE is deleting the folder of this session";
 
 impl Conversation {
     // ---- Calls of the agent ----
@@ -325,6 +366,7 @@ impl Conversation {
             | ToolCall::Run(_)
             | ToolCall::ProposeRequest(_)
             | ToolCall::ProposeReply(_)
+            | ToolCall::Away(_)
                 if self.user_stops =>
             {
                 wrong("The user stopped the agent, so ADE does nothing. End your turn now")
@@ -334,6 +376,8 @@ impl Conversation {
             ToolCall::Result(id) => self.result_of(&id).await?,
             ToolCall::ProposeRequest(call) => now(self.propose_request(call)),
             ToolCall::ProposeReply(call) => now(self.propose_reply(call).await),
+            ToolCall::Away(call) => self.ask_away(call).await,
+            ToolCall::Linked(call) => self.ask_linked(*call).await,
         };
         // When the caller has gone, the answer of the user becomes a message.
         let _ = reply.send(told);
@@ -528,10 +572,12 @@ impl Conversation {
         let mut open = OpenCommand {
             row_id: row_id.clone(),
             task,
+            place: Place::default(),
             unseen: cautions.unseen.clone(),
             waiters: Vec::new(),
-            runs: Arc::default(),
+            runs: Arc::new(watch::Sender::new(false)),
             stop: self.agents.stop.child_token(),
+            remember: None,
         };
         let told = open.wait();
         if allowed && let Err(problem) = self.start(&open, values).await {
@@ -549,6 +595,7 @@ impl Conversation {
                 CommandState::Waiting
             },
             cautions,
+            place: Box::default(),
         };
         let waits = (!allowed).then_some(Waiting::Command);
         self.transcript.open_own(row_id, body, waits);
@@ -595,6 +642,8 @@ impl Conversation {
             names,
             environment: call.environment.unwrap_or(Environment::Development),
             folder,
+            write: None,
+            server: None,
         })
     }
 
@@ -616,12 +665,7 @@ impl Conversation {
     /// The values that a command needs now. An error is for the user or the agent to read.
     async fn values(&self, task: &Task) -> Result<Values, String> {
         let usable = self.usable(task.environment).await.ok_or(NO_ANSWER)?;
-        let mut values = Values {
-            plain: Vec::new(),
-            secrets: Vec::new(),
-            stamps: Stamps::default(),
-            cautions: Cautions::default(),
-        };
+        let mut values = Values::default();
         let mut missing = Vec::new();
         for name in &task.names {
             match usable.get(name) {
@@ -668,9 +712,19 @@ impl Conversation {
 
     /// Starts a command that the user approved. An error is for the user or the agent to read.
     async fn start(&self, open: &OpenCommand, values: Values) -> Result<(), String> {
+        if open.stop.is_cancelled() {
+            return Err("This was stopped, or its link was taken back".to_owned());
+        }
+        if let Some(file) = &open.task.write {
+            return self.write(open, file);
+        }
         let (path, folder) = self.open_folder(&open.task)?;
         let in_use = self.agents.in_use.command(&path);
-        let in_use = in_use.ok_or("ADE is deleting the folder of this session")?;
+        let in_use = in_use.ok_or(DELETING)?;
+        if open.task.names.is_empty() {
+            self.run_without_secrets(open, values, folder, path, in_use);
+            return Ok(());
+        }
         let note = Use {
             at: now_ms(),
             session_id: self.id.clone(),
@@ -714,9 +768,9 @@ impl Conversation {
                 log(format_args!("cannot note the end of a command: {error:#}"));
             }
             // Without a listener, the server stops. The next one closes the row.
-            let _ = tell.send(Ended { row_id, done });
+            let _ = tell.send(News::ended(row_id, done));
         });
-        open.runs.store(true, Ordering::Relaxed);
+        open.runs.send_replace(true);
         Ok(())
     }
 
@@ -748,6 +802,8 @@ impl Conversation {
             exit_code,
             ms,
             hidden,
+            place,
+            problem,
             ..
         }) = body
         else {
@@ -755,6 +811,12 @@ impl Conversation {
         };
         self.forget_news(&has_ended(&row_id));
         Ok(now(match state {
+            _ if problem.is_some() => Answer::error(problem.unwrap_or_default()),
+            CommandState::Done if place.server.is_some() => {
+                let output = output.unwrap_or_default();
+                let words = result(exit_code, ms.unwrap_or_default(), hidden, &output);
+                Answer::ok(links::told(&place, &words))
+            }
             CommandState::Done => {
                 let output = output.unwrap_or_default();
                 Answer::ok(result(exit_code, ms.unwrap_or_default(), hidden, &output))
@@ -880,13 +942,12 @@ impl Conversation {
         row_id: &str,
         answer: Approval,
     ) -> Result<(), NotTaken> {
-        let waits =
-            |open: &OpenCommand| open.row_id == row_id && !open.runs.load(Ordering::Relaxed);
+        let waits = |open: &OpenCommand| open.row_id == row_id && !open.goes();
         let position = self.requests.commands.iter().position(waits);
         let position = position.ok_or(NotTaken::Closed)?;
         if answer == Approval::No {
             let open = self.requests.commands.remove(position);
-            self.end_command(&open.row_id, CommandState::Refused, None);
+            self.end_command(&open.row_id, CommandState::Refused, None, None);
             self.tell_agent(open.waiters, Answer::ok(REFUSED), has_ended(&open.row_id));
         } else {
             let open = &self.requests.commands[position];
@@ -900,7 +961,10 @@ impl Conversation {
             }
             let allowed = (open.task.clone(), values.stamps.clone());
             self.start(open, values).await.map_err(NotTaken::Bad)?;
-            if answer == Approval::Session && !self.is_guarded() {
+            if !self.is_guarded() {
+                self.remember(open).await;
+            }
+            if answer == Approval::Session && !allowed.0.names.is_empty() && !self.is_guarded() {
                 self.requests.allowed.retain(|(task, _)| *task != allowed.0);
                 self.requests.allowed.push(allowed);
             }
@@ -1184,35 +1248,68 @@ impl Conversation {
         self.transcript.end_own(row_id, body);
     }
 
-    fn end_command(&mut self, row_id: &str, state: CommandState, done: Option<&Done>) {
+    fn end_command(
+        &mut self,
+        row_id: &str,
+        state: CommandState,
+        done: Option<&Done>,
+        problem: Option<String>,
+    ) {
         let body = EventBody::CommandEnd {
             row_id: row_id.to_owned(),
             state,
             exit_code: done.and_then(|done| done.exit_code),
-            ms: done.map(|done| done.ms),
+            ms: done.and_then(|done| done.ms),
             hidden: done.map_or(0, |done| done.hidden),
+            problem,
         };
         self.transcript.end_own(row_id, body);
     }
 
-    /// A command has ended, by itself or because it had to.
-    pub(super) fn ran(&mut self, Ended { row_id, done }: Ended) {
+    /// A command went on, or has ended: by itself, or because it had to.
+    pub(super) fn hear(&mut self, news: News) {
+        let (row_id, done, refused, problem) = match news {
+            News::Ended {
+                row_id,
+                done,
+                refused,
+                problem,
+            } => (row_id, done, refused, problem),
+            News::Away {
+                row_id,
+                stage,
+                session,
+                code,
+            } => return self.went_on(row_id, stage, session, code),
+        };
         let commands = &mut self.requests.commands;
         let Some(position) = commands.iter().position(|open| open.row_id == row_id) else {
             return;
         };
         let open = commands.remove(position);
-        let state = if done.stopped {
-            CommandState::Cancelled
-        } else {
-            CommandState::Done
+        let state = match () {
+            () if refused => CommandState::Refused,
+            () if done.stopped || problem.is_some() => CommandState::Cancelled,
+            () => CommandState::Done,
         };
-        self.end_command(&row_id, state, Some(&done));
+        self.end_command(&row_id, state, Some(&done), problem.clone());
         self.transcript.output(row_id.clone(), done.output.clone());
         // After a stop, those who waited know it already.
         if !open.stop.is_cancelled() {
-            let text = result(done.exit_code, done.ms, done.hidden, &done.output);
-            self.tell_agent(open.waiters, Answer::ok(text), has_ended(&row_id));
+            let text = result(
+                done.exit_code,
+                done.ms.unwrap_or_default(),
+                done.hidden,
+                &done.output,
+            );
+            let answer = match (problem, &open.task.server) {
+                (Some(problem), _) => Answer::error(problem),
+                (None, _) if refused => Answer::ok(REFUSED),
+                (None, _) if done.stopped => Answer::ok(STOPPED),
+                (None, Some(_)) => Answer::ok(links::told(&open.place, &text)),
+                (None, None) => Answer::ok(text),
+            };
+            self.tell_agent(open.waiters, answer, has_ended(&row_id));
         }
         self.save();
     }
@@ -1255,11 +1352,11 @@ impl Conversation {
         }
         for mut open in std::mem::take(&mut self.requests.commands) {
             told(std::mem::take(&mut open.waiters));
-            if open.runs.load(Ordering::Relaxed) {
+            if open.goes() {
                 open.stop.cancel();
                 self.requests.commands.push(open);
             } else {
-                self.end_command(&open.row_id, CommandState::Cancelled, None);
+                self.end_command(&open.row_id, CommandState::Cancelled, None, None);
             }
         }
     }
@@ -1289,8 +1386,8 @@ impl Conversation {
         }
         self.cancel_requests();
         while !self.requests.commands.is_empty() {
-            match self.requests.ended.recv().await {
-                Some(ended) => self.ran(ended),
+            match self.requests.news.recv().await {
+                Some(news) => self.hear(news),
                 None => break,
             }
         }
@@ -1307,7 +1404,8 @@ impl Conversation {
         for waiter in waiters {
             heard |= waiter.send(answer.clone()).is_ok();
         }
-        if heard || self.queue.messages.iter().any(|m| is_news(m, &news)) {
+        // Nobody reads the messages of a session that another server uses.
+        if heard || self.is_linked() || self.queue.messages.iter().any(|m| is_news(m, &news)) {
             return;
         }
         self.queue.messages.push(Queued {

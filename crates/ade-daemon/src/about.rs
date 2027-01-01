@@ -101,7 +101,7 @@ impl Meter {
 }
 
 /// Such as "Ubuntu 24.04, x64".
-fn name() -> String {
+pub fn name() -> String {
     let system = System::name().unwrap_or_else(|_| std::env::consts::OS.to_owned());
     let system = system.replace("Darwin", "macOS");
     let version = System::os_version().unwrap_or_default();

@@ -74,6 +74,21 @@ describe("folding events into rows", () => {
     expect(again.tail().open).toBeUndefined();
   });
 
+  it("follows a command on another server", () => {
+    const { state } = empty();
+    const server = { machine: "m", name: "mac-mini", stage: "sends", session: null } as const;
+    state.apply({ seq: 1, ts: 5, kind: "command", rowId: "c", command: "make", names: [], environment: "development", folder: "", state: "running", server });
+    const code = { commit: "abc", uncommitted: 2, leftOut: [".env"], more: 0 };
+    state.apply({ seq: 2, ts: 6, kind: "command_away", rowId: "c", stage: "waits", session: "s-9", code });
+    state.apply({ seq: 3, ts: 7, kind: "command_away", rowId: "c", stage: "runs", session: null, code: null });
+    // What is known stays.
+    expect([state.row(0), state.card]).toMatchObject([{ server: { name: "mac-mini", stage: "runs", session: "s-9" }, code }, undefined]);
+    state.apply({ seq: 4, ts: 8, kind: "command_end", rowId: "c", state: "cancelled", exitCode: null, ms: null, hidden: 0, problem: "Could not check how it ended" });
+    expect(state.row(0)).toMatchObject({ state: "cancelled", problem: "Could not check how it ended" });
+    state.apply({ seq: 5, ts: 9, kind: "command", rowId: "w", command: "text", names: [], environment: "development", folder: "", state: "waiting", write: "a.txt", code });
+    expect([state.row(1), state.card?.id]).toMatchObject([{ write: "a.txt" }, "w"]);
+  });
+
   it("builds approvals and notices, and changes the target of a tool", () => {
     const { state } = empty();
     const options = [{ id: "y", name: "Yes", kind: "allow_once" as const }];

@@ -242,6 +242,14 @@ impl Filter {
         String::from_utf8_lossy(&out).into_owned()
     }
 
+    /// The same for a text that was cut, so that a value can have begun at its end.
+    pub fn clean_start(&mut self, text: &str) -> String {
+        let mut out = Vec::new();
+        self.push(text.as_bytes(), &mut out);
+        self.finish(true, &mut out);
+        String::from_utf8_lossy(&out).into_owned()
+    }
+
     /// Decides the first `count` places of `held`, and forgets them.
     fn decide(&mut self, count: usize, cut: bool, out: &mut Vec<u8>) {
         let mut covered = self.covered;

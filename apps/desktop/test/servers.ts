@@ -111,6 +111,7 @@ try {
   await shot(page, "3-added");
   await page.click(id("added-open"));
   await until("its page opens", async () => (await textOf(page, `${id("server-page")} h1`)) === "mac-mini");
+  await until("its list is there", async () => (await page.locator(id("app-switch")).count()) === 2);
   check("its app is not let in here by that", (await page.locator(".switch:checked").count()) === 1);
 
   // One list with a session on each

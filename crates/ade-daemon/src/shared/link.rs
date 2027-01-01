@@ -17,6 +17,7 @@ use hyper::{HeaderMap, Request, StatusCode};
 use hyper_util::rt::TokioIo;
 use serde::de::DeserializeOwned;
 use serde::{Deserialize, Serialize};
+use serde_json::Value;
 use sha2::Sha256;
 use tokio::net::TcpStream;
 use tokio::time::timeout;
@@ -36,6 +37,7 @@ const MAX_ROUNDS: usize = 2_000;
 pub const SYNC: &str = "/machine/sync";
 pub const JOIN: &str = "/machine/join";
 pub const PASS: &str = "/machine/pass";
+pub const LINK: &str = "/machine/link";
 /// Who signed the body, and the signature. The body itself is the JSON that was signed.
 pub const MACHINE: &str = "ade-machine";
 pub const SIGNATURE: &str = "ade-signature";
@@ -104,6 +106,26 @@ pub struct GivePass {
     pub pass: Option<String>,
     pub expires_at: Option<i64>,
 }
+
+/// What an agent wants on the other machine. `links` knows what can be in `ask`.
+#[derive(Serialize, Deserialize)]
+pub struct AskLink {
+    pub to: String,
+    pub challenge: String,
+    pub nonce: String,
+    pub ask: Value,
+}
+
+/// The answer, or why there is none, in words for the agent and the user.
+#[derive(Serialize, Deserialize)]
+pub struct TellLink {
+    pub to: String,
+    pub nonce: String,
+    pub ok: Option<Value>,
+    pub no: Option<String>,
+}
+
+pub type Told = Result<Value, String>;
 
 /// What each answer has: who asked, and the random text of that request. It makes an old answer
 /// worthless, also for someone who can repeat an old challenge.
@@ -305,6 +327,38 @@ pub async fn pass(me: &Me, peer: &str, addresses: &[String]) -> Result<Option<Wa
                 expires_at,
                 address: address.clone(),
             }));
+    }
+    Err(last)
+}
+
+/// Asks one thing over a link.
+pub async fn ask_link(
+    me: &Me,
+    peer: &str,
+    addresses: &[String],
+    ask: Value,
+) -> Result<Told, Problem> {
+    let mut last = Problem::Silent;
+    for address in addresses {
+        let mut line = match Line::open(address, peer).await {
+            Ok(line) => line,
+            Err(problem) => {
+                last = problem;
+                continue;
+            }
+        };
+        let request = AskLink {
+            to: peer.to_owned(),
+            challenge: line.challenge().await?,
+            nonce: nonce()?,
+            ask,
+        };
+        let told: TellLink = line.ask(me, LINK, &request.nonce, &request, None).await?;
+        return match (told.ok, told.no) {
+            (Some(answer), None) => Ok(Ok(answer)),
+            (None, Some(words)) => Ok(Err(words)),
+            _ => Err(Problem::Wrong),
+        };
     }
     Err(last)
 }

@@ -521,6 +521,9 @@ pub async fn remove(agents: &Arc<Agents>, path: &str, lose: bool) -> Result<Resu
         let forgotten = async {
             let mut git = Git::new(&look.repository, git::TIME).await?;
             git.allow(REMOVE_TIME);
+            if git::is_foreign(&top) {
+                git.without_filters();
+            }
             // Without `--force`, Git looks for changes once more.
             let force = lose.then_some("--force");
             let args = ["worktree", "remove"].into_iter().chain(force);

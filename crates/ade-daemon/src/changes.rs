@@ -189,6 +189,29 @@ fn turn_of(turns: &Turns, session: &str) -> Arc<tokio::sync::Mutex<()>> {
     Arc::clone(lock(turns).entry(session.to_owned()).or_default())
 }
 
+/// The folder has another code now, which another server sent. Only what changes after this counts.
+pub async fn start_again(
+    agents: &Agents,
+    session: &str,
+    base: String,
+    branch: String,
+) -> Result<()> {
+    let turn = turn_of(&agents.looks.sessions, session);
+    let _turn = turn.lock().await;
+    let look = Look {
+        base: Some(base),
+        branch: Some(branch),
+        changes: None,
+        digest: None,
+    };
+    let work = Work {
+        look: Some(look),
+        ..Work::default()
+    };
+    let saved = agents.store.save(session, work)?.await?;
+    saved.map(drop).map_err(|error| anyhow!(error))
+}
+
 /// Looks now, and saves the counts if something is new. Nothing without Git.
 pub async fn look(agents: &Agents, session: &str) -> Result<Option<Changes>> {
     let turn = turn_of(&agents.looks.sessions, session);

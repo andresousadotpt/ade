@@ -27,6 +27,7 @@ mod image_header;
 mod images;
 mod install;
 mod lines;
+mod links;
 mod load;
 mod market;
 mod mcp;
@@ -87,6 +88,7 @@ use crate::connected::Connected;
 use crate::far::Far;
 use crate::images::Images;
 use crate::install::Installs;
+use crate::links::Links;
 use crate::load::Load;
 use crate::market::Market;
 use crate::mcp::Tools;
@@ -246,6 +248,7 @@ pub struct App {
     far: Far,
     push: Push,
     shared: Arc<Shared>,
+    links: Arc<Links>,
     installs: Arc<Installs>,
     backup: Backup,
     code_hosts: CodeHosts,
@@ -460,6 +463,10 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
         tasks.clone(),
         stop.clone(),
     )?;
+    let links = Links::new(&args.data, Arc::clone(&shared), Arc::clone(&store))?;
+    links.know_copies().await?;
+    let links = Arc::new(links);
+    let _ = agents.links.set(Arc::clone(&links));
     let installs = Installs::new(&shared, args.servers, tasks.clone(), stop.clone());
     let every = Duration::from_secs(args.backup_seconds);
     let app = Arc::new(App {
@@ -476,6 +483,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
         phones,
         terminals,
         shared,
+        links,
         meter: Meter::default(),
         phone_door,
         data: args.data,
@@ -502,7 +510,9 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
     }
     if let Some(listener) = machine_listener {
         ready["machinePort"] = machine_port.into();
-        let router = shared::door::router(&app.shared).merge(http::for_machines(&app));
+        let router = shared::door::router(&app.shared)
+            .merge(links::router(&app))
+            .merge(http::for_machines(&app));
         app.tasks.spawn(lines::serve(
             listener,
             router,

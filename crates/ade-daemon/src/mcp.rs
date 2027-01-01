@@ -8,7 +8,6 @@
 //! belongs to one session, and ends with the process of its agent.
 
 use std::collections::{BTreeMap, HashMap};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
@@ -24,7 +23,7 @@ use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
 use tokio::time::{Instant, timeout_at};
 use tokio_util::sync::CancellationToken;
 
@@ -33,6 +32,7 @@ use crate::agents::{Command, lock};
 use crate::changes;
 use crate::connected::Entry;
 use crate::http::{host_is_local, refuse};
+use crate::links::{LinkedCall, away};
 use crate::model::Environment;
 
 /// The largest request.
@@ -51,14 +51,22 @@ const RUN: &str = "run_with_secrets";
 const RESULT: &str = "command_result";
 const REQUEST: &str = "propose_pull_request";
 const REPLY: &str = "propose_reply";
+const SERVERS: &str = "linked_servers";
+const LOOK: &str = "look_on_server";
+const RUN_THERE: &str = "run_on_server";
+const WRITE_THERE: &str = "write_on_server";
 /// Each tool with its arguments.
-const TOOLS: [(&str, &[&str]); 6] = [
+const TOOLS: [(&str, &[&str]); 10] = [
     (LIST, &["environment"]),
     (SECRET, &["name", "reason", "used_for", "environment"]),
     (RUN, &["shell_command", "names", "environment", "folder"]),
     (RESULT, &["id"]),
     (REQUEST, &["title", "text"]),
     (REPLY, &["comment_id", "text"]),
+    (SERVERS, &[]),
+    (LOOK, &["server", "project", "session", "path", "list"]),
+    (RUN_THERE, &["server", "shell_command", "project", "folder"]),
+    (WRITE_THERE, &["server", "path", "text", "project"]),
 ];
 
 const INSTRUCTIONS: &str = "ADE keeps the user's variables and secrets. Never ask for a secret in \
@@ -259,6 +267,16 @@ pub enum ToolCall {
     Result(String),
     ProposeRequest(RequestCall),
     ProposeReply(ReplyCall),
+    /// An agent of another server asks.
+    Linked(Box<LinkedCall>),
+    /// Something for another server.
+    Away(AwayCall),
+}
+
+/// What needs no session to answer it.
+enum OwnCall {
+    Servers,
+    Look(LookCall),
 }
 
 #[derive(Deserialize)]
@@ -291,6 +309,40 @@ pub struct RunCall {
     pub names: Vec<String>,
     pub environment: Option<Environment>,
     pub folder: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct LookCall {
+    pub server: String,
+    pub project: Option<String>,
+    pub session: Option<String>,
+    pub path: Option<String>,
+    #[serde(default)]
+    pub list: bool,
+}
+
+pub enum AwayCall {
+    Run(RunThere),
+    Write(WriteThere),
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct RunThere {
+    pub server: String,
+    pub shell_command: String,
+    pub project: Option<String>,
+    pub folder: Option<String>,
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+pub struct WriteThere {
+    pub server: String,
+    pub path: String,
+    pub text: String,
+    pub project: Option<String>,
 }
 
 /// What the agent reads.
@@ -333,7 +385,7 @@ pub enum What {
     Secret(String),
     Command {
         id: String,
-        runs: Arc<AtomicBool>,
+        runs: Arc<watch::Sender<bool>>,
     },
 }
 
@@ -346,7 +398,7 @@ impl What {
                 "{name} is not available yet, because ADE still waits for the user. Do not ask \
                  for it in the chat. {THEN} there is an answer."
             ),
-            Self::Command { id, runs } if runs.load(Ordering::Relaxed) => format!(
+            Self::Command { id, runs } if *runs.borrow() => format!(
                 "Command {id} is running. {THEN} it has ended. You can also call {RESULT} with \
                  this id."
             ),
@@ -547,9 +599,14 @@ async fn answer(
     Some(Ok(match request.method.as_str() {
         "initialize" => initialize(request.params(), INSTRUCTIONS),
         "ping" => json!({}),
-        "tools/list" => json!({ "tools": list() }),
+        "tools/list" => json!({ "tools": list(has_links(app).await) }),
         "tools/call" => match read_call(request.params()) {
-            Ok(Ok(call)) => shown(ask_session(app, session, call, until).await),
+            Ok(Ok(Read::Session(call))) => shown(ask_session(app, session, call, until).await),
+            Ok(Ok(Read::Own(call))) => {
+                let answer = timeout_at(until, ask_server(app, session, call)).await;
+                let late = |_| Answer::error("The other server did not answer in time");
+                shown(answer.unwrap_or_else(late))
+            }
             Ok(Err(problem)) => shown(Answer::error(problem)),
             Err(problem) => return Some(Err(Wrong(INVALID_PARAMS, problem))),
         },
@@ -580,7 +637,7 @@ fn shown(Answer { text, is_error }: Answer) -> Value {
 }
 
 /// Reads a call. An outer error is for the program of the agent, and an inner one for the agent.
-fn read_call(params: &str) -> Result<Result<ToolCall, String>, &'static str> {
+fn read_call(params: &str) -> Result<Result<Read, String>, &'static str> {
     #[derive(Deserialize)]
     struct Params {
         name: String,
@@ -596,6 +653,9 @@ fn read_call(params: &str) -> Result<Result<ToolCall, String>, &'static str> {
     struct Id {
         id: String,
     }
+    #[derive(Deserialize)]
+    #[serde(deny_unknown_fields)]
+    struct None {}
     fn read<T: DeserializeOwned>(json: &str) -> Result<T, String> {
         serde_json::from_str(json).map_err(|error| format!("These arguments are wrong: {error}"))
     }
@@ -604,7 +664,15 @@ fn read_call(params: &str) -> Result<Result<ToolCall, String>, &'static str> {
         Some(given) if given.get() != "null" => given.get(),
         _ => "{}",
     };
-    Ok(match params.name.as_str() {
+    let own = match params.name.as_str() {
+        SERVERS => Some(read(json).map(|None {}| OwnCall::Servers)),
+        LOOK => Some(read(json).map(OwnCall::Look)),
+        _ => None,
+    };
+    if let Some(own) = own {
+        return Ok(own.map(Read::Own));
+    }
+    let call = match params.name.as_str() {
         LIST => read(json).map(|List { environment }| {
             ToolCall::List(environment.unwrap_or(Environment::Development))
         }),
@@ -613,8 +681,33 @@ fn read_call(params: &str) -> Result<Result<ToolCall, String>, &'static str> {
         RESULT => read(json).map(|Id { id }| ToolCall::Result(id)),
         REQUEST => read(json).map(ToolCall::ProposeRequest),
         REPLY => read(json).map(ToolCall::ProposeReply),
+        RUN_THERE => read(json).map(|call| ToolCall::Away(AwayCall::Run(call))),
+        WRITE_THERE => read(json).map(|call| ToolCall::Away(AwayCall::Write(call))),
         _ => return Err("unknown tool"),
-    })
+    };
+    Ok(call.map(Read::Session))
+}
+
+enum Read {
+    Session(ToolCall),
+    Own(OwnCall),
+}
+
+/// Whether agents here may use another server now.
+async fn has_links(app: &App) -> bool {
+    let targets = app.shared.targets().await;
+    targets.is_ok_and(|targets| !targets.is_empty())
+}
+
+async fn ask_server(app: &App, session: &str, call: OwnCall) -> Answer {
+    let answer = match call {
+        OwnCall::Servers => away::servers(app, session).await,
+        OwnCall::Look(call) => away::look(app, session, call).await,
+    };
+    match answer {
+        Ok(text) => Answer::ok(text),
+        Err(words) => Answer::error(words),
+    }
 }
 
 /// Passes the call to the session, and waits for the answer. Gives up in time, and says then how it
@@ -649,7 +742,7 @@ async fn ask_session(app: &App, session: &str, call: ToolCall, until: Instant) -
     }
 }
 
-fn list() -> Value {
+fn list(with_links: bool) -> Value {
     let environment = json!({
         "type": "string",
         "enum": ["development", "staging"],
@@ -668,7 +761,7 @@ fn list() -> Value {
             },
         })
     };
-    json!([
+    let mut tools = vec![
         tool(
             LIST,
             "Lists the names of the variables and secrets that this project can use. It gives no \
@@ -713,7 +806,8 @@ fn list() -> Value {
         ),
         tool(
             RESULT,
-            "Gives the result of a command of run_with_secrets that was waiting or running.",
+            "Gives the result of a command of run_with_secrets or run_on_server that was waiting \
+             or running.",
             json!({ "id": text("The id of the command") }),
             &["id"],
         ),
@@ -741,7 +835,69 @@ fn list() -> Value {
             }),
             &["text"],
         ),
-    ])
+    ];
+    if !with_links {
+        return Value::Array(tools);
+    }
+    let server = text("The name of the server, from linked_servers");
+    let project = text(
+        "The name or the id of the project there. Without one, it is the same project as in this \
+         session",
+    );
+    tools.extend([
+        tool(
+            SERVERS,
+            "Lists the other servers of the user that you can use, with their system, what you may \
+             do there, and their projects.",
+            json!({}),
+            &[],
+        ),
+        tool(
+            LOOK,
+            "Reads something on another server of the user. Without a session and a path, it lists \
+             the sessions of the project. With a session, it gives its messages. With a path, it \
+             gives the text of this file, or the names of the files in this folder when list is \
+             true.",
+            json!({
+                "server": server,
+                "project": project,
+                "session": text("The id of a session there"),
+                "path": text("A file or a folder inside the project there"),
+                "list": { "type": "boolean", "description": "Give the names of files" },
+            }),
+            &["server"],
+        ),
+        tool(
+            RUN_THERE,
+            "Runs a shell command on another server of the user, such as a build or a test for \
+             its system. ADE sends the code of this session first, also what is not committed, \
+             into a separate copy there. Files that Git ignores and files with secrets stay here. \
+             What the command changes stays there. The user may have to approve it there. You get \
+             the end of the output. There is no input, and the command ends after 30 minutes.",
+            json!({
+                "server": server,
+                "shell_command": text("The command for /bin/sh, such as: pnpm install && pnpm test"),
+                "project": project,
+                "folder": text("A folder inside the folder of this session, where the command runs"),
+            }),
+            &["server", "shell_command"],
+        ),
+        tool(
+            WRITE_THERE,
+            "Writes a file into the separate copy that run_on_server uses, such as settings that \
+             only this server needs. Use it only for files that Git ignores or does not know: \
+             each run puts the others back to the code of this session. Change the code itself \
+             here. Never write a secret.",
+            json!({
+                "server": server,
+                "path": text("The file, inside the folder of this session"),
+                "text": text("All of its text, at most 4,000 characters"),
+                "project": project,
+            }),
+            &["server", "path", "text"],
+        ),
+    ]);
+    Value::Array(tools)
 }
 
 #[cfg(test)]
@@ -872,7 +1028,7 @@ mod tests {
 
     #[test]
     fn the_list_should_have_the_same_arguments_as_the_rule() {
-        let listed = list();
+        let listed = list(true);
         let listed = listed.as_array().unwrap();
         assert_eq!(listed.len(), TOOLS.len());
         for (tool, arguments) in TOOLS {

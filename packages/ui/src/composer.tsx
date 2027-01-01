@@ -1,4 +1,4 @@
-import { mentionsIn } from "@ade/client";
+import { mentionsIn, type Session } from "@ade/client";
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 import { useAgent } from "./agent-icon.tsx";
 import { AttachButtons, Attached, useAttachments } from "./attach.tsx";
@@ -9,6 +9,8 @@ import { awayWords } from "./server-words.ts";
 import { client, entry, sendPrompt, useConnected, useServer } from "./core.ts";
 import { withoutSent } from "./drafts.ts";
 import { grow } from "./grow.ts";
+import { showHidden } from "./hidden-characters.ts";
+import { Icon } from "./icons.tsx";
 import { imagesIn } from "./image-files.ts";
 import { chosenFiles, drafts, keepFiles } from "./kept.ts";
 import { checkKeys } from "./key-check.ts";
@@ -66,6 +68,26 @@ function typeOver(element: HTMLTextAreaElement, start: number, end: number, text
  * accents and input methods work as in any text field.
  */
 export const Composer = memo(function Composer({ sessionId }: { sessionId: string }) {
+  const link = useSyncExternalStore(client.subscribeSessions, () => sessionOf(sessionId)?.link);
+  return link ? <Linked sessionId={sessionId} link={link} /> : <Field sessionId={sessionId} />;
+});
+
+/** Agents of another server use this session. Nobody in it reads what one would write. */
+function Linked({ sessionId, link }: { sessionId: string; link: NonNullable<Session["link"]> }) {
+  const connected = useConnected(sessionId);
+  const server = useServer(sessionId);
+  const works = useSyncExternalStore(client.subscribeSessions, () => sessionOf(sessionId)?.status !== "done");
+  const problem = useSyncExternalStore(client.subscribeRequests, () => client.problem(sessionId));
+  return (
+    <div className="composer linked" data-testid="linked">
+      <Icon name="link" />
+      <p>Agents on {showHidden(link.name).text} work here, for the session <b>{showHidden(link.title).text}</b>. <span role="status">{problem || (connected || entry.phone ? "" : awayWords(server))}</span></p>
+      {works && <Stop key={sessionId} sessionId={sessionId} connected={connected} />}
+    </div>
+  );
+}
+
+function Field({ sessionId }: { sessionId: string }) {
   const field = useRef<HTMLTextAreaElement>(null);
   const chips = useRef<HTMLDivElement>(null);
   const suggestions = useMemo(() => suggestionsOf(sessionId), [sessionId]);
@@ -243,7 +265,7 @@ export const Composer = memo(function Composer({ sessionId }: { sessionId: strin
       </div>
     </div>
   );
-});
+}
 
 function Blind({ sessionId }: { sessionId: string }) {
   const session = useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === sessionId));

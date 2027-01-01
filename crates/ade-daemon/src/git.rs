@@ -10,6 +10,7 @@ use std::os::unix::ffi::{OsStrExt, OsStringExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
+use std::sync::{PoisonError, RwLock};
 use std::time::Duration;
 
 use rustix::process::{Pid, Signal, kill_process_group};
@@ -24,6 +25,7 @@ use crate::process::{own_variables, without_terminal};
 pub const TIME: Duration = Duration::from_secs(10);
 /// How much of an answer or of an error is read.
 const MAX_ANSWER: usize = 16 * 1024 * 1024;
+pub const TOO_MUCH: &str = "Git gave more than ADE reads";
 const MAX_ERROR: usize = 16 * 1024;
 const MAX_SHOWN_ERROR: usize = 300;
 /// A made-up setting, to find out whether this Git takes settings from the environment.
@@ -58,6 +60,28 @@ pub struct Git {
     protocols: Option<&'static str>,
     /// The time of new commits, without the time zone of the user.
     now: Option<String>,
+    /// Another list of files than the one of the user.
+    index: Option<PathBuf>,
+    /// Where new objects go, and where the others are.
+    objects: Option<[PathBuf; 2]>,
+    /// The settings of all filters, also those of the user.
+    filters: BTreeSet<OsString>,
+}
+
+/// The copies with code that came from another server. The filters of the user, such as Git LFS,
+/// don't run there: that code could tell them what to get, and from where.
+static FOREIGN: RwLock<BTreeSet<PathBuf>> = RwLock::new(BTreeSet::new());
+
+/// `top` has no links in it.
+pub fn keep_filters_out(top: &Path) {
+    let mut all = FOREIGN.write().unwrap_or_else(PoisonError::into_inner);
+    all.insert(top.to_owned());
+}
+
+/// Whether the code in this folder came from another server.
+pub fn is_foreign(folder: &Path) -> bool {
+    let all = FOREIGN.read().unwrap_or_else(PoisonError::into_inner);
+    folder.ancestors().any(|folder| all.contains(folder))
 }
 
 /// What Git knows about a folder.
@@ -92,13 +116,32 @@ impl Git {
             until: Instant::now() + time,
             protocols: None,
             now: None,
+            index: None,
+            objects: None,
+            filters: BTreeSet::new(),
         };
         let args = ["config", "-z", "--show-scope", "--get-regexp"];
         let pattern = r"^(ade|core|credential|filter|hook|lfs)\.";
         let found = git.answer(args.into_iter().chain([pattern])).await?;
         let off = programs_off(&found).ok_or(Problem::Missing)?;
         git.settings.extend(off);
+        git.filters = filters(&found);
+        if is_foreign(folder) {
+            git.without_filters();
+        }
         Ok(git)
+    }
+
+    /// For code from another server, also before it has a folder.
+    pub fn without_filters(&mut self) {
+        for name in std::mem::take(&mut self.filters) {
+            self.settings.push((name, OsString::new()));
+        }
+    }
+
+    /// New objects go into the first folder. Those in the second one can be read.
+    pub fn use_objects(&mut self, new: PathBuf, known: PathBuf) {
+        self.objects = Some([new, known]);
     }
 
     /// Lets it reach other computers, with what the user has set up for that. Nothing may ask the
@@ -115,6 +158,11 @@ impl Git {
     /// New commits say this time, and not where the user is.
     pub fn commit_at(&mut self, ms: i64) {
         self.now = Some(format!("@{} +0000", ms / 1_000));
+    }
+
+    /// Works with this list of files, and leaves the one of the user alone.
+    pub fn use_index(&mut self, file: PathBuf) {
+        self.index = Some(file);
     }
 
     /// More time, for work that is known to be slow.
@@ -180,6 +228,10 @@ impl Git {
             let mut output = (&mut running.output).take(most as u64);
             let reading = output.read_to_end(&mut answer);
             let (read, errors, ()) = tokio::join!(reading, start_of_errors(errors), give);
+            if answer.len() >= most {
+                // It would wait for ever until somebody reads the rest.
+                return Err(Problem::Failed(TOO_MUCH.to_owned()));
+            }
             let status = running.child.wait().await;
             match (read, status) {
                 (Ok(_), Ok(status)) if status.success() => Ok(()),
@@ -263,6 +315,11 @@ impl Git {
             .env("GIT_CONFIG_COUNT", self.settings.len().to_string());
         for name in ["GIT_AUTHOR_DATE", "GIT_COMMITTER_DATE"] {
             command.envs(self.now.iter().map(|now| (name, now)));
+        }
+        command.envs(self.index.iter().map(|file| ("GIT_INDEX_FILE", file)));
+        if let Some([new, known]) = &self.objects {
+            command.env("GIT_OBJECT_DIRECTORY", new);
+            command.env("GIT_ALTERNATE_OBJECT_DIRECTORIES", quoted(known));
         }
         for (index, (name, value)) in self.settings.iter().enumerate() {
             command.env(format!("GIT_CONFIG_KEY_{index}"), name);
@@ -362,6 +419,29 @@ fn programs_off(found: &[u8]) -> Option<Vec<(OsString, OsString)>> {
         }
     }
     checked.then_some(off)
+}
+
+/// One path in a list of several. Otherwise a `:` in it would end it.
+fn quoted(path: &Path) -> OsString {
+    let mut text = vec![b'"'];
+    for &byte in path.as_os_str().as_bytes() {
+        if matches!(byte, b'"' | b'\\') {
+            text.push(b'\\');
+        }
+        text.push(byte);
+    }
+    text.push(b'"');
+    OsString::from_vec(text)
+}
+
+/// What turns off every filter: with empty settings, and without the one that says it is needed.
+fn filters(found: &[u8]) -> BTreeSet<OsString> {
+    let settings = found.split(|&byte| byte == 0).skip(1).step_by(2);
+    let names = settings.filter_map(|setting| setting.split(|&byte| byte == b'\n').next());
+    let filters = names.filter(|name| name.to_ascii_lowercase().starts_with(b"filter."));
+    filters
+        .map(|name| OsStr::from_bytes(name).to_owned())
+        .collect()
 }
 
 /// The name in `hook.<name>.<key>`. It can have dots of its own.

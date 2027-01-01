@@ -54,6 +54,70 @@ pub struct Session {
     pub guarded: bool,
     /// The issues and requests that it belongs to.
     pub items: Vec<CodeRef>,
+    /// Agents of another server use it. It has no agent of its own.
+    pub link: Option<Linked>,
+}
+
+/// Who uses a session from another server. `docs/links.md` is the contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Linked {
+    pub machine: String,
+    /// What it was called here when the session began.
+    pub name: String,
+    /// The session of the agent, on its own server.
+    pub session: String,
+    pub title: String,
+}
+
+/// More about a command that has to do with a link.
+#[derive(Debug, Clone, Default, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Place {
+    /// It writes this file, and the command is the content.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub write: Option<String>,
+    /// It is on another server.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub server: Option<OnServer>,
+    /// The code that it works on.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub code: Option<SentCode>,
+    /// After a yes, the same command needs no other one.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub again: bool,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct OnServer {
+    pub machine: String,
+    pub name: String,
+    pub stage: Stage,
+    /// Where it is there.
+    pub session: Option<String>,
+}
+
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Stage {
+    /// The code is on its way.
+    Sends,
+    /// The other server makes its copy ready.
+    Prepares,
+    /// Somebody has to say yes there.
+    Waits,
+    Runs,
+}
+
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
+pub struct SentCode {
+    /// Also the one that ADE made for what was not committed.
+    pub commit: String,
+    /// How many files were not committed.
+    pub uncommitted: usize,
+    /// The first of those that stayed behind, because they look like secrets.
+    pub left_out: Vec<String>,
+    /// How many more.
+    pub more: usize,
 }
 
 /// The files that changed and have the value of a secret in them. Never the value.
@@ -524,9 +588,18 @@ pub enum EventBody {
         state: CommandState,
         #[serde(default, skip_serializing_if = "Cautions::is_empty")]
         cautions: Cautions,
+        #[serde(flatten)]
+        place: Box<Place>,
     },
     CommandStart {
         row_id: String,
+    },
+    /// A command on another server went on.
+    CommandAway {
+        row_id: String,
+        stage: Stage,
+        session: Option<String>,
+        code: Option<Box<SentCode>>,
     },
     CommandEnd {
         row_id: String,
@@ -534,6 +607,9 @@ pub enum EventBody {
         exit_code: Option<i32>,
         ms: Option<u64>,
         hidden: usize,
+        /// Why it could not run to its end.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
     },
     /// The agent wrote something for GitHub or GitLab.
     Proposal {
@@ -653,6 +729,10 @@ pub enum RowBody {
         hidden: usize,
         #[serde(default, skip_serializing_if = "Cautions::is_empty")]
         cautions: Cautions,
+        #[serde(flatten)]
+        place: Box<Place>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        problem: Option<String>,
     },
     Proposal {
         what: Proposed,

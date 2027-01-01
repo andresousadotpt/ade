@@ -56,7 +56,13 @@ impl Answered {
 
 /// Someone on the way: a port that answers each request with what this gives.
 pub fn between(answer: impl Fn(&Asked) -> Answered + Send + Sync + 'static) -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").unwrap();
+    serve_on(TcpListener::bind("127.0.0.1:0").unwrap(), answer)
+}
+
+pub fn serve_on(
+    listener: TcpListener,
+    answer: impl Fn(&Asked) -> Answered + Send + Sync + 'static,
+) -> u16 {
     let port = listener.local_addr().unwrap().port();
     let answer = Arc::new(answer);
     std::thread::spawn(move || {
@@ -285,15 +291,15 @@ async fn access_should_need_another_yes_after_it_was_taken_away() {
     hacked.join(&first.invite());
     second.until("four", |now| count(now) == 4).await;
     let access = format!("access/{}/{}", second.id(), hacked.id);
-    let level = |level: &str| json!({ "level": level });
-    second.set(&access, level("allow"));
-    first.until_it_has(&access, level("allow")).await;
+    let level = |level: &str| json!({ "level": level, "projects": null });
+    second.set(&access, level("full"));
+    first.until_it_has(&access, level("full")).await;
     // Both changes come in one go.
     second.stop();
     first.set(&access, level("none"));
     let reply = hacked.give(&[]);
     hacked.learn(&reply);
-    hacked.set(&access, level("allow"));
+    hacked.set(&access, level("full"));
     second.start();
     let asks = |now: &Value| now["waiting"] != json!([]);
     second.until("question", asks).await;
@@ -304,8 +310,8 @@ async fn access_should_need_another_yes_after_it_was_taken_away() {
     second.stop();
     let changed = database(&second)
         .execute(
-            "UPDATE shared_machines SET allowed = 'allow' WHERE id = ?1",
-            [&hacked.id],
+            "UPDATE shared_machines SET allowed = ?2 WHERE id = ?1",
+            [&hacked.id, &level("full").to_string()],
         )
         .unwrap();
     assert_eq!(changed, 1);
@@ -313,7 +319,7 @@ async fn access_should_need_another_yes_after_it_was_taken_away() {
     assert_eq!(item_of(&second.shared(), &access), level("none"));
     let reply = hacked.give(&[]);
     hacked.learn(&reply);
-    hacked.set(&access, level("allow"));
+    hacked.set(&access, level("full"));
     second.until("question", asks).await;
 }
 

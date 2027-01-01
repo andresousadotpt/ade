@@ -337,6 +337,23 @@ impl Variables {
         read.await
     }
 
+    /// Whether there is a secret that can't be opened now, so that nobody can look for its value.
+    pub async fn has_closed(&self) -> Result<bool> {
+        let keys = self.keys.clone();
+        let read = self.store.read(move |conn| {
+            let mut secrets = entries(conn)?;
+            secrets.retain(|entry| entry.kind == Kind::Secret);
+            if secrets.is_empty() {
+                return Ok(false);
+            }
+            let Some(key) = read_key(&keys) else {
+                return Ok(true);
+            };
+            Ok(secrets.iter().any(|entry| entry.open(&key).is_none()))
+        });
+        read.await
+    }
+
     /// Saves all of them, or none. `projects` are the keys that the app can choose from.
     pub async fn save(
         &self,

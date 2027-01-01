@@ -13,6 +13,9 @@ pub mod link;
 mod log;
 pub mod over_ssh;
 mod pass;
+pub mod right;
+mod used;
+pub use used::Target;
 pub mod saves;
 
 use std::collections::{BTreeMap, BTreeSet};
@@ -41,11 +44,11 @@ use self::boxes::{KEY, VARIABLE};
 use self::change::{Change, Entry, MAX_MACHINES, Signed, id_of};
 use self::door::Challenges;
 use self::link::{Copied, Join, Me, Problem, ROOM, Reply, Sync, parse_address, proof_of};
-use self::log::{
-    ACCESS, Batch, Level, Log, MACHINE, Numbers, Offer, Refused, level_of, machine_item, removal,
-};
+use self::log::{ACCESS, Batch, Log, MACHINE, Numbers, Offer, Refused, machine_item, removal};
 pub use self::pass::Passes;
+use self::right::Right;
 use self::saves::{KIT, SAVED};
+use self::used::LinkEnds;
 use crate::http::Failure;
 use crate::phones::clean_name;
 use crate::secret::Secret;
@@ -83,6 +86,8 @@ pub struct Shared {
     challenges: Challenges,
     /// The apps of other machines that are let in.
     pub passes: Passes,
+    /// The links of other machines that are in use.
+    links: LinkEnds,
     tasks: TaskTracker,
     stop: CancellationToken,
 }
@@ -102,7 +107,7 @@ struct State {
 #[derive(Default)]
 struct Peer {
     /// The most that the user of this machine allowed.
-    allowed: Level,
+    allowed: Right,
     /// Its app may use this server.
     control: bool,
     /// A no that is not on the disk yet. Until then, a restart would bring the yes back.
@@ -203,13 +208,26 @@ impl State {
         self.log.members().filter(|id| **id != self.me.id)
     }
 
-    /// What the group says that another machine may do here.
-    fn level(&self, from: &str) -> Level {
-        if !self.is_member(from) {
-            return Level::None;
-        }
+    /// What the group says that another machine may do here. After a clash, only what all versions
+    /// allow.
+    fn right(&self, from: &str) -> Right {
         let item = self.log.item(&self.access_of(from));
-        item.map_or(Level::None, |item| level_of(item.content()))
+        let Some(item) = item.filter(|_| self.is_member(from)) else {
+            return Right::default();
+        };
+        let others = item
+            .others
+            .iter()
+            .map(|one| Right::read(&one.change.content));
+        others.fold(Right::read(item.content()), |all, one| all.and(&one))
+    }
+
+    /// What counts here. The user of this machine has said yes to all of it.
+    fn link(&self, from: &str) -> Right {
+        match self.peers.get(from) {
+            Some(peer) if self.can_come_in(from) => self.right(from).and(&peer.allowed),
+            _ => Right::default(),
+        }
     }
 
     fn access_of(&self, from: &str) -> String {
@@ -236,20 +254,20 @@ impl State {
     /// That also counts for what was given and taken away in one go. Gives the machines that lost
     /// something here.
     fn take_back(&mut self, new: &[Arc<Entry>]) -> Vec<String> {
-        let mut lowest: BTreeMap<String, (Level, bool)> = BTreeMap::new();
+        let mut lowest: BTreeMap<String, (Right, bool)> = BTreeMap::new();
         for from in self.peers.keys() {
             let item = self.access_of(from);
             let said = new.iter().filter(|one| one.change.item == item);
-            let said = said.map(|one| level_of(&one.change.content));
-            let level = said.min().unwrap_or(Level::Allow).min(self.level(from));
-            lowest.insert(from.clone(), (level, self.can_come_in(from)));
+            let said = said.map(|one| Right::read(&one.change.content));
+            let right = said.fold(self.right(from), |all, one| all.and(&one));
+            lowest.insert(from.clone(), (right, self.can_come_in(from)));
         }
         let mut less = Vec::new();
         for (from, peer) in &mut self.peers {
-            let (level, can_come_in) = lowest[from];
-            if peer.allowed > level || (peer.control && !can_come_in) {
-                peer.allowed = peer.allowed.min(level);
-                peer.control &= can_come_in;
+            let (right, can_come_in) = &lowest[from];
+            if !right.covers(&peer.allowed) || (peer.control && !can_come_in) {
+                peer.allowed = peer.allowed.and(right);
+                peer.control &= *can_come_in;
                 less.push(from.clone());
             }
         }
@@ -394,6 +412,7 @@ impl Shared {
             unsaved: Notify::new(),
             challenges: Challenges::new()?,
             passes: Passes::default(),
+            links: LinkEnds::new(stop.clone()),
             tasks,
             stop,
         }))
@@ -437,7 +456,7 @@ impl Shared {
                 if let Some(peer) = read.peers.get_mut(id) {
                     peer.unsaved = true;
                     peer.control &= old.control;
-                    peer.allowed = peer.allowed.min(old.allowed);
+                    peer.allowed = peer.allowed.and(&old.allowed);
                 }
             }
             *state = Some(read);
@@ -472,6 +491,7 @@ impl Shared {
         state.keep_noes(&less);
         self.unsaved.notify_one();
         self.passes.end(|machine| !state.can_come_in(machine));
+        self.links.review(|from| state.link(from));
         let peers: Vec<_> = less
             .iter()
             .map(|id| Row::of(id, &state.peers[id]))
@@ -512,6 +532,7 @@ impl Shared {
             self.unsaved.notify_one();
         }
         self.passes.end(|_| true);
+        self.links.review(|_| Right::default());
         state.lost = true;
         *state = self
             .begin(about(&name, &addresses, self.client), settings, removed_by)
@@ -528,9 +549,9 @@ impl Shared {
         }
         let (content, yes) = state.check_item(item, content).map_err(bad)?;
         self.change(&mut state, item, &content).await?;
-        if let Some((from, level)) = yes {
+        if let Some((from, right)) = yes {
             let peer = state.peers.entry(from.clone()).or_default();
-            peer.allowed = level;
+            peer.allowed = right;
             self.save_peer(&from, peer).await?;
             self.changed();
         }
@@ -701,7 +722,12 @@ impl Shared {
 
     /// What the app shows, as JSON.
     /// `at_home`: for the app on this computer, which also hears how `ssh` reaches the others.
-    pub async fn describe(&self, at_home: bool) -> Result<String> {
+    /// `projects` are the names by the ids, as they are here.
+    pub async fn describe(
+        &self,
+        at_home: bool,
+        projects: &BTreeMap<String, String>,
+    ) -> Result<String> {
         #[derive(Serialize)]
         #[serde(rename_all = "camelCase")]
         struct Described<'a> {
@@ -776,14 +802,17 @@ impl Shared {
         let waiting: Vec<_> = state
             .others()
             .filter_map(|from| {
-                let level = state.level(from);
-                let now = state
-                    .peers
-                    .get(from)
-                    .map_or(Level::None, |peer| peer.allowed);
+                let right = state.right(from);
+                let now = state.link(from);
                 let item = state.log.item(&state.access_of(from))?;
                 let by = &item.won.change.machine;
-                (level > now).then(|| json!({ "from": from, "level": level, "now": now, "by": by }))
+                let waits = state.can_come_in(from) && !now.covers(&right);
+                waits.then(|| {
+                    let (right, now) = (right.named(projects), now.named(projects));
+                    let Right { level, .. } = right;
+                    let projects = json!(right)["projects"].take();
+                    json!({ "from": from, "level": level, "projects": projects, "now": now, "by": by })
+                })
             })
             .collect();
         let (variables, removed) = state.variables();
@@ -813,21 +842,16 @@ impl State {
         &self,
         item: &str,
         content: Value,
-    ) -> Result<(Value, Option<(String, Level)>), String> {
+    ) -> Result<(Value, Option<(String, Right)>), String> {
         let gone = || GONE.to_owned();
         if let Some(both) = item.strip_prefix(ACCESS) {
-            #[derive(Deserialize)]
-            struct Access {
-                level: Level,
-            }
             let (target, from) = both.split_once('/').ok_or_else(gone)?;
             if target == from || !self.is_member(target) || !self.is_member(from) {
                 return Err(gone());
             }
-            let access: Access = serde_json::from_value(content)
-                .map_err(|_| "Access is none, ask or allow".to_owned())?;
-            let yes = (target == self.me.id).then(|| (from.to_owned(), access.level));
-            return Ok((json!({ "level": access.level }), yes));
+            let right = Right::checked(&content.to_string())?;
+            let yes = (target == self.me.id).then(|| (from.to_owned(), right.clone()));
+            return Ok((json!(right), yes));
         }
         match item.strip_prefix(SETTING) {
             Some(name) if !name.is_empty() => Ok((content, None)),
@@ -1278,7 +1302,7 @@ fn read_saved(conn: &Connection) -> Result<Option<Saved>> {
         let last_seen = row.get(2)?;
         let addresses: Option<String> = row.get(3)?;
         let peer = Peer {
-            allowed: serde_json::from_value(json!(allowed)).unwrap_or_default(),
+            allowed: Right::checked(&allowed).unwrap_or_default(),
             addresses: addresses.and_then(|text| serde_json::from_str(&text).ok()),
             last_seen,
             saved_seen: last_seen,
@@ -1311,7 +1335,7 @@ fn insert(conn: &Connection, entries: &[Arc<Entry>]) -> Result<()> {
 /// What the database keeps about another machine.
 struct Row {
     id: String,
-    allowed: Value,
+    allowed: String,
     control: bool,
     host: Option<String>,
     addresses: Option<String>,
@@ -1323,7 +1347,7 @@ impl Row {
         let addresses = peer.addresses.as_ref();
         Self {
             id: id.to_owned(),
-            allowed: json!(peer.allowed),
+            allowed: json!(peer.allowed).to_string(),
             control: peer.control,
             host: peer.host.clone(),
             addresses: addresses.map(|addresses| json!(addresses).to_string()),
@@ -1332,12 +1356,20 @@ impl Row {
     }
 
     fn save(&self, conn: &Connection) -> Result<()> {
+        let sql = "SELECT allowed FROM shared_machines WHERE id = ?1";
+        let before = conn.query_row(sql, [&self.id], |row| row.get::<_, String>(0));
+        let before = before.optional()?;
+        let read = |text: &str| Right::checked(text).unwrap_or_default();
+        if before.is_some_and(|before| !read(&self.allowed).covers(&read(&before))) {
+            // What the user allowed for one rule doesn't count for the next one.
+            conn.execute("DELETE FROM link_commands WHERE machine = ?1", [&self.id])?;
+        }
         conn.execute(
             "INSERT OR REPLACE INTO shared_machines (id, allowed, addresses, last_seen, control, host)
              VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
             params![
                 self.id,
-                self.allowed.as_str(),
+                self.allowed,
                 self.addresses,
                 self.last_seen,
                 self.control,
@@ -1441,7 +1473,10 @@ impl Shared {
         let (machine, group, by) = (me.id.clone(), log.group.clone(), removed_by.clone());
         let write = move |conn: &Connection| {
             let tx = conn.unchecked_transaction()?;
-            tx.execute_batch("DELETE FROM shared_changes; DELETE FROM shared_machines")?;
+            tx.execute_batch(
+                "DELETE FROM shared_changes; DELETE FROM shared_machines;
+                 DELETE FROM link_commands; DELETE FROM link_uses",
+            )?;
             tx.execute(
                 "INSERT OR REPLACE INTO shared_group (one, machine, id, removed_by)
                  VALUES (1, ?1, ?2, ?3)",

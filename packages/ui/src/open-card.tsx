@@ -123,18 +123,29 @@ function CommandCard({ sessionId, row }: { sessionId: string; row: CommandRow })
     if (event.key === "Enter") event.preventDefault();
   };
   const label = (picked: CommandAnswer, text: string) => (sending === picked ? "Sending" : text);
+  const link = session?.link ?? undefined;
+  const isFile = row.write !== undefined;
   return (
-    <section ref={card} className="question-card value-card" data-testid="command-card" data-row-id={row.id} aria-label={`${agent} wants to run a command`}>
+    <section ref={card} className="question-card value-card" data-testid="command-card" data-row-id={row.id} aria-label={link ? `${agent} wants to use this server` : `${agent} wants to run a command`}>
       <div className="question-body">
         <div>
-          <h2>Run this with <span className="code-order">{words(list(row.names))}</span>?</h2>
-          <p className="question-message">{agent} is asking. It uses the {many ? "values" : "value"} for {row.environment}</p>
+          {link ? (
+            <>
+              <h2>{isFile ? <>Let {agent} write <span className="code-order">{words(row.write!)}</span>?</> : `Let ${agent} run this here?`}</h2>
+              <p className="question-message">An agent there asks, in its session {words(link.title)}</p>
+            </>
+          ) : (
+            <>
+              <h2>Run this with <span className="code-order">{words(list(row.names))}</span>?</h2>
+              <p className="question-message">{agent} is asking. It uses the {many ? "values" : "value"} for {row.environment}</p>
+            </>
+          )}
         </div>
-        <pre className="ask-detail code-order open" data-testid="command-text" tabIndex={0} aria-label="The whole command">{command.text}<i ref={end} className="text-end" aria-hidden /></pre>
+        <pre className="ask-detail code-order open" data-testid="command-text" tabIndex={0} aria-label={isFile ? "The whole text" : "The whole command"}>{command.text}<i ref={end} className="text-end" aria-hidden /></pre>
         {/* It stays, so that the buttons do not move at the end. */}
-        {long && <p className="form-note" data-testid="command-long">{read ? "This is the whole command" : "Scroll to the end of the command before you allow it"}</p>}
+        {long && <p className="form-note" data-testid="command-long">{read ? `This is the whole ${isFile ? "text" : "command"}` : `Scroll to the end of the ${isFile ? "text" : "command"} before you allow it`}</p>}
         {command.count > 0 && <p className="form-note warning">{command.count === 1 ? "1 hidden character is" : `${command.count} hidden characters are`} shown by code, such as {"<U+202E>"}</p>}
-        <ul className="facts">
+        {link ? <LinkFacts row={row} server={agent} /> : <ul className="facts">
           {row.folder !== "" && <li><Icon name="folder" /><span>In <span className="code-order">{words(row.folder)}</span></span></li>}
           <li><Icon name="server" /><span>The server runs it, not {agent}</span></li>
           <AboutValues names={row.names} cautions={row.cautions} />
@@ -146,14 +157,31 @@ function CommandCard({ sessionId, row }: { sessionId: string; row: CommandRow })
             </span>
             {changes && changes.files > 0 && entry.seeChanges && <button type="button" className="secondary" data-testid="command-changes" onClick={entry.seeChanges}>See changes</button>}
           </li>
-        </ul>
+        </ul>}
         <p className="form-note error" role="alert">{problem}</p>
       </div>
       <div className="question-actions to-end">
         <button type="button" className="refuse" data-testid="command-no" disabled={off} onClick={answer("no")}>{label("no", "Don't allow")}</button>
-        {session?.guarded !== true && <button type="button" className="secondary" data-testid="command-session" title="The same command may run again without asking, until you stop the agent, settle this session, or change a variable" disabled={off || !read} onKeyDown={noEnter} onClick={answer("session")}>{label("session", "Allow in this session")}</button>}
-        <button type="button" className="primary" data-testid="command-once" disabled={off || !read} onKeyDown={noEnter} onClick={answer("once")}>{label("once", "Allow once")}</button>
+        {session?.guarded !== true && !link && <button type="button" className="secondary" data-testid="command-session" title="The same command may run again without asking, until you stop the agent, settle this session, or change a variable" disabled={off || !read} onKeyDown={noEnter} onClick={answer("session")}>{label("session", "Allow in this session")}</button>}
+        <button type="button" className="primary" data-testid="command-once" disabled={off || !read} onKeyDown={noEnter} onClick={answer("once")}>{label("once", row.again ? "Allow from now on" : "Allow once")}</button>
       </div>
     </section>
+  );
+}
+
+/** What is true for everything that another server sends. */
+function LinkFacts({ row, server }: { row: CommandRow; server: string }) {
+  const { code } = row;
+  return (
+    <ul className="facts" data-testid="link-facts">
+      <li><Icon name="folder" /><span>In a separate copy of the project{row.folder !== "" && <>, in <span className="code-order">{words(row.folder)}</span></>}. {code && <>With the code of {server} at <span className="code-order">{words(code.commit.slice(0, 7))}</span>{code.uncommitted > 0 && `, and ${files(code.uncommitted)} that ${code.uncommitted === 1 ? "is" : "are"} not committed`}</>}</span></li>
+      {row.write === undefined ? (
+        <>
+          <li><Icon name="key" /><span>It gets the plain variables of this project, and no secret of ADE</span></li>
+          <li className="warn"><Icon name="alert" /><span>It can do everything that you can do on this server. ADE did not look at the code that came from {server}</span></li>
+        </>
+      ) : <li className="warn"><Icon name="alert" /><span>A later command can run what is in this file</span></li>}
+      {row.again && <li className="warn" data-testid="command-again"><Icon name="sync" /><span>The same command in the same folder then runs again without asking, also with other code. You can take that back on the map of your servers</span></li>}
+    </ul>
   );
 }

@@ -47,7 +47,7 @@ function TerminalRun({ run: { server, id, command: given, folder, project, envir
   const [sending, setSending] = useState<RunAnswer>();
   const [problem, setProblem] = useState("");
   const card = useRef<HTMLElement>(null);
-  const counts = useClickGuard(card, ".question-actions button", id);
+  const counts = useClickGuard(card, ".question-actions button", id, true);
   const { end, read, long } = useRead();
   const command = showHidden(given);
   const many = names.length > 1;

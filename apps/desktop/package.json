@@ -18,6 +18,7 @@
     "find-check": "node test/find.ts",
     "variables-check": "node test/variables.ts",
     "servers-check": "node test/servers.ts",
+    "links-check": "node test/links.ts",
     "server-variables-check": "node test/server-variables.ts",
     "backup-check": "node test/backup.ts",
     "first-run-check": "node test/first-run.ts"

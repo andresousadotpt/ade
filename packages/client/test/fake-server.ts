@@ -352,7 +352,7 @@ export class FakeServer {
         rows.push({ ...base, type: "ask", title: e.title, detail: e.detail, detailBytes: e.detailBytes, options: e.options, state: "open", answer: null });
       else if (e.kind === "question") rows.push({ ...base, type: "question", message: e.message, fields: e.fields, state: "open", content: null });
       else if (e.kind === "secret") rows.push({ ...base, type: "secret", name: e.name, reason: e.reason, usedFor: e.usedFor, environment: e.environment, project: e.project, state: "waiting", savedFor: null });
-      else if (e.kind === "command") rows.push({ ...base, type: "command", command: e.command, names: e.names, environment: e.environment, folder: e.folder, state: e.state, exitCode: null, ms: null, hidden: 0 });
+      else if (e.kind === "command") rows.push({ ...base, type: "command", command: e.command, names: e.names, environment: e.environment, folder: e.folder, state: e.state, exitCode: null, ms: null, hidden: 0, ...(({ write, server, code, again }) => ({ write, server, code, again }))(e) });
       else if (e.kind === "proposal") rows.push({ ...base, type: "proposal", what: e.what, title: e.title, text: e.text, to: e.to, commentId: e.commentId, item: e.item, state: "waiting", url: null });
       else if (e.kind === "notice") rows.push({ ...base, type: "notice", level: e.level, text: e.text, ...(e.action ? { action: e.action } : {}) });
       else {
@@ -366,7 +366,8 @@ export class FakeServer {
         if (e.kind === "secret_end" && row.type === "secret") Object.assign(row, { state: e.state, savedFor: e.savedFor });
         if (e.kind === "proposal_end" && row.type === "proposal") Object.assign(row, { state: e.state, url: e.url });
         if (e.kind === "command_start" && row.type === "command") row.state = "running";
-        if (e.kind === "command_end" && row.type === "command") Object.assign(row, { state: e.state, exitCode: e.exitCode, ms: e.ms, hidden: e.hidden });
+        if (e.kind === "command_away" && row.type === "command" && row.server) Object.assign(row, { server: { ...row.server, stage: e.stage, session: e.session ?? row.server.session }, ...(e.code ? { code: e.code } : {}) });
+        if (e.kind === "command_end" && row.type === "command") Object.assign(row, { state: e.state, exitCode: e.exitCode, ms: e.ms, hidden: e.hidden, ...(e.problem ? { problem: e.problem } : {}) });
         if (e.kind === "tool_end" && row.type === "tool")
           Object.assign(row, { state: e.ok ? "ok" : "failed", result: e.result, preview: e.preview, outputBytes: e.outputBytes, ...(e.images ? { images: e.images } : {}) });
         if (e.kind === "plan" && row.type === "plan") row.entries = e.entries;

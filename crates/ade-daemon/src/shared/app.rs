@@ -47,7 +47,8 @@ async fn describe(
     far: Option<Extension<Arc<Line>>>,
 ) -> Result<Response, Failure> {
     let json = [(CONTENT_TYPE, "application/json")];
-    Ok((json, app.shared.describe(far.is_none()).await?).into_response())
+    let names = app.links.names().await?;
+    Ok((json, app.shared.describe(far.is_none(), &names).await?).into_response())
 }
 
 #[derive(Deserialize)]

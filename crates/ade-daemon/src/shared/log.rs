@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use super::boxes::Told;
 use super::change::{Change, Entry, MAX_CHANGES, MAX_MACHINES, Signed};
+use super::right::{Level, Right};
 use crate::unhex;
 
 /// All changes of one machine, and of all machines together.
@@ -22,37 +23,6 @@ const MAX_BYTES: usize = 16 * 1024 * 1024;
 const MAX_ALL_BYTES: usize = 64 * 1024 * 1024;
 pub const MACHINE: &str = "machine/";
 pub const ACCESS: &str = "access/";
-
-/// What one machine may do on another one. More access is a larger one.
-#[derive(
-    Clone,
-    Copy,
-    Debug,
-    Default,
-    PartialEq,
-    Eq,
-    PartialOrd,
-    Ord,
-    serde::Serialize,
-    serde::Deserialize,
-)]
-#[serde(rename_all = "snake_case")]
-pub enum Level {
-    #[default]
-    None,
-    Ask,
-    Allow,
-}
-
-/// Anything that is not understood gives no access.
-pub fn level_of(content: &RawValue) -> Level {
-    #[derive(Deserialize)]
-    struct Access {
-        level: Level,
-    }
-    let access = serde_json::from_str::<Access>(content.get());
-    access.map_or(Level::None, |access| access.level)
-}
 
 pub fn is_removal(content: &RawValue) -> bool {
     #[derive(Deserialize)]
@@ -979,7 +949,7 @@ fn note_last(last: &mut BTreeMap<String, BTreeMap<String, Arc<Entry>>>, entry: &
 fn rank(entry: &Entry) -> (u8, i64, String) {
     let change = &entry.change;
     let strict = if change.item.starts_with(ACCESS) {
-        2 - level_of(&change.content) as u8
+        Level::Full as u8 - Right::read(&change.content).level as u8
     } else {
         0
     };
@@ -1133,7 +1103,7 @@ mod tests {
         fn level(&self, item: &str) -> Level {
             self.log
                 .item(item)
-                .map_or(Level::None, |item| level_of(item.content()))
+                .map_or(Level::None, |item| Right::read(item.content()).level)
         }
 
         /// It doesn't work after a split history.
@@ -1233,23 +1203,20 @@ mod tests {
 
     #[test]
     fn less_access_should_win_a_clash() {
+        let access = |level: &str| json!({ "level": level, "projects": null });
         let mut a = Machine::first(1);
         let mut b = a.add(2);
         let item = format!("access/{}/{}", a.id, b.id);
-        a.set(&item, json!({ "level": "ask" }));
+        a.set(&item, access("ask"));
         b.clock = 500;
-        b.set(&item, json!({ "level": "allow" }));
+        b.set(&item, access("full"));
         a.meet(&mut b);
         assert_eq!(b.level(&item), Level::Ask);
-        a.set(&item, json!({ "level": "allow" }));
+        a.set(&item, access("full"));
         b.set(&item, Value::Null);
         a.meet(&mut b);
         assert_eq!(a.level(&item), Level::None);
         same(&[&a, &b]);
-        assert_eq!(
-            level_of(&raw(&json!({ "level": "everything" }))),
-            Level::None
-        );
     }
 
     #[test]
@@ -1656,11 +1623,12 @@ mod tests {
                         }
                     }
                     8 => {
-                        let level = ["none", "ask", "allow"][dice.roll(3)];
+                        let level = ["none", "read", "ask", "full"][dice.roll(4)];
                         let (to, from) = (&machines[dice.roll(2)].id, &machines[2].id);
                         let item = format!("access/{to}/{from}");
                         machines[at].clock = dice.roll(50) as i64;
-                        let entry = machines[at].next(&item, json!({ "level": level }));
+                        let entry =
+                            machines[at].next(&item, json!({ "level": level, "projects": null }));
                         let _ = machines[at].log.take(Arc::new(entry));
                     }
                     _ => {

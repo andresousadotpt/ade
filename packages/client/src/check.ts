@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { About, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
+import type { About, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -58,6 +58,7 @@ const session = shape({
   folder: nullOr(text),
   steers: flag,
   seesImages: maybe(flag),
+  link: maybe(shape({ machine: text, name: text, session: text, title: text })),
 });
 const part = shape({ used: number, total: number });
 
@@ -122,7 +123,9 @@ const use = shape({ at: number, sessionId: text, agent: text, command: text, nam
 export const readVariables = checked<Variables>("its variables", shape({ variables: distinct(variable), projects: listOf(project), broken: listOf(text), uses: listOf(use), programs: text }));
 
 const machine = shape({ id: text, name: text, addresses: listOf(text), lastSeen: nullOr(number), lastChange: nullOr(number), missing: nullOr(number), problem: nullOr(text), control: flag, client: maybe(flag), host: maybe(text), recipient: maybe(text) });
-export const readShared = checked<Shared>("its group", shape({ me: text, machines: distinct(machine), door: nullOr(number), removedBy: nullOr(text), variables: optional(listOf(shape({ id: text, machine: text, at: number }))), removed: optional(distinct(shape({ id: text, name: text, at: number }))) }));
+const linkProjects = nullOr(distinct(shape({ id: text, name: text })));
+export const readShared = checked<Shared>("its group", shape({ me: text, machines: distinct(machine), door: nullOr(number), removedBy: nullOr(text), variables: optional(listOf(shape({ id: text, machine: text, at: number }))), removed: optional(distinct(shape({ id: text, name: text, at: number }))), items: optional(listOf(shape({ item: text }))), waiting: optional(listOf(shape({ from: text, level: text, projects: linkProjects, now: shape({ level: text, projects: linkProjects }), by: text }))) }));
+export const readLinks = checked<Links>("its links", shape({ links: listOf(shape({ from: text, level: text, projects: linkProjects, lastUsed: nullOr(number), commands: listOf(shape({ project: text, command: text, folder: text })) })), projects: distinct(shape({ id: text, name: text })) }));
 /** What a phone hears of the group. In the place of the rest there is nothing. */
 const readNames = checked<Pick<Shared, "me"> & { machines: Pick<Shared["machines"][number], "id" | "name" | "lastSeen" | "client">[] }>("its group", shape({ me: text, machines: distinct(shape({ id: text, name: text, lastSeen: nullOr(number), client: maybe(flag) })) }));
 export const readGroup = (answer: unknown): Shared => {

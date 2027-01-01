@@ -112,8 +112,10 @@ export function secretWords({ state, name, project, savedFor }: SecretRow): stri
 }
 
 /** What the chat says about a command, around the command itself, and how it ended. */
-export function commandWords({ state, names, exitCode, ms, hidden }: CommandRow): { before: string; after: string; end: string; failed: boolean } {
-  const after = `with ${showHidden(list(names)).text}`;
+export function commandWords({ state, names, exitCode, ms, hidden, write, problem }: CommandRow): { before: string; after: string; end: string; failed: boolean } {
+  const after = names.length === 0 ? "" : `with ${showHidden(list(names)).text}`;
+  if (problem !== undefined) return { before: write === undefined ? "Could not run" : "Could not write", after, end: "", failed: true };
+  if (write !== undefined && state !== "waiting" && state !== "cancelled") return { before: { running: "Writing", refused: "You didn't allow writing", done: "Wrote" }[state], after, end: "", failed: false };
   switch (state) {
     case "waiting": return { before: "Waiting for your approval", after: "", end: "", failed: false };
     case "running": return { before: "Running", after, end: "Running", failed: false };

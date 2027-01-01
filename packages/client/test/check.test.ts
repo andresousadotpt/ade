@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readAbout, readAgents, readCodeAccount, readCodeChecks, readCodeComment, readCodeDetail, readCodeProject, readCommands, readFolder, readMessage, readOptions, readPage, readPushable, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurn, readVariables } from "../src/check.ts";
+import { readAbout, readAgents, readCodeAccount, readCodeChecks, readCodeComment, readCodeDetail, readCodeProject, readCommands, readFolder, readLinks, readMessage, readOptions, readPage, readPushable, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurn, readVariables } from "../src/check.ts";
 import { FakeServer } from "./fake-server.ts";
 
 const without = (value: object, name: string) => Object.fromEntries(Object.entries(value).filter(([key]) => key !== name));
@@ -37,6 +37,18 @@ describe("what a server sends", () => {
     const machine = { id: "a", name: "A", addresses: [], lastSeen: null, lastChange: null, missing: null, problem: null, control: false };
     strict(readShared, { me: "a", machines: [machine], door: null, removedBy: null });
     strict((value) => (readAgents([value]) as unknown[])[0], { id: "a", name: "A" });
+  });
+
+  it("is checked for links", () => {
+    const project = { id: "p", name: "acme-api" };
+    const link = { from: "a", level: "ask", projects: [project], lastUsed: null, commands: [{ project: "p", command: "make", folder: "" }] };
+    strict(readLinks, { links: [link], projects: [project] });
+    strict((value) => (readLinks({ links: [value], projects: [] }) as { links: unknown[] }).links[0], link);
+    expect(() => readLinks({ links: [{ ...link, commands: [{ project: "p" }] }], projects: [] })).toThrow();
+    const wants = { from: "a", level: "full", projects: null, now: { level: "none", projects: null }, by: "b" };
+    const shared = { me: "a", machines: [], door: null, removedBy: null };
+    expect(readShared({ ...shared, waiting: [wants] }).waiting).toEqual([wants]);
+    expect(() => readShared({ ...shared, waiting: [{ ...wants, now: null }] })).toThrow();
   });
 
   it("is checked for connected apps", () => {

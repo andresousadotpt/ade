@@ -282,38 +282,44 @@ async fn access_should_wait_for_a_yes_on_the_machine_that_is_opened_up() {
     let [first, second, _third] = Machine::three().await;
     let (from, target) = (first.id(), second.id());
     let access = format!("access/{target}/{from}");
+    let level = |level: &str| json!({ "level": level, "projects": null });
     // The first one gives itself everything on the second one.
-    first.set(&access, json!({ "level": "allow" }));
+    first.set(&access, level("full"));
     let asks = |now: &Value| now["waiting"] != json!([]);
     let waits = second.until("question", asks).await["waiting"].clone();
-    let expected = json!({ "from": from, "level": "allow", "now": "none", "by": from });
+    let expected = json!({
+        "from": from, "level": "full", "projects": null, "now": level("none"), "by": from,
+    });
     assert_eq!(waits, json!([expected]));
     assert_eq!(first.shared()["waiting"], json!([]));
     // A yes to less.
-    second.set(&access, json!({ "level": "ask" }));
+    second.set(&access, level("ask"));
     assert_eq!(second.shared()["waiting"], json!([]));
-    first.until_it_has(&access, json!({ "level": "ask" })).await;
+    first.until_it_has(&access, level("ask")).await;
     // More of it waits again, and says what there is already.
-    first.set(&access, json!({ "level": "allow" }));
+    first.set(&access, level("full"));
     let waits = second.until("second question", asks).await["waiting"].clone();
-    assert_eq!(waits[0]["now"], "ask");
+    assert_eq!(waits[0]["now"], level("ask"));
     // The same content again is the yes.
-    second.set(&access, json!({ "level": "allow" }));
+    second.set(&access, level("full"));
     assert_eq!(second.shared()["waiting"], json!([]));
     // Less counts at once, and from then on more needs another yes.
-    first.set(&access, json!({ "level": "none" }));
-    second
-        .until_it_has(&access, json!({ "level": "none" }))
-        .await;
-    first.set(&access, json!({ "level": "ask" }));
+    first.set(&access, level("none"));
+    second.until_it_has(&access, level("none")).await;
+    first.set(&access, level("ask"));
     let waits = second.until("third question", asks).await["waiting"].clone();
-    assert_eq!(waits[0]["now"], "none");
+    assert_eq!(waits[0]["now"], level("none"));
     // Nobody opens up a machine that isn't there.
     let stranger = format!("access/{}/{from}", "0".repeat(64));
     for (item, content) in [
-        (stranger, json!({ "level": "ask" })),
-        (format!("access/{from}/{from}"), json!({ "level": "ask" })),
-        (access, json!({ "level": "everything" })),
+        (stranger, level("ask")),
+        (format!("access/{from}/{from}"), level("ask")),
+        (access.clone(), level("everything")),
+        (access.clone(), json!({ "level": "ask" })),
+        (
+            access,
+            json!({ "level": "ask", "projects": [{ "id": "x", "name": "x" }] }),
+        ),
     ] {
         assert_eq!(first.try_set(&item, content).status, 400, "{item}");
     }

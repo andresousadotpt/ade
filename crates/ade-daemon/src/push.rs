@@ -405,10 +405,18 @@ struct Light {
     waiting: Option<Waiting>,
     settled: bool,
     live: bool,
+    link: Option<User>,
+}
+
+/// Another server, whose agents use the session.
+#[derive(Deserialize)]
+struct User {
+    name: String,
 }
 
 #[derive(Clone, Copy, PartialEq, Debug)]
 struct Seen {
+    linked: bool,
     status: Status,
     status_at: i64,
     waiting: Option<Waiting>,
@@ -463,6 +471,7 @@ impl Watch {
 
     fn note(&mut self, session: &Light, wait: Duration) {
         let seen = Seen {
+            linked: session.link.is_some(),
             status: session.status,
             status_at: session.status_at,
             waiting: session.waiting,
@@ -477,12 +486,21 @@ impl Watch {
         }
         self.due.remove(&session.id);
         self.true_now.remove(&session.id);
-        if self.started && session.live && !seen.settled && seen.status != Status::Running {
+        // The end of its work is news for the agent there, and not for the user.
+        let is_news = match seen.status {
+            Status::Running => false,
+            Status::Done => !seen.linked,
+            Status::NeedsYou => true,
+        };
+        if self.started && session.live && !seen.settled && is_news {
             let news = News {
                 at: Instant::now() + wait,
                 seen,
                 project: session.project.clone(),
-                agent: session.agent.clone(),
+                agent: match &session.link {
+                    Some(user) => user.name.clone(),
+                    None => session.agent.clone(),
+                },
                 over: CancellationToken::new(),
             };
             self.due.insert(session.id.clone(), news);
@@ -521,6 +539,9 @@ fn words(seen: &Seen, agent: &str) -> String {
         (Status::NeedsYou, Some(Waiting::Question)) => format!("{agent} has a question"),
         (Status::NeedsYou, Some(Waiting::Value)) => {
             format!("{agent} needs a value. Answer on your computer")
+        }
+        (Status::NeedsYou, Some(Waiting::Command)) if seen.linked => {
+            format!("{agent} wants to use this server. Answer on your computer")
         }
         (Status::NeedsYou, Some(Waiting::Command)) => {
             format!("{agent} wants to run a command with secrets. Answer on your computer")
@@ -628,6 +649,9 @@ impl From<&Session> for Light {
             waiting: session.waiting,
             settled: session.settled,
             live: session.live,
+            link: session.link.as_ref().map(|link| User {
+                name: link.name.clone(),
+            }),
         }
     }
 }
@@ -862,7 +886,31 @@ mod tests {
             waiting: None,
             settled: false,
             live: true,
+            link: None,
         }
+    }
+
+    #[test]
+    fn what_another_server_does_here_should_be_news_only_when_it_asks() {
+        let mut watch = Watch {
+            started: true,
+            ..Watch::default()
+        };
+        let linked = |status| Light {
+            waiting: (status == Status::NeedsYou).then_some(Waiting::Command),
+            link: Some(User {
+                name: "hetzner-1".into(),
+            }),
+            ..light(status, 1)
+        };
+        watch.note(&linked(Status::NeedsYou), Duration::ZERO);
+        let (_, news) = watch.take().remove(0);
+        assert_eq!(
+            words(&news.seen, &news.agent),
+            "hetzner-1 wants to use this server. Answer on your computer"
+        );
+        watch.note(&linked(Status::Done), Duration::ZERO);
+        assert!(watch.take().is_empty());
     }
 
     #[test]

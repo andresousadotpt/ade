@@ -11,11 +11,12 @@ use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::sync::Arc;
 
-use anyhow::{Result, anyhow};
+use anyhow::{Result, anyhow, bail};
 use zeroize::Zeroizing;
 
 use crate::agents::Agents;
 use crate::changes::Changes;
+use crate::describe::visible_line;
 use crate::filter::Filter;
 use crate::model::{Exposed, ExposedFile};
 use crate::secret::Secret;
@@ -124,6 +125,30 @@ pub async fn search(
     Ok(())
 }
 
+/// Every value that must not leave this server over a link. An error when one can't be read, because
+/// then nobody can look for it.
+pub async fn known_for_links(agents: &Agents) -> Result<Vec<Known>> {
+    if agents.variables.has_closed().await? {
+        bail!("a secret cannot be opened. Give it a new value, or delete it");
+    }
+    let mut known = agents.variables.secrets().await?;
+    known.extend(agents.looks.all_values());
+    Ok(known)
+}
+
+/// Like `check_command`, for what goes to another server.
+pub async fn check_for_link(agents: &Agents, text: String) -> Result<(), String> {
+    let known = known_for_links(agents).await.map_err(closed)?;
+    check(agents, known, text).await
+}
+
+fn closed(error: anyhow::Error) -> String {
+    log(format_args!("cannot look for values: {error:#}"));
+    "ADE cannot open one of the secrets in Settings, Environment, so it cannot look for it in what \
+     goes to another server. Give it a new value there, or delete it"
+        .to_owned()
+}
+
 /// Refuses a command that has the value of a secret in it. Without the value, the user could not see
 /// what would run. An agent can choose such a value itself, and hide a part of the command with it.
 /// The error is for whoever asked.
@@ -136,6 +161,10 @@ pub async fn check_command(agents: &Agents, command: String) -> Result<(), Strin
     };
     let mut known = agents.variables.secrets().await.map_err(failed)?;
     known.extend(agents.looks.all_values());
+    check(agents, known, command).await
+}
+
+async fn check(agents: &Agents, known: Vec<Known>, command: String) -> Result<(), String> {
     let _turn = agents.looks.checks.acquire().await;
     let search = move || {
         let mut filter = Filter::new(known.iter().map(|known| (&*known.name, &*known.value)));
@@ -156,8 +185,93 @@ pub async fn check_command(agents: &Agents, command: String) -> Result<(), Strin
              such as $DATABASE_URL"
                 .to_owned(),
         ),
-        Err(error) => Err(failed(error.into())),
+        Err(_) => Err("ADE cannot check this command. Try again".to_owned()),
     }
+}
+
+fn is_plain(path: &Path) -> bool {
+    path.symlink_metadata().is_ok_and(|about| about.is_file())
+}
+
+/// The files that must not go to another server.
+#[derive(Debug, Default)]
+pub struct WithValues {
+    pub files: BTreeSet<PathBuf>,
+    /// The value is in the path itself, so nobody else may hear this one.
+    pub names: BTreeSet<PathBuf>,
+}
+
+/// Titles for another server. A title was cut, so it can also have the start of a value at its end.
+/// Nothing for one that has a value in it.
+pub async fn titles_for_link(
+    agents: &Agents,
+    titles: Vec<String>,
+) -> Result<Vec<Option<String>>, String> {
+    let known = known_for_links(agents).await.map_err(closed)?;
+    let look = move || {
+        let mut filter = Filter::new(known.iter().map(|known| (&*known.name, &*known.value)));
+        let all = titles.into_iter().map(|title| {
+            filter.start_again();
+            filter.clean_start(&title);
+            (filter.hidden() == 0).then_some(title)
+        });
+        all.collect()
+    };
+    let looked = tokio::task::spawn_blocking(look).await;
+    looked.map_err(|_| "ADE cannot look for secrets in the titles. Try again".to_owned())
+}
+
+/// Which of these files have the value of a secret in them. The error is for the user.
+pub async fn with_values(
+    agents: &Agents,
+    folder: PathBuf,
+    paths: Vec<PathBuf>,
+) -> Result<WithValues, String> {
+    let failed = || "ADE cannot look for secrets in the files that changed. Try again".to_owned();
+    let known = known_for_links(agents).await.map_err(closed)?;
+    let _turn = agents.looks.search.acquire().await;
+    let search = move || {
+        let mut filter = Filter::new(known.iter().map(|known| (&*known.name, &*known.value)));
+        let mut room = MAX_FILES;
+        let mut found = WithValues::default();
+        for path in paths {
+            filter.start_again();
+            filter.clean(&path.to_string_lossy());
+            if filter.hidden() > 0 {
+                found.names.insert(path);
+                continue;
+            }
+            let file = match files::open_file(&folder, &path) {
+                Ok(file) => file,
+                // It is gone, or it has no content of its own.
+                Err(_) if !is_plain(&folder.join(&path)) => continue,
+                Err(_) => {
+                    return Err(format!(
+                        "ADE cannot read {}, so it cannot look for secrets in it",
+                        visible_line(&path.to_string_lossy())
+                    ));
+                }
+            };
+            let (names, whole) = names_in(file, &mut filter, &mut room, || false);
+            if !whole {
+                return Err(failed());
+            }
+            if room == 0 {
+                return Err(
+                    "More than 64 MB is not committed, which is too much to look for \
+                            secrets in. Commit it first"
+                        .to_owned(),
+                );
+            }
+            if !names.is_empty() {
+                found.files.insert(path);
+            }
+        }
+        Ok(found)
+    };
+    tokio::task::spawn_blocking(search)
+        .await
+        .map_err(|_| failed())?
 }
 
 fn look_in(

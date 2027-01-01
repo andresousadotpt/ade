@@ -22,11 +22,12 @@ export function OpenCard({ sessionId }: { sessionId: string }) {
     );
   }
   const value = row.type === "secret";
+  const wants = row.type === "secret" ? `needs ${showHidden(row.name).text}` : row.names.length > 0 ? `wants to run a command with ${showHidden(list(row.names)).text}` : row.write === undefined ? "wants to run a command here" : `wants to write ${showHidden(row.write).text} here`;
   return (
     <section className="question-card elsewhere" data-testid={value ? "secret-card" : "command-card"} role="status">
       <Icon name={value ? "key" : "alert"} size={20} />
       <div>
-        <h2>{agent} {value ? `needs ${showHidden(row.name).text}` : `wants to run a command with ${showHidden(list(row.names)).text}`}</h2>
+        <h2>{agent} {wants}</h2>
         <p>Answer this on your computer</p>
       </div>
     </section>

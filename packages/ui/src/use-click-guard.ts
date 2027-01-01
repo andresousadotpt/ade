@@ -5,9 +5,11 @@ import { list } from "./core.ts";
 /**
  * Watches a box whose buttons answer an agent. A click counts only when the box stood still for a while.
  * It starts again when `again` changes, because only then is there something new to decide on.
+ * The chat says when it moves. Anywhere else, `alone` looks at the place before each frame.
  */
-export function useClickGuard(box: RefObject<HTMLElement | null>, buttons: string, again: unknown): (event: { timeStamp: number }) => boolean {
+export function useClickGuard(box: RefObject<HTMLElement | null>, buttons: string, again: unknown, alone = false): (event: { timeStamp: number }) => boolean {
   const guard = useRef<ClickGuard>(undefined);
+  const looks = useRef(() => {});
   useLayoutEffect(() => {
     const element = box.current!;
     guard.current = new ClickGuard(performance.now());
@@ -24,11 +26,23 @@ export function useClickGuard(box: RefObject<HTMLElement | null>, buttons: strin
       timer = setTimeout(() => dim(false), SETTLE);
     };
     look();
+    looks.current = look;
     const stop = list.onMoved(look);
+    let frame = 0;
+    const next = () => {
+      look();
+      frame = requestAnimationFrame(next);
+    };
+    if (alone) frame = requestAnimationFrame(next);
     return () => {
       stop();
+      cancelAnimationFrame(frame);
       clearTimeout(timer);
     };
-  }, [again]);
-  return ({ timeStamp }) => guard.current?.allows(timeStamp) === true;
+  }, [again, alone]);
+  return ({ timeStamp }) => {
+    // It can have moved since the last look.
+    looks.current();
+    return guard.current?.allows(timeStamp) === true;
+  };
 }

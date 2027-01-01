@@ -1,4 +1,5 @@
-import type { CommandRow, SecretRow, Variable } from "@ade/client";
+import type { CommandRow, SecretRow, Variable, OnServer, Stage } from "@ade/client";
+import { leftWords, taskWords } from "../src/task-words.ts";
 import { describe, expect, it } from "vitest";
 import { readEnv, startsPlain } from "../src/env-file.ts";
 import rust from "../../../crates/ade-daemon/src/environment.rs?raw";
@@ -127,6 +128,24 @@ describe("lines in the chat", () => {
     expect(commandWords(command({ exitCode: null, hidden: 0 }))).toMatchObject({ end: "ended early, 4.1 s", failed: true });
     expect([commandWords(command({ state: "refused" })).before, commandWords(command({ state: "cancelled", ms: null })).before, commandWords(command({ state: "cancelled" })).before]).toEqual(["You didn't allow", "Cancelled", "Stopped"]);
     expect([list([]), list(["A"]), list(["A", "B"])]).toEqual(["", "A", "A and B"]);
+  });
+  it("say what another server did here", () => {
+    const own = { names: [], hidden: 0 };
+    expect(commandWords(command(own))).toMatchObject({ before: "Ran", after: "" });
+    expect((["waiting", "running", "refused", "done", "cancelled"] as const).map((state) => commandWords(command({ ...own, write: "a.txt", state })).before)).toEqual(["Waiting for your approval", "Writing", "You didn't allow writing", "Wrote", "Stopped"]);
+    expect(commandWords(command({ ...own, problem: "The link was taken back" }))).toMatchObject({ before: "Could not run", failed: true });
+  });
+  it("say what happens on another server", () => {
+    const server = (stage: Stage): OnServer => ({ machine: "m", name: "mac-mini", stage, session: null });
+    const code = { commit: "abc", uncommitted: 1, leftOut: [".env"], more: 0 };
+    const title = (stage: Stage, part: Partial<CommandRow>) => taskWords(command({ names: [], hidden: 0, ...part }), server(stage)).title;
+    expect((["sends", "prepares", "waits", "runs"] as const).map((stage) => title(stage, { state: "running" }))).toEqual(["Working on mac-mini", "Working on mac-mini", "Waits for your yes on mac-mini", "Working on mac-mini"]);
+    expect([title("runs", {}), title("runs", { exitCode: 2 }), title("waits", { state: "refused" }), title("runs", { state: "cancelled" }), title("runs", { write: "a.txt" })]).toEqual(["Ran on mac-mini", "Ran on mac-mini, with an error", "Not allowed on mac-mini", "Stopped on mac-mini", "Wrote a file on mac-mini"]);
+    // What nobody could check is no failed test.
+    const lost = taskWords(command({ names: [], state: "cancelled", ms: null, exitCode: null, code, problem: "Could not check how it ended. mac-mini: no answer" }), server("runs"));
+    expect([lost.title, lost.steps.some(({ tone }) => tone === "failed")]).toEqual(["Could not check on mac-mini", false]);
+    expect(taskWords(command({ names: [], code }), server("runs")).steps.map(({ side }) => side)).toEqual(["1 file not committed yet", "exit 0, 4.1 s, 1 value hidden"]);
+    expect([leftWords(code), leftWords({ ...code, leftOut: [".env", "a.pem"], more: 3 })]).toEqual(["Stayed here: .env", "Stayed here: .env, a.pem and 3 more"]);
   });
   it("say when", () => {
     const now = new Date(2027, 0, 3, 15, 0).getTime();

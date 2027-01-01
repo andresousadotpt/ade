@@ -259,6 +259,11 @@ impl Transcript {
         });
     }
 
+    /// A command on another server went on.
+    pub fn went_on(&mut self, body: EventBody) {
+        self.add(body);
+    }
+
     /// `body` says how it ended.
     pub fn end_own(&mut self, row_id: &str, body: EventBody) {
         self.change(|this| {

@@ -36,10 +36,18 @@ sha2 = "0.11.0"
 similar = { version = "3.3.0", default-features = false, features = ["std", "text"] }
 # The numbers of a computer, on Linux and on a Mac.
 sysinfo = { version = "0.40.5", default-features = false, features = ["system"] }
+# Notifications on phones: signs and encrypts them. rustls uses it, too.
+ring = "0.17.14"
+rustls = { version = "0.23.49", default-features = false, features = ["ring", "std", "tls12"] }
 subtle = "2.6.1"
 tokio = { version = "1.55.1", features = ["fs", "io-util", "macros", "net", "process", "rt-multi-thread", "signal", "sync", "time"] }
+tokio-rustls = { version = "0.26.6", default-features = false, features = ["ring", "tls12"] }
+# axum already uses this version.
+tokio-tungstenite = { version = "0.29.0", default-features = false, features = ["handshake"] }
 tokio-util = { version = "0.7.20", features = ["rt"] }
 unicode-normalization = "0.1.26"
+# The certificates of the push services. The same list as in Firefox.
+webpki-roots = "1.0.12"
 # Wipes secrets from memory. age already uses it.
 zeroize = "1.9.2"
 
@@ -47,8 +55,10 @@ zeroize = "1.9.2"
 libc = "0.2.192"
 
 [dev-dependencies]
+# The key of a pretend phone. age already uses this version.
+p256 = { version = "0.14.0", features = ["ecdh"] }
 tempfile = "3.27.0"
-tokio-tungstenite = "0.30.0"
+tokio-tungstenite = { version = "0.29.0", features = ["connect"] }
 
 [lints.rust]
 unsafe_code = "deny"

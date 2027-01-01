@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { About, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Restored, RowsPage, ServerMessage, Session, Shared, SignInState, TerminalRun, Turn, Variables } from "./protocol.ts";
+import type { About, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, SignInState, TerminalRun, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -116,6 +116,17 @@ export const readVariables = checked<Variables>("its variables", shape({ variabl
 
 const machine = shape({ id: text, name: text, addresses: listOf(text), lastSeen: nullOr(number), lastChange: nullOr(number), missing: nullOr(number), problem: nullOr(text), control: flag, client: maybe(flag), host: maybe(text), recipient: maybe(text) });
 export const readShared = checked<Shared>("its group", shape({ me: text, machines: distinct(machine), door: nullOr(number), removedBy: nullOr(text), variables: optional(listOf(shape({ id: text, machine: text, at: number }))), removed: optional(distinct(shape({ id: text, name: text, at: number }))) }));
+/** What a phone hears of the group. In the place of the rest there is nothing. */
+const readNames = checked<Pick<Shared, "me"> & { machines: Pick<Shared["machines"][number], "id" | "name" | "lastSeen" | "client">[] }>("its group", shape({ me: text, machines: distinct(shape({ id: text, name: text, lastSeen: nullOr(number), client: maybe(flag) })) }));
+export const readGroup = (answer: unknown): Shared => {
+  const { me, machines } = readNames(answer);
+  return {
+    me, door: null, removedBy: null,
+    machines: machines.map(({ id, name, lastSeen, client }) => ({ id, name, lastSeen, client: client === true, addresses: [], lastChange: null, missing: null, problem: null, control: false })),
+  };
+};
+export const readProjects = checked<ProjectFolder[]>("its projects", listOf(shape({ path: text, name: text })));
+export const readPush = checked<PushState>("its notifications", shape({ key: text, on: flag }));
 
 const count = shape({ settings: number, variables: number, others: number });
 export const readBackup = checked<BackupState>("its backup", shape({

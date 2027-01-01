@@ -74,6 +74,12 @@ impl Home {
         self.server = Self::serve(self.folder.path(), &flags);
     }
 
+    /// Starts again with other flags.
+    pub fn restart_with(&mut self, flags: &[&str]) {
+        self.server_flags = flags.iter().map(|flag| (*flag).to_owned()).collect();
+        self.restart();
+    }
+
     pub fn project(&self) -> PathBuf {
         self.folder.path().join("project").canonicalize().unwrap()
     }

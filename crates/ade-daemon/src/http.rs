@@ -22,7 +22,7 @@ use axum::routing::{get, post};
 use axum::{Extension, Json, Router};
 use futures_util::StreamExt;
 use serde::de::DeserializeOwned;
-use serde::{Deserialize, Deserializer};
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 use zeroize::Zeroizing;
@@ -68,6 +68,7 @@ fn routes() -> Router<Arc<App>> {
         .route("/sessions", get(sessions).post(create_session))
         .route("/agents/{id}/options", get(agent_options))
         .route("/folder", get(folder))
+        .route("/projects", get(projects))
         .route("/sessions/{id}/changes", get(session_changes))
         .route("/sessions/{id}/options", get(session_options))
         .route("/sessions/{id}/commands", get(session_commands))
@@ -319,15 +320,15 @@ pub async fn agents(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure>
     Ok(Json(json!({ "agents": agents })))
 }
 
-#[derive(Deserialize)]
-struct NewSession {
+#[derive(Serialize, Deserialize)]
+pub struct NewSession {
     agent: String,
-    folder: String,
+    pub folder: String,
     text: String,
     #[serde(default)]
     images: Vec<String>,
     #[serde(default)]
-    worktree: bool,
+    pub worktree: bool,
     #[serde(default)]
     options: Chosen,
 }
@@ -336,8 +337,12 @@ async fn create_session(
     State(app): State<Arc<App>>,
     request: Result<Json<NewSession>, JsonRejection>,
 ) -> Result<Json<Value>, Failure> {
+    let request = request.map_err(|error| Failure(StatusCode::BAD_REQUEST, error.body_text()))?;
+    start_session(app, request.0).await
+}
+
+pub async fn start_session(app: Arc<App>, request: NewSession) -> Result<Json<Value>, Failure> {
     let bad = |message: String| Failure(StatusCode::BAD_REQUEST, message);
-    let Json(request) = request.map_err(|error| bad(error.body_text()))?;
     let task = Task {
         agent: request.agent,
         folder: request.folder,
@@ -356,12 +361,17 @@ async fn create_session(
     Ok(Json(json!({ "session": session })))
 }
 
-#[derive(Deserialize)]
-struct Folder {
-    path: String,
+pub async fn projects(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
+    let projects = crate::projects::list(&app.store).await?;
+    Ok(Json(json!({ "projects": projects })))
 }
 
-async fn folder(Query(folder): Query<Folder>) -> Result<Json<Value>, Failure> {
+#[derive(Deserialize)]
+pub struct Folder {
+    pub path: String,
+}
+
+pub async fn folder(Query(folder): Query<Folder>) -> Result<Json<Value>, Failure> {
     let state = folder_state(&folder.path)
         .await
         .map_err(|problem| Failure(StatusCode::BAD_REQUEST, problem))?;
@@ -373,7 +383,7 @@ async fn folder(Query(folder): Query<Folder>) -> Result<Json<Value>, Failure> {
     })))
 }
 
-async fn session_changes(
+pub async fn session_changes(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, Failure> {
@@ -394,7 +404,7 @@ async fn session_changes(
     }))
 }
 
-async fn agent_options(
+pub async fn agent_options(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
 ) -> Result<Json<Value>, Failure> {

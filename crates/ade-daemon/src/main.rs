@@ -14,6 +14,7 @@ mod copies;
 mod describe;
 mod environment;
 mod exposed;
+mod far;
 mod files;
 mod filter;
 mod find;
@@ -30,11 +31,14 @@ mod mentions;
 mod methods;
 mod model;
 mod options;
+mod outgoing;
 mod phone_files;
 mod phone_http;
 mod phones;
 mod process;
 mod project;
+mod projects;
+mod push;
 mod questions;
 mod run;
 mod search;
@@ -73,12 +77,14 @@ use tokio_util::task::TaskTracker;
 use crate::about::Meter;
 use crate::agents::{Agents, Parts};
 use crate::backup::Backup;
+use crate::far::Far;
 use crate::images::Images;
 use crate::install::Installs;
 use crate::load::Load;
 use crate::mcp::Tools;
 use crate::phone_http::Door;
 use crate::phones::Phones;
+use crate::push::Push;
 use crate::shared::{Shared, over_ssh};
 use crate::store::Store;
 use crate::terminal::Terminals;
@@ -138,6 +144,12 @@ struct ServeArgs {
     /// How long a code for a new phone lasts. Only for tests
     #[arg(long, hide = true, default_value_t = 300)]
     phone_code_seconds: u32,
+    /// One more address that notifications may go to, as http://localhost:<port>. Only for tests
+    #[arg(long, hide = true, requires = "phone_port")]
+    push_test: Option<String>,
+    /// How long a session must need the user before a phone hears of it. Only for tests
+    #[arg(long, hide = true, default_value_t = 5_000)]
+    push_wait_ms: u64,
     /// Port on 127.0.0.1 for other machines with ADE. 0 picks a free one
     #[arg(long)]
     machine_port: Option<u16>,
@@ -215,6 +227,9 @@ pub struct App {
     /// The folder of the database.
     data: PathBuf,
     phones: Arc<Phones>,
+    /// The way of phones to other servers.
+    far: Far,
+    push: Push,
     shared: Arc<Shared>,
     installs: Arc<Installs>,
     backup: Backup,
@@ -418,6 +433,12 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
     let app = Arc::new(App {
         backup: Backup::new(&args.data, Arc::clone(&store), every),
         installs,
+        far: Far::default(),
+        push: Push::open(
+            &args.data,
+            args.push_test,
+            Duration::from_millis(args.push_wait_ms),
+        )?,
         phones,
         terminals,
         shared,
@@ -443,6 +464,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
         ready["phonePort"] = door.port.into();
         app.tasks
             .spawn(phone_http::serve(listener, Arc::clone(&app)));
+        app.tasks.spawn(push::run(Arc::clone(&app)));
     }
     if let Some(listener) = machine_listener {
         ready["machinePort"] = machine_port.into();

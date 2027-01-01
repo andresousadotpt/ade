@@ -8,32 +8,36 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, Extension, Request, State, WebSocketUpgrade};
+use axum::extract::{DefaultBodyLimit, Extension, Query, Request, State, WebSocketUpgrade};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, HOST, ORIGIN, REFERRER_POLICY,
     SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
 };
-use axum::http::{HeaderMap, HeaderValue, Method, StatusCode, Uri};
+use axum::http::{HeaderMap, HeaderName, HeaderValue, Method, StatusCode, Uri};
 use axum::middleware::{Next, from_fn_with_state};
-use axum::response::{IntoResponse, Response};
+use axum::response::{AppendHeaders, IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use serde::Deserialize;
 use serde_json::{Value, json};
 use tokio::net::TcpListener;
 
+use crate::agents::folder_state;
 use crate::http::{
-    Failure, MAX_MESSAGE, add_image, agents, find_files, image, output, refuse, rows,
-    session_commands, session_images, session_turns, sessions,
+    Failure, Folder, MAX_MESSAGE, NewSession, add_image, agent_options, agents, find_files, folder,
+    image, output, projects, refuse, rows, session_changes, session_commands, session_images,
+    session_turns, sessions, start_session,
 };
 use crate::lines::Line;
 use crate::phone_files::AppFiles;
 use crate::phones::{Known, clean_name};
-use crate::{App, lines, ws};
+use crate::push::Target;
+use crate::{App, far, lines, ws};
 
 /// How long a request may take, with its answer and the pause after it. Not for WebSockets.
 const REQUEST: Duration = Duration::from_secs(60);
-/// The same for an image, which can take long over a slow connection.
+/// The same for an image, which can take long over a slow connection, and for a new session, whose
+/// copy of the project can be large.
 const UPLOAD: Duration = Duration::from_secs(5 * 60);
 /// A code and a name need far less.
 const MAX_BODY: usize = 4 * 1024;
@@ -60,7 +64,7 @@ impl Door {
         let socket = origin.replacen("http", "ws", 1);
         let policy = format!(
             "default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; \
-             font-src 'self'; manifest-src 'self'; connect-src 'self' {socket}; \
+             font-src 'self'; manifest-src 'self'; worker-src 'self'; connect-src 'self' {socket}; \
              base-uri 'none'; form-action 'none'; frame-ancestors 'none'"
         );
         let files = AppFiles::read(files)?;
@@ -135,9 +139,19 @@ fn is_port(text: &str) -> bool {
 fn router(app: &Arc<App>) -> Router {
     let for_known_phones = Router::new()
         .route("/me", get(me))
-        .route("/leave", post(leave))
         .route("/agents", get(agents))
-        .route("/sessions", get(sessions))
+        .route("/agents/{id}/options", get(agent_options))
+        .route("/projects", get(projects))
+        .route("/folder", get(known_folder))
+        .route(
+            "/sessions",
+            get(sessions).merge(
+                post(create_session)
+                    .route_layer(axum::middleware::from_fn(take_time))
+                    .layer(DefaultBodyLimit::max(MAX_MESSAGE)),
+            ),
+        )
+        .route("/sessions/{id}/changes", get(session_changes))
         .route("/sessions/{id}/rows", get(rows))
         .route("/sessions/{id}/rows/{row_id}/output", get(output))
         .route("/sessions/{id}/turns", get(session_turns))
@@ -150,6 +164,20 @@ fn router(app: &Arc<App>) -> Router {
             post(add_image).route_layer(axum::middleware::from_fn(take_time)),
         )
         .route("/ws", get(web_socket))
+        .route("/shared", get(machines))
+        .route("/push", get(push_state).post(push_on))
+        .route("/push/off", post(push_off))
+        .route("/far/{machine}", get(far::open))
+        .route("/far/{machine}/ws", get(far::web_socket))
+        .route(
+            "/far/{machine}/{*path}",
+            get(far::ask)
+                .post(far::ask)
+                .layer(DefaultBodyLimit::max(MAX_MESSAGE)),
+        )
+        .route_layer(axum::middleware::from_fn(until_removed))
+        // It removes the phone itself, and still has to answer.
+        .route("/leave", post(leave))
         .route_layer(from_fn_with_state(Arc::clone(app), need_phone));
     Router::new()
         .route("/health", get(async || Json(json!({ "ok": true }))))
@@ -187,7 +215,8 @@ async fn guard(
         Some(origin) => origin == door.origin.as_str(),
         // Browsers leave it out when they only read from their own site.
         None => {
-            matches!(*request.method(), Method::GET | Method::HEAD) && request.uri().path() != "/ws"
+            let path = request.uri().path();
+            matches!(*request.method(), Method::GET | Method::HEAD) && !path.ends_with("/ws")
         }
     };
     let mut response = if !right_host {
@@ -222,11 +251,36 @@ async fn need_phone(
     next: Next,
 ) -> Response {
     let Some(phone) = door(&app).known_phone(&app, request.headers()) else {
-        return refuse(StatusCode::UNAUTHORIZED, "this phone is not connected");
+        return not_connected();
     };
     line.trust(Some(&phone.id));
     request.extensions_mut().insert(phone);
     next.run(request).await
+}
+
+/// Images of the sessions must not stay in the browser. Not every browser knows this header.
+const FORGET: (HeaderName, HeaderValue) = (
+    HeaderName::from_static("clear-site-data"),
+    HeaderValue::from_static("\"cache\""),
+);
+
+fn not_connected() -> Response {
+    let answer = refuse(StatusCode::UNAUTHORIZED, "this phone is not connected");
+    ([FORGET], answer).into_response()
+}
+
+/// Ends a request of a phone that is removed meanwhile, for example while it still sends its text.
+async fn until_removed(
+    Extension(phone): Extension<Known>,
+    request: Request,
+    next: Next,
+) -> Response {
+    tokio::select! {
+        // First, so that nothing goes one step further after the removal.
+        biased;
+        () = phone.removed.cancelled() => not_connected(),
+        answer = next.run(request) => answer,
+    }
 }
 
 /// Only after the check that this is a known phone.
@@ -285,7 +339,82 @@ async fn leave(
 ) -> Result<Response, Failure> {
     app.phones.remove(&phone.id).await?;
     let cookie = door(&app).cookie("", 0);
-    Ok(([(SET_COOKIE, cookie)], Json(json!({ "ok": true }))).into_response())
+    Ok((
+        AppendHeaders([(SET_COOKIE, cookie)]),
+        [FORGET],
+        Json(json!({ "ok": true })),
+    )
+        .into_response())
+}
+
+/// The names of the other servers, and nothing else of what they share.
+async fn machines(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
+    let machines = app.shared.machines().await?;
+    let me = machines.first().map(|one| one.id.clone());
+    Ok(Json(json!({ "me": me, "machines": machines })))
+}
+
+fn no_project() -> Failure {
+    Failure(StatusCode::BAD_REQUEST, far::NO_PROJECT.to_owned())
+}
+
+/// A phone can't look for folders.
+async fn known_folder(
+    State(app): State<Arc<App>>,
+    wanted: Query<Folder>,
+) -> Result<Json<Value>, Failure> {
+    if !crate::projects::has(&app.store, &wanted.path) {
+        return Err(no_project());
+    }
+    folder(wanted).await
+}
+
+async fn create_session(
+    State(app): State<Arc<App>>,
+    request: Result<Json<NewSession>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    let bad = |message: String| Failure(StatusCode::BAD_REQUEST, message);
+    let Json(mut request) = request.map_err(|error| bad(error.body_text()))?;
+    if !crate::projects::has(&app.store, &request.folder) {
+        return Err(no_project());
+    }
+    // Nobody sits at the computer to see what an agent does to files that are not saved in Git.
+    request.worktree = folder_state(&request.folder).await.map_err(bad)?.git;
+    start_session(app, request).await
+}
+
+async fn push_state(
+    State(app): State<Arc<App>>,
+    Extension(phone): Extension<Known>,
+) -> Json<Value> {
+    let on = app.phones.has_push(&phone.id);
+    Json(json!({ "key": app.push.public_key(), "on": on }))
+}
+
+async fn push_on(
+    State(app): State<Arc<App>>,
+    Extension(phone): Extension<Known>,
+    target: Result<Json<Target>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    let bad = || {
+        let text = "ADE cannot send notifications to this browser";
+        Failure(StatusCode::BAD_REQUEST, text.to_owned())
+    };
+    // The address is a secret, so the error says nothing about it.
+    let Json(target) = target.map_err(|_| bad())?;
+    if !app.push.may_send_to(&target) {
+        return Err(bad());
+    }
+    app.phones.set_push(&phone.id, Some(target)).await?;
+    Ok(Json(json!({ "ok": true })))
+}
+
+async fn push_off(
+    State(app): State<Arc<App>>,
+    Extension(phone): Extension<Known>,
+) -> Result<Json<Value>, Failure> {
+    app.phones.set_push(&phone.id, None).await?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 async fn web_socket(
@@ -295,8 +424,8 @@ async fn web_socket(
     upgrade: WebSocketUpgrade,
 ) -> Response {
     // Before the connection opens, so that removing the phone from now on also closes it.
-    let Some(connection) = app.phones.connect(&phone.id) else {
-        return refuse(StatusCode::UNAUTHORIZED, "this phone is not connected");
+    let Some(connection) = app.phones.connect(&phone.id, None) else {
+        return not_connected();
     };
     upgrade
         .max_message_size(MAX_MESSAGE)
@@ -304,7 +433,11 @@ async fn web_socket(
         .on_upgrade(move |socket| {
             let tasks = app.tasks.clone();
             tasks.track_future(async move {
-                ws::run(socket, app, ws::Visitor::Phone(connection)).await;
+                tokio::select! {
+                    biased;
+                    () = line.ended() => {}
+                    () = ws::run(socket, app, ws::Visitor::Phone(connection)) => {}
+                }
                 // Counts as an open connection until here.
                 drop(line);
             })

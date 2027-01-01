@@ -25,7 +25,6 @@ Built on 1 January 2027, and tested on Linux with three servers on one computer.
 - **Installing ADE on a computer without a screen.** That comes with the installer.
 - **Making a computer reachable.** The door listens on `127.0.0.1`. To use it from another computer, something has to carry it there, such as `tailscale serve --tcp`. ADE says so and does not start it.
 - **Agents that use another server.** Only the user's app does.
-- **The phone.** It still shows one server.
 
 ## Who may use a server
 

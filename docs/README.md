@@ -123,7 +123,7 @@ Four rules do most of the work:
 | Cua Driver on a Mac with no monitor, after a restart | Using a Mac as a server without a screen depends on it. Needs a spare Mac, so it comes later |
 | Type on a Mac while two agents use other windows | It shows whether agents can share the Mac you work on |
 | Cua Driver on Ubuntu 24.04 in a TigerVNC desktop | Only the version in Ubuntu 26.04 has a published test |
-| A Home Screen web app that gets notifications and talks to several servers | The first phone version depends on it. A web app belongs to one address, but you have several servers |
+| A Home Screen web app that gets notifications and talks to several servers | The first phone version depends on it. It is [built](phone.md#other-servers): the phone reaches the others through its own server. No real phone or push service was tried |
 
 ## Build order
 
@@ -131,7 +131,7 @@ Four rules do most of the work:
 2. Sessions on one machine: chat, approvals, changes and terminal. The first round is [done](sessions.md): the layout, real changes, separate copies, questions, model choice and terminals for each session. The second round is [done](chat.md): images, waiting messages, plans, folded runs, files and Settings. Both were [tried with real agents](chat.md#status). Since then, text can be [found in a whole session](find.md).
 3. Environment variables on one machine: the agent's request, approved commands and hidden output. [Built](variables.md#status), and a second agent did the security review. A try with real agents is still open.
 4. A second machine over Tailscale, with shared settings and variables, backup and restore. The server part of shared settings is [built](shared-settings.md#status), and a second agent did the security review. So are the [pages for several servers in one app](servers.md#status). A try with two real computers is still open. A server is [installed over SSH](install.md#status). [Variables for the servers that you choose](server-variables.md#status) are built, and so are [backup and restore](backup.md#status). A computer that [only controls others](first-run.md#status) is possible, and the app starts with that question.
-5. Phone: session list, approvals, questions and results.
+5. Phone: session list, approvals, questions and results. [Built](phone.md): also new sessions, changes, the other servers through the one that the phone is connected to, opening without a connection, and notifications. Only the first version ran on a real phone.
 6. GitHub and GitLab, connected apps, and the marketplace.
 7. Links between servers, starting with "build and test on another machine".
 8. Computer use on Ubuntu, then on a Mac with iPhone simulators.

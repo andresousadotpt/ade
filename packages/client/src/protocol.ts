@@ -225,6 +225,10 @@ export type SignInState =
   | { step: "closed"; error: string | null };
 
 export type NewSession = { agent: string; folder: string; text: string; worktree?: boolean; options?: Record<string, string>; images?: string[] };
+/** A project that has a session on that server. */
+export type ProjectFolder = { path: string; name: string };
+/** The public key for notifications, and whether this phone gets them. */
+export type PushState = { key: string; on: boolean };
 /** What Git knows about a folder. */
 export type FolderInfo = { git: boolean; branch: string | null; dirty: boolean; /** The name of its project. */ project: string };
 export type DiffFile = { path: string; patch: string };
@@ -336,6 +340,8 @@ export type ClientMessage =
   | { type: "term_resize"; termId: number; cols: number; rows: number }
   | { type: "term_ack"; termId: number; bytes: number }
   | { type: "term_close"; termId: number }
+  /** Someone looks at the app now. Only a phone says it, and then gets no notifications. */
+  | { type: "watching"; on: boolean }
   | { type: "ping"; id: number };
 
 export type ServerMessage =

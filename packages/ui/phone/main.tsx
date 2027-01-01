@@ -5,25 +5,33 @@ import { flushSync } from "react-dom";
 import { createRoot } from "react-dom/client";
 import { AboveComposer } from "../src/above-composer.tsx";
 import { Composer } from "../src/composer.tsx";
-import { client } from "../src/core.ts";
+import { client, useServer } from "../src/core.ts";
 import { Dialog } from "../src/dialog.tsx";
 import { showHidden } from "../src/hidden-characters.ts";
 import { Icon } from "../src/icons.tsx";
-import { groupSessions } from "../src/session-list.ts";
+import { awayWords, serverName } from "../src/server-words.ts";
+import { counts, groupSessions } from "../src/session-list.ts";
 import { SessionRow, Status } from "../src/session-row.tsx";
 import { Transcript } from "../src/transcript.tsx";
-import { change, closeOffer, computer, disconnect, getScreen, goBack, install, openSession, phoneName, start, subscribeScreen, unreachable } from "./app.ts";
+import { change, closeOffer, computer, disconnect, getScreen, goBack, install, openChanges, openForm, openSession, phoneName, start, subscribeScreen, unreachable } from "./app.ts";
+import { ChangesScreen } from "./changes.tsx";
 import { CodeScreen, HomeScreenFirst } from "./connect.tsx";
 import { KeyWarning } from "./key-warning.tsx";
+import { NewSessionScreen } from "./new-session.tsx";
+import { NotifyRow, NotifyScreen } from "./notify.tsx";
 import { OpenCard } from "./open-card.tsx";
 
 /** First what needs the user. What is settled starts closed. */
 const GROUPS = [["needs_you", "Needs you"], ["done", "Done"], ["working", "Working"], ["settled", "Settled"]] as const;
 
-const useLink = () => useSyncExternalStore(client.subscribeConnected, client.link);
+const useLink = (sessionId?: string) => useSyncExternalStore(client.subscribeConnected, () => client.link(sessionId));
 
-function Unreachable() {
-  return useLink() === "unreachable" ? <p className="unreachable" role="status" data-testid="freshness">{unreachable}</p> : null;
+/** This computer is the way to all others, so without it there is nothing else to say. */
+function Unreachable({ sessionId }: { sessionId?: string }) {
+  const server = useServer(sessionId);
+  const words = useLink() === "unreachable" ? unreachable
+    : server !== undefined && server.key !== "" && (server.state === "offline" || server.state === "refused") ? `${awayWords(server)}.` : undefined;
+  return words === undefined ? null : <p className="unreachable" role="status" data-testid="freshness">{words}</p>;
 }
 /** In a place that is always there: after each sleep it shows for a moment, and nothing may move for that. */
 const Updating = () => <span role="status" data-testid="freshness">Updating…</span>;
@@ -41,12 +49,12 @@ function Group({ name, title, sessions }: { name: string; title: string; session
   );
 }
 
-function Sessions({ offer, canInstall }: { offer: boolean; canInstall: boolean }) {
+function Sessions({ offer, canInstall, covered }: { offer: boolean; canInstall: boolean; covered: boolean }) {
   const sessions = useSyncExternalStore(client.subscribeSessions, client.sessions);
   const link = useLink();
   const groups = groupSessions(sessions);
   return (
-    <section className="list" data-testid="sessions">
+    <section className="list" data-testid="sessions" inert={covered}>
       <header>
         <h1>Sessions</h1>
         <p>{link === "connecting" && <Updating />}</p>
@@ -64,27 +72,36 @@ function Sessions({ offer, canInstall }: { offer: boolean; canInstall: boolean }
           </aside>
         )}
         {GROUPS.map(([name, title]) => <Group key={name} name={name} title={title} sessions={groups[name]} />)}
-        {link === "connected" && sessions.length === 0 && <p className="empty">No sessions yet. Start one on your computer.</p>}
+        {link === "connected" && sessions.length === 0 && <p className="empty">No sessions yet. Start the first one on your computer.</p>}
       </div>
+      <button type="button" className="fab" aria-label="New session" data-testid="new" onClick={openForm}><Icon name="plus" size={24} /></button>
     </section>
   );
 }
 
-function Chat({ sessionId }: { sessionId: string }) {
+function Chat({ sessionId, covered }: { sessionId: string; covered: boolean }) {
   const session = useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === sessionId));
   const current = useSyncExternalStore(client.subscribeRequests, () => client.canAnswer(sessionId));
-  const updating = useLink() !== "unreachable" && !current;
+  const server = useServer(sessionId);
+  const links = [useLink(), useLink(sessionId)];
+  const updating = !links.includes("unreachable") && !current;
+  const { changes } = session ?? {};
   return (
-    <section className="chat" data-testid="chat">
+    <section className="chat" data-testid="chat" inert={covered}>
       <header>
         <button type="button" className="icon" aria-label="Back to sessions" data-testid="back" onClick={goBack}><Icon name="back" size={20} /></button>
         <div>
           <h1>{session?.title}</h1>
-          <p>{updating ? <Updating /> : session && `${computer}, ${showHidden(session.branch ?? session.project).text}`}</p>
+          <p>{updating ? <Updating /> : session && `${serverName(server) || computer}, ${showHidden(session.branch ?? session.project).text}`}</p>
         </div>
         {session && <Status session={session} />}
+        {changes && changes.files > 0 && (
+          <button type="button" className="icon" aria-label={`See ${changes.files} changed ${changes.files === 1 ? "file" : "files"}`} data-testid="see-all-changes" onClick={openChanges}>
+            <Icon name="changes" size={20} /><small>{counts(changes) || changes.files}</small>
+          </button>
+        )}
       </header>
-      <Unreachable />
+      <Unreachable sessionId={sessionId} />
       <Transcript />
       <AboveComposer sessionId={sessionId} />
       <OpenCard sessionId={sessionId} />
@@ -108,6 +125,7 @@ function Menu({ canInstall }: { canInstall: boolean }) {
   return (
     <Dialog name="this-phone" title={phoneName()} about={`Connected to ${computer}`} close={() => change({ menu: false })}>
       <p className="address">{location.host}</p>
+      <NotifyRow />
       {canInstall && <button type="button" className="secondary" onClick={install}>Add to Home Screen</button>}
       {sure ? (
         <>
@@ -121,21 +139,29 @@ function Menu({ canInstall }: { canInstall: boolean }) {
   );
 }
 
+function Changes({ sessionId }: { sessionId: string }) {
+  const session = useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === sessionId));
+  return session ? <ChangesScreen key={sessionId} session={session} /> : null;
+}
+
 /** Touching a button must not close the keyboard first: the button would move away under the finger. */
 const keepKeyboard = (event: MouseEvent) => {
   if ((event.target as Element).closest(".composer button, .question-card button, .above-composer button")) event.preventDefault();
 };
 
 function App() {
-  const { step, removed, sessionId, menu, offer, canInstall } = useSyncExternalStore(subscribeScreen, getScreen);
+  const { step, removed, sessionId, changes, creating, menu, offer, canInstall } = useSyncExternalStore(subscribeScreen, getScreen);
   return (
     <>
       <main className="phone" data-testid="phone" data-step={step} onMouseDown={keepKeyboard}>
         {step === "starting" ? <p className="starting" role="status">Connecting to {computer}</p>
           : step === "home-screen" ? <HomeScreenFirst />
           : step === "code" ? <CodeScreen removed={removed} />
-          : sessionId === undefined ? <Sessions offer={offer} canInstall={canInstall} />
-          : <Chat sessionId={sessionId} />}
+          : step === "notify" ? <NotifyScreen />
+          : sessionId === undefined ? <Sessions offer={offer} canInstall={canInstall} covered={creating} />
+          : <Chat sessionId={sessionId} covered={changes} />}
+        {step === "app" && creating && <NewSessionScreen />}
+        {step === "app" && changes && sessionId !== undefined && <Changes sessionId={sessionId} />}
       </main>
       {menu && <Menu canInstall={canInstall} />}
       <KeyWarning />

@@ -16,8 +16,8 @@ use tokio_tungstenite::tungstenite::Message;
 use crate::agents::{Chat, Home};
 use crate::support::{Answer, Server, Socket, TOKEN, folder_contains, raw, raw_bytes, seed};
 
-const ORIGIN: &str = "https://made-up.example.ts.net";
-const HOST: &str = "made-up.example.ts.net";
+pub const ORIGIN: &str = "https://made-up.example.ts.net";
+pub const HOST: &str = "made-up.example.ts.net";
 const INDEX: &str = "<!doctype html><title>phone</title>";
 
 /// A server with a port for phones, its data, and its logs.
@@ -28,12 +28,12 @@ struct Place {
 
 /// Something that talks to the port for phones, with or without a cookie.
 #[derive(Clone)]
-struct Phone {
-    port: u16,
-    cookie: String,
+pub struct Phone {
+    pub port: u16,
+    pub cookie: String,
 }
 
-fn make_app(folder: &Path) -> String {
+pub fn make_app(folder: &Path) -> String {
     let app = folder.join("app");
     std::fs::create_dir_all(app.join("assets")).unwrap();
     std::fs::write(app.join("index.html"), INDEX).unwrap();
@@ -124,7 +124,7 @@ fn new_code(server: &Server) -> String {
 }
 
 /// Lets in a new phone.
-fn connect(server: &Server, name: &str) -> Phone {
+pub fn connect(server: &Server, name: &str) -> Phone {
     let stranger = Phone {
         port: phone_port(server),
         cookie: String::new(),
@@ -145,12 +145,12 @@ fn other_than(code: &str) -> String {
 }
 
 impl Phone {
-    fn get(&self, path: &str) -> Answer {
+    pub fn get(&self, path: &str) -> Answer {
         let headers = [("Host", HOST), ("Cookie", &self.cookie)];
         raw(self.port, "GET", path, &headers, "")
     }
 
-    fn post(&self, path: &str, body: &Value) -> Answer {
+    pub fn post(&self, path: &str, body: &Value) -> Answer {
         let headers = [
             ("Host", HOST),
             ("Cookie", &self.cookie),
@@ -166,16 +166,24 @@ impl Phone {
     }
 
     async fn open(&self) -> Option<Socket> {
+        self.open_at("/ws").await
+    }
+
+    pub async fn open_at(&self, path: &str) -> Option<Socket> {
         let headers = [
             ("Host", HOST),
             ("Origin", ORIGIN),
             ("Cookie", &*self.cookie),
         ];
-        Socket::open_with(self.port, &headers).await.ok()
+        Socket::open_at(self.port, path, &headers).await.ok()
     }
 
-    async fn socket(&self) -> Socket {
-        let mut socket = self.open().await.expect("no connection");
+    pub async fn socket(&self) -> Socket {
+        self.socket_at("/ws").await
+    }
+
+    pub async fn socket_at(&self, path: &str) -> Socket {
+        let mut socket = self.open_at(path).await.expect("no connection");
         socket.send(json!({ "type": "hello" })).await;
         assert_eq!(socket.next().await.unwrap()["type"], "ready");
         socket
@@ -183,7 +191,7 @@ impl Phone {
 }
 
 /// Reads to the end, and gives the code that the server closed with.
-async fn close_code(socket: &mut Socket) -> Option<u16> {
+pub async fn close_code(socket: &mut Socket) -> Option<u16> {
     let read = async {
         while let Some(message) = socket.message().await {
             if let Message::Close(frame) = message {
@@ -548,6 +556,7 @@ async fn a_phone_should_have_only_the_listed_requests() {
         "/sessions/s1/turns",
         "/sessions/s1/images",
         "/sessions/s1/commands",
+        "/projects",
     ] {
         for nobody in [&stranger, &made_up] {
             let refused = nobody.get(path);
@@ -604,10 +613,7 @@ async fn a_phone_should_have_only_the_listed_requests() {
             "/phones/code",
             "/diff/bench",
             "/bench/memory",
-            "/folder?path=/",
-            "/agents/fake/options",
             "/sessions/s1/options",
-            "/sessions/s1/changes",
             "/sessions/s1/search?q=a",
             "/sessions/s1/files",
             "/sessions/s1/file?path=a",
@@ -620,7 +626,6 @@ async fn a_phone_should_have_only_the_listed_requests() {
         for path in [
             "/phones/code",
             &remove,
-            "/sessions",
             "/sessions/s1/settle",
             "/copies/remove",
             "/variables",
@@ -1088,7 +1093,11 @@ async fn a_phone_should_lose_and_repeat_nothing_across_100_drops() {
 }
 
 /// A server with the pretend agent and a port for phones.
-fn home() -> (tempfile::TempDir, Home) {
+pub fn home() -> (tempfile::TempDir, Home) {
+    home_with(&[])
+}
+
+pub fn home_with(more: &[&str]) -> (tempfile::TempDir, Home) {
     let folder = tempfile::tempdir().unwrap();
     let app = make_app(folder.path());
     let flags = [
@@ -1099,7 +1108,7 @@ fn home() -> (tempfile::TempDir, Home) {
         "--phone-files",
         &app,
     ];
-    (folder, Home::with(&[], &flags))
+    (folder, Home::with(&[], &[&flags, more].concat()))
 }
 
 async fn state_of_ask(chat: &Chat<'_>) -> Value {

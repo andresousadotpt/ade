@@ -24,13 +24,14 @@ export function QuestionCard({ sessionId, row }: { sessionId: string; row: Quest
   const ready = useSyncExternalStore(client.subscribeRequests, () => client.canAnswer(sessionId));
   const sending = useSyncExternalStore(client.subscribeRequests, () => client.picked(sessionId, row.id));
   const [draft] = useState<Draft>(() => {
-    const kept = questionDrafts.get(key) ?? startDraft(fields);
-    questionDrafts.set(key, kept);
-    return kept;
+    return questionDrafts.get(key) ?? startDraft(fields);
   });
   // The draft outlives the card. This only says that it changed.
   const [, setTurn] = useState(0);
-  const redraw = () => setTurn((turn) => turn + 1);
+  const redraw = () => {
+    questionDrafts.set(key, draft);
+    setTurn((turn) => turn + 1);
+  };
   const [problem, setProblem] = useState("");
   const card = useRef<HTMLElement>(null);
   const typing = useRef(false);

@@ -54,6 +54,38 @@ afterEach(async () => {
   await Promise.all([home.stop(), other.stop()]);
 });
 
+describe("on a phone", () => {
+  it("connects to the others after a restart too, which is how the first code starts it", async () => {
+    const fleet = new Fleet({ endpoint: async () => ({ url: home.url, token: home.token }), other: async () => ({ url: other.url, token: other.token }), known: { get: () => [], set: () => {} }, frameHost: { requestFrame: (run) => setTimeout(run, 4) as unknown as number, cancelFrame: (id) => clearTimeout(id) }, phone: true });
+    fleets.push(fleet);
+    fleet.restart();
+    await until(() => fleet.sessions().length === 2);
+  });
+
+  it("needs only the names of the group", async () => {
+    const { me, machines } = home.shared!;
+    home.shared = { me, machines: machines.map(({ id, name, lastSeen }) => ({ id, name, lastSeen, client: false })) } as unknown as Shared;
+    const fleet = connect({ phone: true });
+    await until(() => stateOf(fleet) === "ready");
+    expect(fleet.servers().map(({ name }) => name)).toEqual(["This Mac", "hetzner-1"]);
+    expect(fleet.shared()).toMatchObject({ door: null, machines: [{ addresses: [] }, { addresses: [] }] });
+  });
+
+  it("says after each new connection whether someone looks", async () => {
+    const fleet = connect({ phone: true });
+    fleet.home.watch(true);
+    const said = () => home.received.filter((message) => message.type === "watching").map((message) => message.on);
+    await until(() => said().length > 0);
+    const before = said().length;
+    home.drop();
+    await until(() => said().length > before);
+    expect(new Set(said())).toEqual(new Set([true]));
+    fleet.home.watch(false);
+    await until(() => said().at(-1) === false);
+    expect(other.received.some(({ type }) => type === "watching")).toBe(false);
+  });
+});
+
 describe("several servers", () => {
   it("keeps sessions with the same id apart", async () => {
     const fleet = connect();
@@ -228,5 +260,34 @@ describe("several servers", () => {
     await until(() => titles() === "one,two");
     frame();
     expect([drawn, told]).toEqual([1, 1]);
+  });
+});
+
+describe("a phone that is removed", () => {
+  /** An answer that was on its way brought the names of the other servers back. */
+  it("keeps nothing of the group after it was told to forget", async () => {
+    let release = () => {};
+    const held = new Promise<void>((resolve) => (release = resolve));
+    let asked = false;
+    let answered = false;
+    const slow: typeof fetch = async (input, init) => {
+      const response = await fetch(input, init);
+      if (String(input).endsWith("/shared")) {
+        asked = true;
+        await held;
+        answered = true;
+      }
+      return response;
+    };
+    const fleet = connect({ phone: true, fetch: slow });
+    await until(() => asked);
+    // The phone is removed now.
+    await fleet.forget();
+    release();
+    await until(() => answered);
+    await new Promise((resolve) => setTimeout(resolve, 50));
+    expect(known).toEqual([]);
+    expect(fleet.servers().map(({ key }) => key)).toEqual([""]);
+    expect(fleet.shared()).toBeUndefined();
   });
 });

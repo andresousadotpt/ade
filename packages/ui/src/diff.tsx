@@ -1,47 +1,20 @@
-import type { Changes } from "@ade/client";
-import { useEffect, useLayoutEffect, useRef, useState, type RefObject } from "react";
-import { markPainted, probe } from "./bench.ts";
+import { useEffect, useLayoutEffect, useRef, type RefObject } from "react";
+import { markPainted } from "./bench.ts";
 import { useSession } from "./chat-header.tsx";
-import { client, useConnected } from "./core.ts";
-import { LONGEST_LINE, lineOf, parseDiff, placeAt, type DiffDoc, type DiffLine, type FileSummary, type Place } from "./diff-lines.ts";
+import { Line, summary } from "./diff-line.tsx";
+import { lineOf, placeAt, type DiffDoc, type FileSummary, type Place } from "./diff-lines.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { LINE, useVisible } from "./lines.ts";
 import { shortPath } from "./links.ts";
-import { counts } from "./session-list.ts";
+import { useDiff } from "./use-diff.ts";
 
 /** Where the reader was, by session. */
 const places = new Map<string, Place>();
 
-type State = { rev: number | undefined; doc: DiffDoc } | "no-git" | "failed" | undefined;
-
-async function load(sessionId: string): Promise<State> {
-  const live = client.sessions().find((s) => s.id === sessionId)?.live === true;
-  // A made-up session has no folder. The speed test gives it a made-up change.
-  if (probe && !live) return { rev: undefined, doc: parseDiff(await client.home.diff()) };
-  const changes: Changes = await client.changes(sessionId);
-  return changes.git ? { rev: changes.rev, doc: parseDiff(changes.files, changes.more) } : "no-git";
-}
-
 export default function Diff({ sessionId }: { sessionId: string }) {
   const session = useSession(sessionId);
-  const connected = useConnected(sessionId);
-  const [state, setState] = useState<State>();
-  const [attempt, setAttempt] = useState(0);
-  const rev = session?.changes?.rev;
-  const shownRev = useRef<number>(undefined);
-  useEffect(() => {
-    if (shownRev.current !== undefined && shownRev.current === rev) return;
-    let on = true;
-    load(sessionId).then((next) => {
-      if (!on) return;
-      shownRev.current = typeof next === "object" ? next.rev : undefined;
-      setState(next);
-      // What is on screen stays when asking again fails.
-    }, () => on && setState((old) => (typeof old === "object" ? old : "failed")));
-    return () => void (on = false);
-  }, [sessionId, rev, attempt, connected]);
-
+  const { state, again } = useDiff(sessionId, session);
   const doc = typeof state === "object" ? state.doc : undefined;
   const count = (doc?.files.length ?? 0) + (session?.changes ? Math.max(0, session.changes.files - (doc?.files.length ?? 0)) : 0);
   return (
@@ -53,7 +26,7 @@ export default function Diff({ sessionId }: { sessionId: string }) {
       {doc && doc.files.length > 0 ? <Lines doc={doc} sessionId={sessionId} />
         : doc ? <p className="note">There are no changes.</p>
         : state === "no-git" ? <p className="note">This folder doesn't use Git, so ADE can't show its changes.</p>
-        : state === "failed" ? <p className="note">The changes could not be loaded. <button type="button" className="quiet-button" onClick={() => { setState(undefined); setAttempt(attempt + 1); }}>Try again</button></p>
+        : state === "failed" ? <p className="note">The changes could not be loaded. <button type="button" className="quiet-button" onClick={again}>Try again</button></p>
         : <p className="note">Loading</p>}
       {doc && session && session.live && (
         <p className="diff-since">Since this session started, in <span className="code-order">{session.folder ? shortPath(session.folder) : showHidden(session.project).text}</span></p>
@@ -107,40 +80,4 @@ function Files({ files, scroller }: { files: FileSummary[]; scroller: RefObject<
       })}
     </ul>
   );
-}
-
-function summary({ status, binary, added, removed }: FileSummary): string {
-  const word = status === "deleted" ? "Deleted" : status === "renamed" ? "Renamed" : binary ? "Not text" : "";
-  return [word, counts({ added, removed })].filter(Boolean).join(" ");
-}
-
-const SIGN: Partial<Record<DiffLine["kind"], string>> = { add: "+", del: "-" };
-
-function Line({ line, file }: { line: DiffLine; file: FileSummary | undefined }) {
-  if (line.kind === "file") {
-    return (
-      <div className="line file">
-        <div>
-          <span className="cut code-order">{showHidden(line.text).text}</span>
-          {file && file.added > 0 && <span className="added">+{file.added}</span>}
-          {file && file.removed > 0 && <span className="removed">-{file.removed}</span>}
-        </div>
-      </div>
-    );
-  }
-  if (line.kind === "space") return <div className="line" />;
-  if (line.kind === "hunk" || line.kind === "note") return <div className={`line ${line.kind}`}>{line.kind === "hunk" ? "⋯ " : ""}{showHidden(line.text).text}</div>;
-  return (
-    <div className={`line ${line.kind}`}>
-      <span className="number">{line.after ?? line.before}</span>
-      <span className="sign">{SIGN[line.kind]}</span>
-      <span className="code-order">{codeText(line)}</span>
-    </div>
-  );
-}
-
-function codeText({ kind, text }: DiffLine): string {
-  const cut = text.length > LONGEST_LINE ? `${text.slice(0, LONGEST_LINE)} … ${text.length - LONGEST_LINE} more characters` : text;
-  // The end of a Windows line is news only where a line changed.
-  return showHidden(cut.endsWith("\r") ? `${cut.slice(0, -1)}${kind === "same" ? "" : "␍"}` : cut).text;
 }

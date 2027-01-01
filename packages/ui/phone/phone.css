@@ -166,3 +166,60 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 .elsewhere h2 { font-size: 1rem; line-height: 1.5; font-weight: 600; overflow-wrap: anywhere; }
 .elsewhere p { margin: 0; color: var(--dim); }
 .variable-line { font-size: calc(13 * var(--u)); }
+
+/* A screen over another one, which stays as it was. */
+.over { position: absolute; z-index: 2; inset: 0; display: flex; flex-direction: column; padding: inherit; background: var(--surface); }
+.phone .over > header { display: flex; flex: none; align-items: center; gap: 4px; min-height: 56px; padding: 4px 8px 4px 4px; border-bottom: 1px solid var(--border); }
+.over > header > div { flex: 1; min-width: 0; }
+.over > header h1 { font-size: 1rem; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.over > header p { margin: 0; font-size: 0.85rem; line-height: 1.35; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.over > footer { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; width: 100%; max-width: var(--widest); margin-inline: auto; padding: 8px 16px var(--bottom); }
+.over > footer .primary { flex: 1; }
+.fab { position: absolute; right: max(16px, env(safe-area-inset-right)); bottom: calc(var(--bottom) + 4px); display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; color: var(--surface); background: var(--text); box-shadow: 0 4px 16px #0008; }
+/* The last row can be scrolled out from under the button. */
+.list .scroll { padding-bottom: calc(var(--bottom) + 72px); }
+.icon small { font-size: 0.7rem; line-height: 1; white-space: nowrap; }
+.chat > header .icon:has(small) { gap: 2px; align-content: center; padding-inline: 4px; }
+
+.new-session .scroll { display: flex; flex-direction: column; gap: 12px; padding: 12px 16px; }
+.new-session .task { display: grid; justify-items: start; gap: 8px; }
+.new-session textarea { width: 100%; min-height: 7rem; padding: 0; border: 0; outline: 0; resize: none; field-sizing: content; font: inherit; font-size: max(16px, 1.15rem); line-height: 1.5; color: var(--text); background: none; }
+/* The icons stand under the text, and not the edges of their buttons. */
+.new-session .attach-row { display: flex; gap: 4px; margin-left: -9px; }
+.new-session .attach-row button { min-width: 44px; min-height: 44px; }
+.new-session .form-note { margin: 0; }
+.new-session .form-note:empty { display: none; }
+.choice-rows { border: 1px solid var(--border); border-radius: 12px; background: var(--raised); }
+.choice-rows button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 60px; padding: 8px 12px; text-align: left; }
+.choice-rows button + button { border-top: 1px solid var(--border); }
+.choice-rows .i { flex: none; color: var(--dim); }
+.choice-rows span:not(.agent, .change) { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.35; }
+.choice-rows small, .picks small { display: block; font-size: 0.85rem; line-height: 1.35; color: var(--dim); }
+.choice-rows .change { flex: none; padding: 6px 12px; border-radius: 8px; font-size: 0.9rem; background: var(--control); }
+.choice-rows button:disabled .change { visibility: hidden; }
+
+.picks { display: grid; max-height: 60vh; margin: 0 -8px; overflow-y: auto; overscroll-behavior: contain; }
+.picks > button, .picks .menu-items button { display: flex; align-items: center; gap: 12px; width: 100%; min-height: 52px; padding: 8px; border-radius: 12px; text-align: left; }
+.picks > button:active, .picks [aria-current], .picks [aria-checked="true"] { background: var(--control); }
+.picks > button > span:first-of-type:not(.agent), .picks > button > .agent + span { flex: 1; min-width: 0; overflow-wrap: anywhere; line-height: 1.35; }
+.picks > button > .i { flex: none; color: var(--dim); }
+.picks .menu-search { min-height: 48px; font-size: max(16px, 1rem); }
+
+.wrapped { flex: 1; min-height: 0; padding: 8px 0; overflow-y: auto; overscroll-behavior: contain; outline: 0; font: calc(12 * var(--u))/calc(20 * var(--u)) var(--mono); }
+.wrapped > div { content-visibility: auto; contain-intrinsic-height: auto calc(var(--lines) * 20 * var(--u)); }
+.wrapped .line { display: flex; padding-right: 12px; }
+.wrapped .line .number { flex: none; width: calc(var(--digits) * 1ch + 20px); text-align: right; color: var(--dim); user-select: none; }
+.wrapped .line .sign { flex: none; width: 24px; text-align: center; user-select: none; }
+.wrapped .line > .code-order { flex: 1; min-width: 0; min-height: 1lh; white-space: pre-wrap; overflow-wrap: anywhere; }
+.wrapped .line.add { background: #1b2a22; }
+.wrapped .line.del { background: #33201f; }
+.wrapped .line:is(.hunk, .note) { padding: 4px 16px; color: var(--dim); overflow-wrap: anywhere; }
+
+.example { display: flex; align-items: center; gap: 12px; padding: 14px 16px; border-radius: 14px; background: var(--control); }
+.example strong, .notify-row strong { font-weight: 600; }
+.example .i { flex: none; }
+.first .with-icon { display: flex; align-items: center; justify-content: center; gap: 8px; }
+.notify-row { display: flex; align-items: center; gap: 12px; }
+.notify-row > div { flex: 1; min-width: 0; }
+.notify-row p { margin: 0; font-size: 0.85rem; line-height: 1.4; color: var(--dim); }
+.notify-row > .i { flex: none; color: var(--dim); }

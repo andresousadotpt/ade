@@ -9,7 +9,7 @@ use serde_json::{Value, json};
 use tokio_tungstenite::tungstenite::Message;
 
 use crate::shared::{Machine, NONCE, Pretend, machine_of, print_of, signed};
-use crate::support::{PATIENCE, Socket, assert_ends, command_of, raw};
+use crate::support::{PATIENCE, Socket, assert_ends, command_of, raw, raw_unless_cut};
 
 /// A machine whose app may use the server.
 fn let_in(server: &Machine, number: u8) -> Pretend {
@@ -430,7 +430,12 @@ async fn a_no_should_be_saved_later_when_its_app_closes_before_the_answer() {
     )
     .unwrap();
     let ends = Instant::now() + PATIENCE;
-    while get(server.port, "/about", pass) != 401 {
+    let auth = format!("Bearer {pass}");
+    let about = || {
+        let headers = [("Authorization", &*auth)];
+        raw_unless_cut(server.port, "GET", "/about", &headers, b"")
+    };
+    while about().is_none_or(|answer| answer.status != 401) {
         assert!(Instant::now() < ends, "the no never counted");
         tokio::time::sleep(Duration::from_millis(10)).await;
     }

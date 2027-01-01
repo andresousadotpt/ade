@@ -1,13 +1,13 @@
 // Checks the phone app in a window of the size of a phone, and the Phones dialog of the desktop app.
 // The first part has a pretend server, the second part the real one with a pretend agent.
-// Usage: node test/phone.ts [--target <cargo target folder>] [--shots <folder>] [--only page|chat|server] [--times <rounds>]
+// Usage: node test/phone.ts [--target <cargo target folder>] [--shots <folder>] [--only page|chat|more|server] [--times <rounds>]
 // Scrolling is checked once at normal speed and once 4 times slower. With --times, each round also has 6 times slower.
 import { execFileSync, spawn, type ChildProcess } from "node:child_process";
 import { mkdirSync, readdirSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { createInterface } from "node:readline";
 import { _electron, type CDPSession, type ElectronApplication, type Locator, type Page } from "playwright-core";
-import type { Option, Row } from "../../../packages/client/src/protocol.ts";
+import type { AgentOption, ChangedFile, Changes, Option, Row, Shared } from "../../../packages/client/src/protocol.ts";
 import { PhoneDoor } from "../../../packages/client/test/fake-phone-door.ts";
 import { FakeServer } from "../../../packages/client/test/fake-server.ts";
 import { Wire } from "../../../packages/client/test/wire.ts";
@@ -71,6 +71,8 @@ async function phone(name: string, address: string, kind: typeof ANDROID, before
   await devtools.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: kind.touch });
   await devtools.send("Emulation.setUserAgentOverride", { userAgent: kind.agent, userAgentMetadata: { platform: kind.model ? "Android" : "iOS", platformVersion: "16", architecture: "", model: kind.model, mobile: true } });
   await page.addInitScript(() => localStorage.setItem("ade:bench", "1"));
+  // Only the part "more" looks at the question about notifications.
+  if (name !== "phone-more") await page.addInitScript(() => localStorage.setItem("ade:notices-asked", "1"));
   if (before) await page.addInitScript(before);
   await page.goto(address);
   const fling = async (distance: number, speed = 4_000) => {
@@ -559,7 +561,9 @@ async function page(): Promise<void> {
     await visibility(page, "hidden");
     await visibility(page, "visible");
     await connected(page);
-    check("a short sleep also gets a new connection", door.connections === 1 && server.received.slice(before).filter((m) => m.type === "hello").length === 2);
+    // The end of the old one can arrive a moment later.
+    await until("the old connection is gone", async () => door.connections === 1);
+    check("a short sleep also gets a new connection", server.received.slice(before).filter((m) => m.type === "hello").length === 2, server.received.slice(before));
 
     // Out of reach
     door.wire.reachable = false;
@@ -574,7 +578,7 @@ async function page(): Promise<void> {
     await connected(page);
     await until("the message about it goes away", async () => (await freshness(page)) === "");
     await sleep(500);
-    check("nothing is sent later by itself", server.received.slice(count).every((m) => ["hello", "subscribe", "unsubscribe", "ping"].includes(m.type)), server.received.slice(count));
+    check("nothing is sent later by itself", server.received.slice(count).every((m) => ["hello", "watching", "subscribe", "unsubscribe", "ping"].includes(m.type)), server.received.slice(count));
 
     // An answer into the void
     door.wire.silent = true;
@@ -725,7 +729,7 @@ async function chat(): Promise<void> {
     await tap(page, id("session-pay"));
     const tiles = page.locator(id("image"));
     await until("images are shown on the phone", async () => (await page.locator(`${id("image")} img[src^="blob:"]`).count()) === 2);
-    check("the card has the changes, and no button for a panel that isn't there", (await page.locator(id("result")).count()) === 1 && (await page.locator(id("see-changes")).count()) === 0);
+    check("the card has the changes, and a button for them", (await page.locator(id("result")).count()) === 1 && (await page.locator(id("see-changes")).count()) === 1);
     check("everything fits", await fits(page));
     await shot(page, "4-phone-image");
     await tap(page, tiles.last());
@@ -830,7 +834,7 @@ async function chat(): Promise<void> {
     server.tell("limits", { exposed: { files: [{ path: "src/config.ts", names: ["DATABASE_URL"] }], more: 0 } });
     const exposed = page.locator(id("exposed"));
     await exposed.waitFor();
-    check("a value in the changes is named, without a button for changes", ((await exposed.textContent()) ?? "").startsWith("src/config.ts has the value of DATABASE_URL in it") && (await page.locator(id("exposed-changes")).count()) === 0);
+    check("a value in the changes is named, with a button for the changes", ((await exposed.textContent()) ?? "").startsWith("src/config.ts has the value of DATABASE_URL in it") && (await page.locator(id("exposed-changes")).count()) === 1);
     check("it fits, and can be hidden with a thumb", (await fits(page)) && (await small(page, 44, id("exposed"))).length === 0, await small(page, 44, id("exposed")));
     await sleep(300);
     await shot(page, "11-phone-exposed");
@@ -846,11 +850,298 @@ async function chat(): Promise<void> {
   }
 }
 
+const group = (names: [id: string, name: string][]): Shared => ({
+  me: names[0]![0], door: null, removedBy: null,
+  machines: names.map(([id, name]) => ({ id, name, lastSeen: 0, client: false, addresses: [], lastChange: null, missing: 0, problem: null, control: false })),
+});
+/** Three files. The first has a line that is far too long for a phone. */
+const patched = (path: string, status: "added" | "changed", lines: string[]): ChangedFile => ({
+  path, oldPath: null, status, binary: false, cut: false,
+  added: lines.filter((line) => line.startsWith("+")).length, removed: lines.filter((line) => line.startsWith("-")).length,
+  patch: [`--- ${status === "added" ? "/dev/null" : `a/${path}`}`, `+++ b/${path}`, ...lines, ""].join("\n"),
+});
+const DIFF: Changes = {
+  git: true, rev: 1, branch: "ade/limit", base: "1a2b3c4", more: 0,
+  files: [
+    patched("src/routes/checkout.ts", "changed", [
+      "@@ -12,3 +12,8 @@ export async function pay", "   const card = await cardOf(request);", "-  return charge(card);",
+      "+  // Counts by card and by address, so that one person can't try many cards, and many people can't try one card.",
+      "+  const tries = await limit({ key: `${card.id}:${request.address}`, most: 5, within: minutes(10) });",
+      "+  if (!tries.left) throw new TooMany(tries.until);", "+  const name = \"evil\u202E\";", "+", "+  return charge(card);", " }",
+    ]),
+    patched("src/limit.ts", "added", ["@@ -0,0 +1,2 @@", "+export const minutes = (count: number) => count * 60_000;", "+export class TooMany extends Error {}"]),
+    patched("test/limit.test.ts", "added", ["@@ -0,0 +1 @@", "+test(\"the sixth try waits\", sixth);"]),
+  ],
+};
+
+/** New sessions, changes, the other servers, notifications, and no connection. */
+async function more(): Promise<void> {
+  const [home, other] = [await new FakeServer().start(), await new FakeServer().start()];
+  const door = await new PhoneDoor(home, files).start();
+  const model: AgentOption[] = [{ id: "model", name: "Model", category: "model", value: "large", choices: [{ value: "large", name: "Large", description: "For hard work", group: null }, { value: "small", name: "Small", description: "", group: null }] }];
+  for (const server of [home, other]) {
+    server.status = "done";
+    server.agents = [{ id: "claude", name: "Claude Code" }, { id: "codex", name: "Codex" }];
+    server.options = model;
+    server.folders.clear();
+  }
+  home.folders.set("/code/acme-api", { git: true, branch: "main", dirty: true, project: "acme-api" });
+  home.folders.set("/code/notes", { git: false, branch: null, dirty: false, project: "notes" });
+  other.folders.set("/srv/storefront", { git: true, branch: "main", dirty: false, project: "storefront" });
+  home.shared = group([["home", "This Mac"], ["h1", "hetzner-1"]]);
+  door.far.set("h1", other);
+  addTurn(home, "s1", "a", { ask: "Limit how often a card can be tried", work: 12, changed: true, answer: "Each card can be tried five times in ten minutes." });
+  home.about.set("s1", { title: "Limit card tries", project: "acme-api", status: "done", changes: { files: 3, added: 9, removed: 1, rev: 1 } });
+  home.changes.set("s1", DIFF);
+  addTurn(other, "s1", "b", { ask: "Add a page for returns", work: 20, answer: "The page is there." });
+  other.about.set("s1", { title: "Page for returns", project: "storefront", status: "needs_you" });
+  let app: ElectronApplication | undefined;
+  try {
+    const main = await phone("phone-more", door.address, ANDROID, () => {
+      // No test may reach a push service. This stands for the browser's side, and survives a new page.
+      const w = window as any;
+      const state = (): string | null => sessionStorage.getItem("test:push");
+      const made = (key: string) => ({
+        endpoint: `https://fcm.googleapis.com/fcm/send/${key.slice(0, 8)}`, options: { applicationServerKey: Uint8Array.from(JSON.parse(`[${key}]`) as number[]).buffer },
+        toJSON() { return { endpoint: this.endpoint, keys: { p256dh: "p", auth: "a" } }; },
+        unsubscribe: async () => { sessionStorage.removeItem("test:push"); return true; },
+      });
+      w.permission = sessionStorage.getItem("test:permission") ?? "default";
+      Object.defineProperty(Notification, "permission", { get: () => w.permission });
+      Notification.requestPermission = async () => { w.permission = w.answer ?? "granted"; sessionStorage.setItem("test:permission", w.permission); return w.permission; };
+      PushManager.prototype.getSubscription = async () => (state() === null ? null : (made(state()!) as unknown as PushSubscription));
+      PushManager.prototype.subscribe = async (wanted) => {
+        const key = [...new Uint8Array(wanted!.applicationServerKey as ArrayBuffer)].join();
+        sessionStorage.setItem("test:push", key);
+        return made(key) as unknown as PushSubscription;
+      };
+      // The app waits 30 seconds before it lets go of the connection.
+      const later = window.setTimeout.bind(window) as (...args: any[]) => number;
+      window.setTimeout = ((work: () => void, ms: number, ...rest: unknown[]) => later(work, ms === 30_000 ? 100 : ms, ...rest)) as typeof setTimeout;
+    });
+    app = main.app;
+    const { page } = main;
+    const text = async (what: string) => (await page.locator(id(what)).first().textContent({ timeout: 2_000 }).catch(() => "")) ?? "";
+
+    // Notifications, right after the code
+    await page.fill(id("code"), door.newCode().code);
+    await tap(page, id("connect"));
+    await page.locator(id("notify-screen")).waitFor();
+    check("after the code, it asks about notifications and shows one", (await text("notify-screen")).includes("needs your approval") && (await fits(page)));
+    check("nothing is asked of the browser before a touch", (await page.evaluate(() => Notification.permission)) === "default" && door.push.size === 0);
+    await shot(page, "20-phone-notify");
+    await tap(page, id("notify-on"));
+    await page.locator(id("sessions")).waitFor();
+    await until("the server has the address of this browser", async () => [...door.push.values()][0]?.endpoint.startsWith("https://fcm.googleapis.com/") === true);
+    await connected(page);
+    await until("the server hears that someone looks", async () => home.received.some((m) => m.type === "watching" && m.on));
+    if (await page.locator(id("offer-close")).count()) await tap(page, id("offer-close"));
+
+    // Sessions of two servers
+    const far = `[data-testid="session-h1~s1"]`;
+    await page.locator(far).waitFor();
+    check("sessions of both servers are in the list", (await page.locator(".session").count()) === 2);
+    await until("the saved files are in place", () => page.evaluate(async () => (await navigator.serviceWorker.ready).active?.state === "activated" && navigator.serviceWorker.controller !== null));
+    await shot(page, "21-phone-two-servers");
+    await tap(page, far);
+    await until("a session of the other server opens", async () => (await text("chat")).includes("The page is there."));
+    check("its header names the server", (await page.locator(".chat > header").textContent())!.includes("hetzner-1"));
+    await page.fill(id("composer"), "Thanks");
+    await tap(page, id("send"));
+    await until("a message reaches the other server", async () => other.received.some((m) => m.type === "prompt" && m.text === "Thanks"));
+    check("and not this one", !home.received.some((m) => m.type === "prompt"));
+    await until("the phone keeps the chat", async () => (await saved(page)).includes("The page is there."));
+    door.far.set("h1", "silent");
+    other.drop();
+    await until("without the other server, its session says so", async () => (await page.locator(".chat > header").textContent())!.includes("Reconnecting"));
+    await page.reload();
+    await until("an app that opens then says it too", async () => (await text("freshness")).includes("hetzner-1 is offline"), 30_000);
+    await until("its chat can still be read", async () => (await text("chat")).includes("The page is there."));
+    await shot(page, "22-phone-server-away");
+    door.far.set("h1", other);
+    await visibility(page, "hidden");
+    await visibility(page, "visible");
+    await until("it comes back by itself", async () => (await page.locator(id("freshness")).count()) === 0, 30_000);
+    await tap(page, id("back"));
+
+    // Changes
+    await tap(page, id("session-s1"));
+    await page.locator(id("see-all-changes")).waitFor();
+    check("the header has the counts", (await text("see-all-changes")).includes("+9"));
+    check("its button is large enough", (await small(page, 44, ".chat > header")).length === 0, await small(page, 44, ".chat > header"));
+    await page.fill(id("composer"), "Not sent yet");
+    await shot(page, "23-phone-chat-header");
+    await tap(page, id("see-all-changes"));
+    await until("the changes open at the first file", async () => (await text("file-list")).includes("File 1 of 3"));
+    check("a long line wraps, and nothing is wider than the phone", await page.locator(id("file-lines")).evaluate((e) => e.scrollWidth <= e.clientWidth && [...e.querySelectorAll<HTMLElement>(".line.add")].some((line) => line.offsetHeight > 30)));
+    check("added and removed lines are there, with their numbers", (await page.locator(`${id("file-lines")} .line.add`).count()) === 6 && (await page.locator(`${id("file-lines")} .line.del`).count()) === 1);
+    check("hidden characters are visible", (await text("file-lines")).includes("<U+202E>"));
+    check("every button is large enough", (await small(page, 44, id("changes"))).length === 0, await small(page, 44, id("changes")));
+    check("the chat under it can't be used", await page.locator(id("chat")).evaluate((e) => (e as HTMLElement).inert));
+    await shot(page, "24-phone-changes");
+    check("there is nothing before the first file", await page.locator(id("file-previous")).isDisabled());
+    await tap(page, id("file-next"));
+    await until("Next opens the next file", async () => (await text("file-list")).includes("File 2 of 3"));
+    await tap(page, id("file-list"));
+    await page.locator(id("file-choice")).first().waitFor();
+    check("the list has every file", (await page.locator(id("file-choice")).count()) === 3);
+    await shot(page, "25-phone-files");
+    await tap(page, page.locator(id("file-choice")).nth(2));
+    await until("a touch in the list opens a file", async () => (await text("file-list")).includes("File 3 of 3"));
+    await main.size(...UNFOLDED);
+    await sleep(200);
+    check("unfolded, it still fits", await fits(page));
+    await shot(page, "26-unfolded-changes");
+    await main.size(ANDROID.width, ANDROID.height);
+    await page.evaluate(() => history.back());
+    await until("back leads to the chat", async () => (await page.locator(id("changes")).count()) === 0 && (await page.inputValue(id("composer"))) === "Not sent yet");
+    await tap(page, id("see-all-changes"));
+    await until("it remembers the file", async () => (await text("file-list")).includes("File 3 of 3"));
+    await tap(page, id("changes-back"));
+    await page.fill(id("composer"), "");
+    await tap(page, id("back"));
+
+    // A new session
+    await tap(page, id("new"));
+    await page.locator(id("new-session")).waitFor();
+    await until("the project is chosen already", async () => (await text("pick-project")).includes("acme-api") && (await text("pick-project")).includes("New branch from main"));
+    check("nothing starts without a task", await page.locator(id("new-session-start")).isDisabled());
+    check("it says that open changes stay behind", (await page.locator(id("left-behind")).count()) === 1);
+    await until("the model is there", async () => (await text("pick-agent")).includes("Claude Code") || (await text("pick-agent")).includes("Choose"));
+    if ((await text("pick-agent")).includes("Choose")) {
+      await tap(page, id("pick-agent"));
+      await tap(page, `${id("pick-choice")}[data-value="claude"]`);
+    }
+    await until("the model of the agent is there", async () => (await text("pick-model")).includes("Large"));
+    await page.fill(id("new-session-text"), "Write a test for the returns page");
+    check("every button is large enough here", (await small(page, 44, id("new-session"))).length === 0, await small(page, 44, id("new-session")));
+    check("everything fits", await fits(page));
+    await shot(page, "27-phone-new-session");
+    await tap(page, id("pick-project"));
+    await page.locator(id("pick-choice")).first().waitFor();
+    await shot(page, "28-phone-pick-project");
+    await tap(page, `${id("pick-choice")}[data-value="/code/notes"]`);
+    await until("a folder without Git says what that means", async () => (await text("pick-project")).includes("doesn't use Git"));
+    await tap(page, id("pick-server"));
+    await tap(page, `${id("pick-choice")}[data-value="h1"]`);
+    await until("another server has its own projects", async () => (await text("pick-project")).includes("storefront"));
+    await until("its agent can be chosen", async () => page.locator(id("pick-agent")).isEnabled());
+    if ((await text("pick-agent")).includes("Choose")) {
+      await tap(page, id("pick-agent"));
+      await tap(page, `${id("pick-choice")}[data-value="claude"]`);
+    }
+    await until("and its models", async () => (await text("pick-model")).includes("Large"));
+    await tap(page, id("pick-model"));
+    await tap(page, page.locator(`${id("dialog-pick")} [role="menuitemradio"], .picks .menu-items button`).filter({ hasText: "Small" }).first());
+    await until("the model changes", async () => (await text("pick-model")).includes("Small"));
+    await tap(page, id("new-session-close"));
+    await until("closing leads to the list", async () => (await page.locator(id("new-session")).count()) === 0);
+    await tap(page, id("new"));
+    check("the text is still there", (await page.inputValue(id("new-session-text"))) === "Write a test for the returns page");
+    await main.size(...UNFOLDED);
+    await sleep(200);
+    check("unfolded, the form fits", await fits(page));
+    await shot(page, "29-unfolded-new-session");
+    await main.size(ANDROID.width, 560);
+    await sleep(200);
+    check("with the keyboard, Start is in view", await page.locator(id("new-session-start")).evaluate((e) => e.getBoundingClientRect().bottom <= innerHeight));
+    await main.size(ANDROID.width, ANDROID.height);
+    await page.locator(`${id("new-session-start")}:not([disabled])`).waitFor();
+    await tap(page, id("new-session-start"));
+    await until("the session opens", async () => (await page.locator(id("chat")).count()) === 1 && (await text("chat")).includes("Write a test for the returns page"));
+    const made = other.created[0];
+    check("the other server got the whole wish", other.created.length === 1 && home.created.length === 0 && made?.folder === "/srv/storefront" && made.worktree === true && made.agent === "claude" && made.options?.model === "small", made);
+    await tap(page, id("back"));
+    await until("back leads to the list, not to the form", async () => (await page.locator(id("sessions")).count()) === 1 && (await page.locator(id("new-session")).count()) === 0);
+
+    // From a notification
+    await page.evaluate(() => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { open: "h1~s1" } })));
+    await until("a touched notification opens its session", async () => (await text("chat")).includes("The page is there."));
+    await page.evaluate(() => navigator.serviceWorker.dispatchEvent(new MessageEvent("message", { data: { open: "gone~s1" } })));
+    await sleep(100);
+    check("one of a server that is gone changes nothing", (await text("chat")).includes("The page is there."));
+    await page.goto(`${door.address}/#open=s1`);
+    await page.reload();
+    await until("one opens the app at its session too", async () => (await text("chat")).includes("five times in ten minutes"));
+    check("the address is clean again", (await page.evaluate(() => location.hash)) === "");
+    await tap(page, id("back")).catch(() => {});
+
+    // Without a connection
+    await sleep(2_300);
+    door.wire.reachable = false;
+    await page.goto(`${door.address}/`);
+    await until("the app opens without the computer", async () => (await page.locator(".session").count()) >= 2);
+    await until("it says what is wrong", async () => (await text("freshness")).includes("Can't reach"), 30_000);
+    await shot(page, "30-phone-no-connection");
+    await tap(page, id("session-s1"));
+    await until("a saved chat can be read", async () => (await text("chat")).includes("five times in ten minutes"));
+    await tap(page, id("see-all-changes"));
+    await until("changes say that they can't load", async () => (await text("changes")).includes("could not be loaded"), 30_000);
+    await tap(page, id("changes-back"));
+    door.wire.reachable = true;
+    await visibility(page, "hidden");
+    await visibility(page, "visible");
+    await connected(page);
+
+    // A new version
+    door.replaceFile("/sw.js", (text) => text.replace(/const VERSION = "/, '$&newer-'));
+    door.replaceFile("/index.html", (text) => text.replace("<body", '<body data-newer="yes"'));
+    const newer = () => page.evaluate(() => document.body.dataset.newer === "yes").catch(() => false);
+    await page.fill(id("composer"), "Half a thought");
+    await visibility(page, "hidden");
+    await visibility(page, "visible");
+    await until("the new version is loaded", () => page.evaluate(async () => (await navigator.serviceWorker.getRegistration())?.waiting != null));
+    await visibility(page, "hidden");
+    await until("the phone lets go of the connection", async () => door.connections === 0);
+    check("it takes nothing away that is not sent", !(await newer()) && (await page.inputValue(id("composer"))) === "Half a thought");
+    await visibility(page, "visible");
+    await connected(page);
+    await page.fill(id("composer"), "");
+    check("nor does it change under a finger", !(await newer()));
+    await visibility(page, "hidden");
+    await until("it comes while nobody looks", newer);
+    await until("and opens where the user was", async () => (await text("chat")).includes("five times in ten minutes"));
+    check("the old files are gone", (await page.evaluate(() => caches.keys())).length === 1);
+    await visibility(page, "visible");
+    await connected(page);
+    check("only files of the app are kept", await page.evaluate(async () => {
+      const paths = (await (await caches.open((await caches.keys())[0]!)).keys()).map(({ url }) => new URL(url).pathname);
+      return paths.length > 3 && paths.every((path) => /^\/[\w.-]+\.(html|js|css|png|webmanifest|svg)$/.test(path));
+    }));
+
+    // Off and on again
+    await tap(page, id("back")).catch(() => {});
+    await tap(page, id("menu"));
+    check("the menu says that they are on", (await text("notify-state")).startsWith("On."));
+    await shot(page, "31-phone-menu");
+    await tap(page, id("notify-turn"));
+    await until("turning off deletes the address", async () => door.push.size === 0 && (await text("notify-state")).startsWith("Off."));
+    await tap(page, id("notify-turn"));
+    await until("and on again", async () => door.push.size === 1 && (await text("notify-state")).startsWith("On."));
+    door.pushKey = Buffer.from([4, ...Array<number>(64).fill(9)]).toString("base64url");
+    const before = [...door.push.values()][0]!.endpoint;
+    await page.reload();
+    await until("a new key of the server gets a new address", async () => { const now = [...door.push.values()][0]?.endpoint; return now !== undefined && now !== before; }).catch(() => {});
+    door.remove(door.phones[0]!.id);
+    await until("a removed phone shows the code screen", async () => (await step(page)) === "code");
+    await until("nothing of the other server is left", async () => !/returns|storefront|hetzner-1/.test(await saved(page)));
+    check("the browser's address is gone too", (await page.evaluate(() => sessionStorage.getItem("test:push"))) === null);
+  } finally {
+    await app?.close().catch(() => {});
+    await door.stop();
+    await other.stop();
+    await home.stop();
+  }
+}
+
 async function server(): Promise<void> {
   const daemon = built("ade-daemon");
   const pretend = built("examples/fake_agent");
   const work = join(folder, "demo-project");
   mkdirSync(work);
+  const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=Test", "-c", "user.email=test@example.com", "-c", "commit.gpgsign=false", ...args], { cwd: work });
+  git("init", "--quiet", "--initial-branch", "main");
+  git("commit", "--quiet", "--allow-empty", "--message", "Start");
   const agents = join(folder, "agents.json");
   writeFileSync(agents, JSON.stringify({ pretend: { name: "Pretend agent", command: pretend, args: [], askMode: "ask" } }));
   let phonePort = 0;
@@ -945,6 +1236,23 @@ async function server(): Promise<void> {
     // The list only draws rows near the screen, so the first ones can be missing here.
     check("the page shows the same at the end", drawn.length > 1 && drawn.join() === sent.slice(-drawn.length).join(), drawn);
 
+    // A session that the phone starts
+    await tap(page, id("back"));
+    await tap(page, id("new"));
+    await until("the real server offers the project that has a session", async () => ((await page.locator(id("pick-project")).textContent()) ?? "").includes("demo-projectNew branch from main"));
+    await until("and its only agent", async () => ((await page.locator(id("pick-agent")).textContent()) ?? "").includes("Pretend agent"));
+    await page.fill(id("new-session-text"), "write notes.txt first");
+    await page.locator(`${id("new-session-start")}:not([disabled])`).waitFor();
+    await tap(page, id("new-session-start"));
+    await until("the agent works in a copy of its own", async () => ((await page.locator(".row.text").last().textContent({ timeout: 200 }).catch(() => "")) ?? "").includes("The file is written."));
+    await tap(page, id("see-all-changes"));
+    await until("the phone shows the new file", async () => ((await page.locator(`${id("file-lines")} .line.add`).first().textContent({ timeout: 200 }).catch(() => "")) ?? "").endsWith("first"));
+    const started = ((await ask("GET", "/sessions")) as { sessions: { title: string; worktree: boolean; folder: string }[] }).sessions.find(({ title }) => title.startsWith("write"));
+    check("the folder itself has nothing new", started?.worktree === true && started.folder !== work && !readdirSync(work).includes("notes.txt"), started);
+    check("the real server hands out its key for notifications", (await page.evaluate(async () => (await (await fetch("/push")).json()) as { key: string; on: boolean })).key.length === 87);
+    await tap(page, id("changes-back"));
+    await until("the chat is back", async () => (await page.locator(id("changes")).count()) === 0);
+
     // A long session
     await tap(page, id("back"));
     await tap(page, id("session-s1"));
@@ -976,7 +1284,7 @@ async function server(): Promise<void> {
   }
 }
 
-for (const [name, part] of Object.entries({ page, chat, server })) {
+for (const [name, part] of Object.entries({ page, chat, more, server })) {
   if (only && only !== name) continue;
   await part().catch((error: unknown) => check(`the part "${name}" finished`, false, String(error)));
 }

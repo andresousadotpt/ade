@@ -194,6 +194,18 @@ pub fn raw_bytes(
     headers: &[(&str, &str)],
     body: &[u8],
 ) -> Answer {
+    raw_unless_cut(port, method, path, headers, body).expect("no answer")
+}
+
+/// None when the server closes the connection in the place of an answer, as it does when the right
+/// of its sender ends in the middle.
+pub fn raw_unless_cut(
+    port: u16,
+    method: &str,
+    path: &str,
+    headers: &[(&str, &str)],
+    body: &[u8],
+) -> Option<Answer> {
     let mut stream = TcpStream::connect(("127.0.0.1", port)).unwrap();
     let mut request = format!("{method} {path} HTTP/1.1\r\nConnection: close\r\n");
     for (name, value) in headers {
@@ -206,11 +218,11 @@ pub fn raw_bytes(
         .unwrap();
     let mut answer = Vec::new();
     stream.read_to_end(&mut answer).unwrap();
-    let end = answer.windows(4).position(|part| part == b"\r\n\r\n");
-    let bytes = answer.split_off(end.unwrap() + 4);
+    let end = answer.windows(4).position(|part| part == b"\r\n\r\n")?;
+    let bytes = answer.split_off(end + 4);
     let head = String::from_utf8(answer).unwrap();
     let head = head.trim_end();
-    Answer {
+    Some(Answer {
         status: head.split(' ').nth(1).unwrap().parse().unwrap(),
         head: head.to_ascii_lowercase(),
         cookie: head
@@ -218,7 +230,7 @@ pub fn raw_bytes(
             .find_map(|line| Some(line.split_once("set-cookie: ")?.1.to_owned())),
         body: String::from_utf8_lossy(&bytes).into_owned(),
         bytes,
-    }
+    })
 }
 
 /// Whether any file in the folder, at any depth, has this text.
@@ -277,7 +289,15 @@ impl Socket {
         port: u16,
         headers: &[(&'static str, &str)],
     ) -> Result<Self, Box<Error>> {
-        let mut request = format!("ws://127.0.0.1:{port}/ws")
+        Self::open_at(port, "/ws", headers).await
+    }
+
+    pub async fn open_at(
+        port: u16,
+        path: &str,
+        headers: &[(&'static str, &str)],
+    ) -> Result<Self, Box<Error>> {
+        let mut request = format!("ws://127.0.0.1:{port}{path}")
             .into_client_request()
             .unwrap();
         for (name, value) in headers {
@@ -290,6 +310,11 @@ impl Socket {
     pub async fn send(&mut self, message: Value) {
         // The server may have cut the connection. The next read shows it.
         let _ = self.0.send(Message::text(message.to_string())).await;
+    }
+
+    /// Sends this as it is.
+    pub async fn send_text(&mut self, text: &str) {
+        let _ = self.0.send(Message::text(text.to_owned())).await;
     }
 
     pub async fn subscribe(&mut self, session: &str, after: i64) {

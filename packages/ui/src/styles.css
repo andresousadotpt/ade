@@ -61,18 +61,6 @@
 .composer-bar .pill { margin-left: -2px; }
 
 .popover { position: fixed; inset: auto; width: max-content; min-width: 200px; max-width: 380px; max-height: 400px; margin: 0; padding: 6px; overflow-y: auto; border: 1px solid var(--border); border-radius: 12px; outline: 0; color: var(--text); background: var(--raised); box-shadow: 0 8px 24px rgb(0 0 0 / 40%); -webkit-app-region: no-drag; }
-.menu-items { display: grid; }
-.menu-items button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 5px 10px; border-radius: 8px; }
-.menu-items button:is(:hover, :focus-visible) { background: var(--control); outline: 0; }
-.menu-items button > span:not(.agent) { flex: 1; min-width: 0; overflow-wrap: anywhere; }
-.menu-items button > .i { color: var(--dim); }
-.menu-items button:disabled { opacity: 0.4; }
-.menu-items small { display: block; font-size: 13px; line-height: 18px; color: var(--dim); }
-.menu-items .apart { margin-top: 6px; }
-.menu-title, .menu-group { margin: 0; padding: 6px 10px 2px; font-size: 13px; color: var(--dim); }
-.menu-group { color: #7c7c7c; }
-.menu-search { width: 100%; padding: 5px 10px; border: 1px solid var(--border); border-radius: 8px; outline: 0; font: inherit; color: inherit; background: var(--surface); }
-.menu-search:focus { border-color: #8e8e8e; }
 .folder-menu { display: grid; gap: 6px; width: 360px; justify-items: start; }
 .folder-menu .menu-search { font: 12.5px/22px var(--mono); }
 
@@ -128,8 +116,6 @@
 .files .folder { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; font-size: 13px; color: var(--dim); }
 .files .path { flex: 1 1 0; min-width: 50%; overflow: hidden; text-overflow: ellipsis; font: 12.5px/20px var(--mono); }
 .files .counts { font: 13px/20px system-ui, sans-serif; }
-.added, .line.add .sign { color: var(--ok); }
-.removed, .line.del .sign { color: var(--error); }
 .lines { flex: 1; min-height: 0; overflow: auto; contain: strict; font: 12px/20px var(--mono); }
 .line { display: flex; height: 20px; white-space: pre; contain: layout style; }
 .line .number { flex: none; width: max(34px, calc(var(--digits) * 1ch + 12px)); text-align: right; color: var(--dim); user-select: none; }

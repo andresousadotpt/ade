@@ -44,7 +44,7 @@ impl Line {
         self.right.send_replace(right);
     }
 
-    /// Someone else needs its place. A WebSocket has to look at this until it knows who is there.
+    /// Someone else needs its place. A WebSocket has to look at this by itself.
     pub async fn ended(&self) {
         self.end.cancelled().await;
     }

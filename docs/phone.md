@@ -21,13 +21,15 @@ The phone version is a **web app that you add to the Home Screen**. It works on 
 
 **The chat could move under a finger.** A chat at its end follows new rows, and it also did that while a finger rested on it. A new approval card then moved everything by its full height. Now the chat waits until the finger is gone and the list stands still.
 
-**Not tested yet on a real phone:** Tailscale, the unfolded screen, an approval, the Home Screen app, and slower phones. iPhone was only checked in the simulator.
+**Not tested yet on a real phone:** Tailscale, the unfolded screen, an approval, the Home Screen app, slower phones, and everything in "Added later" below. Those parts ran only in a window of the size of a phone, with a pretend push service. Whether Apple, Google, Mozilla and Microsoft take the notifications of a server is not known yet. iPhone was only checked in the simulator.
 
 ## Included
 
 Connect a phone with a code, see the sessions, read a session, answer approvals, send a message, and stop an agent. On the computer: add a phone, see the phones, and remove one.
 
-**Left out for now:** notifications (part two), new sessions, terminals, changes, signing in to agents, several servers in one app, and the tabs Issues and Servers.
+**Added later:** new sessions, the changes of a session, the other servers of the group, opening without a connection, and notifications. Each has its own part below.
+
+**Left out for now:** terminals, signing in to agents, values of secrets, comments on changed lines, and the tabs Issues and Servers.
 
 ## How it connects
 
@@ -56,8 +58,9 @@ ade-daemon … --phone-port 7422 --phone-origin https://<computer>.<tailnet>.ts.
 - Being on the same Tailscale network is not enough. Tailscale's identity headers are not trusted, because other programs on the computer can make them up.
 - The phone port answers only requests whose `Host` is the one of `--phone-origin`. Every `POST` and every WebSocket needs exactly that `Origin`. Any other `Origin` is refused, also for `GET`. If `Sec-Fetch-Site` is present on an API request, it must be `same-origin`.
 - Without a valid cookie, only the app's own files, `GET /health` and `POST /pair` answer.
-- **The server decides what a phone may do.** The phone port has only the requests and messages listed below. Hiding a button is not enough. A phone can't open a terminal, start a session, sign in to an agent, add phones or remove phones.
-- Removing a phone closes its connections at once. A phone that has not connected for 90 days is removed.
+- **The server decides what a phone may do.** The phone port has only the requests and messages listed below. Hiding a button is not enough. A phone can't open a terminal, sign in to an agent, read or change a variable, change who is in the group, add phones or remove other phones. It can start a session, but only in a project that already has one.
+- Removing a phone closes its connections at once, and ends the requests that it is still sending. A phone that has not connected for 90 days is removed, and gets no more notifications.
+- The port has at most 50 connections at a time, WebSockets included. When it is full, a phone that has more than 4 loses its oldest one, and then connects again.
 - Files: only those that are in the folder when the server starts, by exact name. No links that lead out of the folder, and no folder lists.
 - Headers on the phone port: a strict `Content-Security-Policy` (own files only, connections only to its own origin, `frame-ancestors 'none'`), `Referrer-Policy: no-referrer`, `X-Content-Type-Options: nosniff`, and `Cache-Control: no-store` on everything that isn't an app file.
 - Keys, codes, cookies and phone names never go to a log.
@@ -90,10 +93,20 @@ On the **phone's** port:
 | `GET /me` | `{name}` with a valid cookie, otherwise `401` |
 | `POST /leave` | Removes this phone and its cookie. Its WebSockets close with `4401` |
 | `GET /agents`, `GET /sessions`, `GET /sessions/:id/rows`, `GET /sessions/:id/rows/:rowId/output` | As on the desktop |
-| `GET /sessions/:id/find`, `GET /sessions/:id/commands` | As on the desktop, for `@` and `/` in the composer. Added because a phone may write to the agent anyway, and the agent can read all of these files. The answers hold only paths, and names of commands. The content of a file is still not for phones |
+| `GET /sessions/:id/find`, `GET /sessions/:id/commands` | As on the desktop, for `@` and `/` in the composer. Added because a phone may write to the agent anyway, and the agent can read all of these files. The answers hold only paths, and names of commands. The content of a file is not for phones, apart from the lines in `GET /sessions/:id/changes` |
+| `GET /projects` | `{projects: {path, name}[]}`: the projects that have a session, the last used first, at most 50. Added to start a session. A phone can't type a path, so it can't look for folders |
+| `GET /folder?path=` | As on the desktop, for a path from `/projects` and no other one. Added so that the phone can say that changes stay behind |
+| `GET /agents/:id/options` | As on the desktop. Added to choose the model |
+| `POST /sessions` | As on the desktop, with a `folder` from `/projects`. For a project with Git, the agent always gets a separate copy. Added to start a session. A phone may write to an agent anyway, so this gives it no new rights, except in which project |
+| `GET /sessions/:id/changes` | As on the desktop. Added to check the work. It shows the lines of changed files |
+| `GET /shared` | `{me, machines: {id, name, lastSeen, client}[]}`. Added to choose a server. No addresses, settings or variables |
+| `/far/:machine/…`, `/far/:machine/ws` | The same requests on another server of the group, see below |
+| `GET /push` | `{key, on}`: the public key of this server for notifications, and whether this phone gets them |
+| `POST /push` | Body: `{endpoint, keys: {p256dh, auth}}`, as the browser gives it. `400` for an address that is no known push service |
+| `POST /push/off` | `{ok: true}`. Deletes the address |
 | `/ws` | The cookie is checked before the connection opens. The first message is `hello` without a token |
 
-Messages that a phone may send: `hello`, `subscribe`, `unsubscribe`, `prompt`, `answer`, `stop`, `ping`. Any other known message gets an `error`, and the connection stays open. All messages from the server are the same as on the desktop.
+Messages that a phone may send: `hello`, `subscribe`, `unsubscribe`, `prompt`, `answer`, `reply`, `stop`, `ping`, `waiting_remove`, `waiting_now`, `waiting_resume` and `watching`. Any other known message gets an `error`, and the connection stays open. `{type: "watching", on: boolean}` says that someone looks at the app now. Messages from the server are the same as on the desktop, without those about variables and commands of terminals.
 
 When a phone is removed, its WebSocket closes with code `4401`. The app then deletes what it saved and shows the code screen.
 
@@ -112,22 +125,100 @@ When a phone is removed, its WebSocket closes with code `4401`. The app then del
 
 **On the computer:** a small **Phones** dialog. It shows the address as a QR code and as text, the code with its remaining time, the command for Tailscale Serve, and the list of phones with **Remove**. The QR code holds only the address, never the code.
 
-## Part two: notifications, and opening without a connection
+## Other servers
 
-Not now. Until then, the app can't open while the computer is out of reach. Saved sessions can be read only if the app is still open.
+A phone is connected to one computer. That computer's server is its way to the others:
 
-Web notifications need a service worker, keys on the server, and requests from the server to Apple's or Google's push service. The text will be encrypted for the phone. A notification can never approve anything.
+```text
+phone ── /far/<machine>/… ──> its server ── pass ──> the machine door of the other server
+```
+
+- **The phone never gets a pass or an address.** Its server asks for the pass, as it does for the app on the computer ([servers.md](servers.md)), and keeps it in memory. So the phone can reach what the app on that computer can reach, and nothing more. The **Phones** dialog says so.
+- **The same lists count.** Only the requests above go through, with the same checks. `/pair`, `/me`, `/leave`, `/push` and `/shared` are only for the phone's own server. Paths have only letters, numbers, `-`, `_`, `.` and `~`.
+- **The server reads each message both ways.** From the phone: only the messages that a phone may send. To the phone: no message about variables, commands of terminals, terminals, sign-ins or the group, and nothing that it doesn't know.
+- Removing the phone closes these connections too. So does a **no** on the other server. It counts at most 4 connections for each phone and server.
+- A server that doesn't let this computer in answers `403`, and the app shows it as the desktop does. Without an answer it is `502`.
+- On the other server, everything from a phone looks like the app of the phone's computer. Only the phone's own server knows which phone it was.
+
+## A new session
+
+As in mockup 28: the task, and one row each for the server, the project, the agent and the model. Each row opens a list. **Start session** sends it.
+
+- Only projects that have a session on that server can be chosen. For another folder, start the first session on a computer. The server checks this, not the app.
+- With Git, the agent works in a separate copy, on its own branch. The phone says when changes that are not committed stay behind.
+- The last server, project and agent are chosen already. The text stays when the screen closes, until the page ends.
+- The same check for keys in the text as everywhere else.
+- **No mode can be chosen.** It is not offered on the desktop either.
+
+## Changes
+
+A button in the chat's header shows the counts and opens the changes. One file at a time, as in mockup 27, with **Previous**, **Next** and a list of all files. Long lines wrap, because a finger can't scroll in two directions well. Back goes to the chat.
+
+## Without a connection
+
+A service worker keeps the app's own files, so the app opens without the computer. It keeps nothing else: no answer of the server goes through it. The saved sessions are in the browser's database, as before.
+
+- The app opens from its saved files, and asks for newer ones each time. A new version waits until the app is hidden, so that nothing disappears under a finger.
+- Without a connection, only reading works. Nothing is sent later by itself. Changes of files are not kept, so they can't be read then.
+- Disconnecting or removing the phone deletes the saved sessions. It also asks the browser to empty its cache, which can have pictures of the sessions. Not every browser knows how, and it isn't tested on a real phone. The files of the app stay. They are the same for everybody and have nothing private.
+- **A phone that is removed while it is away keeps its saved sessions until it connects again.** The server can't reach it before.
+
+## Notifications
+
+The server sends [Web Push](https://www.rfc-editor.org/rfc/rfc8030) itself, without a service of ADE in between. The user turns it on, on the phone: after the code, as in mockup 38, or later in the menu. An iPhone can only do it from the Home Screen.
+
+**When.** A session, on any of the servers, starts to need the user or finishes. The server then waits 5 seconds. It sends nothing when the session went on in the meantime, or when someone looks at the app on that phone. Each session has one notification, and a newer one takes its place.
+
+**What it says.** A title such as `acme-api on hetzner-1`, and one of these lines:
+
+| State | Text |
+| --- | --- |
+| Approval | Claude Code needs your approval |
+| Question | Claude Code has a question |
+| Value of a secret | Claude Code needs a value. Answer on your computer |
+| Command with secrets | Claude Code wants to run a command with secrets. Answer on your computer |
+| Done | Claude Code is done |
+
+- **Never the title of the session, a command, a path, a file or a secret.** The title is the beginning of what the user wrote, and nobody can be sure what is in it. So this is left out always, and not only when it looks dangerous.
+- The names of the project's folder, the computer and the agent are in it. Hidden characters are taken out, and long names are cut.
+- A notification can't approve anything. Touching it opens the session.
+
+**What others can see.** The text is encrypted for the phone ([RFC 8291](https://www.rfc-editor.org/rfc/rfc8291)). Apple, Google, Mozilla or Microsoft see that this server sends something to this phone, when, and how large it is. All messages have the same size. They can also see which phones belong to the same server, and which notifications are about the same session, but not which session that is.
+
+**Safety**
+
+- The server only sends to these push services: `fcm.googleapis.com`, `updates.push.services.mozilla.com`, and names that end in `.push.apple.com` or `.notify.windows.com`. Only `https`, only port 443, and it follows no redirect. So a phone can't make the server send something to another address.
+- The server's key for this is in `push.key` in the data folder, readable only by its user. It proves to the push service that the message comes from this server.
+- A phone's address is a secret. It is in the database, never in a log and never in an answer. It is deleted with the phone, and when the push service says that it is over.
+- A push service that fails is tried 3 more times, with longer waits. Then the notification is lost. The session itself is not. It stops trying as soon as something else is true of the session, when there is a newer notification, and when the other server left the group or said no.
+- The phone asks the browser only after a touch on **Turn on notifications**. Turning them off deletes the address on the server and in the browser.
+- At most 20 notifications a minute for the sessions of each server. More would say nothing that helps.
+- Another server can be hacked. So this one looks at no more than 5000 sessions of each, and leaves out those with an id or a name of more than 300 bytes.
+- A push service wants a contact of the sender. A real one would say whose server this is, so the server gives a made-up address.
+- `--push-test <origin>` allows one more address, on `localhost`, for the tests.
+
+## Security review
+
+A second agent that had not written the code looked at the parts for other servers, new sessions, changes and notifications. It found nothing of high risk, two things of medium risk and eight small ones. All are fixed, and the attacks are tests now (`phone_attacks.rs`).
+
+- **Medium:** a phone that was removed while it was still sending a new session could start it. A hacked server could fill the memory of the one that sends notifications.
+- **Small:** a phone that was away for 90 days still got notifications. A late try could replace a newer notification, or go on after a server left the group. A phone could use up the passes of the app on the computer. A late answer could bring the names of servers back after disconnecting. A made-up link could stop the start of the app. There could be more than 50 connections. Some sentences here were not exact, and a little could stay in the browser.
+
+Not looked at: real push services, a real phone and Tailscale.
 
 ## Checks
 
 1. All earlier tests still pass, and the desktop's port behaves exactly as before.
 2. Connecting: right code, wrong code, old code, used code, 5 wrong tries, a replaced code, and two phones.
 3. Every request and message that a phone must not use is refused, with and without a valid cookie. So are a wrong `Host`, a wrong `Origin`, the desktop's token on the phone port, and a phone's key on the desktop port.
-4. Removing a phone closes its connection within a second, and its cookie stops working.
+4. Removing a phone closes its connection within a second, and its cookie stops working. A request that it has half sent does nothing any more.
 5. The key and the code are in no log, no address and no file.
 6. In a phone-sized window: the whole path from code to approval, back and forward, a dropped connection, a sleep, and a removed phone. 100 forced drops lose and repeat nothing.
-7. In the iPhone simulator: the layout, the safe areas and the keyboard. There is no real iPhone to test with.
-8. By hand on a real Android phone, in Chrome and from the Home Screen, over Tailscale: everything above, and the speed below.
+7. Every new request is refused without a cookie, with the cookie of a removed phone, and for another server. A folder without a session can't be used. Nothing in an answer has an address of a server or a pass.
+8. Notifications, against a pretend push service that decrypts them: each state, the same size, no title, command or path, none while someone looks, none after the phone is removed, and an address that is over.
+9. Without a connection: the app opens with its saved sessions, and it gets a new version later.
+10. In the iPhone simulator: the layout, the safe areas and the keyboard. There is no real iPhone to test with.
+11. By hand on a real Android phone, in Chrome and from the Home Screen, over Tailscale: everything above, and the speed below.
 
 ## Pass marks on a real phone
 

@@ -9,7 +9,7 @@ pub mod boxes;
 pub mod change;
 pub mod door;
 mod known;
-mod link;
+pub mod link;
 mod log;
 pub mod over_ssh;
 mod pass;
@@ -128,6 +128,16 @@ struct Peer {
 struct Invitation {
     secret: Zeroizing<String>,
     until: Instant,
+}
+
+/// What a phone gets to know about a machine.
+#[derive(Serialize)]
+#[serde(rename_all = "camelCase")]
+pub struct Named {
+    pub id: String,
+    pub name: String,
+    last_seen: Option<i64>,
+    pub client: bool,
 }
 
 /// The line of text that a user carries to another machine.
@@ -392,6 +402,25 @@ impl Shared {
     /// Changes when the app should ask again.
     pub fn changes(&self) -> watch::Receiver<u64> {
         self.changes.subscribe()
+    }
+
+    /// Whether this is another machine of the group.
+    pub async fn has(&self, machine: &str) -> Result<bool> {
+        let state = self.state().await?;
+        Ok(machine != state.me.id && state.is_member(machine))
+    }
+
+    /// The names of this machine and of the others. This one comes first.
+    pub async fn machines(&self) -> Result<Vec<Named>> {
+        let state = self.state().await?;
+        let all = std::iter::once(&state.me.id).chain(state.others());
+        let all = all.map(|id| Named {
+            id: id.clone(),
+            name: state.card(id).0,
+            last_seen: state.peers.get(id).and_then(|peer| peer.last_seen),
+            client: link::is_client(&state.log, id),
+        });
+        Ok(all.collect())
     }
 
     /// Makes the app ask again.

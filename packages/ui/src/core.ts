@@ -9,12 +9,12 @@ import { runsHere, subscribeSetup } from "./role.ts";
 
 export type Entry = {
   endpoint: (again: boolean) => Promise<Endpoint>;
-  /** Another server of the group. A phone has only the one that it was opened from. */
-  other: (machine: string) => Promise<Endpoint>;
+  /** Another server of the group. */
+  other: (machine: string, again: boolean) => Promise<Endpoint>;
   signedOut?: () => void;
   /** Opens the sign-in dialog. A phone has none. */
   signIn?: (agent: string, sessionId: string) => void;
-  /** Shows the changes of the session beside the chat. A phone has no place for them. */
+  /** Shows the changes of the session. */
   seeChanges?: () => void;
   /** Shows a file of the session. The path is relative to its folder. */
   openFile?: (sessionId: string, path: string, line?: number) => void;
@@ -42,12 +42,11 @@ export const client = new Fleet({
   endpoint: (again) => entry.endpoint(again),
   homeName: computerName(),
   homeRuns: runsHere(),
-  ...(window.ade ? {
-    other: (machine: string) => entry.other(machine),
-    dropped: (machine: string) => void window.ade!.leaveServer(machine),
-    otherCache: (key: string) => new IndexedDbCache(`ade-cache-${key}`),
-    known: { get: knownServers, set: (servers: KnownServer[]) => localStorage.setItem(SERVERS, JSON.stringify(servers)) },
-  } : {}),
+  phone: !window.ade,
+  other: (machine, again) => entry.other(machine, again),
+  dropped: (machine) => void window.ade?.leaveServer(machine),
+  otherCache: (key) => new IndexedDbCache(`ade-cache-${key}`),
+  known: { get: knownServers, set: (servers) => localStorage.setItem(SERVERS, JSON.stringify(servers)) },
   onSignedOut: () => entry.signedOut?.(),
   cache: new IndexedDbCache(),
   visible: () => document.visibilityState === "visible",

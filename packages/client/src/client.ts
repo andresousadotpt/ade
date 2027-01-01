@@ -1,10 +1,10 @@
 import type { Cache } from "./cache.ts";
-import { readAbout, readAgents, readBackup, readBackupFiles, readCommands, readFolder, readOptions, readPage, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readTurns, readVariables } from "./check.ts";
+import { readAbout, readAgents, readBackup, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -187,6 +187,8 @@ export class AdeClient {
   #connection: Connection;
   /** Before each session id of this server. */
   #prefix: string;
+  /** Undefined: nobody asks. */
+  #watching: boolean | undefined;
   #endpoint: Promise<Endpoint> | undefined;
   #renewing: Promise<Endpoint> | undefined;
 
@@ -871,6 +873,20 @@ export class AdeClient {
     return readFolder(await this.#look(`/folder?path=${encodeURIComponent(path)}`, signal));
   }
 
+  /** The projects with a session there, the last used first. Only a phone asks, because it can't look for folders. */
+  projects = async (): Promise<ProjectFolder[]> => readProjects((await this.#look<{ projects: unknown }>("/projects")).projects);
+
+  // Notifications. Only a phone may ask.
+
+  push = async (): Promise<PushState> => readPush(await this.#look("/push"));
+  setPush = (subscription: object): Promise<unknown> => this.#post("/push", subscription);
+  removePush = (): Promise<unknown> => this.#post("/push/off", {});
+  /** Whether someone looks at the app. Every new connection says it again. */
+  watch(on: boolean): void {
+    this.#watching = on;
+    this.#send({ type: "watching", on });
+  }
+
   // The files of a session. Paths are relative to its folder. These throw an error whose message can be shown.
 
   files = (sessionId: string, path = "", signal?: AbortSignal): Promise<Folder> =>
@@ -968,6 +984,8 @@ export class AdeClient {
   // The group of this computer, and what it is. Only the app on a desktop may ask. An invitation is never logged or saved.
 
   shared = async (): Promise<Shared> => readShared(await this.#look("/shared"));
+  /** The same for a phone, which hears only names. */
+  group = async (): Promise<Shared> => readGroup(await this.#look("/shared"));
   /** Runs when something about the group changed. */
   onShared = (listener: Listener) => subscribeTo(this.#sharedListeners, listener);
   invite = (): Promise<Invitation> => this.#post("/shared/invite", {});
@@ -1039,6 +1057,7 @@ export class AdeClient {
       }
       case "ready":
         this.#setSessions(message.sessions);
+        if (this.#watching !== undefined) this.#send({ type: "watching", on: this.#watching });
         for (const view of this.#views.values()) void this.#sync(view, false);
         this.terminals.connected();
         this.options.connected();

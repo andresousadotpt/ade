@@ -12,8 +12,11 @@ const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8", ".js": "text/javascript; charset=utf-8", ".css": "text/css; charset=utf-8",
   ".png": "image/png", ".webmanifest": "application/manifest+json",
 };
-const ALLOWED = new Set<ClientMessage["type"]>(["hello", "subscribe", "unsubscribe", "prompt", "answer", "reply", "stop", "ping", "waiting_remove", "waiting_now", "waiting_resume"]);
+const ALLOWED = new Set<ClientMessage["type"]>(["hello", "subscribe", "unsubscribe", "prompt", "answer", "reply", "stop", "ping", "waiting_remove", "waiting_now", "waiting_resume", "watching"]);
 const LETTERS = "ABCDEFGHJKMNPQRSTUVWXYZ23456789";
+
+/** A point of P-256 that stands for the key of the server. Nobody has the other half. */
+const PUSH_KEY = Buffer.from([4, ...Array<number>(64).fill(7)]).toString("base64url");
 
 /** The phone's port from docs/phone.md. */
 export class PhoneDoor {
@@ -25,6 +28,11 @@ export class PhoneDoor {
   /** What the desktop hears instead, to look at a real-looking address. */
   shownAddress: string | undefined;
   port = 0;
+  /** The other servers of the group, by their id. A word stands for one that doesn't work. */
+  readonly far = new Map<string, FakeServer | "silent" | "refused">();
+  /** Where each phone gets its notifications, by its id. */
+  readonly push = new Map<string, { endpoint: string }>();
+  pushKey = PUSH_KEY;
   /** Stands between the phone and the server. */
   readonly wire = new Wire(() => (this.#http.address() as AddressInfo).port);
 
@@ -41,6 +49,9 @@ export class PhoneDoor {
     this.#http = createServer((req, res) => void this.#answer(req, res));
     this.#http.on("upgrade", (req, socket, head) => {
       const phone = this.#who(req);
+      const machine = /^\/far\/([^/]+)\/ws$/.exec(req.url!)?.[1];
+      const target = machine === undefined ? server : this.far.get(machine);
+      if (typeof target !== "object") return void socket.end("HTTP/1.1 502 Bad Gateway\r\n\r\n");
       if (!this.#rightPlace(req) || req.headers.origin !== this.address || !phone) return void socket.end("HTTP/1.1 401 Unauthorized\r\n\r\n");
       this.#ws.handleUpgrade(req, socket, head, (ws) => {
         this.#sockets.set(ws, phone.id);
@@ -50,7 +61,7 @@ export class PhoneDoor {
           this.#sockets.delete(ws);
           phone.connected = [...this.#sockets.values()].includes(phone.id);
         });
-        server.accept(ws, true, ALLOWED);
+        target.accept(ws, true, ALLOWED);
       });
     });
   }
@@ -66,6 +77,11 @@ export class PhoneDoor {
     await this.wire.close();
     this.#http.closeAllConnections();
     await new Promise((resolve) => this.#http.close(resolve));
+  }
+
+  /** As when the app on the computer is newer. */
+  replaceFile(name: string, change: (text: string) => string): void {
+    this.#files.set(name, Buffer.from(change(this.#files.get(name)!.toString())));
   }
 
   get connections(): number {
@@ -91,6 +107,7 @@ export class PhoneDoor {
     const at = this.phones.findIndex((phone) => phone.id === id);
     if (at < 0) return false;
     this.phones.splice(at, 1);
+    this.push.delete(id);
     for (const [socket, owner] of this.#sockets) if (owner === id) socket.close(4401);
     return true;
   }
@@ -108,7 +125,7 @@ export class PhoneDoor {
     const same = req.headers["sec-fetch-site"];
     const headers = {
       "content-security-policy":
-        `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; manifest-src 'self'; connect-src 'self' ${this.address.replace("http", "ws")}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; manifest-src 'self'; font-src 'self'; worker-src 'self'; connect-src 'self' ${this.address.replace("http", "ws")}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       "referrer-policy": "no-referrer", "x-content-type-options": "nosniff",
     };
     for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);
@@ -127,9 +144,33 @@ export class PhoneDoor {
       this.remove(phone.id);
       return json(200, { ok: true }, { "set-cookie": "ade=; Path=/; HttpOnly; SameSite=Strict; Max-Age=0" });
     }
-    const open = req.method === "POST" ? path === "/images" : req.method === "GET" && (path === "/agents" || /^\/images\/\w+$/.test(path) || /^\/sessions\/[^/]+\/(rows|turns$|images$|find$|commands$)/.test(path));
+    if (path === "/shared") {
+      const { me, machines } = this.#server.shared ?? { me: "", machines: [] };
+      return this.#server.shared ? json(200, { me, machines: machines.map(({ id, name, lastSeen, client }) => ({ id, name, lastSeen, client })) }) : json(404, { error: "Not here" });
+    }
+    if (path === "/push" && req.method === "GET") return json(200, { key: this.pushKey, on: this.push.has(phone.id) });
+    if (path === "/push" && req.method === "POST") {
+      this.push.set(phone.id, JSON.parse(Buffer.concat(await req.toArray()).toString()) as { endpoint: string });
+      return json(200, { ok: true });
+    }
+    if (path === "/push/off" && req.method === "POST") {
+      this.push.delete(phone.id);
+      return json(200, { ok: true });
+    }
+    const far = /^\/far\/([^/]+)(\/.*)?$/.exec(path);
+    if (!far) return this.#pass(this.#server, path, req, res, json);
+    const target = this.far.get(far[1]!);
+    if (typeof target !== "object") return json(target === "silent" ? 502 : target === "refused" ? 403 : 404, { error: "It does not answer" });
+    return far[2] === undefined ? json(200, { ok: true }) : this.#pass(target, far[2], req, res, json);
+  }
+
+  /** What a phone may ask of any server. */
+  async #pass(server: FakeServer, path: string, req: IncomingMessage, res: ServerResponse, json: (status: number, body: unknown) => void): Promise<void> {
+    const open = req.method === "POST" ? path === "/images" || path === "/sessions" : req.method === "GET" && (path === "/agents" || path === "/projects" || path === "/folder" || /^\/agents\/[^/]+\/options$/.test(path) || /^\/images\/\w+$/.test(path) || /^\/sessions\/[^/]+\/(rows|turns$|images$|find$|commands$|changes$)/.test(path));
     if (!open) return json(404, { error: "Not here" });
-    await this.#server.handle(req, res, new URL(req.url!, this.address));
+    const url = new URL(req.url!, this.address);
+    url.pathname = path;
+    await server.handle(req, res, url);
   }
 
   #pair({ code, name }: { code: string; name: string }, json: (status: number, body: unknown, more?: object) => void): void {

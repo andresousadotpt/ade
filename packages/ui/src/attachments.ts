@@ -143,6 +143,9 @@ export function readyToSend(draft: string): Ready | { problem: string } {
 }
 export const sayAbout = (draft: string, note: string): void => set(draft, { note });
 
+/** Whether an image waits in any text. */
+export const hasAttachments = (): boolean => [...lists.values()].some(({ all }) => all.length > 0);
+
 export function forgetAttachments(): void {
   for (const [draft, { all }] of [...lists]) detach(draft, all.map(({ key }) => key));
 }

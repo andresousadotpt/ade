@@ -1,6 +1,7 @@
-import type { Agent, AgentOption, Server } from "@ade/client";
+import type { Agent, Server } from "@ade/client";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
 import { AgentIcon } from "./agent-icon.tsx";
+import { pickOption, useAgentOptions } from "./agent-options.ts";
 import { closeNewSession, getScreen, isMac, openSession, openSignIn, subscribeScreen } from "./app.ts";
 import { AttachButtons, Attached, useAttachments } from "./attach.tsx";
 import { attach, detach, readyToSend, uploadAgain } from "./attachments.ts";
@@ -16,25 +17,8 @@ import { ModelMenu } from "./model-menu.tsx";
 import { awayWords, serverName, STATES } from "./server-words.ts";
 
 const words = (text: string) => showHidden(text).text;
-const NONE: AgentOption[] = [];
 /** The name of this form for its images. */
 const DRAFT = "";
-
-/** What an agent offered the last time, with the user's choices for this session in it. */
-function useAgentOptions(server: string, agent: string, connected: boolean, chosen: Record<string, string>): AgentOption[] {
-  const [known, setKnown] = useState<{ server: string; agent: string; options: AgentOption[] }>();
-  useEffect(() => {
-    if (!connected || agent === "") return;
-    let on = true;
-    client.server(server)?.options.ofAgent(agent).then((options) => on && setKnown({ server, agent, options }), (error: unknown) => console.warn("options", error));
-    return () => void (on = false);
-  }, [server, agent, connected]);
-  if (known?.agent !== agent || known.server !== server) return NONE;
-  const model = known.options.find(({ category }) => category === "model");
-  const other = model !== undefined && (chosen[model.id] ?? model.value) !== model.value;
-  // Another model can have other efforts. Nobody knows them before it runs, so they are not offered then.
-  return known.options.filter((option) => option === model || !other).map((option) => (option.id in chosen ? { ...option, value: chosen[option.id]! } : option));
-}
 
 /**
  * The task and one row of choices. The server checks all of it, because the page can't read folders. `first`: it is a
@@ -141,7 +125,7 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
           <div className="choices">
             {servers.length > 1 && <ServerMenu servers={servers} chosen={server} disabled={starting} pick={pickServer} />}
             <AgentMenu agents={agents} chosen={fields.agent} disabled={starting} connected={connected} signIn={(agent) => openSignIn(agent, { server: server.key })} pick={(agent) => change({ agent, options: {} })} />
-            {options.length > 0 && <ModelMenu options={options} disabled={starting} pick={(id, value) => change({ options: options.find((o) => o.id === id)?.category === "model" ? { [id]: value } : { ...fields.options, [id]: value } })} />}
+            {options.length > 0 && <ModelMenu options={options} disabled={starting} pick={(id, value) => change({ options: pickOption(options, fields.options, id, value) })} />}
             <FolderMenu key={server.key} here={server.key === ""} folder={fields.folder} disabled={starting} change={(folder) => { change({ folder }); setError(""); }} failed={setError} />
             {info?.git && (
               <Menu testId="worktree" disabled={starting} button={<><Icon name={copy ? "branch" : "folder"} /><span className="cut">{copy ? `New worktree from ${from}` : "Work in this folder"}</span></>}>

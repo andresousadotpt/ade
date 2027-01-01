@@ -53,6 +53,7 @@ export default function Phones() {
         : (
           <>
             <Address address={answer.address} />
+            <p className="form-note" data-testid="phones-reach">A phone can use this computer and the other servers that this computer can control. It can't change variables.</p>
             <Code code={code} busy={asking || !connected} make={make} />
             {serveCommand(answer.address, answer.port) && (
               <details open={answer.phones.length === 0 || undefined}>

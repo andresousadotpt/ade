@@ -1,4 +1,4 @@
-import type { Exposed, FullText } from "@ade/client";
+import type { Exposed, FullText, ProjectFolder } from "@ade/client";
 import type { Draft } from "./answers.ts";
 
 // Texts that outlive their elements. In memory only.
@@ -24,6 +24,14 @@ export function keepFiles(sessionId: string, files: Iterable<string>): void {
   if (all.size > 0) chosenFiles.set(sessionId, all);
 }
 
+/** On a phone: the changed file that was on the screen last, by session. */
+export const changedFiles = new Map<string, string>();
+/** On a phone: the projects of each server, as it said the last time. */
+export const knownProjects = new Map<string, ProjectFolder[]>();
+
+/** Whether something was typed in a chat and not sent. */
+export const hasUnsent = (): boolean => questionDrafts.size > 0 || [...drafts.values()].some((text) => text.trim() !== "");
+
 export function forgetKept(): void {
-  for (const map of [fullTexts, outputs, drafts, chosenFiles, openTurns, questionDrafts, seenExposed]) map.clear();
+  for (const map of [fullTexts, outputs, drafts, chosenFiles, openTurns, questionDrafts, seenExposed, changedFiles, knownProjects]) map.clear();
 }

@@ -185,6 +185,7 @@ export class FakeServer {
       this.add(id, { kind: "user", rowId: "u1", text, ...this.#imagesOf(wanted.images) });
       return json(200, { session: this.session(id) });
     }
+    if (url.pathname === "/projects") return json(200, { projects: [...this.folders].map(([path, { project }]) => ({ path, name: project })) });
     if (url.pathname === "/folder") {
       const info = this.folders.get(url.searchParams.get("path") ?? "");
       return info ? json(200, info) : json(400, { error: "This folder does not exist" });

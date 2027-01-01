@@ -10,9 +10,11 @@ use rusqlite::params;
 use serde::Serialize;
 use sha2::{Digest, Sha256};
 use subtle::ConstantTimeEq;
-use tokio::sync::oneshot;
+use tokio::sync::{oneshot, watch};
+use tokio_util::sync::CancellationToken;
 
 use crate::agents::lock;
+use crate::push::Target;
 use crate::store::{Store, now_ms};
 use crate::{random_hex, random_id};
 
@@ -52,6 +54,8 @@ pub struct NewCode {
 pub struct Known {
     pub id: String,
     pub name: String,
+    /// Ends when the phone is removed.
+    pub removed: CancellationToken,
 }
 
 /// Why the server closes a WebSocket of a phone.
@@ -70,12 +74,26 @@ struct Phone {
     last_seen_at: i64,
     /// The last date that was saved.
     saved_seen_at: i64,
+    /// Where its notifications go. None while the user has not turned them on.
+    push: Option<Target>,
     /// Oldest first.
     sockets: Vec<OpenSocket>,
+    removed: CancellationToken,
+}
+
+/// However it goes, what it is asking for right now ends too.
+impl Drop for Phone {
+    fn drop(&mut self) {
+        self.removed.cancel();
+    }
 }
 
 struct OpenSocket {
     number: u64,
+    /// The other server that it leads to. None for this one.
+    to: Option<String>,
+    /// Someone looks at the app now.
+    watching: bool,
     close: oneshot::Sender<Closing>,
 }
 
@@ -103,16 +121,20 @@ pub struct Phones {
     store: Arc<Store>,
     code_ms: i64,
     state: Mutex<State>,
+    /// Whether a phone wants notifications.
+    wanted: watch::Sender<bool>,
 }
 
 impl Phones {
     pub async fn open(store: Arc<Store>, code_seconds: u32) -> Result<Arc<Self>> {
         let phones = store
             .read(|conn| {
-                let mut query =
-                    conn.prepare("SELECT id, name, key_hash, added_at, last_seen_at FROM phones")?;
+                let mut query = conn.prepare(
+                    "SELECT id, name, key_hash, added_at, last_seen_at, push FROM phones",
+                )?;
                 let phones = query.query_map([], |row| {
                     let last_seen_at = row.get(4)?;
+                    let push: Option<String> = row.get(5)?;
                     Ok(Phone {
                         id: row.get(0)?,
                         name: row.get(1)?,
@@ -120,7 +142,9 @@ impl Phones {
                         added_at: row.get(3)?,
                         last_seen_at,
                         saved_seen_at: last_seen_at,
+                        push: push.and_then(|push| serde_json::from_str(&push).ok()),
                         sockets: Vec::new(),
+                        removed: CancellationToken::new(),
                     })
                 })?;
                 Ok(phones.collect::<Result<Vec<_>, _>>()?)
@@ -130,11 +154,16 @@ impl Phones {
             phones,
             ..State::default()
         };
-        Ok(Arc::new(Self {
+        let phones = Arc::new(Self {
+            wanted: watch::Sender::new(false),
             store,
             code_ms: i64::from(code_seconds) * 1000,
             state: Mutex::new(state),
-        }))
+        });
+        let state = phones.current();
+        phones.say_wanted(&state);
+        drop(state);
+        Ok(phones)
     }
 
     /// The state, without phones that were away for too long.
@@ -144,6 +173,7 @@ impl Phones {
         let away = |phone: &Phone| phone.last_seen_at < oldest && phone.sockets.is_empty();
         if state.phones.iter().any(away) {
             state.phones.retain(|phone| !away(phone));
+            self.say_wanted(&state);
             // If this fails, they are removed again after the next start.
             let _ = self.store.write(move |conn| {
                 conn.execute("DELETE FROM phones WHERE last_seen_at < ?1", [oldest])?;
@@ -204,7 +234,9 @@ impl Phones {
             added_at: now,
             last_seen_at: now,
             saved_seen_at: now,
+            push: None,
             sockets: Vec::new(),
+            removed: CancellationToken::new(),
         };
         let phones = Arc::clone(self);
         // Both steps are on the writer thread, so a lost connection cannot stop between them.
@@ -259,6 +291,7 @@ impl Phones {
         Some(Known {
             id: phone.id.clone(),
             name: phone.name.clone(),
+            removed: phone.removed.clone(),
         })
     }
 
@@ -277,7 +310,7 @@ impl Phones {
         }
     }
 
-    /// Removes a phone and closes its WebSockets. False when there is no such phone.
+    /// Removes a phone, and ends its requests and its WebSockets. False when there is no such phone.
     pub async fn remove(self: &Arc<Self>, id: &str) -> Result<bool> {
         let (phones, id) = (Arc::clone(self), id.to_owned());
         // From disk first: a phone that seems removed must not come back after a restart.
@@ -287,35 +320,102 @@ impl Phones {
             let Some(index) = state.phones.iter().position(|phone| phone.id == id) else {
                 return Ok(false);
             };
-            for socket in state.phones.remove(index).sockets {
+            for socket in std::mem::take(&mut state.phones.remove(index).sockets) {
                 // The socket may have just ended.
                 let _ = socket.close.send(Closing::Removed);
             }
+            phones.say_wanted(&state);
             Ok(true)
         })?;
         removed.await?
     }
 
-    /// Registers a WebSocket of a phone. None when the phone was removed meanwhile.
+    /// Registers a WebSocket of a phone, to this server or through it to another one. None when the
+    /// phone was removed meanwhile.
     ///
     /// A phone that wakes up can have old connections that nobody has closed yet. So one too many
     /// closes the oldest, instead of keeping the phone out.
-    pub fn connect(self: &Arc<Self>, id: &str) -> Option<Connection> {
+    pub fn connect(self: &Arc<Self>, id: &str, to: Option<&str>) -> Option<Connection> {
         let mut state = self.lock();
         let number = state.next_socket;
         state.next_socket += 1;
         let phone = state.phone(id)?;
-        if phone.sockets.len() >= MAX_SOCKETS {
-            let _ = phone.sockets.remove(0).close.send(Closing::Replaced);
+        let same = |socket: &OpenSocket| socket.to.as_deref() == to;
+        if phone.sockets.iter().filter(|socket| same(socket)).count() >= MAX_SOCKETS
+            && let Some(oldest) = phone.sockets.iter().position(same)
+        {
+            let _ = phone.sockets.remove(oldest).close.send(Closing::Replaced);
         }
         let (close, closing) = oneshot::channel();
-        phone.sockets.push(OpenSocket { number, close });
+        phone.sockets.push(OpenSocket {
+            number,
+            to: to.map(str::to_owned),
+            watching: false,
+            close,
+        });
         let presence = Presence {
             phones: Arc::clone(self),
             phone: id.to_owned(),
             number,
         };
         Some(Connection { presence, closing })
+    }
+
+    // ---- Notifications ----
+
+    fn say_wanted(&self, state: &State) {
+        let wanted = state.phones.iter().any(|phone| phone.push.is_some());
+        self.wanted
+            .send_if_modified(|now| std::mem::replace(now, wanted) != wanted);
+    }
+
+    /// Whether any phone wants notifications.
+    pub fn wanted(&self) -> watch::Receiver<bool> {
+        self.wanted.subscribe()
+    }
+
+    pub fn has_push(&self, id: &str) -> bool {
+        self.lock().phone(id).is_some_and(|p| p.push.is_some())
+    }
+
+    /// Where the notifications of a phone go from now on.
+    pub async fn set_push(self: &Arc<Self>, id: &str, push: Option<Target>) -> Result<()> {
+        let (phones, id) = (Arc::clone(self), id.to_owned());
+        let saved = self.store.write(move |conn| {
+            let text = push.as_ref().map(serde_json::to_string).transpose()?;
+            let change = "UPDATE phones SET push = ?2 WHERE id = ?1";
+            conn.execute(change, params![id, text])?;
+            let mut state = phones.lock();
+            if let Some(phone) = state.phone(&id) {
+                phone.push = push;
+            }
+            phones.say_wanted(&state);
+            Ok(())
+        })?;
+        saved.await?
+    }
+
+    /// The push service said that this address is over.
+    pub async fn forget_push(self: &Arc<Self>, id: &str, old: &Target) -> Result<()> {
+        let is_same = self.push_of(id).is_some_and(|now| now == *old);
+        if is_same {
+            self.set_push(id, None).await
+        } else {
+            Ok(())
+        }
+    }
+
+    /// None while someone looks at the app there, and when it wants none.
+    pub fn push_of(&self, id: &str) -> Option<Target> {
+        let mut state = self.current();
+        let phone = state.phone(id)?;
+        let watched = phone.sockets.iter().any(|socket| socket.watching);
+        phone.push.clone().filter(|_| !watched)
+    }
+
+    pub fn ids(&self) -> Vec<String> {
+        let state = self.current();
+        state.phones.iter().map(|phone| phone.id.clone()).collect()
     }
 }
 
@@ -334,6 +434,16 @@ pub struct Presence {
 }
 
 impl Presence {
+    /// Whether someone looks at the app. It ends with this connection.
+    pub fn watch(&self, on: bool) {
+        let mut state = self.phones.lock();
+        let phone = state.phone(&self.phone);
+        let sockets = phone.into_iter().flat_map(|phone| &mut phone.sockets);
+        for socket in sockets.filter(|socket| socket.number == self.number) {
+            socket.watching = on;
+        }
+    }
+
     /// Notes that the phone is still here.
     pub fn seen(&self) {
         if let Some(phone) = self.phones.lock().phone(&self.phone) {

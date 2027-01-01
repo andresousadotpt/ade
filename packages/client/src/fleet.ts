@@ -32,6 +32,8 @@ export type FleetOptions = Omit<ClientOptions, "scope" | "requestFrame" | "nextT
   otherCache?: (key: string) => Cache;
   /** It is not in the group any more. */
   dropped?: (machine: string) => void;
+  /** It is on a phone, which hears only the names of the servers. */
+  phone?: boolean;
   /** The servers of the last time. */
   known?: { get: () => KnownServer[]; set: (servers: KnownServer[]) => void };
   /** What the app calls this computer. Without it, home's own name. */
@@ -137,7 +139,7 @@ export class Fleet {
 
   #add(known: KnownServer): void {
     const key = known.id;
-    const { other, otherCache, dropped: ___, onSignedOut: _, cache: __, ...options } = this.#options;
+    const { other, otherCache, dropped: ___, phone: ____, onSignedOut: _, cache: __, ...options } = this.#options;
     if (!other || this.#others.has(key)) return;
     const cache = otherCache?.(key);
     const client = this.#client({ ...options, endpoint: (again) => other(known.id, again), scope: key, maxDelay: MAX_DELAY, ...(cache ? { cache } : {}) });
@@ -174,6 +176,7 @@ export class Fleet {
   }
 
   restart(): void {
+    this.#started = true;
     for (const client of this.#all()) client.restart();
   }
 
@@ -182,6 +185,10 @@ export class Fleet {
   }
 
   async forget(): Promise<void> {
+    this.#started = false;
+    // An answer that is on its way must not bring the names back.
+    this.#asking++;
+    this.#shared = undefined;
     for (const key of [...this.#others.keys()]) this.#drop(key);
     this.#options.known?.set([]);
     await this.home.forget();
@@ -236,7 +243,7 @@ export class Fleet {
     const turn = ++this.#asking;
     let shared: Shared;
     try {
-      shared = await this.home.shared();
+      shared = await (this.#options.phone ? this.home.group() : this.home.shared());
     } catch (error) {
       console.warn("servers", error);
       return;

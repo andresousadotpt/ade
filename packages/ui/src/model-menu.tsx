@@ -22,7 +22,8 @@ export function ModelMenu({ options, model, icon, disabled, pick }: {
   );
 }
 
-function Choices({ options, pick }: { options: AgentOption[]; pick: (optionId: string, value: string) => void }) {
+/** All choices of an agent, with a search when there are many. */
+export function Choices({ options, pick }: { options: AgentOption[]; pick: (optionId: string, value: string) => void }) {
   const [query, setQuery] = useState("");
   const wanted = query.trim().toLowerCase();
   const found = options.map((option) => ({

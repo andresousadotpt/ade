@@ -40,7 +40,7 @@ use crate::{App, log};
 
 const HELLO_TIME: Duration = Duration::from_secs(5);
 /// Closes a connection of someone that may not come back with the same key.
-const REMOVED: u16 = 4401;
+pub const REMOVED: u16 = 4401;
 /// How often someone far away must give a sign of life, and how long it may be silent.
 const KEEP_ALIVE: Duration = Duration::from_secs(10);
 const MAX_SILENCE: Duration = Duration::from_secs(25);
@@ -164,10 +164,57 @@ enum FromApp {
     TermClose {
         term_id: u32,
     },
+    /// Whether someone looks at the app. Only a phone says it, for its notifications.
+    Watching {
+        on: bool,
+    },
     Ping {
         id: serde_json::Value,
     },
 }
+
+/// What a phone sends to another server.
+pub enum FromPhone {
+    Hello,
+    Watching,
+    /// Written again, so that the other server reads the same as this one did.
+    Other(String),
+}
+
+/// The error is a message for the phone.
+pub fn read_from_phone(text: &str) -> Result<FromPhone, String> {
+    let refused = |problem: String| {
+        let error = ToApp::error(problem);
+        serde_json::to_string(&error).unwrap_or_default()
+    };
+    let unreadable = |error| refused(format!("cannot read this message: {error}"));
+    let value: serde_json::Value = serde_json::from_str(text).map_err(unreadable)?;
+    match FromApp::deserialize(&value).map_err(unreadable)? {
+        FromApp::Hello { .. } => Ok(FromPhone::Hello),
+        FromApp::Watching { .. } => Ok(FromPhone::Watching),
+        command if command.is_for_phones() => Ok(FromPhone::Other(value.to_string())),
+        _ => Err(refused(NOT_FOR_PHONES.to_owned())),
+    }
+}
+
+/// Whether a phone may see this message of another server.
+pub fn is_for_phones(text: &str) -> bool {
+    /// A second `type` is an error, so nobody can read another one than this.
+    #[derive(Deserialize)]
+    struct Kind<'a> {
+        #[serde(rename = "type", borrow)]
+        kind: std::borrow::Cow<'a, str>,
+    }
+    serde_json::from_str::<Kind<'_>>(text).is_ok_and(|one| {
+        [
+            "ready", "events", "reset", "session", "waiting", "turn", "options", "commands",
+            "error", "pong",
+        ]
+        .contains(&&*one.kind)
+    })
+}
+
+const NOT_FOR_PHONES: &str = "a phone cannot do this";
 
 /// What the user does with a question.
 #[derive(Deserialize)]
@@ -192,6 +239,7 @@ impl FromApp {
                 | Self::Answer { .. }
                 | Self::Reply { .. }
                 | Self::Stop { .. }
+                | Self::Watching { .. }
                 | Self::Ping { .. }
         )
     }
@@ -636,7 +684,7 @@ async fn read_loop(
         };
         let command = match serde_json::from_str::<FromApp>(&text) {
             Ok(command) if is_phone && !command.is_for_phones() => {
-                let error = ToApp::error("a phone cannot do this");
+                let error = ToApp::error(NOT_FOR_PHONES);
                 tasks.send(Task::Send(error)).await?;
                 continue;
             }
@@ -654,6 +702,12 @@ async fn read_loop(
         };
         let task = match command {
             FromApp::Hello { .. } => Some(Task::Send(ToApp::error("hello was already sent"))),
+            FromApp::Watching { on } => {
+                if let Some(phone) = kind.phone {
+                    phone.watch(on);
+                }
+                None
+            }
             FromApp::Subscribe {
                 session_id,
                 after_seq,
@@ -1111,7 +1165,8 @@ async fn send_loop(
                 changed?;
                 send(sender.sink, &ToApp::Runs).await?;
             }
-            changed = shared.changed(), if !is_phone => {
+            // A phone asks for the servers again. It gets less in the answer.
+            changed = shared.changed() => {
                 changed?;
                 send(sender.sink, &ToApp::Shared).await?;
             }

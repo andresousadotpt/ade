@@ -34,6 +34,12 @@ export function rememberChoices({ agent, folder }: NewSession): void {
   localStorage.setItem(at(AGENT, newSession.server), agent);
   localStorage.setItem(at(FOLDER, newSession.server), folder);
 }
+/** Nothing stays of any server, and of what was typed. */
+export function forgetForm(): void {
+  Object.assign(newSession, { server: "", agent: "", folder: "", text: "", options: {} });
+  delete newSession.worktree;
+  for (const name of Object.keys(localStorage)) if (/^ade:last-(?:agent|folder)(?::|$)/.test(name)) localStorage.removeItem(name);
+}
 /** Nothing stays of a server that is not in the app any more. */
 export function forgetChoices(isThere: (server: string) => boolean): void {
   for (const name of Object.keys(localStorage)) {

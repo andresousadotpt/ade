@@ -1243,6 +1243,8 @@ async function server(): Promise<void> {
     await page.fill(id("composer"), "hello");
     await tap(page, id("send"));
     await until("the agent answers the phone's message", async () => ((await page.locator(".row.text").last().textContent()) ?? "").includes("Olá, 日本 👋"));
+    // Until then the buttons can move, and a touch would miss.
+    await until("this turn ends, too", async () => (await page.locator(".chat > header .status").textContent()) === "Done");
 
     // Drops, while an agent writes
     await page.fill(id("composer"), "slow");

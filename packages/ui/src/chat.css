@@ -151,7 +151,7 @@
 .mark { position: absolute; }
 .mark.area { border: 2px solid var(--info); border-radius: 4px; }
 .mark.area:not(.new) { border-width: 1px; }
-.number { display: inline-grid; flex: none; place-items: center; width: 20px; height: 20px; border-radius: 50%; font: 600 11px/1 system-ui, sans-serif; color: #10141c; background: var(--info); }
+.number:not(.line *) { display: inline-grid; flex: none; place-items: center; width: 20px; height: 20px; border-radius: 50%; font: 600 11px/1 system-ui, sans-serif; color: #10141c; background: var(--info); }
 .mark > .number { position: absolute; top: -10px; right: -10px; text-align: center; pointer-events: auto; cursor: pointer; }
 .viewer .mark > button.number:hover { color: #10141c; background: #9cc4ff; }
 .shade { position: absolute; inset: 0; overflow: hidden; }

@@ -378,6 +378,7 @@ try {
   await until("the changes are there", async () => ((await diff.textContent()) ?? "").includes("notes.txt") && ((await diff.locator(".line.add").first().textContent()) ?? "").endsWith("first"));
   await until("the list counts them", async () => (await page.locator(".session[aria-current] .counts").textContent()) === "+1");
   await say(page, "write notes.txt second");
+  check("line numbers are plain", (await diff.locator(".line.add .number").first().evaluate((e) => getComputedStyle(e).backgroundColor)) === "rgba(0, 0, 0, 0)");
   await until("they change with the folder", async () => ((await diff.locator(".line.add").first().textContent()) ?? "").endsWith("second"));
   await idle(page);
   await shot(page, "changes");

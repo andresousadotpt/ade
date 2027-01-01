@@ -350,7 +350,7 @@ try {
   await sleep(2_200);
   await app.close();
   ({ app, page } = await launch());
-  await sleep(500);
+  await page.waitForFunction(() => performance.getEntriesByName("ade:rows-painted").length > 0).catch(() => {});
   const again = await marks(page);
   check("the second start shows cached rows", again.find((m) => m.name === "ade:rows-painted")?.source === "cache", again);
   const switched: string[] = [];

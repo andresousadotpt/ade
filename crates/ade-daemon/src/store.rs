@@ -237,6 +237,13 @@ CREATE TABLE IF NOT EXISTS market_icons (
     url  TEXT PRIMARY KEY,
     icon TEXT NOT NULL
 );
+-- The picture of each publisher of an app that was found. Without one when it has none.
+CREATE TABLE IF NOT EXISTS market_logos (
+    publisher TEXT PRIMARY KEY,
+    read_at   INTEGER NOT NULL,
+    kind      TEXT,
+    body      BLOB
+);
 -- The agents that ADE installed here, each with everything that starts it.
 CREATE TABLE IF NOT EXISTS market_agents (
     id   TEXT PRIMARY KEY,

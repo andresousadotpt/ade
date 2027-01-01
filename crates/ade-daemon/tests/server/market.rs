@@ -356,7 +356,7 @@ async fn the_lists_should_be_there_without_a_connection() {
     );
     assert_eq!(page["canInstall"], true);
     let apps = shop.apps();
-    assert!(apps.len() > 15 && apps.iter().all(|app| app["pick"] == true));
+    assert!(apps.len() > 15 && apps.iter().all(|app| app["pick"]["logo"].is_string()));
     // Nothing was asked because somebody looked at the page.
     assert_eq!(shop.registry.asked("/"), 0);
 
@@ -457,7 +457,7 @@ async fn a_search_should_save_what_it_finds() {
         let acme = of("example.acme/mcp");
         assert_eq!(
             (&acme["publisher"], &acme["pick"]),
-            (&json!("acme.example"), &json!(false))
+            (&json!("acme.example"), &json!(null))
         );
         assert_eq!(
             (&acme["looksLike"], &acme["elsewhere"]),
@@ -469,7 +469,7 @@ async fn a_search_should_save_what_it_finds() {
         assert_eq!(hidden["name"], "Hid<U+202E>den");
         assert_eq!(hidden["elsewhere"], "acme.example");
         // The chosen one stays as it was.
-        assert_eq!(of("com.notion/mcp")["pick"], true);
+        assert_eq!(of("com.notion/mcp")["pick"]["category"], "documents");
         let same = apps.iter().filter(|app| app["id"] == "com.notion/mcp");
         assert_eq!(same.count(), 1);
         assert!(!apps.iter().any(|app| app["id"] == "io.github.acme/gone"));
@@ -502,6 +502,84 @@ async fn a_search_should_save_what_it_finds() {
         .server
         .try_post("/market/search", &json!({ "text": "x" }));
     assert_eq!(answer.status, 502);
+}
+
+#[tokio::test]
+async fn an_app_should_have_the_picture_of_its_publisher() {
+    let mut shop = Shop::new();
+    let names = [
+        "io.github.acme/one",
+        "io.github.acme/two",
+        "example.storefront/x",
+        "example.nothing/x",
+        "example.busy/x",
+        "io.github.somebody/notion",
+    ];
+    let servers: Vec<_> = names.iter().map(|name| app(name, "")).collect();
+    let search = "/v0.1/servers?limit=100&version=latest&search=acme";
+    let answer = json!({ "servers": servers });
+    shop.registry.put(search, answer.to_string());
+    shop.server
+        .post("/market/search", &json!({ "text": "acme" }));
+    let png = |side: u32| {
+        let head = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR";
+        [&head[..], &side.to_be_bytes(), &side.to_be_bytes()].concat()
+    };
+    let logo = |shop: &Shop, name: &str| {
+        let answer = shop.server.get(&format!("/market/logo?app={name}"));
+        (
+            answer.status,
+            answer.head.contains("content-type: image/png"),
+        )
+    };
+    let (none, is_png) = ((204, false), (200, true));
+
+    // An account, over the redirect that GitHub sends. Two apps of it are one question.
+    let account = "/logos/github.com/acme.png?size=96";
+    let to = shop.registry.at("/avatar");
+    shop.registry.reply(account, 302, &[("Location", &to)], "");
+    shop.registry.put("/avatar", png(96));
+    assert_eq!(logo(&shop, names[0]), is_png);
+    assert_eq!(logo(&shop, names[1]), is_png);
+    assert_eq!(shop.registry.asked(account), 1);
+
+    // The domain of a company, whose page says where its icon is. One that is too large is no icon.
+    let site = "/logos/storefront.example/";
+    shop.registry
+        .put(&format!("{site}apple-touch-icon.png"), png(5_000));
+    shop.registry
+        .put(site, "<html><link rel=icon href=\"icon?a=1&amp;b=2\">");
+    shop.registry.put(&format!("{site}icon?a=1&b=2"), png(48));
+    assert_eq!(logo(&shop, names[2]), is_png);
+
+    // Nothing is known, so nothing is asked again. A site that is busy is another thing.
+    assert_eq!(logo(&shop, names[3]), none);
+    let asked = shop.registry.asked("/logos/nothing.example");
+    assert_eq!(asked, 3);
+    assert_eq!(logo(&shop, names[3]), none);
+    assert_eq!(shop.registry.asked("/logos/nothing.example"), asked);
+    for path in ["apple-touch-icon.png", "favicon.ico", ""] {
+        let path = format!("/logos/busy.example/{path}");
+        shop.registry.reply(&path, 503, &[], "");
+    }
+    let unknown = (503, false);
+    assert_eq!(logo(&shop, names[4]), unknown);
+    let icon = "/logos/busy.example/favicon.ico";
+    shop.registry.put(icon, png(32));
+    // It is left alone for a while.
+    assert_eq!(logo(&shop, names[4]), unknown);
+
+    // No picture for one with the name of somebody else, for a chosen one, and for an unknown one.
+    for name in [names[5], "com.notion/mcp", "io.github.acme/three"] {
+        assert_eq!(logo(&shop, name), none);
+    }
+    assert_eq!(shop.registry.asked("/logos/github.com/somebody"), 0);
+    assert_eq!(shop.registry.asked("/logos/notion"), 0);
+
+    shop.restart(&[], None);
+    assert_eq!(logo(&shop, names[0]), is_png);
+    assert_eq!(logo(&shop, names[4]), is_png);
+    assert_eq!(shop.registry.asked(account), 1);
 }
 
 #[tokio::test]

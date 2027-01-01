@@ -1,14 +1,14 @@
 import type { MarketApp, MarketApps, Server, ToolApp } from "@ade/client";
 import { useCallback, useEffect, useRef, useState } from "react";
-import { openMarket } from "./app.ts";
+import { newSessionWith, openMarket } from "./app.ts";
+import { AppLogo } from "./app-logo.tsx";
+import { AppHead, Back, Examples, Information, pagesOf, WebLink, type From } from "./app-parts.tsx";
 import { client, useConnected } from "./core.ts";
 import { Icon } from "./icons.tsx";
-import { OpenThere } from "./issue-detail.tsx";
-import { appWarnings, entriesOf, isSameApp, listWords } from "./market-words.ts";
+import { appWarnings, categoryName, entriesOf, isSameApp, listWords } from "./market-words.ts";
 import { SectionView, shown, words } from "./page.tsx";
 import { serverName } from "./server-words.ts";
 import type { FromMarket } from "./tool-dialogs.tsx";
-import { LetterIcon } from "./tool-page.tsx";
 import { placeText } from "./tool-words.ts";
 import { whenWords } from "./variables.ts";
 
@@ -51,7 +51,7 @@ export function EntryRow({ app, connect }: { app: MarketApp; connect: (() => voi
   const warns = app.looksLike !== null || app.hidden;
   return (
     <li data-testid="market-app" data-name={app.id}>
-      <LetterIcon name={app.name} />
+      <AppLogo name={app.name} app={app} />
       <button type="button" className="app-name" data-testid="market-app-open" onClick={open}><span className="code-order">{shown(app.name)}</span><small className="code-order">{app.pick ? app.about : `${shown(app.publisher)}. ${shown(app.about)}`}</small></button>
       {warns && <span className="status needs_you"><span className="code-order">{app.looksLike === null ? "Look first" : `Not ${shown(app.looksLike)}`}</span></span>}
       {connect ? <button type="button" className="secondary with-icon" data-testid="market-connect" aria-label={`Connect ${shown(app.name)}`} onClick={connect}><Icon name="plus" />Connect</button>
@@ -70,17 +70,18 @@ export function ListNote({ list, now, looking, look }: { list: { readAt: number 
 }
 
 /** `here`: where it is connected already. */
-export function EntryPage({ app, servers, here, connect }: { app: MarketApp | undefined; servers: Server[]; here: { server: Server; app: ToolApp }[]; connect: () => void }) {
+export function EntryPage({ app, from, servers, here, connect }: { app: MarketApp | undefined; from: From; servers: Server[]; here: { server: Server; app: ToolApp }[]; connect: () => void }) {
   const id = app?.id;
-  const isPick = app?.pick;
+  const isPick = app?.pick != null;
   // The registry can have taken it back since then.
   useEffect(() => { if (id !== undefined && !isPick) client.home.lookAtMarketApp(id).catch(() => {}); }, [id, isPick]);
-  const back = <button type="button" className="quiet-button app-back" data-testid="app-back" onClick={() => openMarket("apps")}><Icon name="back" />Apps</button>;
+  const back = <Back to={from} />;
   if (!app) {
     return (
       <section className="settings-page" data-testid="market-entry" aria-label="An app"><div>{back}<p className="settings-note" role="status" data-testid="market-gone">The registry doesn't have this app any more, so ADE doesn't offer it.</p></div></section>
     );
   }
+  const usable = here.find(({ server }) => server.state === "ready")?.server;
   const canConnect = app.ways.length > 0 && servers.length > 0;
   const facts = app.ways.flatMap(({ fields }) => fields);
   const asks = [...new Map(facts.map((field) => [field.name, field])).values()];
@@ -88,16 +89,9 @@ export function EntryPage({ app, servers, here, connect }: { app: MarketApp | un
     <section className="settings-page" data-testid="market-entry" data-name={app.id} aria-label={shown(app.name)}>
       <div>
         {back}
-        <header>
-          <LetterIcon name={app.name} />
-          <div>
-            <h1 className="code-order">{shown(app.name)}</h1>
-            <p className="code-order">{shown(app.about)}</p>
-          </div>
-          {canConnect && <button type="button" className="primary with-icon" data-testid="market-connect" onClick={connect}><Icon name="plus" />Connect</button>}
-        </header>
-        <div className="app-parts">
-          <div>
+        <AppHead logo={<AppLogo name={app.name} app={app} />} name={app.name} about={app.about} state={here.length > 0 ? { words: "Connected", tone: "allowed" } : { words: "Not connected", tone: "info" }}>
+          {canConnect && <button type="button" className={`${here.length > 0 ? "secondary" : "primary"} with-icon`} data-testid="market-connect" onClick={connect}><Icon name="plus" />Connect</button>}
+        </AppHead>
             {appWarnings(app).map((said) => <p key={said} className="key-note market-warning" data-testid="market-warning"><Icon name="alert" /><span className="code-order">{shown(said)}</span></p>)}
             {here.length > 0 && (
               <SectionView
@@ -109,6 +103,7 @@ export function EntryPage({ app, servers, here, connect }: { app: MarketApp | un
                 }}
               />
             )}
+            {app.pick && <Examples app={app} pick={app.pick} start={usable && ((text) => newSessionWith(usable.key, text))} />}
             <section>
               <h2>{app.ways.length > 1 ? "Ways to connect it" : "How it is connected"}</h2>
               {app.ways.length > 0 && <ul className="settings-rows">{app.ways.map(({ place }, i) => (
@@ -123,15 +118,16 @@ export function EntryPage({ app, servers, here, connect }: { app: MarketApp | un
                 <ul className="market-asks">{asks.map(({ name, about, required }) => <li key={name} data-testid="market-ask" data-name={name}><code className="code-order">{shown(name)}</code> <small>{required ? "needed" : "not needed"}</small>{about && <p className="code-order">{shown(about)}</p>}</li>)}</ul>
               </section>
             )}
-          </div>
-          <dl className="app-facts">
-            <dt>Made by</dt><dd className="code-order" data-testid="market-publisher">{shown(app.publisher)}</dd>
-            <dt>Checked</dt><dd>The registry knows that this name belongs to {shown(app.publisher)}. Nobody checked what the app does</dd>
-            <dt>Version</dt><dd className="code-order">{shown(app.version)}</dd>
-            <dt>Name in the registry</dt><dd className="code-order">{shown(app.id)}</dd>
-            {(app.website !== null || app.repository !== null) && <><dt>Pages</dt><dd className="market-pages">{app.website !== null && <OpenThere url={app.website} testId="market-website">{URL.parse(app.website)?.host ?? "Website"}</OpenThere>}{app.repository !== null && app.repository !== app.website && <OpenThere url={app.repository} testId="market-repository">Its code</OpenThere>}</dd></>}
-          </dl>
-        </div>
+        <Information facts={[
+          app.pick !== null && ["Developer", app.pick.developer],
+          app.pick !== null && ["Category", categoryName(app.pick.category)],
+          ["Publisher", shown(app.publisher), "market-publisher"],
+          ["Checked", `The registry knows that this name belongs to ${shown(app.publisher)}. Nobody checked what the app does`],
+          ["Version", shown(app.version)],
+          ["Name in the registry", shown(app.id)],
+          ...pagesOf(app.pick ?? { website: app.website, privacy: null, terms: null }),
+          app.repository !== null && app.repository !== app.website && ["Its code", <WebLink url={app.repository} testId="market-repository" />],
+        ]} />
       </div>
     </section>
   );

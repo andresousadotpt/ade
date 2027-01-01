@@ -32,8 +32,8 @@ entry.seeChanges = () => withPanels(() => showTool("changes"));
 export type SignInScreen = { agent: string; sessionId: string | undefined; /** By its key. */ server: string };
 /** A page of Servers: all of them, what they share, their variables, or one server by its key. */
 export type ServersPage = "all" | "shared" | "environment" | { server: string };
-/** A page of Marketplace: all apps, all agents, an app that ADE has itself, a connected one on a server, by its key, or one of the registry. */
-export type MarketPage = "apps" | "agents" | App["id"] | { server: string; app: string } | { entry: string };
+/** A page of Marketplace: all apps, all agents, an app that ADE has itself, a connected one on a server, by its key, one of the registry, or the apps of a category. */
+export type MarketPage = "apps" | "agents" | App["id"] | { server: string; app: string } | { entry: string } | { category: string };
 /** A list of Issues and reviews, and the item that is open in it. */
 export type IssuesPage = { view: View; open: Item | undefined };
 /** The dialog that makes a pull request of a session. `proposal`: the row with the words of the agent. */
@@ -178,6 +178,14 @@ export function newSessionOn(server: string): void {
     uploadAgain();
   }
   newSessionForm();
+}
+let example = "";
+/** With an example of an app. What the user has typed stays. */
+export function newSessionWith(server: string, text: string): void {
+  const typed = newSession.text.trim();
+  newSession.text = typed === "" || typed === example ? text : `${typed}\n\n${text}`;
+  example = text;
+  newSessionOn(server);
 }
 export const closeNewSession = (): void => change({ creating: false });
 

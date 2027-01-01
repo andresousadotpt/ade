@@ -21,7 +21,7 @@ const POLICY = [
   "style-src 'self' 'unsafe-inline'",
   // data: is for agents' icons. They are SVG, and only ever in an <img>, where they can't run or load anything.
   // blob: is for images that the page fetched from the server itself.
-  "img-src data: blob:",
+  "img-src 'self' data: blob:",
   "connect-src http://127.0.0.1:* ws://127.0.0.1:* http://localhost:* ws://localhost:*",
   "base-uri 'none'",
   "form-action 'none'",
@@ -31,6 +31,7 @@ const POLICY = [
 const TYPES: Record<string, string> = {
   ".html": "text/html; charset=utf-8",
   ".js": "text/javascript; charset=utf-8",
+  ".webp": "image/webp",
   ".css": "text/css; charset=utf-8",
 };
 

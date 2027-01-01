@@ -216,7 +216,7 @@ try {
   await give("acme-api");
   await page.click(id("tool-save"));
   await isHere("Pretend Issues is connected.");
-  check("the page has its command", (await textOf(page, ".tool-fact")) === `${program} stdio`);
+  check("the page has its command", (await textOf(page, `${id("app-facts")} code`)) === `${program} stdio`);
 
   // An agent uses it
   await page.click(id("rail-sessions"));

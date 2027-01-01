@@ -4,8 +4,9 @@ use std::sync::Arc;
 
 use anyhow::Result;
 use axum::body::Body;
-use axum::extract::{Path, State};
+use axum::extract::{Path, Query, State};
 use axum::http::StatusCode;
+use axum::http::header::CONTENT_TYPE;
 use axum::response::{IntoResponse, Response};
 use axum::routing::{get, post};
 use axum::{Json, Router};
@@ -13,6 +14,7 @@ use serde::Deserialize;
 use serde_json::{Value, json};
 
 use super::install::Refusal;
+use super::logos::Known;
 use super::{Trouble, What};
 use crate::App;
 use crate::http::{Failure, read_private_up_to, refuse};
@@ -24,6 +26,7 @@ pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/market/agents", get(agents))
         .route("/market/apps", get(apps))
+        .route("/market/logo", get(logo))
         .route("/market/look", post(look))
         .route("/market/search", post(search))
         .route("/market/agents/{id}/install", post(install))
@@ -37,6 +40,20 @@ async fn agents(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
 
 async fn apps(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
     Ok(Json(app.market.apps_page().await?))
+}
+
+#[derive(Deserialize)]
+struct Of {
+    app: String,
+}
+
+/// The picture of who made an app that was found, or that there is none.
+async fn logo(State(app): State<Arc<App>>, Query(of): Query<Of>) -> Result<Response, Failure> {
+    Ok(match app.market.logo(&of.app).await? {
+        Known::Picture(logo) => ([(CONTENT_TYPE, logo.kind)], logo.bytes).into_response(),
+        Known::None => StatusCode::NO_CONTENT.into_response(),
+        Known::Nothing => StatusCode::SERVICE_UNAVAILABLE.into_response(),
+    })
 }
 
 #[derive(Deserialize)]

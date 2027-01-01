@@ -205,7 +205,8 @@ const marketProblem = nullOr(oneOf("unreachable", "busy", "strange", "fewer"));
 const marketField = shape({ name: text, about: text, required: flag, secret: flag, value: nullOr(text), before: text, after: text });
 const marketApp = shape({
   id: text, name: text, version: text, about: text, publisher: text, looksLike: nullOr(text), elsewhere: nullOr(text), website: openable, repository: openable,
-  ways: listOf(shape({ place: toolPlace, fields: named(marketField) })), left: listOf(text), hidden: flag, pick: flag,
+  ways: listOf(shape({ place: toolPlace, fields: named(marketField) })), left: listOf(text), hidden: flag,
+  pick: nullOr(shape({ category: text, developer: text, website: openable, privacy: openable, terms: openable, logo: text, examples: listOf(text) })),
 });
 export const readMarketApps = checked<MarketApps>("the apps of the marketplace", shape({ apps: distinct(marketApp), readAt: nullOr(number), problem: marketProblem }));
 const values: Check = (value) => typeof value === "object" && value !== null && !Array.isArray(value) && Object.values(value).every(text);

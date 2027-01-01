@@ -56,7 +56,7 @@ describe("what a server sends", () => {
   });
   it("is checked for the marketplace", () => {
     const field = { name: "KEY", about: "", required: true, secret: true, value: null, before: "", after: "" };
-    const app = { id: "com.example/mcp", name: "Example", version: "1", about: "", publisher: "example.com", looksLike: null, elsewhere: null, website: "https://example.com/", repository: null, ways: [{ place: { url: "https://mcp.example.com/" }, fields: [field] }], left: [], hidden: false, pick: true };
+    const app = { id: "com.example/mcp", name: "Example", version: "1", about: "", publisher: "example.com", looksLike: null, elsewhere: null, website: "https://example.com/", repository: null, ways: [{ place: { url: "https://mcp.example.com/" }, fields: [field] }], left: [], hidden: false, pick: { category: "coding", developer: "Example", website: "https://example.com", privacy: null, terms: null, logo: "example", examples: ["Do it"] } };
     const readApp = (value: unknown) => readMarketApps({ apps: [value], readAt: null, problem: null }).apps[0];
     strict(readApp, app);
     strict((value) => readApp({ ...app, ways: [{ place: app.ways[0]!.place, fields: [value] }] })!.ways[0]!.fields[0], field);

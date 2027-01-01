@@ -110,10 +110,27 @@ try {
   // Without an answer of the registry
   await page.click(id("rail-market"));
   await until("the list that came with ADE is there", async () => (await age()).includes("The registry has no answer") || (await age()).includes("the list that came with ADE"));
-  check("with the chosen apps", (await row("com.notion/mcp").count()) === 1 && (await count(page, `${id("market-available")} ${id("market-app")}`)) >= 15);
-  check("GitHub and GitLab are in the same list", (await count(page, `${id("market-available")} ${id("app")}`)) === 2);
+  const category = (name: string) => page.locator(`${id("market-category")}[data-name="${name}"]`);
+  check("with the chosen apps in their categories", (await count(page, id("market-category"))) === 8 && (await category("documents").locator(`${id("market-app")}[data-name="com.notion/mcp"]`).count()) === 1, await page.locator(`${id("market-category")} h2`).allTextContents());
+  check("GitHub and GitLab are the first of Coding", (await category("coding").locator(id("app")).count()) === 2 && (await category("coding").locator("li").count()) === 6);
+  await until("each of them has its logo", async () => (await page.locator(`${id("market-app")} img.app-icon`).evaluateAll((all) => all.length > 30 && all.every((one) => (one as HTMLImageElement).naturalWidth === 96))) && (await count(page, `${id("market-app")} .letter`)) === 0);
   await until("it says why it has no news", async () => /The registry|ADE can't read/.test(await age()));
   await shot(page, "1-apps");
+
+  // A category
+  await page.click(`${id("market-category")}[data-name="coding"] ${id("market-all")}`);
+  await until("a category has all of its apps", async () => (await count(page, `${id("market-available")} li`)) >= 14);
+  await shot(page, "1-coding");
+  await row("com.figma.mcp/mcp").locator(id("market-app-open")).click();
+  const information = () => textOf(page, id("app-facts"));
+  const ofFigma = await information();
+  check("the page of an app says who runs it", ["DeveloperFigma", "CategoryCoding", "Privacy policyfigma.com/legal/privacy", "Terms of servicefigma.com/legal/tos"].every((part) => ofFigma.includes(part)) && (await textOf(page, id("app-state"))) === "Not connected", ofFigma);
+  check("its examples have no button before it is connected", (await count(page, id("app-example"))) === 2 && (await count(page, id("app-example-start"))) === 0);
+  await shot(page, "1-figma");
+  await page.click(id("app-back"));
+  check("the way back leads to the category", (await textOf(page, `${id("market-page")} h1`)) === "Coding");
+  await page.click(id("app-back"));
+  await until("and then to all apps", async () => (await count(page, id("market-category"))) === 8);
 
   // Search
   await page.fill(id("market-search"), "ticket");
@@ -131,6 +148,7 @@ try {
     entry("io.github.acme/boxed", "Acme Boxed", { description: "Tickets, in a container", packages: [{ registryType: "oci", identifier: "docker.io/acme/boxed:1", transport: { type: "stdio" } }] }),
   ];
   replies.set(searchPath("ticket"), { body: JSON.stringify({ servers }) });
+  replies.set("/logos/github.com/acme.png?size=96", { body: readFileSync(join(import.meta.dirname, "../../../packages/ui/src/logos/mermaid.webp")) });
   for (const one of servers) replies.set(`/v0.1/servers/${encodeURIComponent(one.server.name)}/versions/latest`, { body: JSON.stringify(one) });
   await page.click(id("market-search-registry"));
   await until("the registry is asked", async () => (await textOf(page, id("market-searched"))) === "The registry has 4 for these words.");
@@ -138,6 +156,8 @@ try {
   check("a name like another one says so", (await said(row("io.github.somebody/notion"))).includes("Not notion.com"), await said(row("io.github.somebody/notion")));
   check("a hidden character is shown", (await said(row("example.storefront/mcp"))).includes("Store<U+202E>front"), await said(row("example.storefront/mcp")));
   check("nothing of a search is connected without a look", (await count(page, `${id("market-found")} ${id("market-connect")}`)) === 0);
+  await until("what it found has the picture of its publisher", async () => (await count(page, `${id("market-found")} [data-logo="github.com/acme"]`)) === 2);
+  check("one that looks like another has none, and nobody is asked for it", (await row("io.github.somebody/notion").locator(".letter").count()) === 1 && !asked.some((path) => path.startsWith("/logos/") && path.includes("somebody")));
   await shot(page, "2-found");
 
   // The page of an entry
@@ -175,6 +195,24 @@ try {
   await until("it is in the list once, as connected", async () => (await count(page, `${id("market-connected")} ${id("tool-app")}`)) === 1);
   await page.fill(id("market-search"), "acme tickets");
   check("and not as one that can be connected", (await row("io.github.acme/tickets").count()) === 0);
+
+  // A chosen app, and an example of it
+  script(join(bin, "npx"), `#!/bin/sh\nexec '${built("examples/fake_tools")}' stdio\n`);
+  await page.fill(id("market-search"), "brave");
+  await page.locator(id("market-available")).locator(id("market-connect")).click();
+  await page.fill(`${id("tool-field")}[data-name="BRAVE_API_KEY"] ${id("tool-field-value")}`, secret);
+  await page.click(id("tool-run"));
+  await until("the chosen one is made", async () => (await count(page, id("tool-made"))) === 1);
+  await page.click(`${id("tool-project")}[data-name="acme-api"] input`);
+  await page.click(id("tool-save"));
+  await until("it has its page, with its logo", async () => (await count(page, `${id("tool-page")} header [data-logo="brave"]`)) === 1 && (await information()).includes("DeveloperBrave"));
+  await shot(page, "7-brave");
+  await page.locator(id("app-example-start")).first().click();
+  await until("an example opens a new session", async () => (await page.inputValue(id("new-session-text"))) === "Use Brave Search: Search for this error message");
+  await page.fill(id("new-session-text"), "");
+  await page.click(id("rail-market"));
+  await until("the connected ones have their logos", async () => (await count(page, `${id("market-connected")} ${id("tool-app")} img.app-icon`)) === 2);
+  await shot(page, "7-connected-list");
 
   // Agents
   list(acme("1.0.0"), { id: "packed", name: "Packed", version: "2.1.0", description: "Comes from npm", authors: ["Acme Inc."], license: "MIT", distribution: { npx: { package: "@acme/packed@2.1.0" } } }, { id: "other-claude", name: "Claud\u0435 Agent", version: "9.0.0", description: "Looks like another one", authors: ["Somebody"], distribution: { npx: { package: "other-claude@9.0.0" } } });

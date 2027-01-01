@@ -586,9 +586,10 @@ export type MarketApp = {
   left: string[];
   /** Something in its texts was hidden. */
   hidden: boolean;
-  /** ADE has chosen it. */
-  pick: boolean;
+  /** What ADE says about one that it has chosen. */
+  pick: MarketPick | null;
 };
+export type MarketPick = { category: string; developer: string; website: string | null; privacy: string | null; terms: string | null; logo: string; examples: string[] };
 /** `readAt`: nothing for the list that came with ADE. */
 export type MarketApps = { apps: MarketApp[]; readAt: number | null; problem: MarketProblem | null };
 export type AgentWay =

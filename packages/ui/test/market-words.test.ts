@@ -1,11 +1,13 @@
-import type { AgentWay, MarketAgent, MarketApp } from "@ade/client";
+import type { AgentWay, MarketAgent, MarketApp, MarketPick } from "@ade/client";
+import { existsSync, readdirSync, readFileSync } from "node:fs";
 import { describe, expect, it } from "vitest";
-import { agentNeedsUser, agentState, agentWarnings, appTexts, appWarnings, entriesOf, hasAgent, hashText, isSameApp, listWords, openedAgent, searchMarket, sourceText, wayCommand } from "../src/market-words.ts";
+import { agentNeedsUser, agentState, agentWarnings, appTexts, appWarnings, CATEGORIES, categoryName, entriesOf, entryFinder, hasAgent, hashText, isSameApp, listWords, openedAgent, searchMarket, sourceText, wayCommand, webText } from "../src/market-words.ts";
 
 const app = (more: Partial<MarketApp> = {}): MarketApp => ({
   id: "io.github.acme/tickets", name: "Acme Tickets", version: "1.4.2", about: "Tickets of a team", publisher: "github.com/acme", looksLike: null, elsewhere: null,
-  website: null, repository: null, ways: [], left: [], hidden: false, pick: false, ...more,
+  website: null, repository: null, ways: [], left: [], hidden: false, pick: null, ...more,
 });
+const pick: MarketPick = { category: "coding", developer: "Acme", website: null, privacy: null, terms: null, logo: "acme", examples: [] };
 const npx = (version: string) => ({ command: "npx", args: ["-y", `@acme/tickets@${version}`] });
 const program: AgentWay = { kind: "program", url: "https://acme.example/acme.tar.gz", sha256: "ab", command: "bin/acme", args: ["--acp"], env: {} };
 const agent = (more: Partial<MarketAgent> = {}): MarketAgent => ({
@@ -39,7 +41,49 @@ describe("an app of the registry", () => {
     expect(appWarnings(app())).toEqual([]);
     expect(appWarnings(app({ looksLike: "notion.com", hidden: true, elsewhere: "tools.example" })).map((text) => text.slice(0, 20))).toEqual(["Not from notion.com. ", "Its texts have hidden", "From github.com/acme, "].map((text) => text.slice(0, 20)));
     // ADE has looked at this address before.
-    expect(appWarnings(app({ elsewhere: "tools.example", pick: true }))).toEqual([]);
+    expect(appWarnings(app({ elsewhere: "tools.example", pick }))).toEqual([]);
+  });
+});
+
+describe("a connected app", () => {
+  const ways = [{ place: { url: "https://acme.example/mcp" }, fields: [] }];
+  it("is known by its place, as the chosen one first", () => {
+    const [found, chosen] = [app({ ways }), app({ id: "example.acme/mcp", ways, pick })];
+    expect(entryFinder([found, chosen])({ url: "https://acme.example/mcp/" })).toBe(chosen);
+    expect(entryFinder([chosen, found])({ url: "https://acme.example/mcp" })).toBe(chosen);
+    expect(entryFinder([found])({ url: "https://acme.example/other" })).toBeUndefined();
+  });
+  it("is never one that uses the name of somebody else", () => {
+    const at = { url: "https://acme.example/mcp" };
+    const real = app({ id: "example.acme/mcp", ways });
+    for (const other of [{ looksLike: "notion.com" }, { elsewhere: "acme.example" }, { hidden: true }]) {
+      expect(entryFinder([app({ ways, ...other })])(at)).toBeUndefined();
+      expect(entryFinder([app({ ways, ...other }), real])(at)).toBe(real);
+    }
+  });
+  it("is nobody when two name the same package, and none of them is chosen", () => {
+    const ways = [{ place: npx("1.4.2"), fields: [] }];
+    const [one, other, chosen] = [app({ ways }), app({ ways, publisher: "github.com/somebody" }), app({ ways, pick })];
+    expect(entryFinder([one, { ...one, id: "io.github.acme/again" }])(npx("1.4.2"))).toBe(one);
+    expect(entryFinder([one, other])(npx("1.4.2"))).toBeUndefined();
+    expect(entryFinder([one, other, chosen])(npx("1.4.2"))).toBe(chosen);
+    expect(entryFinder([chosen, other])(npx("1.4.2"))).toBe(chosen);
+  });
+});
+
+describe("the chosen apps", () => {
+  const picks = JSON.parse(readFileSync(new URL("../../../crates/ade-daemon/src/market/picks.json", import.meta.url), "utf8")) as (MarketPick & { id: string })[];
+  const logos = new URL("../src/logos/", import.meta.url);
+  it("each have a category and a logo", () => {
+    expect(picks.filter(({ category }) => !CATEGORIES.some(([id]) => id === category))).toEqual([]);
+    expect(picks.filter(({ logo }) => !existsSync(new URL(`${logo}.webp`, logos)))).toEqual([]);
+    expect(CATEGORIES.filter(([id]) => !picks.some(({ category }) => category === id))).toEqual([]);
+  });
+  it("use every logo that is there", () => {
+    expect(readdirSync(logos).filter((file) => !picks.some(({ logo }) => file === `${logo}.webp`))).toEqual([]);
+  });
+  it("say where their pages are in short", () => {
+    expect([webText("https://www.acme.example/legal/privacy/"), webText("https://acme.example"), categoryName("data")]).toEqual(["acme.example/legal/privacy", "acme.example", "Data"]);
   });
 });
 

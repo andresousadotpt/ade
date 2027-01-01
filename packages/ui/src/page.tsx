@@ -32,10 +32,11 @@ export function moveFocus(event: KeyboardEvent, stops: HTMLElement[]): void {
   stops[stops.indexOf(document.activeElement as HTMLElement) + step]?.focus();
 }
 
-export function PageView({ name, about, live = false, action, testId, children }: { name: string; about: string; live?: boolean; action?: ReactNode; testId?: string; children: ReactNode }) {
+export function PageView({ name, about, live = false, back, action, testId, children }: { /** Above the name. */ back?: ReactNode; name: string; about: string; live?: boolean; action?: ReactNode; testId?: string; children: ReactNode }) {
   return (
     <section className="settings-page" data-testid="settings-page" aria-label={name}>
       <div data-testid={testId}>
+        {back}
         <header>
           <div>
             <h1>{name}</h1>

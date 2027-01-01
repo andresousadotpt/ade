@@ -1,24 +1,25 @@
-import type { AppTool, Server, ToolApp, ToolApps, ToolRule, ToolVersion } from "@ade/client";
+import type { AppTool, MarketApp, Server, ToolApp, ToolApps, ToolRule, ToolVersion } from "@ade/client";
 import { useState, type ReactNode } from "react";
 import { createPortal } from "react-dom";
-import { openMarket } from "./app.ts";
+import { newSessionWith } from "./app.ts";
+import { AppLogo } from "./app-logo.tsx";
+import { AppHead, Back, Examples, Information, pagesOf, type From } from "./app-parts.tsx";
 import { client } from "./core.ts";
 import { Icon } from "./icons.tsx";
+import { categoryName } from "./market-words.ts";
 import { SectionView, shown, words, type Row } from "./page.tsx";
 import { serverName } from "./server-words.ts";
 import { AddToolDialog, RenameToolDialog, RenewToolDialog, ToolAccountDialog } from "./tool-dialogs.tsx";
-import { commandText, letterOf, needsUser, placeText, projectsText, toolAccountName, toolAccountState, toolsText, whereText, withNews } from "./tool-words.ts";
+import { commandText, needsUser, placeText, projectsText, toolAccountName, toolAccountState, toolAppState, toolsText, whereText, withNews } from "./tool-words.ts";
 import { projectNames, whenWords } from "./variables.ts";
 
 // The page of a connected app, from the mockup 03.
 
-export const LetterIcon = ({ name }: { name: string }) => <span className="app-icon letter" aria-hidden="true">{letterOf(name)}</span>;
-
 const RULES: [ToolRule, string][] = [["allow", "Allow"], ["ask", "Ask"], ["block", "Block"]];
 type Open = { dialog: "add" | "rename" } | { dialog: "account" | "renew"; id: string };
-type Of = { server: Server; /** There are others. */ several: boolean; app: ToolApp; projects: ToolApps["projects"]; now: number; trouble: ReactNode; done: string; say: (said: string) => void };
+type Of = { server: Server; /** There are others. */ several: boolean; app: ToolApp; /** What the marketplace says about it. */ entry: MarketApp | undefined; from: From; projects: ToolApps["projects"]; now: number; trouble: ReactNode; done: string; say: (said: string) => void };
 
-export function ToolPage({ server, several, app, projects, now, trouble, done, say }: Of) {
+export function ToolPage({ server, several, app, entry, from, projects, now, trouble, done, say }: Of) {
   const [open, setOpen] = useState<Open>();
   const away = server.state !== "ready";
   const close = () => setOpen(undefined);
@@ -48,33 +49,29 @@ export function ToolPage({ server, several, app, projects, now, trouble, done, s
   });
   const chosen = open && "id" in open ? app.accounts.find(({ id }) => id === open.id) : undefined;
   const { place } = app;
+  const pick = entry?.pick;
   return (
     <section className="settings-page" data-testid="tool-page" data-name={app.name} aria-label={shown(app.name)}>
       <div>
-        <button type="button" className="quiet-button app-back" data-testid="app-back" onClick={() => openMarket("apps")}><Icon name="back" />Apps</button>
-        <header>
-          <LetterIcon name={app.name} />
-          <div>
-            <h1 className="code-order">{shown(app.name)}</h1>
-            <p className="code-order">{several ? `On ${where}, ${shown(placeText(place))}` : shown(placeText(place))}</p>
-          </div>
+        <Back to={from} />
+        <AppHead logo={<AppLogo name={app.name} app={entry} />} name={app.name} about={several ? `On ${where}, ${placeText(place)}` : placeText(place)} state={toolAppState(app)}>
           <button type="button" className="secondary" data-testid="tool-rename-open" disabled={away} onClick={() => show({ dialog: "rename" })}>Rename</button>
           <button type="button" className="primary with-icon" data-testid="tool-account-add" disabled={away} onClick={() => show({ dialog: "add" })}><Icon name="plus" />Add account</button>
-        </header>
-        <div className="app-parts">
-          <div>
+        </AppHead>
             {away && <p className="settings-note" role="status">{serverName(server)} is away. This is what it said last, and nothing can be changed now.</p>}
             <SectionView section={{ title: "Accounts", rows, note: <>{trouble}<p className="settings-note" role="status" data-testid="tool-done">{done}</p></> }} />
+            {pick && <Examples app={entry!} pick={pick} start={away ? undefined : (text) => newSessionWith(server.key, text)} />}
             <Rules server={server} app={app} away={away} />
-          </div>
-          <dl className="app-facts">
-            {several && <><dt>Server</dt><dd>{serverName(server)}</dd></>}
-            {"url" in place ? <><dt>Address</dt><dd className="code-order">{shown(place.url)}</dd></> : <><dt>Command</dt><dd className="code-order tool-fact">{shown(commandText(place.command, place.args))}</dd></>}
-            <dt>It says that it is</dt><dd className="code-order">{shown(`${app.says || "Nothing"}${app.version ? ` ${app.version}` : ""}`)}</dd>
-            <dt>Checked by</dt><dd>Nobody. Only you decided that you trust it</dd>
-            <dt>Sign-ins are kept</dt><dd>Encrypted on {where}. ADE gives them to no agent and to no other server</dd>
-          </dl>
-        </div>
+        <Information facts={[
+          pick != null && ["Developer", pick.developer],
+          pick != null && ["Category", categoryName(pick.category)],
+          several && ["Server", serverName(server)],
+          "url" in place ? ["Address", shown(place.url)] : ["Command", <code>{shown(commandText(place.command, place.args))}</code>],
+          ["It says that it is", shown(`${app.says || "Nothing"}${app.version ? ` ${app.version}` : ""}`)],
+          ["Checked by", "Nobody. Only you decided that you trust it"],
+          ["Sign-ins are kept", `Encrypted on ${where}. ADE gives them to no agent and to no other server`],
+          ...(pick ? pagesOf(pick) : []),
+        ]} />
       </div>
       {/* Not in the page, whose styles are for its own parts. */}
       {open && createPortal(

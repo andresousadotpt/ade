@@ -1087,6 +1087,12 @@ export class AdeClient {
   lookAtMarket = (what: "agents" | "apps", force = false): Promise<unknown> => this.#post("/market/look", { what, force });
   /** One app that a search found before. It can be gone. */
   lookAtMarketApp = (app: string): Promise<unknown> => this.#post("/market/look", { app });
+  /** The picture of who made an app that a search found. The server asks for it at the site of the publisher, and saves it. An error when that gave no answer. */
+  async marketLogo(app: string): Promise<Blob | undefined> {
+    const response = await this.#get(`/market/logo?app=${encodeURIComponent(app)}`);
+    const type = response.headers.get("content-type") ?? "";
+    return response.status === 200 && /^image\/[\w.+-]+$/.test(type) ? new Blob([await response.arrayBuffer()], { type }) : undefined;
+  }
   /** Sends these words to the registry. Gives the ids of what it found, which is saved. */
   searchMarket = async (words: string): Promise<string[]> => readFoundApps(await this.#post("/market/search", { text: words })).names;
   /** `print`: what the user saw. */

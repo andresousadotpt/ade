@@ -5,6 +5,19 @@ import { commandText, type Tone } from "./tool-words.ts";
 
 // What the app says about the lists of the marketplace. See docs/marketplace.md.
 
+/** The groups of the chosen apps, in their order. */
+export const CATEGORIES: readonly (readonly [id: string, name: string])[] = [
+  ["coding", "Coding"], ["data", "Data"], ["monitoring", "Monitoring"], ["productivity", "Productivity"],
+  ["documents", "Documents"], ["design", "Design"], ["research", "Research"], ["business", "Business"],
+];
+export const categoryName = (id: string): string => CATEGORIES.find(([one]) => one === id)?.[1] ?? "Other";
+
+/** "linear.app/privacy" */
+export function webText(url: string): string {
+  const to = URL.parse(url);
+  return to ? `${to.host.replace(/^www\./, "")}${to.pathname.replace(/\/$/, "")}` : url;
+}
+
 /** Where an app is, without the version of its package: the same app stays the same after an update. */
 export function placeKey(place: ToolPlace): string {
   if ("url" in place) return URL.parse(place.url)?.href.replace(/\/$/, "") ?? place.url;
@@ -17,6 +30,26 @@ export const isSameApp = (app: MarketApp, place: ToolPlace): boolean => {
   const key = placeKey(place);
   return app.ways.some((way) => placeKey(way.place) === key);
 };
+
+/**
+ * Finds what the lists know about a connected app. A chosen one comes first. Everybody can write the address or the
+ * package of somebody else in an entry. So another address only counts at the domain of its publisher, and another
+ * package only when nobody else names it.
+ */
+export function entryFinder(apps: MarketApp[]): (place: ToolPlace) => MarketApp | undefined {
+  const all = new Map<string, MarketApp | null>();
+  for (const app of apps) {
+    if (app.looksLike !== null || app.hidden) continue;
+    for (const { place } of app.ways) {
+      if (!app.pick && "url" in place && app.elsewhere !== null) continue;
+      const key = placeKey(place);
+      const before = all.get(key);
+      if (before === undefined || (app.pick && !before?.pick)) all.set(key, app);
+      else if (!app.pick && !before?.pick && before?.publisher !== app.publisher) all.set(key, null);
+    }
+  }
+  return (place) => all.get(placeKey(place)) ?? undefined;
+}
 
 /** What the dialog for connecting needs of it. */
 export const entriesOf = (app: MarketApp): Entry[] => app.ways.map(({ place, fields }) => ({

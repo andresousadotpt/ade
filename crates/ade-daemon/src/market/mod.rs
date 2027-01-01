@@ -3,10 +3,12 @@
 
 mod http;
 mod install;
+mod logos;
 mod names;
 mod read;
 mod unpack;
 
+use std::collections::hash_map::Entry;
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::{Path, PathBuf};
 use std::sync::{Arc, LazyLock, Mutex, Weak};
@@ -52,6 +54,22 @@ struct Pick {
     id: String,
     name: String,
     about: String,
+    #[serde(flatten)]
+    page: Page,
+}
+
+/// What ADE says on the page of a chosen app. The app knows the categories and has the logos.
+#[derive(Serialize, Deserialize)]
+struct Page {
+    category: String,
+    developer: String,
+    website: String,
+    #[serde(default)]
+    privacy: Option<String>,
+    #[serde(default)]
+    terms: Option<String>,
+    logo: String,
+    examples: Vec<String>,
 }
 
 fn shipped<T: for<'de> Deserialize<'de>>(json: &str) -> T {
@@ -67,6 +85,11 @@ fn picks() -> &'static [Pick] {
 /// The lists as they were when this version was made.
 fn own_agents() -> Value {
     shipped(include_str!("agents.json"))
+}
+
+/// The pictures of these agents, by their addresses.
+fn own_icons() -> HashMap<String, String> {
+    shipped(include_str!("agent-icons.json"))
 }
 
 fn own_apps() -> Vec<Value> {
@@ -173,8 +196,9 @@ impl Sites {
         let most = MAX_ICON as usize;
         let svg = async { self.ask(url).await?.bytes(most).await };
         let svg = within(PATIENCE, svg).await.ok()?;
-        let is_picture = svg.windows(4).any(|part| part == b"<svg");
-        is_picture.then(|| icon_address(&svg).ok()).flatten()
+        { logos::is_plain_drawing(&svg) }
+            .then(|| icon_address(&svg).ok())
+            .flatten()
     }
 
     /// One app by its name. Nothing when the registry has it no more.
@@ -284,6 +308,10 @@ pub struct Market {
     failed: Mutex<BTreeMap<String, (String, Value)>>,
     looking: [tokio::sync::Mutex<()>; 2],
     room: Arc<Semaphore>,
+    /// For the pictures of apps that were found.
+    logos: Semaphore,
+    /// The publishers that gave no answer, and since when.
+    silent: Mutex<HashMap<String, Instant>>,
     changes: watch::Sender<News>,
 }
 
@@ -303,6 +331,8 @@ impl Market {
             failed: Mutex::default(),
             looking: Default::default(),
             room: Arc::new(Semaphore::new(MAX_INSTALLS)),
+            logos: Semaphore::new(logos::AT_ONCE),
+            silent: Mutex::default(),
             changes: watch::Sender::new(News::default()),
         });
         if market.installs {
@@ -346,6 +376,13 @@ impl Market {
             found: BTreeMap::new(),
             icons: saved.icons,
         };
+        for (url, svg) in own_icons() {
+            if let Entry::Vacant(place) = lists.icons.entry(url)
+                && let Ok(icon) = icon_address(svg.as_bytes())
+            {
+                place.insert(icon);
+            }
+        }
         let from = |kind: &str| {
             let (at, body) = saved.lists.get(kind)?;
             Some((*at, serde_json::from_str::<Value>(body).ok()?))
@@ -728,12 +765,16 @@ impl Market {
 
     async fn apps_page(&self) -> Result<Value> {
         let lists = lock(self.lists().await?);
-        let chosen = lists.picks.iter().map(|entry| (entry, true));
-        let all = chosen.chain(lists.found.values().map(|entry| (entry, false)));
+        // `pick` is what ADE says about a chosen one.
+        let chosen = lists.picks.iter().map(|entry| {
+            let pick = picks().iter().find(|pick| pick.id == entry.id);
+            (entry, pick.map(|pick| &pick.page))
+        });
+        let all = chosen.chain(lists.found.values().map(|entry| (entry, None)));
         let all: Vec<_> = all
-            .map(|(entry, is_pick)| {
+            .map(|(entry, pick)| {
                 let mut entry = json!(entry);
-                entry["pick"] = is_pick.into();
+                entry["pick"] = json!(pick);
                 entry
             })
             .collect();
@@ -915,6 +956,31 @@ mod tests {
     #[test]
     fn the_files_that_come_with_ade_should_be_read() {
         assert_eq!(picks().len(), own_apps().len());
+        for (pick, answer) in picks().iter().zip(own_apps()) {
+            let entry = read::app(&answer).expect(&pick.id);
+            assert_eq!(entry.id, pick.id);
+            assert!(!entry.ways.is_empty(), "{} can't be connected", pick.id);
+            assert!(!entry.hidden, "{}", pick.id);
+            assert_eq!(pick.page.examples.len(), 2, "{}", pick.id);
+            let pages = [
+                Some(&pick.page.website),
+                pick.page.privacy.as_ref(),
+                pick.page.terms.as_ref(),
+            ];
+            for page in pages.into_iter().flatten() {
+                assert!(
+                    page.starts_with("https://") && Address::read(page).is_ok(),
+                    "{page}"
+                );
+            }
+        }
+        let icons = own_icons();
+        let agents = own_agents();
+        for entry in agents["agents"].as_array().unwrap() {
+            let icon = icons.get(entry["icon"].as_str().unwrap()).unwrap();
+            assert!(icon_address(icon.as_bytes()).is_ok());
+            assert!(logos::is_plain_drawing(icon.as_bytes()), "{entry}");
+        }
         let npm = |package: &str| read::Way::Npm {
             package: package.to_owned(),
             version: "1.0.0".to_owned(),

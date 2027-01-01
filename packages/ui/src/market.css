@@ -2,6 +2,10 @@
 .app-icon { display: grid; flex: none; place-items: center; width: 36px; height: 36px; border-radius: 8px; color: #181717; background: #fff; }
 .app-icon[data-app="gitlab"] { color: #fc6d26; }
 .app-icon svg { width: 22px; height: 22px; fill: currentColor; }
+img.app-icon { object-fit: contain; }
+/* These are whole tiles already. */
+img.app-icon.shipped { background: none; }
+.app-logo { display: grid; flex: none; }
 .apps { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px 40px; margin: 0; padding: 0; list-style: none; }
 .apps > li { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 48px; }
 .app-name { display: grid; flex: 1; min-width: 0; padding: 0; text-align: start; }
@@ -12,17 +16,28 @@
 /* Only the dot has a colour. */
 .apps .status > span { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .app-back { display: flex; align-items: center; gap: 8px; margin: -16px 0 18px -8px; }
-:is([data-testid="app-page"], [data-testid="tool-page"]) header { justify-content: start; }
-:is([data-testid="app-page"], [data-testid="tool-page"]) header > div { flex: 1; min-width: 0; }
-:is([data-testid="app-page"], [data-testid="tool-page"]) header .app-icon { width: 48px; height: 48px; border-radius: 10px; }
+.settings-page:is([data-testid="app-page"], [data-testid="tool-page"], [data-testid="market-entry"]) {
+  & header { justify-content: start; }
+  & header > div { flex: 1; min-width: 0; }
+  & header h1 { margin: 0; }
+  & header .app-icon { width: 48px; height: 48px; border-radius: 10px; font-size: 22px; }
+}
 [data-testid="app-page"] header .app-icon svg { width: 30px; height: 30px; }
-.app-parts { display: grid; grid-template-columns: minmax(0, 1fr) 200px; gap: 40px; }
-.app-facts { margin: 0; }
-.app-facts dt { font-size: 12.5px; line-height: 18px; color: var(--dim); }
-.app-facts dd { margin: 0 0 16px; overflow-wrap: anywhere; }
+.app-facts { margin: 0; padding: 6px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--raised); user-select: text; }
+.app-facts > div { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 12px; padding: 6px 0; }
+.app-facts dt { color: var(--dim); }
+.app-facts dd { margin: 0; overflow-wrap: anywhere; }
+.app-facts code { font: 12px/18px var(--mono); }
+.app-facts button { flex-direction: row-reverse; max-width: 100%; margin: 0; padding: 0; text-align: start; }
+.app-facts button .i { flex: none; }
+.app-title { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; }
+.app-state { max-width: 100%; padding: 2px 10px; border-radius: 99px; font-size: 12.5px; background: var(--control); }
+.app-state > span { color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.app-example p { white-space: normal; }
+.app-example .app-icon { width: 24px; height: 24px; border-radius: 6px; font-size: 12px; }
 @container (max-width: 760px) {
-  .apps, .app-parts { grid-template-columns: minmax(0, 1fr); }
-  .app-parts { gap: 8px; }
+  .apps, .app-facts > div { grid-template-columns: minmax(0, 1fr); }
+  .app-facts > div { gap: 0; }
 }
 .account-app { display: flex; align-items: center; gap: 12px; }
 .account-app p { margin: 0; }
@@ -38,8 +53,6 @@
 .app-icon.letter { font-size: 17px; line-height: 1; font-weight: 600; color: var(--text); background: var(--control); }
 [data-testid="tool-page"] header > div p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 [data-testid="tool-page"] header > button { flex: none; }
-[data-testid="tool-page"] header .app-icon { font-size: 22px; }
-.tool-fact { font: 12px/18px var(--mono); }
 .tool-note { margin: 0 0 6px; }
 .tool-rules .segments { background: var(--raised); }
 .tool-alert:empty { display: none; }
@@ -87,6 +100,8 @@
 .market-filters label:has(:focus-visible) { outline: 2px solid var(--info); outline-offset: 1px; }
 .market-filters input { position: absolute; opacity: 0; pointer-events: none; }
 .settings-page h2 > small { margin-inline-start: 6px; font-size: 13px; font-weight: 400; color: var(--dim); }
+[data-testid="market-category"] h2 { display: flex; align-items: baseline; }
+[data-testid="market-category"] h2 > button { margin: -4px -8px -4px auto; font-weight: 400; }
 .market-age { margin-top: 28px; }
 .market-agents { display: grid; margin: 0; padding: 0; list-style: none; }
 .market-agents > li { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 60px; content-visibility: auto; contain-intrinsic-size: auto 60px; }
@@ -112,6 +127,3 @@
 .market-way p { overflow-wrap: anywhere; white-space: normal; }
 .tool-field-about { display: block; color: var(--dim); }
 [data-testid="market-found"] > .settings-note { margin-bottom: 12px; }
-[data-testid="market-entry"] header { justify-content: start; }
-[data-testid="market-entry"] header > div { flex: 1; min-width: 0; }
-[data-testid="market-entry"] header .app-icon { width: 48px; height: 48px; border-radius: 10px; font-size: 22px; }

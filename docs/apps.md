@@ -25,7 +25,7 @@ Point 6 is for [connected apps](connected-apps.md). GitHub and GitLab give nothi
 
 ## The pages
 
-**Apps:** one row for each, with the number of accounts, or the name when there is only one. What needs the user is said here and beside **Apps** on the left: **Work: ends in 5 days**. An app without an account has **Connect**. Below are about 20 apps that ADE has chosen, and a search finds others in the [registry](marketplace.md). **Add an app** connects one by its address or command.
+**Apps:** one row for each, with the number of accounts, or the name when there is only one. What needs the user is said here and beside **Apps** on the left: **Work: ends in 5 days**. An app without an account has **Connect**. Below are 70 apps that ADE has chosen, in categories, and a search finds others in the [registry](marketplace.md). **Add an app** connects one by its address or command.
 
 **One app:** the accounts, who made it, its address, how the sign-in works, and where that is kept. Tools and rules are there when the app has some.
 

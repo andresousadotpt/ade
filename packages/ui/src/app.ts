@@ -164,9 +164,11 @@ export const openFile = (sessionId: string, path: string, line?: number): void =
   change({ files: { ...nextScreen.files, [sessionId]: { path, line } } });
   showTool("files");
 });
-export function closeFile(sessionId: string): void {
-  const { [sessionId]: _, ...files } = nextScreen.files;
-  change({ files });
+/** False when none was open. The screen can still show one then, until the next frame. */
+export function closeFile(sessionId: string): boolean {
+  const { [sessionId]: file, ...files } = nextScreen.files;
+  if (file) change({ files });
+  return file !== undefined;
 }
 
 export const openSettings = (page: PageId): void => withPart("Settings", () => change({ settings: page }));

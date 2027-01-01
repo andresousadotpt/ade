@@ -105,8 +105,7 @@ function Panel({ session }: { session: Session }) {
   const escape = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.nativeEvent.isComposing || (path === undefined && !searching)) return;
     event.preventDefault();
-    if (path !== undefined) closeFile(id);
-    else setQuery(undefined);
+    if (!closeFile(id)) setQuery(undefined);
   };
   const problem = list === "changed" ? changed?.problem : list === "found" ? found?.problem : undefined;
   const more = list === "changed" ? changed?.more : 0;

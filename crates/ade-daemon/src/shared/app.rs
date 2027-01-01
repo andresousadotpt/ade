@@ -124,7 +124,11 @@ struct Control {
 
 async fn control(State(app): State<Arc<App>>, body: Body) -> Result<Json<Value>, Failure> {
     let Control { machine, allowed } = read_private(body).await?;
-    app.shared.control(&machine, allowed).await?;
+    // Its own task. A request ends with its connection, and a no must count also when the app closes
+    // while something else is being saved.
+    let shared = Arc::clone(&app.shared);
+    let said = tokio::spawn(async move { shared.control(&machine, allowed).await });
+    said.await.map_err(anyhow::Error::from)??;
     Ok(done())
 }
 

@@ -413,6 +413,8 @@ async fn a_no_of_the_app_itself_should_count_after_another_failed_write() {
 async fn a_no_should_be_saved_later_when_its_app_closes_before_the_answer() {
     let server = Machine::new("hetzner-1");
     let pretend = let_in(&server, 7);
+    let pass = pass(&pretend);
+    let pass = pass.as_str().unwrap();
     let file = server.folder.path().join("ade.sqlite3");
     let other = rusqlite::Connection::open(&file).unwrap();
     other.execute_batch("BEGIN IMMEDIATE").unwrap();
@@ -428,7 +430,11 @@ async fn a_no_should_be_saved_later_when_its_app_closes_before_the_answer() {
             no.len()
         )
         .unwrap();
-        tokio::time::sleep(Duration::from_millis(500)).await;
+    }
+    let ends = Instant::now() + PATIENCE;
+    while get(server.port, "/about", pass) != 401 {
+        assert!(Instant::now() < ends, "the no never counted");
+        tokio::time::sleep(Duration::from_millis(10)).await;
     }
     tokio::time::sleep(Duration::from_secs(8)).await;
     other.execute_batch("ROLLBACK").unwrap();

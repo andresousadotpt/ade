@@ -122,8 +122,7 @@ impl Shared {
             self.changed();
             return Ok(());
         }
-        // First, so that a full disk cannot keep someone in. It can be the app that asks, and then
-        // this function ends with its connection. So everything that has to happen is said before.
+        // First, so that a full disk cannot keep someone in.
         (peer.control, peer.unsaved) = (false, true);
         self.unsaved.notify_one();
         self.changed();

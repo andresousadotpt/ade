@@ -120,9 +120,15 @@ pub enum Command {
 /// An error is for the user to read.
 pub type Reply = oneshot::Sender<Result<(), String>>;
 
+/// How many calls of an agent can wait until its session looks at them.
+const MAX_CALLS: usize = 16;
+
 struct Contact {
     agent: String,
     commands: mpsc::Sender<Command>,
+    /// Calls of the agent. They have their own queue, so that they never fill the one of the user,
+    /// who may want to stop it.
+    calls: mpsc::Sender<Command>,
     /// Since when its agent runs without work. Nothing if it works, or if there is no agent.
     idle: Arc<Mutex<Option<Instant>>>,
 }
@@ -473,8 +479,12 @@ impl Agents {
 
     /// Passes a command to a live session, and starts looking after it if nobody does yet.
     pub fn send(self: &Arc<Self>, id: &str, command: Command) -> Result<()> {
-        let commands = self.contact(id, None);
-        if commands.try_send(command).is_err() {
+        let (commands, calls) = self.contact(id, None);
+        let queue = match command {
+            Command::Tool { .. } => calls,
+            _ => commands,
+        };
+        if queue.try_send(command).is_err() {
             bail!("the server is too busy for this");
         }
         Ok(())
@@ -485,16 +495,18 @@ impl Agents {
         self: &Arc<Self>,
         id: &str,
         first: Option<(Transcript, Said, Instant)>,
-    ) -> mpsc::Sender<Command> {
+    ) -> (mpsc::Sender<Command>, mpsc::Sender<Command>) {
         let mut contacts = lock(&self.contacts);
         if let Some(contact) = contacts.get(id) {
-            return contact.commands.clone();
+            return (contact.commands.clone(), contact.calls.clone());
         }
         let (commands, queue) = mpsc::channel(64);
+        let (calls, called) = mpsc::channel(MAX_CALLS);
         let idle = Arc::default();
         let contact = Contact {
             agent: self.session(id).map(|s| s.agent).unwrap_or_default(),
             commands: commands.clone(),
+            calls: calls.clone(),
             idle: Arc::clone(&idle),
         };
         contacts.insert(id.to_owned(), contact);
@@ -506,9 +518,10 @@ impl Agents {
             id.to_owned(),
             Arc::clone(&look),
         ));
-        let conversation = Conversation::new(Arc::clone(self), id.to_owned(), queue, idle, look);
+        let conversation =
+            Conversation::new(Arc::clone(self), id.to_owned(), queue, called, idle, look);
         self.tasks.spawn(conversation.run(first));
-        commands
+        (commands, calls)
     }
 
     /// Ends the agent of a session that has no work. An error is for the user to read.

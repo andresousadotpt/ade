@@ -1,6 +1,6 @@
 import type { CommandAnswer, CommandRow, Place, SecretRow } from "@ade/client";
-import { memo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from "react";
-import { isLong } from "./approval.ts";
+import { memo, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from "react";
+import { useSession } from "./chat-header.tsx";
 import { client, entry } from "./core.ts";
 import { Back, Doubts } from "./doubts.tsx";
 import { showHidden } from "./hidden-characters.ts";
@@ -121,6 +121,23 @@ function PlaceMenu({ row, place, change, disabled }: { row: SecretRow; place: Pl
   );
 }
 
+/** Whether the end of a box was in view at least once, and not only in the part that one has to scroll to. */
+function useRead() {
+  const end = useRef<HTMLElement>(null);
+  const [read, setRead] = useState(false);
+  /** At least once, it was not. */
+  const [long, setLong] = useState(false);
+  useEffect(() => {
+    const observer = new IntersectionObserver((looks) => {
+      if (looks.some((look) => look.isIntersecting)) setRead(true);
+      else setLong(true);
+    });
+    observer.observe(end.current!);
+    return () => observer.disconnect();
+  }, []);
+  return { end, read, long };
+}
+
 const files = (count: number) => (count === 1 ? "1 file" : `${count.toLocaleString("en")} files`);
 
 /** The agent wants to run a command with secrets. The whole command is there, and Enter never allows it. */
@@ -128,11 +145,14 @@ function CommandCard({ sessionId, row }: { sessionId: string; row: CommandRow })
   const agent = useAgentName(sessionId);
   const { sending, off, problem, setProblem } = useAnswer(sessionId, row.id);
   const card = useRef<HTMLElement>(null);
-  const counts = useClickGuard(card, ".question-actions button", row.id);
+  // Changes on disk while the card is open are something new to decide on.
+  const changes = useSession(sessionId)?.changes ?? null;
+  const counts = useClickGuard(card, ".question-actions button", `${row.id} ${changes?.rev}`);
+  const { end, read, long } = useRead();
   const command = showHidden(row.command);
   const many = row.names.length > 1;
   const answer = (picked: CommandAnswer) => (event: MouseEvent) => {
-    if (!off && counts(event.nativeEvent)) void client.answerCommand(sessionId, row.id, picked).then((result) => { if (!result.ok) setProblem(result.message); });
+    if (!off && counts(event.nativeEvent)) void client.answerCommand(sessionId, row.id, picked, changes?.rev ?? null).then((result) => { if (!result.ok) setProblem(result.message); });
   };
   const noEnter = (event: KeyboardEvent) => {
     if (event.key === "Enter") event.preventDefault();
@@ -145,18 +165,19 @@ function CommandCard({ sessionId, row }: { sessionId: string; row: CommandRow })
           <h2>Run this with <span className="code-order">{words(list(row.names))}</span>?</h2>
           <p className="question-message">{agent} is asking. It uses the {many ? "values" : "value"} for {row.environment}</p>
         </div>
-        <pre className="ask-detail code-order open" data-testid="command-text" tabIndex={0} aria-label="The whole command">{command.text}</pre>
-        {isLong(command.text, true) && <p className="form-note">Scroll in the box to read all of it</p>}
+        <pre className="ask-detail code-order open" data-testid="command-text" tabIndex={0} aria-label="The whole command">{command.text}<i ref={end} className="text-end" aria-hidden /></pre>
+        {/* It stays, so that the buttons do not move at the end. */}
+        {long && <p className="form-note" data-testid="command-long">{read ? "This is the whole command" : "Scroll to the end of the command before you allow it"}</p>}
         {command.count > 0 && <p className="form-note warning">{command.count === 1 ? "1 hidden character is" : `${command.count} hidden characters are`} shown by code, such as {"<U+202E>"}</p>}
         <ul className="facts">
           {row.folder !== "" && <li><Icon name="folder" /><span>In <span className="code-order">{words(row.folder)}</span></span></li>}
           <li><Icon name="server" /><span>The server runs it, not {agent}</span></li>
           <li><Icon name="lock" /><span>{many ? "The values are" : "The value is"} removed from the output</span></li>
-          {row.changedFiles > 0 && (
+          {changes?.files !== 0 && (
             <li className="warn">
               <Icon name="alert" />
-              <span>{files(row.changedFiles)} changed in this session. Code in {row.changedFiles === 1 ? "it" : "them"} could reveal the {many ? "values" : "value"}</span>
-              {entry.seeChanges && <button type="button" className="secondary" data-testid="command-changes" onClick={entry.seeChanges}>See changes</button>}
+              <span>{changes ? `${files(changes.files)} changed in this session` : "Without Git, ADE can't tell which files changed"}. Code in {changes?.files === 1 ? "it" : "them"} could reveal the {many ? "values" : "value"}</span>
+              {changes && entry.seeChanges && <button type="button" className="secondary" data-testid="command-changes" onClick={entry.seeChanges}>See changes</button>}
             </li>
           )}
         </ul>
@@ -164,8 +185,8 @@ function CommandCard({ sessionId, row }: { sessionId: string; row: CommandRow })
       </div>
       <div className="question-actions to-end">
         <button type="button" className="refuse" data-testid="command-no" disabled={off} onClick={answer("no")}>{label("no", "Don't allow")}</button>
-        <button type="button" className="secondary" data-testid="command-session" title="The same command may run again without asking, until this session is settled or a value changes" disabled={off} onKeyDown={noEnter} onClick={answer("session")}>{label("session", "Allow in this session")}</button>
-        <button type="button" className="primary" data-testid="command-once" disabled={off} onKeyDown={noEnter} onClick={answer("once")}>{label("once", "Allow once")}</button>
+        <button type="button" className="secondary" data-testid="command-session" title="The same command may run again without asking, until you stop the agent, settle this session, or change a variable" disabled={off || !read} onKeyDown={noEnter} onClick={answer("session")}>{label("session", "Allow in this session")}</button>
+        <button type="button" className="primary" data-testid="command-once" disabled={off || !read} onKeyDown={noEnter} onClick={answer("once")}>{label("once", "Allow once")}</button>
       </div>
     </section>
   );

@@ -475,7 +475,7 @@ describe("questions", () => {
 
 describe("values and commands", () => {
   const secret = { kind: "secret", rowId: "v", name: "DATABASE_URL", reason: "to migrate", usedFor: null, environment: "development", project: "demo" } as const;
-  const command = { kind: "command", rowId: "c", command: "pnpm db:migrate", names: ["DATABASE_URL"] as string[], environment: "development", folder: "", changedFiles: 0, state: "waiting" } as const;
+  const command = { kind: "command", rowId: "c", command: "pnpm db:migrate", names: ["DATABASE_URL"] as string[], environment: "development", folder: "", state: "waiting" } as const;
   const VALUE = "made-up-value-1234";
 
   it("sends a value once, and keeps it nowhere", async () => {
@@ -510,9 +510,9 @@ describe("values and commands", () => {
     const away = connect({ fetch: async (input, init) => { if (init?.method === "POST") throw new TypeError("no"); return fetch(input, init); } });
     away.open("s1");
     await until(() => away.card("s1") !== undefined && away.canAnswer("s1"));
-    expect(await away.answerCommand("s1", "c", "once")).toEqual({ ok: false, message: "The server did not answer" });
+    expect(await away.answerCommand("s1", "c", "once", null)).toEqual({ ok: false, message: "The server did not answer" });
     expect(away.picked("s1", "c")).toBeUndefined();
-    expect(await client.answerCommand("s1", "c", "once")).toEqual({ ok: true });
+    expect(await client.answerCommand("s1", "c", "once", null)).toEqual({ ok: true });
     await until(() => client.card("s1") === undefined);
     expectSameRows(client, "s1");
   });

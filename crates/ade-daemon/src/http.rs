@@ -711,6 +711,8 @@ async fn answer_secret(
 #[derive(Deserialize)]
 struct AnswerCommand {
     answer: Approval,
+    /// Of the changed files that the user saw with the command. Nothing without Git.
+    changes: Option<i64>,
 }
 
 async fn answer_command(
@@ -718,12 +720,22 @@ async fn answer_command(
     Path((id, row_id)): Path<(String, String)>,
     body: Body,
 ) -> Result<Json<Value>, Failure> {
-    let AnswerCommand { answer } = read_private(body).await?;
+    let AnswerCommand { answer, changes } = read_private(body).await?;
     if !matches!(
         open_row(&app, &id, &row_id).await?,
         Some(store::OwnRow::Command)
     ) {
         return Err(not_found("request"));
+    }
+    if answer != Approval::No {
+        changes::refresh(&app.agents, &id).await;
+        let session = app.agents.session(&id);
+        let now = session.and_then(|session| session.changes);
+        if now.map(|now| now.rev) != changes {
+            let message =
+                "Files have changed since this was shown. Look at them, and then answer again";
+            return Err(Failure(StatusCode::BAD_REQUEST, message.to_owned()));
+        }
     }
     answer_row(&app, &id, |reply| Command::Approve {
         row_id,

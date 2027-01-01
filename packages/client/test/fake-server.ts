@@ -103,6 +103,11 @@ export class FakeServer {
       const row = this.rows(id!).find((r) => r.id === rowId);
       if (row?.type !== "secret" && row?.type !== "command") return [404, { error: "This is not there any more" }];
       if (row.state !== "waiting") return [409, { error: "This is not open any more" }];
+      const changes = this.about.get(id!)?.changes ?? null;
+      if (row.type === "command" && body.answer !== "no" && body.changes !== (changes?.rev ?? null)) {
+        this.tell(id!, { changes });
+        return [400, { error: "Files have changed since this was shown. Look at them, and then answer again" }];
+      }
       if (row.type === "secret") {
         const answer = body as SecretAnswer;
         if (answer.result !== "declined") this.values.set(row.id, answer.value);
@@ -305,7 +310,7 @@ export class FakeServer {
         rows.push({ ...base, type: "ask", title: e.title, detail: e.detail, detailBytes: e.detailBytes, options: e.options, state: "open", answer: null });
       else if (e.kind === "question") rows.push({ ...base, type: "question", message: e.message, fields: e.fields, state: "open", content: null });
       else if (e.kind === "secret") rows.push({ ...base, type: "secret", name: e.name, reason: e.reason, usedFor: e.usedFor, environment: e.environment, project: e.project, state: "waiting", savedFor: null });
-      else if (e.kind === "command") rows.push({ ...base, type: "command", command: e.command, names: e.names, environment: e.environment, folder: e.folder, changedFiles: e.changedFiles, state: e.state, exitCode: null, ms: null, hidden: 0 });
+      else if (e.kind === "command") rows.push({ ...base, type: "command", command: e.command, names: e.names, environment: e.environment, folder: e.folder, state: e.state, exitCode: null, ms: null, hidden: 0 });
       else if (e.kind === "notice") rows.push({ ...base, type: "notice", level: e.level, text: e.text, ...(e.action ? { action: e.action } : {}) });
       else {
         const row = find(e.rowId);

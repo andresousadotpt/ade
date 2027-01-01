@@ -65,9 +65,20 @@ pub async fn run(job: Job) -> Done {
     let mut kept = Kept::default();
     let (stop, time) = (job.stop.clone(), job.time);
     let in_use = Arc::clone(&job.in_use);
+    // Without the end of the output, its last characters can be the start of a secret.
+    let mut cut = true;
     let (exit_code, end) = match start(job) {
         Ok((group, output)) => {
-            let end = follow(&group, output, &stop, time, &mut filter, &mut kept).await;
+            let end = follow(
+                &group,
+                output,
+                &stop,
+                time,
+                &mut filter,
+                &mut kept,
+                &mut cut,
+            )
+            .await;
             (group.end().await, end)
         }
         Err(error) => {
@@ -77,7 +88,7 @@ pub async fn run(job: Job) -> Done {
     };
     drop(in_use);
     let mut rest = Vec::new();
-    filter.finish(&mut rest);
+    filter.finish(cut, &mut rest);
     kept.push(&rest);
     let mut output = kept.into_text();
     if matches!(end, End::TimeIsUp) {
@@ -120,6 +131,7 @@ async fn follow(
     time: Duration,
     filter: &mut Filter,
     kept: &mut Kept,
+    cut: &mut bool,
 ) -> End {
     let ended = group.ended();
     let ended = async move {
@@ -146,7 +158,10 @@ async fn follow(
                     clean.clear();
                 }
                 // It can go on without its output.
-                _ => open = false,
+                end => {
+                    open = false;
+                    *cut = end.is_err();
+                }
             },
         }
     }
@@ -277,6 +292,10 @@ mod tests {
                 .ends_with("[ADE ended this command after 1 min]")
         );
         assert!(!alive(&slow) && !slow.stopped);
+
+        // A part of a secret, because the rest did not come in time.
+        let part = run_here("printf 'x made-up-'; sleep 60", second, &never).await;
+        assert!(part.output.starts_with("x [TOKEN hidden]\n"));
 
         let stop = CancellationToken::new();
         let (stopped, ()) = tokio::join!(run_here(&endless, long, &stop), async {

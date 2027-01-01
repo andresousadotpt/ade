@@ -97,15 +97,20 @@ pub async fn watch(agents: Arc<Agents>, session: String, wake: Arc<Notify>) {
     let work = async {
         loop {
             wake.notified().await;
-            if let Err(error) = look(&agents, &session).await {
-                log(format_args!("{session}: cannot see the changes: {error:#}"));
-            }
+            refresh(&agents, &session).await;
             tokio::time::sleep(PAUSE).await;
         }
     };
     tokio::select! {
         () = agents.stop.cancelled() => {}
         () = work => {}
+    }
+}
+
+/// Looks now, when a decision depends on it. If that is not possible, the last counts stay.
+pub async fn refresh(agents: &Agents, session: &str) {
+    if let Err(error) = look(agents, session).await {
+        log(format_args!("{session}: cannot see the changes: {error:#}"));
     }
 }
 

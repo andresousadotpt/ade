@@ -27,6 +27,7 @@ use crate::secret::{MAX_VALUE, Secret};
 use crate::store::{Store, now_ms};
 use crate::{log, project};
 
+const STAYS_SECRET: &str = "A secret cannot become plain, because plain values are shown";
 const KEY_FILE: &str = "variables.key";
 const MAX_KEY_FILE: u64 = 64 * 1024;
 /// How many variables one request can add, and how many there can be.
@@ -303,6 +304,12 @@ impl Variables {
             let names = exists.iter().map(|new| new.name.clone()).collect();
             return Ok(Err(Refusal::Exists(names)));
         }
+        let shows = |new: &&New| {
+            new.kind == Kind::Plain && same(new).is_some_and(|old| old.kind == Kind::Secret)
+        };
+        if let Some(new) = new.iter().find(shows) {
+            return bad(&format!("{}: {STAYS_SECRET}", new.name));
+        }
         if known.len() + new.len() - exists.len() > MAX_VARIABLES {
             return bad("There is room for 1,000 variables. Delete some first");
         }
@@ -346,7 +353,7 @@ impl Variables {
             return bad("Give a new value or a kind");
         }
         if entry.kind == Kind::Secret && kind == Some(Kind::Plain) {
-            return bad("A secret cannot become plain, because plain values are shown");
+            return bad(STAYS_SECRET);
         }
         let value = match value {
             Some(value) => value,

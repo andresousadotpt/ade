@@ -219,6 +219,7 @@ button.chip:hover { background: #444444; }
 .value-card .question-body { grid-auto-rows: max-content; gap: 10px; }
 .value-card .ask-detail { flex: none; margin: 0; }
 .value-card .ask-detail.open { max-height: 200px; }
+.text-end { display: block; height: 1px; margin-top: -1px; }
 .value-card .question-body > [data-testid="secret-value"] { margin-top: -4px; }
 .value-card .question-actions .refuse { margin: 0; }
 .question-actions.to-end { justify-content: flex-end; }

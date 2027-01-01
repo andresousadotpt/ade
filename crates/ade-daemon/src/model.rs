@@ -455,7 +455,6 @@ pub enum EventBody {
         names: Vec<String>,
         environment: Environment,
         folder: String,
-        changed_files: usize,
         state: CommandState,
     },
     CommandStart {
@@ -560,7 +559,6 @@ pub enum RowBody {
         exit_code: Option<i32>,
         ms: Option<u64>,
         hidden: usize,
-        changed_files: usize,
     },
     Notice {
         level: Level,

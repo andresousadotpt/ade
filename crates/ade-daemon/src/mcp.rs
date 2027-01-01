@@ -30,6 +30,7 @@ use tokio_util::sync::CancellationToken;
 
 use crate::App;
 use crate::agents::{Command, lock};
+use crate::changes;
 use crate::http::{host_is_local, refuse};
 use crate::model::Environment;
 
@@ -443,6 +444,10 @@ fn read_call(params: &str) -> Result<Result<ToolCall, String>, &'static str> {
 /// goes on.
 async fn ask_session(app: &App, session: &str, call: ToolCall, until: Instant) -> Answer {
     const BUSY: &str = "ADE is busy. Call this again";
+    if matches!(call, ToolCall::Run(_)) {
+        // The user reads next to the command how many files have changed.
+        let _ = timeout_at(until, changes::refresh(&app.agents, session)).await;
+    }
     let (reply, told) = oneshot::channel();
     let sent = app.agents.send(session, Command::Tool { call, reply });
     if sent.is_err() {

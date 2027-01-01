@@ -1214,7 +1214,6 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             names,
             environment,
             folder,
-            changed_files,
             state,
         } => {
             let row = RowBody::Command {
@@ -1226,7 +1225,6 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
                 exit_code: None,
                 ms: None,
                 hidden: 0,
-                changed_files: *changed_files,
             };
             insert_row(conn, num, session, row_id, seq, ts, &row)?;
         }

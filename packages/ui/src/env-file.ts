@@ -30,7 +30,19 @@ export function readEnv(text: string): EnvFile {
     if (/^\s*(#|$)/.test(text)) continue;
     const start = START.exec(text);
     const found = start && valueAt(source, end - text.length + start[0].length, end);
-    if (!found) {
+    const ownLine = found?.end === end;
+    if ((!found || ownLine) && /-----BEGIN/.test(text) && !/-----END/.test(text)) {
+      // A key without quotes. Its lines can look like names with a value, and names are shown.
+      for (let last = false; ; line++) {
+        unread.push(line - 1);
+        if (last || at >= source.length) break;
+        const next = lineEnd(source, at);
+        last = source.slice(at, next).includes("-----END");
+        at = next + 1;
+      }
+      continue;
+    }
+    if (!found || (ownLine && isRest(start[1]!, found.value))) {
       unread.push(here);
       continue;
     }
@@ -43,6 +55,10 @@ export function readEnv(text: string): EnvFile {
   }
   return { entries: [...entries.values()], unread };
 }
+
+/** The last line of something in Base64, which ends with one or two `=`. */
+const isRest = (name: string, value: string): boolean =>
+  value === "=" || (value === "" && /[a-z]/.test(name) && /[A-Z]/.test(name) && (/\d/.test(name) || name.length >= 20));
 
 const lineEnd = (source: string, from: number): number => {
   const end = source.indexOf("\n", from);

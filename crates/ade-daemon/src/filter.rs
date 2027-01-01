@@ -1,9 +1,10 @@
 //! Removes secrets from the output of a command, before anyone stores it, sends it or reads it.
 //!
-//! For each secret, this makes a list of the forms in which programs print a value: as it is, as
-//! Base64, in an address, as hexadecimal digits and in JSON. Every place in the output is compared
-//! with every form. Places that overlap are removed together, so that nothing is left over when one
-//! secret is a part of another one.
+//! For each secret, this looks for the value as it is, as Base64 and as hexadecimal digits. In all
+//! three, each character can also be written as in an address (`%2B`, and `+` for a space) or as in
+//! a JSON text (`\n`, `\u002b`), in any mixture, because programs do not agree on what they write
+//! in this way. Every place in the output is compared. Places that overlap are removed together, so
+//! that nothing is left over when one secret is a part of another one.
 //!
 //! Output comes in pieces of any size. A place is decided only when enough of what follows it is
 //! there, so the size of the pieces never changes the result.
@@ -11,7 +12,8 @@
 //! This prevents accidents. A program that wants to show a secret can always change it into a form
 //! that is not in the list.
 
-use std::ops::Range;
+use std::cmp::Reverse;
+use std::collections::HashSet;
 
 use base64::Engine;
 use base64::prelude::{BASE64_STANDARD_NO_PAD, BASE64_URL_SAFE_NO_PAD};
@@ -21,24 +23,28 @@ use crate::secret::Secret;
 
 /// Shorter values and lines stay, because removing them would damage normal text.
 const MIN_LENGTH: usize = 8;
-/// Forms are found by this much of their start. No form is shorter than that.
-const START: usize = MIN_LENGTH;
 /// How much output is collected between two searches.
 const PIECE: usize = 64 * 1024;
+/// When the output was cut, a secret can have begun at its end. Fewer characters than this stay,
+/// because nearly every text ends with the first letter of something.
+const MIN_BEGUN: usize = 3;
 
 struct Form {
     /// Which secret it belongs to.
     secret: usize,
-    text: Zeroizing<Vec<u8>>,
+    /// The first two characters of the text.
+    start: [char; 2],
+    text: Zeroizing<String>,
     encoding: Encoding,
 }
 
 #[derive(Clone, Copy, PartialEq, Eq, PartialOrd, Ord)]
 enum Encoding {
     Plain,
-    /// Programs break long lines of this, so one line break in the middle does not count.
+    /// Small letters in the form, and any in the output. Programs break long lines of this, so one
+    /// line break in the middle does not count.
     Hex,
-    /// The same.
+    /// Lines can be broken, too.
     Base64 {
         /// The next character still holds bits of the secret.
         open: bool,
@@ -50,8 +56,10 @@ pub struct Filter {
     names: Vec<String>,
     /// Sorted by their text.
     forms: Vec<Form>,
-    /// Whether a form starts with this byte.
-    starts: [bool; 256],
+    /// How they start.
+    starts: HashSet<[char; 2]>,
+    /// Whether a form starts with this character. All that are not ASCII count as the last one.
+    first: [bool; 129],
     /// Output that is not decided yet.
     held: Zeroizing<Vec<u8>>,
     /// How much must follow a place before it can be decided.
@@ -59,6 +67,15 @@ pub struct Filter {
     /// How much at the start of `held` belongs to a place that was already removed.
     covered: usize,
     hidden: usize,
+}
+
+/// What a form and a place in the output have in common.
+enum Found {
+    Nothing,
+    /// All of it, up to here.
+    Whole(usize),
+    /// The output ends after this many characters of it.
+    Begun(usize),
 }
 
 impl Filter {
@@ -71,18 +88,18 @@ impl Filter {
                 add_forms(&mut forms, secret, value);
             }
         }
-        forms.retain(|form| form.text.len() >= START);
         forms.sort_by(|a, b| (&*a.text, a.encoding).cmp(&(&*b.text, b.encoding)));
         forms.dedup_by(|a, b| a.text == b.text && a.encoding == b.encoding);
-        let mut starts = [false; 256];
+        let mut first = [false; 129];
         for form in &forms {
-            starts[usize::from(form.text[0])] = true;
+            first[place_of(form.start[0])] = true;
         }
         let ahead = forms.iter().map(Form::longest).max().unwrap_or(0);
         Self {
             names,
+            starts: forms.iter().map(|form| form.start).collect(),
             forms,
-            starts,
+            first,
             // Never grows, because growing would leave a copy behind.
             held: Zeroizing::new(Vec::with_capacity(ahead + PIECE)),
             ahead,
@@ -108,29 +125,31 @@ impl Filter {
             self.held.extend_from_slice(now);
             piece = later;
             if self.held.len() == self.ahead + PIECE {
-                self.decide(PIECE, out);
+                self.decide(PIECE, false, out);
             }
         }
     }
 
-    /// Gives the rest.
-    pub fn finish(&mut self, out: &mut Vec<u8>) {
-        self.decide(self.held.len(), out);
+    /// Gives the rest. `cut` means that more would have come, so that a secret can have begun at
+    /// the end.
+    pub fn finish(&mut self, cut: bool, out: &mut Vec<u8>) {
+        self.decide(self.held.len(), cut, out);
     }
 
     /// All of a text at once.
     pub fn clean(&mut self, text: &str) -> String {
         let mut out = Vec::new();
         self.push(text.as_bytes(), &mut out);
-        self.finish(&mut out);
+        self.finish(false, &mut out);
         String::from_utf8_lossy(&out).into_owned()
     }
 
     /// Decides the first `count` places of `held`, and forgets them.
-    fn decide(&mut self, count: usize, out: &mut Vec<u8>) {
+    fn decide(&mut self, count: usize, cut: bool, out: &mut Vec<u8>) {
         let mut covered = self.covered;
         for at in 0..count {
-            if let Some((end, secret)) = self.longest_at(at)
+            let found = self.longest_at(at, cut);
+            if let Some((end, secret)) = found
                 && end > covered
             {
                 out.extend_from_slice(format!("[{} hidden]", self.names[secret]).as_bytes());
@@ -148,104 +167,254 @@ impl Filter {
         self.held.truncate(left);
     }
 
-    /// The end of the longest form that starts here, and its secret.
-    fn longest_at(&self, at: usize) -> Option<(usize, usize)> {
+    /// The end of the longest form that starts here, and its secret. With `cut`, it can go on
+    /// after the end of the output.
+    fn longest_at(&self, at: usize, cut: bool) -> Option<(usize, usize)> {
         let held = &self.held[..];
-        if !self.starts[usize::from(held[at])] {
-            return None;
-        }
-        // The next characters as they are, and without a line break between them.
-        let (mut plain, mut joined) = (Zeroizing::new([0; START]), Zeroizing::new([0; START]));
-        let straight = held.get(at..at + START);
-        if let Some(straight) = straight {
-            plain.copy_from_slice(straight);
-        }
-        let mut place = at;
-        let mut whole = true;
-        for (index, byte) in joined.iter_mut().enumerate() {
-            if index > 0 {
-                place = after_break(held, place);
+        let mut longest = None;
+        for (one, next) in chars_at(held, at) {
+            if !self.first[place_of(one)] {
+                continue;
             }
-            match held.get(place) {
-                Some(&found) => *byte = found,
-                None => whole = false,
+            for place in [Some(next), after_break(held, next)].into_iter().flatten() {
+                for (two, _) in chars_at(held, place) {
+                    for form in self.starting_with([one, two]) {
+                        let end = match form.compare(held, at) {
+                            Found::Whole(end) => end,
+                            Found::Begun(count) if cut && count >= MIN_BEGUN => held.len(),
+                            _ => continue,
+                        };
+                        longest = longest.max(Some((end, Reverse(form.secret))));
+                    }
+                }
             }
-            place += 1;
         }
-        let plain = straight.map(|_| (&plain[..], false));
-        let joined = (whole && plain.is_none_or(|(plain, _)| *plain != joined[..]))
-            .then_some((&joined[..], true));
-        let found = [plain, joined].into_iter().flatten();
-        found
-            .flat_map(|(start, only_broken)| {
-                let forms = &self.forms[self.starting_with(start)];
-                forms
-                    .iter()
-                    .filter(move |form| !only_broken || form.encoding != Encoding::Plain)
-            })
-            .filter_map(|form| Some((form.end_at(held, at)?, form.secret)))
-            .max_by_key(|(end, secret)| (*end, std::cmp::Reverse(*secret)))
+        longest.map(|(end, Reverse(secret))| (end, secret))
     }
 
-    fn starting_with(&self, start: &[u8]) -> Range<usize> {
-        let from = self
-            .forms
-            .partition_point(|form| &form.text[..START] < start);
-        let to = self
-            .forms
-            .partition_point(|form| &form.text[..START] <= start);
-        from..to
+    /// The forms with these two characters at the start, where letters of hexadecimal digits can be
+    /// large.
+    fn starting_with(&self, start: [char; 2]) -> impl Iterator<Item = &Form> {
+        let small = start.map(|c| c.to_ascii_lowercase());
+        let starts = [Some(start), (small != start).then_some(small)];
+        let known = starts.into_iter().flatten();
+        known
+            .filter(|start| self.starts.contains(start))
+            .flat_map(|start| {
+                let from = self.forms.partition_point(|form| form.start < start);
+                self.forms[from..]
+                    .iter()
+                    .take_while(move |form| form.start == start)
+            })
     }
 }
 
+/// The place of a character in `Filter::first`. Large and small letters have the same one.
+fn place_of(c: char) -> usize {
+    (c.to_ascii_lowercase() as usize).min(128)
+}
+
 impl Form {
-    /// Where this form ends, if it starts at `at`.
-    fn end_at(&self, held: &[u8], at: usize) -> Option<usize> {
-        if self.encoding == Encoding::Plain {
-            let end = at + self.text.len();
-            return (held.get(at..end)? == &self.text[..]).then_some(end);
-        }
-        let mut place = at;
-        for (index, byte) in self.text.iter().enumerate() {
-            if index > 0 {
-                place = after_break(held, place);
+    fn new(secret: usize, encoding: Encoding, text: Zeroizing<String>) -> Option<Self> {
+        let mut chars = text.chars();
+        let start = [chars.next()?, chars.next()?];
+        (text.len() >= MIN_LENGTH).then_some(Self {
+            secret,
+            start,
+            text,
+            encoding,
+        })
+    }
+
+    fn compare(&self, held: &[u8], at: usize) -> Found {
+        // The same output can be read in two ways: `\\` is two characters, or one in a JSON text.
+        let mut places = vec![at];
+        let mut next = Vec::new();
+        let mut begun = None;
+        for (count, wanted) in self.text.chars().enumerate() {
+            for place in places.drain(..) {
+                let broken = (count > 0 && self.encoding != Encoding::Plain)
+                    .then(|| after_break(held, place))
+                    .flatten();
+                for place in [Some(place), broken].into_iter().flatten() {
+                    let ends = self.step(held, place, wanted, &mut next);
+                    if ends {
+                        begun = Some(count);
+                    }
+                }
             }
-            if held.get(place) != Some(byte) {
-                return None;
+            next.sort_unstable();
+            next.dedup();
+            std::mem::swap(&mut places, &mut next);
+            if places.is_empty() {
+                return begun.map_or(Found::Nothing, Found::Begun);
             }
-            place += 1;
         }
-        if self.encoding == (Encoding::Base64 { open: true }) {
-            let is_digit = |byte: &u8| byte.is_ascii_alphanumeric() || b"+/-_".contains(byte);
-            if held.get(place).is_some_and(is_digit) {
-                place += 1;
-            }
-            let end = held.len().min(place + 2);
-            place += held[place..end]
-                .iter()
-                .take_while(|&&byte| byte == b'=')
-                .count();
-        }
-        Some(place)
+        let end = places.into_iter().max().unwrap_or(at);
+        Found::Whole(match self.encoding {
+            Encoding::Base64 { open: true } => after_last_digit(held, end),
+            _ => end,
+        })
+    }
+
+    /// Adds the places after this character, and says whether the output ends in the middle of it.
+    fn step(&self, held: &[u8], place: usize, wanted: char, next: &mut Vec<usize>) -> bool {
+        let fits = |c: char| match self.encoding {
+            Encoding::Hex => c.eq_ignore_ascii_case(&wanted),
+            _ => c == wanted,
+        };
+        next.extend(
+            chars_at(held, place)
+                .filter(|(c, _)| fits(*c))
+                .map(|(_, end)| end),
+        );
+        let rest = &held[place..];
+        rest.len() < LONGEST_CHAR && is_begun(rest, wanted)
     }
 
     /// The most that this form can take in the output.
     fn longest(&self) -> usize {
         match self.encoding {
-            Encoding::Plain => self.text.len(),
-            // Two characters for a line break after each one, and the end.
-            Encoding::Hex | Encoding::Base64 { .. } => self.text.len() * 3 + 3,
+            Encoding::Plain => self.text.chars().map(longest_char).sum(),
+            // With a line break after each one, and the end.
+            Encoding::Hex | Encoding::Base64 { .. } => {
+                self.text.len() * (longest_char('=') + 4) + 3 * longest_char('=')
+            }
         }
     }
 }
 
-/// Skips one line break.
-fn after_break(held: &[u8], place: usize) -> usize {
-    match held.get(place..) {
-        Some([b'\r', b'\n', ..]) => place + 2,
-        Some([b'\n', ..]) => place + 1,
-        _ => place,
+/// `\ud83d\ude00` or `%F0%9F%98%80`.
+const LONGEST_CHAR: usize = 12;
+
+fn longest_char(c: char) -> usize {
+    (6 * c.len_utf16()).max(3 * c.len_utf8())
+}
+
+/// What can stand at this place, and where it ends: the character itself, and the one that it means
+/// in an address or in a JSON text.
+fn chars_at(held: &[u8], at: usize) -> impl Iterator<Item = (char, usize)> {
+    let rest = held.get(at..).unwrap_or_default();
+    let meant = match rest.first() {
+        Some(b'+') => Some((' ', 1)),
+        Some(b'%') => from_address(rest),
+        Some(b'\\') => from_json(rest),
+        _ => None,
+    };
+    [first_char(rest), meant]
+        .into_iter()
+        .flatten()
+        .map(move |(c, length)| (c, at + length))
+}
+
+fn first_char(bytes: &[u8]) -> Option<(char, usize)> {
+    let &first = bytes.first()?;
+    if first.is_ascii() {
+        return Some((first.into(), 1));
     }
+    let length = match first {
+        0xc0..0xe0 => 2,
+        0xe0..0xf0 => 3,
+        _ => 4,
+    };
+    let text = std::str::from_utf8(bytes.get(..length)?).ok()?;
+    Some((text.chars().next()?, length))
+}
+
+fn hex(digits: &[u8]) -> Option<u32> {
+    let all = digits.iter().all(u8::is_ascii_hexdigit);
+    let digits = std::str::from_utf8(digits).ok().filter(|_| all)?;
+    u32::from_str_radix(digits, 16).ok()
+}
+
+/// Reads `%2B`, and all parts of `%C3%B6`.
+fn from_address(rest: &[u8]) -> Option<(char, usize)> {
+    let mut bytes = Zeroizing::new([0; 4]);
+    let mut count = 0;
+    for part in rest.chunks(3).take(4) {
+        let [b'%', digits @ ..] = part else { break };
+        if digits.len() < 2 {
+            break;
+        }
+        let Some(byte) = hex(digits) else { break };
+        bytes[count] = u8::try_from(byte).ok()?;
+        count += 1;
+    }
+    let (c, length) = first_char(&bytes[..count])?;
+    Some((c, 3 * length))
+}
+
+/// Reads `\n`, `\u002b`, and both parts of `\ud83d\ude00`.
+fn from_json(rest: &[u8]) -> Option<(char, usize)> {
+    let c = match rest.get(1)? {
+        b'u' => {
+            let unit = |from: usize| match rest.get(from..from + 6)? {
+                [b'\\', b'u', digits @ ..] => u16::try_from(hex(digits)?).ok(),
+                _ => None,
+            };
+            let first = unit(0)?;
+            let units = [first, unit(6).unwrap_or_default()];
+            let c = char::decode_utf16(units).next()?.ok()?;
+            return Some((c, 6 * c.len_utf16()));
+        }
+        b'n' => '\n',
+        b'r' => '\r',
+        b't' => '\t',
+        b'b' => '\u{8}',
+        b'f' => '\u{c}',
+        &c @ (b'"' | b'\\' | b'/') => c.into(),
+        _ => return None,
+    };
+    Some((c, 2))
+}
+
+/// The output ends here, or in the middle of one way to write this character.
+fn is_begun(rest: &[u8], wanted: char) -> bool {
+    if rest.is_empty() {
+        return true;
+    }
+    let begins = |written: &str| {
+        rest.len() < written.len() && written.as_bytes()[..rest.len()].eq_ignore_ascii_case(rest)
+    };
+    let mut buffer = Zeroizing::new([0; 4]);
+    let plain = wanted.encode_utf8(&mut *buffer);
+    match rest[0] {
+        b'%' => {
+            let written: String = plain.bytes().map(|byte| format!("%{byte:02x}")).collect();
+            begins(&Zeroizing::new(written))
+        }
+        // Alone, it can begin all of them.
+        b'\\' if rest.len() == 1 => true,
+        b'\\' => {
+            let units = wanted.encode_utf16(&mut [0; 2]).to_vec();
+            let written: String = units.iter().map(|unit| format!("\\u{unit:04x}")).collect();
+            begins(&Zeroizing::new(written))
+        }
+        _ => begins(plain),
+    }
+}
+
+/// After one line break, if there is one. In a JSON text it is written as letters.
+fn after_break(held: &[u8], place: usize) -> Option<usize> {
+    let rest = held.get(place..)?;
+    [&b"\r\n"[..], b"\n", b"\\r\\n", b"\\n"]
+        .iter()
+        .find(|end| rest.starts_with(end))
+        .map(|end| place + end.len())
+}
+
+/// Base64 can have one more digit that holds a part of the secret, and then up to two `=`.
+fn after_last_digit(held: &[u8], mut place: usize) -> usize {
+    let after = |place: usize, fits: fn(char) -> bool| {
+        let fitting = chars_at(held, place).filter(|(c, _)| fits(*c));
+        fitting.map(|(_, end)| end).max()
+    };
+    let digit = |c: char| c.is_ascii_alphanumeric() || "+/-_".contains(c);
+    place = after(place, digit).unwrap_or(place);
+    for _ in 0..2 {
+        place = after(place, |c| c == '=').unwrap_or(place);
+    }
+    place
 }
 
 /// The value, and each of its lines, when they are long enough.
@@ -262,14 +431,18 @@ fn parts(value: &str) -> Vec<&str> {
 }
 
 fn add_forms(forms: &mut Vec<Form>, secret: usize, value: &str) {
-    let mut add = |encoding, text: Vec<u8>| {
-        forms.push(Form {
-            secret,
-            text: Zeroizing::new(text),
-            encoding,
-        });
+    let mut add = |encoding, text: String| {
+        forms.extend(Form::new(secret, encoding, Zeroizing::new(text)));
     };
-    add(Encoding::Plain, value.as_bytes().to_vec());
+    add(Encoding::Plain, value.to_owned());
+
+    let mut digits = String::with_capacity(2 * value.len());
+    for byte in value.bytes() {
+        digits.extend(
+            [byte >> 4, byte & 15].map(|digit| char::from(b"0123456789abcdef"[usize::from(digit)])),
+        );
+    }
+    add(Encoding::Hex, digits);
 
     // In Base64, the same text looks different at each of three positions. Only the characters that
     // hold nothing but bits of the secret are in the form.
@@ -280,89 +453,9 @@ fn add_forms(forms: &mut Vec<Form>, secret: usize, value: &str) {
             let first = (before * 8).div_ceil(6);
             let last = padded.len() * 8 / 6;
             let open = last < text.len();
-            add(
-                Encoding::Base64 { open },
-                text.as_bytes()[first..last].to_vec(),
-            );
+            add(Encoding::Base64 { open }, text[first..last].to_owned());
         }
     }
-
-    for digits in [b"0123456789abcdef", b"0123456789ABCDEF"] {
-        add(
-            Encoding::Hex,
-            value.bytes().flat_map(|byte| pair(digits, byte)).collect(),
-        );
-        // Programs do not agree on the characters that an address may have as they are.
-        for kept in [
-            "-_.~",
-            "-_.!~*'()",
-            "*-._ ",
-            "-_.!~*'();/?:@&=+$,#",
-            "-_.~/",
-        ] {
-            let mut text = Vec::with_capacity(value.len() * 3);
-            for byte in value.bytes() {
-                if byte == b' ' && kept.contains(' ') {
-                    text.push(b'+');
-                } else if byte.is_ascii_alphanumeric() || kept.as_bytes().contains(&byte) {
-                    text.push(byte);
-                } else {
-                    text.push(b'%');
-                    text.extend(pair(digits, byte));
-                }
-            }
-            add(Encoding::Plain, text);
-        }
-        for (only_ascii, escaped) in [
-            (false, ""),
-            (true, ""),
-            (false, "/"),
-            (true, "/"),
-            (false, "<>&"),
-            (true, "<>&"),
-        ] {
-            add(Encoding::Plain, json(value, digits, only_ascii, escaped));
-        }
-    }
-}
-
-fn pair(digits: &[u8; 16], byte: u8) -> [u8; 2] {
-    [byte >> 4, byte & 15].map(|digit| digits[usize::from(digit)])
-}
-
-/// The inside of a JSON text. `/` in `escaped` gets a backslash, and the others their number.
-fn json(value: &str, digits: &[u8; 16], only_ascii: bool, escaped: &str) -> Vec<u8> {
-    let mut text = Vec::with_capacity(value.len() * 6);
-    for c in value.chars() {
-        let short = match c {
-            '"' | '\\' => Some(c),
-            '/' if escaped.contains('/') => Some(c),
-            '\n' => Some('n'),
-            '\r' => Some('r'),
-            '\t' => Some('t'),
-            '\u{8}' => Some('b'),
-            '\u{c}' => Some('f'),
-            _ => None,
-        };
-        if let Some(short) = short {
-            text.extend([b'\\', short as u8]);
-        } else if c.is_control() && c.is_ascii() && c != '\u{7f}'
-            || escaped.contains(c)
-            || only_ascii && !c.is_ascii()
-        {
-            for unit in c.encode_utf16(&mut [0; 2]) {
-                text.extend(b"\\u");
-                text.extend(
-                    unit.to_be_bytes()
-                        .iter()
-                        .flat_map(|&byte| pair(digits, byte)),
-                );
-            }
-        } else {
-            text.extend(c.encode_utf8(&mut [0; 4]).bytes());
-        }
-    }
-    text
 }
 
 #[cfg(test)]
@@ -392,7 +485,7 @@ mod tests {
             for piece in pieces {
                 filter.push(piece, &mut out);
             }
-            filter.finish(&mut out);
+            filter.finish(false, &mut out);
             (String::from_utf8_lossy(&out).into_owned(), filter.hidden())
         };
         let whole = run(&[output]);
@@ -441,6 +534,83 @@ mod tests {
             let expected = ("before [DATABASE_URL hidden] after\n".to_owned(), 1);
             assert_eq!(clean(&[("DATABASE_URL", URL)], output.as_bytes()), expected);
         }
+    }
+
+    #[test]
+    fn programs_should_write_characters_as_they_like() {
+        for (value, output) in [
+            ("my pass~word 99", "my+pass~word+99"),
+            ("my pass*word 99", "my+pass%2Aword+99"),
+            ("a[b]|c^d \"e\"fgh", "a[b]|c^d%20%22e%22fgh"),
+            ("c2VjcmV0LXZhbHVl==", "c2VjcmV0LXZhbHVl\\u003d\\u003D"),
+            ("abc+def/ghi+jkl", "abc\\u002Bdef/ghi\\u002bjkl"),
+            ("made-up-token", "6D6164652d75702D746f6B656e"),
+            ("wörd 😀 value", "w\\u00F6rd%20\\ud83d\\uDE00 value"),
+            ("wörd 😀 value", "w%c3%B6rd %F0%9f%98%80+value"),
+            ("a\\b\\\\c\\d%41x", "a\\\\b\\\\\\\\c\\d%2541x"),
+            ("a\\b\\\\c\\d%41x", "a\\b\\\\c\\d%41x"),
+            ("line one\nline two", "line one\\nline two"),
+        ] {
+            let found = clean(&[("X", value)], format!("<{output}>").as_bytes());
+            assert_eq!(found, ("<[X hidden]>".to_owned(), 1), "{output}");
+        }
+        // Base64 in an address, and with the line breaks of a JSON text.
+        let value = "~~~???>>>~~~???>>>~";
+        let text = BASE64_STANDARD.encode(value);
+        let broken = format!("{}\\n{}", &text[..10], &text[10..]);
+        for output in [
+            text.replace('+', "%2B")
+                .replace('/', "%2f")
+                .replace('=', "%3D"),
+            text.replace('+', "\\u002B").replace('=', "\\u003d"),
+            broken,
+        ] {
+            let found = clean(&[("X", value)], format!("<{output}>").as_bytes());
+            assert_eq!(found, ("<[X hidden]>".to_owned(), 1), "{output}");
+        }
+    }
+
+    #[test]
+    fn the_start_of_a_secret_should_go_when_the_output_was_cut() {
+        let list = secrets(&[("TOKEN", "made-up=töken"), ("OTHER", "something else")]);
+        let cut = |output: &str| {
+            let mut filter = filter(&list);
+            let mut out = Vec::new();
+            filter.push(output.as_bytes(), &mut out);
+            filter.finish(true, &mut out);
+            String::from_utf8_lossy(&out).into_owned()
+        };
+        for begun in [
+            "mad",
+            "made-up",
+            "made-up=t",
+            "made-up%3",
+            "made-up%3Dt%C",
+            "made-up\\",
+            "made-up\\u00",
+            "made-up=t\\u00F",
+            "6d6164",
+            "6D61646",
+            "bWFkZS1",
+        ] {
+            assert_eq!(cut(&format!("x {begun}")), "x [TOKEN hidden]", "{begun}");
+        }
+        for stays in [
+            "x ma",
+            "x made-down",
+            "x made-up%4",
+            "x made-up=t\\n",
+            "made it",
+        ] {
+            assert_eq!(cut(stays), stays);
+        }
+        assert_eq!(cut("made-up=töken"), "[TOKEN hidden]");
+        // Between two bytes of one character.
+        let mut filter = filter(&list);
+        let mut out = Vec::new();
+        filter.push(&"made-up=tö".as_bytes()[..10], &mut out);
+        filter.finish(true, &mut out);
+        assert!(!out.starts_with(b"made"));
     }
 
     #[test]
@@ -554,7 +724,7 @@ mod tests {
         for piece in output.as_bytes().chunks(70_001) {
             filter.push(piece, &mut out);
         }
-        filter.finish(&mut out);
+        filter.finish(false, &mut out);
         let expected = format!("{}[URL hidden]\n", "x".repeat(997)).repeat(500);
         assert!(out == expected.as_bytes());
         assert_eq!(filter.hidden(), 500);

@@ -121,7 +121,7 @@ pub struct Requests {
     /// Values only for this session. They win over every other one.
     values: HashMap<(String, Option<Environment>), (Arc<Secret>, Stamp)>,
     /// Commands that may run again, for as long as these values stay the same.
-    allowed: Vec<(Task, Vec<Stamp>)>,
+    allowed: Vec<(Task, Stamps)>,
     /// When the last requests came.
     times: VecDeque<Instant>,
     last_stamp: u64,
@@ -169,7 +169,14 @@ impl Requests {
 struct Values {
     plain: Vec<(String, Arc<Secret>)>,
     secrets: Vec<(String, Arc<Secret>)>,
-    stamps: Vec<Stamp>,
+    stamps: Stamps,
+}
+
+/// Which values a command had. Plain ones count too, because they can change what it does.
+#[derive(Clone, Default, PartialEq)]
+struct Stamps {
+    secrets: Vec<Stamp>,
+    plain: Vec<(String, Stamp)>,
 }
 
 fn now(answer: Answer) -> Told {
@@ -419,8 +426,6 @@ impl Conversation {
         }
         let allowed = (self.requests.allowed.iter())
             .any(|(other, stamps)| *other == task && *stamps == values.stamps);
-        let session = self.agents.session(&self.id);
-        let changes = session.and_then(|session| session.changes);
         let row_id = row_id(COMMAND);
         let shown = shown_command(&task, &values);
         let mut open = OpenCommand {
@@ -440,7 +445,6 @@ impl Conversation {
             names: open.task.names.clone(),
             environment: open.task.environment,
             folder: visible_line(&open.task.folder.to_string_lossy()).into_owned(),
-            changed_files: changes.map_or(0, |changes| changes.files),
             state: if allowed {
                 CommandState::Running
             } else {
@@ -516,7 +520,7 @@ impl Conversation {
         let mut values = Values {
             plain: Vec::new(),
             secrets: Vec::new(),
-            stamps: Vec::new(),
+            stamps: Stamps::default(),
         };
         let mut missing = Vec::new();
         for name in &task.names {
@@ -535,7 +539,7 @@ impl Conversation {
                     ..
                 }) => {
                     values.secrets.push((name.clone(), Arc::clone(value)));
-                    values.stamps.push(stamp.clone());
+                    values.stamps.secrets.push(stamp.clone());
                 }
                 _ => missing.push(name.as_str()),
             }
@@ -548,6 +552,7 @@ impl Conversation {
         }
         for (name, usable) in usable {
             if let (Kind::Plain, Some(value)) = (usable.kind, usable.value) {
+                values.stamps.plain.push((name.clone(), usable.stamp));
                 values.plain.push((name, value));
             }
         }
@@ -567,10 +572,14 @@ impl Conversation {
             names: open.task.names.clone(),
             exit_code: None,
         };
-        let ids = values.stamps.iter().filter_map(|stamp| match stamp {
-            Stamp::Saved { id, .. } => Some(id.clone()),
-            Stamp::Session(_) => None,
-        });
+        let ids = values
+            .stamps
+            .secrets
+            .iter()
+            .filter_map(|stamp| match stamp {
+                Stamp::Saved { id, .. } => Some(id.clone()),
+                Stamp::Session(_) => None,
+            });
         let agents = Arc::clone(&self.agents);
         let num = agents.variables.used(note, ids.collect()).await;
         let num = num.map_err(|error| {
@@ -821,13 +830,15 @@ impl Conversation {
 
     // ---- The end of requests ----
 
-    /// Gives up everything that is open. A command that runs gets its last row when it has ended.
+    /// Gives up everything that is open, and what was allowed for later. A command that runs gets
+    /// its last row when it has ended.
     pub(super) fn cancel_requests(&mut self) {
         let told = |waiters: Waiters| {
             for waiter in waiters {
                 let _ = waiter.send(Answer::ok(STOPPED));
             }
         };
+        self.requests.allowed.clear();
         for open in std::mem::take(&mut self.requests.secrets) {
             self.end_secret(&open.row_id, SecretState::Cancelled, None);
             told(open.waiters);
@@ -856,7 +867,6 @@ impl Conversation {
             }
         }
         self.requests.values.clear();
-        self.requests.allowed.clear();
         self.save_now().await
     }
 

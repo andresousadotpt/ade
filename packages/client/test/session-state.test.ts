@@ -54,7 +54,7 @@ describe("folding events into rows", () => {
   it("builds values and commands, and never forgets one that waits", () => {
     const { state } = empty();
     const secret = { kind: "secret", rowId: "s", name: "DATABASE_URL", reason: "to migrate", usedFor: null, environment: "development", project: "acme-api" } as const;
-    const command = { kind: "command", rowId: "c", command: "pnpm db:migrate", names: ["DATABASE_URL"] as string[], environment: "development", folder: "", changedFiles: 2, state: "waiting" } as const;
+    const command = { kind: "command", rowId: "c", command: "pnpm db:migrate", names: ["DATABASE_URL"] as string[], environment: "development", folder: "", state: "waiting" } as const;
     const events: AdeEvent[] = [{ seq: 1, ts: 5, ...secret }, { seq: 2, ts: 5, ...command }, ...Array.from({ length: 400 }, (_, i): AdeEvent => ({ seq: i + 3, ts: 0, kind: "notice", rowId: `n${i}`, level: "info", text: "x" }))];
     for (const event of events) state.apply(event);
     state.trim(400, 200);
@@ -70,7 +70,7 @@ describe("folding events into rows", () => {
     again.apply({ seq: 404, ts: 0, kind: "command_start", rowId: "c" });
     expect([again.row(1), again.card]).toMatchObject([{ state: "running" }, undefined]);
     again.apply({ seq: 405, ts: 0, kind: "command_end", rowId: "c", state: "done", exitCode: 0, ms: 90, hidden: 1 });
-    expect(again.row(1)).toMatchObject({ state: "done", exitCode: 0, ms: 90, hidden: 1, changedFiles: 2 });
+    expect(again.row(1)).toMatchObject({ state: "done", exitCode: 0, ms: 90, hidden: 1 });
     expect(again.tail().open).toBeUndefined();
   });
 

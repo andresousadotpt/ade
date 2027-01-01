@@ -497,8 +497,9 @@ export class AdeClient {
     return this.#answerCard(sessionId, rowId, answer.result, "secrets", answer);
   }
   /** Lets the server run a command with secrets, or not. */
-  answerCommand(sessionId: string, rowId: string, answer: CommandAnswer): Promise<PromptResult> {
-    return this.#answerCard(sessionId, rowId, answer, "commands", { answer });
+  /** `changes` is the `rev` of the changed files that the user saw with it. */
+  answerCommand(sessionId: string, rowId: string, answer: CommandAnswer, changes: number | null): Promise<PromptResult> {
+    return this.#answerCard(sessionId, rowId, answer, "commands", { answer, changes });
   }
   async #answerCard(sessionId: string, rowId: string, picked: string, kind: "secrets" | "commands", body: object): Promise<PromptResult> {
     const view = this.#views.get(sessionId);

@@ -792,7 +792,7 @@ async function chat(): Promise<void> {
     await page.fill(id("composer"), "");
 
     // Values and commands with secrets are answered on the computer
-    server.add("limits", { kind: "command", rowId: "c0", command: "pnpm db:check", names: ["DATABASE_URL"], environment: "development", folder: "", changedFiles: 0, state: "running" },
+    server.add("limits", { kind: "command", rowId: "c0", command: "pnpm db:check", names: ["DATABASE_URL"], environment: "development", folder: "", state: "running" },
       { kind: "command_end", rowId: "c0", state: "done", exitCode: 0, ms: 1_200, hidden: 1 },
       { kind: "user", rowId: "ade-1", text: "DATABASE_URL is available", from: "ade" },
       { kind: "secret", rowId: "v1", name: "STRIPE_TEST_KEY", reason: "to run the checkout tests", usedFor: "pnpm test checkout", environment: "development", project: "acme-api" });
@@ -802,7 +802,7 @@ async function chat(): Promise<void> {
     check("the phone says where to answer, and has no field for it", ((await asked.textContent()) ?? "").endsWith("needs STRIPE_TEST_KEYAnswer this on your computer") && (await asked.locator("input, textarea, button").count()) === 0 && (await page.locator(id("secret-value")).count()) === 0, await asked.textContent());
     check("the lines fit on the phone, and can be touched", (await fits(page)) && (await small(page, 44, ".rows")).length === 0 && (await page.locator(".variable-line").count()) === 3, await small(page, 44, ".rows"));
     await shot(page, "7-phone-value");
-    server.add("limits", { kind: "secret_end", rowId: "v1", state: "declined", savedFor: null }, { kind: "command", rowId: "c1", command: "pnpm db:migrate", names: ["DATABASE_URL"], environment: "development", folder: "", changedFiles: 0, state: "waiting" });
+    server.add("limits", { kind: "secret_end", rowId: "v1", state: "declined", savedFor: null }, { kind: "command", rowId: "c1", command: "pnpm db:migrate", names: ["DATABASE_URL"], environment: "development", folder: "", state: "waiting" });
     server.tell("limits", { status: "needs_you", waiting: "command" });
     await page.locator(id("command-card")).waitFor();
     check("a command neither", (await page.locator(`${id("command-card")} button`).count()) === 0);

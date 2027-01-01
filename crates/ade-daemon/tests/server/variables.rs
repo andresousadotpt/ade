@@ -8,6 +8,7 @@ use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 
 use crate::agents::{Chat, Home, notices, text};
+use crate::changes::repository;
 use crate::support::{Answer, assert_ends, folder_contains, is_alive, raw};
 use crate::worktrees::{copies, task};
 
@@ -130,6 +131,12 @@ async fn variables_should_be_kept_without_showing_a_secret() {
     assert_eq!(exists.status, 409);
     assert_eq!(exists.json()["names"], json!([NAME]));
     assert_eq!(add(&home, &both[..1], true).status, 200);
+
+    // What was secret is never shown.
+    let plain = variable(NAME, "plain", "x", Some(&project));
+    let refused = add(&home, &[plain], true);
+    assert_eq!(refused.status, 400);
+    assert!(refused.body.contains("DATABASE_URL: A secret cannot"));
 
     // Wrong requests, and none of the answers repeats the value.
     let id = variables[0]["id"].as_str().unwrap();
@@ -328,10 +335,7 @@ async fn a_late_answer_should_reach_the_agent_as_a_message() {
         (&ask["state"], &ask["names"]),
         (&json!("waiting"), &json!([NAME]))
     );
-    assert_eq!(
-        (&ask["folder"], &ask["changedFiles"]),
-        (&json!(""), &json!(0))
-    );
+    assert_eq!(ask["folder"], "");
     chat.hears("is waiting").await;
     assert_eq!(chat.session()["waiting"], "command");
     chat.accept(&ask, json!({ "answer": "once" }));
@@ -488,8 +492,44 @@ async fn a_command_should_run_only_as_it_was_approved() {
     assert_eq!(ask["state"], "waiting");
     chat.accept(&ask, json!({ "answer": "session" }));
     chat.is("done").await;
+    // A plain value can change what a command does, too.
+    add(&home, &[variable("PORT", "plain", "5000", None)], true);
+    chat.send(&call).await;
+    let ask = chat.event("command").await;
+    assert_eq!(ask["state"], "waiting");
+    chat.accept(&ask, json!({ "answer": "session" }));
+    chat.is("done").await;
     chat.send(&call.replace("exit 3", "exit 4")).await;
     assert_eq!(chat.event("command").await["state"], "waiting");
+}
+
+#[tokio::test]
+async fn a_command_should_wait_when_files_changed_after_it_was_shown() {
+    let home = Home::new(&[]);
+    let project = repository(&home);
+    add(&home, &[variable(NAME, "secret", VALUE, None)], false);
+    let mut chat = home.start("hello").await;
+    chat.is("done").await;
+
+    // Right before the agent asks. The card shows it without waiting for the next look.
+    std::fs::write(project.join("src/a.txt"), "new\n").unwrap();
+    chat.send("with-secret DATABASE_URL true").await;
+    let ask = chat.event("command").await;
+    let shown = chat.session()["changes"].clone();
+    assert_eq!(shown["files"], 1);
+
+    std::fs::write(project.join("src/b.txt"), "new\n").unwrap();
+    let yes = |rev: &Value| json!({ "answer": "session", "changes": rev });
+    for old in [&shown["rev"], &Value::Null] {
+        let refused = chat.decide(&ask, yes(old));
+        assert_eq!(refused.status, 400);
+        assert!(refused.body.contains("Files have changed"));
+    }
+    assert_eq!(chat.row(&ask)["state"], "waiting");
+    let now = chat.session()["changes"].clone();
+    assert_eq!(now["files"], 2);
+    chat.accept(&ask, yes(&now["rev"]));
+    chat.hears("exit code 0").await;
 }
 
 #[tokio::test]
@@ -559,6 +599,52 @@ async fn a_stop_should_also_cancel_in_the_middle_of_a_turn() {
     chat.stop().await;
     chat.is("done").await;
     assert_eq!(chat.row(&ask)["state"], "cancelled");
+}
+
+#[tokio::test]
+async fn a_stop_between_turns_should_end_what_was_allowed() {
+    let home = Home::new(&[]);
+    add(&home, &[variable(NAME, "secret", VALUE, None)], false);
+    let mut chat = home.start("tool-token").await;
+    let said = text(&chat.done().await);
+    let auth = format!("Bearer {}", said.split_once(' ').unwrap().1);
+    let run = "with-secret DATABASE_URL true";
+    chat.send(run).await;
+    let ask = chat.event("command").await;
+    chat.accept(&ask, json!({ "answer": "session" }));
+    chat.is("done").await;
+    assert!(text(&chat.say(run).await).contains("exit code 0"));
+
+    // Work in the background calls many times, and the stop gets through.
+    let port = home.server.port;
+    let call = move |auth: &str, tool: &str, arguments: Value| {
+        let params = json!({ "name": tool, "arguments": arguments });
+        let body = json!({ "jsonrpc": "2.0", "id": 1, "method": "tools/call", "params": params });
+        let headers = [("Host", "127.0.0.1"), ("Authorization", auth)];
+        raw(port, "POST", "/mcp", &headers, &body.to_string())
+    };
+    let calls: Vec<_> = (0..100)
+        .map(|_| {
+            let auth = auth.clone();
+            std::thread::spawn(move || call(&auth, "list_variables", json!({})).status)
+        })
+        .collect();
+    chat.stop().await;
+    for call in calls {
+        assert_eq!(call.join().unwrap(), 200);
+    }
+    let again = json!({ "shell_command": "true", "names": [NAME] });
+    let mut answer = call(&auth, "run_with_secrets", again.clone()).body;
+    // The stop takes another way than the call, so the call can be first.
+    while answer.contains("exit code 0") {
+        answer = call(&auth, "run_with_secrets", again.clone()).body;
+    }
+    assert!(answer.contains("stopped"), "{answer}");
+
+    chat.send(run).await;
+    let ask = chat.sees(|e| e["kind"] == "command" && e["state"] == "waiting");
+    let ask = ask.await;
+    chat.accept(&ask, json!({ "answer": "no" }));
 }
 
 #[tokio::test]
@@ -637,7 +723,8 @@ async fn a_copy_should_stay_while_a_command_runs_in_it() {
     assert_eq!(shown["projects"].as_array().unwrap().len(), 1);
     chat.send("with-secret DATABASE_URL sleep 60").await;
     let ask = chat.event("command").await;
-    chat.accept(&ask, json!({ "answer": "once" }));
+    let changes = chat.session()["changes"]["rev"].clone();
+    chat.accept(&ask, json!({ "answer": "once", "changes": changes }));
     chat.hears("is running").await;
     let copy = copies(&home).join("secret-database-url");
     let remove = json!({ "path": copy, "lose": true });

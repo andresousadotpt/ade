@@ -77,7 +77,7 @@ export type Place = { allProjects: boolean; environment: Environment | null };
 export type SecretEnd = "saved" | "session" | "declined" | "cancelled";
 export type CommandEnd = "done" | "refused" | "cancelled";
 /** What the agent wants to run with secrets. */
-export type Command = { command: string; names: string[]; environment: Environment; /** In the session's folder, and "" for that folder itself. */ folder: string; changedFiles: number };
+export type Command = { command: string; names: string[]; environment: Environment; /** In the session's folder, and "" for that folder itself. */ folder: string };
 /** What the agent wants a secret for. The reason and the use are its own words. */
 export type SecretRequest = { name: string; reason: string; usedFor: string | null; environment: Environment; /** The name of the session's project. */ project: string };
 

@@ -85,8 +85,8 @@ async function pageChecks(): Promise<void> {
     server.add("limits", { kind: "secret", rowId, name, reason, usedFor: "pnpm db:migrate", environment: "staging", project: "acme-api" });
     server.tell("limits", { status: "needs_you", waiting: "value" });
   };
-  const command = (rowId: string, text: string, more: { names?: string[]; changedFiles?: number; folder?: string } = {}) => {
-    server.add("limits", { kind: "command", rowId, command: text, names: ["DATABASE_URL"], environment: "staging", folder: "", changedFiles: 0, state: "waiting", ...more });
+  const command = (rowId: string, text: string, more: { names?: string[]; folder?: string } = {}) => {
+    server.add("limits", { kind: "command", rowId, command: text, names: ["DATABASE_URL"], environment: "staging", folder: "", state: "waiting", ...more });
     server.tell("limits", { status: "needs_you", waiting: "command" });
   };
   const valueCard = id("secret-card");
@@ -178,13 +178,29 @@ async function pageChecks(): Promise<void> {
   await page.fill(composer, "");
   await page.focus(composer);
   const long = `pnpm db:migrate --to 0042 && pnpm db:check\u202E${"\n# more".repeat(30)}`;
-  command("c1", long, { changedFiles: 4, folder: "packages/db" });
+  const changed = (rev: number, files: number) => ({ changes: { rev, files, added: files, removed: 0 } });
+  server.tell("limits", changed(1, 4));
+  command("c1", long, { folder: "packages/db" });
   await page.locator(commandCard).waitFor();
   const facts = await textOf(page, commandCard);
   check("the card says what happens", ["Run this with DATABASE_URL?", "In packages/db", "The server runs it, not Claude", "The value is removed from the output", "4 files changed in this session. Code in them could reveal the value"].every((words) => facts.includes(words)), facts);
   check("the whole command is there, with its hidden character", (await page.locator(id("command-text")).textContent()) === long.replace("\u202E", "<U+202E>"));
   check("no answer has the focus", (await focused(page)) === "composer");
   await settled(page);
+  const allow = ["command-once", "command-session"].map(id);
+  const off = () => Promise.all(allow.map((button) => page.isDisabled(button)));
+  const scrollTo = (share: number) => page.locator(id("command-text")).evaluate((box, share) => { box.scrollTop = (box.scrollHeight - box.clientHeight) * share; }, share);
+  await until("a long command says that there is more", async () => (await textOf(page, id("command-long"))).startsWith("Scroll to the end"));
+  check("nobody can allow what they have not seen", (await off()).every(Boolean) && !(await page.isDisabled(id("command-no"))));
+  await shot(page, "2-command-card-long");
+  await scrollTo(0.9);
+  await sleep(200);
+  check("nearly all of it is not enough", (await off()).every(Boolean));
+  await scrollTo(1);
+  await until("at the end, it can be allowed", async () => (await off()).every((one) => !one) && (await textOf(page, id("command-long"))) === "This is the whole command");
+  await scrollTo(0);
+  await sleep(200);
+  check("and it stays like that", (await off()).every((one) => !one));
   await page.evaluate(() => (document.activeElement as HTMLElement).blur());
   for (const key of ["Enter", "1", "y", "Meta+Enter", "Escape"]) await page.keyboard.press(key);
   for (const button of ["command-once", "command-session"]) { await page.focus(id(button)); await page.keyboard.press("Enter"); }
@@ -196,8 +212,18 @@ async function pageChecks(): Promise<void> {
   await settled(page);
   await page.click(id("command-no"));
   await until("a refused command is a line", async () => (await textOf(page, ".row.command")).startsWith("You didn't allow"));
-  command("c2", "pnpm db:migrate", { changedFiles: 4 });
+  server.tell("limits", { changes: null });
+  command("c2", "pnpm db:migrate");
   await page.locator(commandCard).waitFor();
+  check("without Git, the card says so", (await textOf(page, commandCard)).includes("Without Git, ADE can't tell which files changed") && (await count(page, id("command-changes"))) === 0);
+  server.tell("limits", changed(2, 3));
+  await until("the card counts while it is open", async () => (await textOf(page, commandCard)).includes("3 files changed"));
+  await settled(page);
+  // On the disk, and the app does not know it yet.
+  server.about.set("limits", { ...server.about.get("limits"), ...changed(3, 4) });
+  await page.click(id("command-once"));
+  await until("files that changed in the last moment stop it", async () => { const words = await textOf(page, commandCard); return words.includes("Files have changed since this was shown") && words.includes("4 files changed"); });
+  check("so nothing ran", (server.rows("limits").at(-1) as { state: string }).state === "waiting");
   await settled(page);
   await shot(page, "2-command-card");
   check("the command card fits", await fits(page, commandCard));
@@ -316,7 +342,7 @@ async function pageChecks(): Promise<void> {
   check("so does the value card", await fits(page, valueCard));
   await small("1-value-card");
   server.add("limits", { kind: "secret_end", rowId: "v9", state: "cancelled", savedFor: null });
-  command("c9", "pnpm db:migrate --to 0042 && pnpm db:check", { changedFiles: 4, folder: "packages/db" });
+  command("c9", "pnpm db:migrate --to 0042 && pnpm db:check", { folder: "packages/db" });
   await page.locator(commandCard).waitFor();
   await settled(page);
   check("and the command card", await fits(page, commandCard));

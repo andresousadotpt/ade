@@ -145,8 +145,8 @@ export class SessionState {
       return;
     }
     if (event.kind === "command") {
-      const { command, names, environment, folder, changedFiles, state } = event;
-      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "command", command, names, environment, folder, changedFiles, state, exitCode: null, ms: null, hidden: 0 });
+      const { command, names, environment, folder, state } = event;
+      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "command", command, names, environment, folder, state, exitCode: null, ms: null, hidden: 0 });
       return;
     }
 

@@ -4,15 +4,17 @@ Step 3 of the [build order](README.md#build-order), on one machine. It adds to [
 
 ## Status
 
-Built on 1 January 2027, and tested on a Mac with the pretend agent: 209 Rust tests, 164 unit tests for the app, and 52 checks in the variables suite.
+Built on 1 January 2027. Tested with the pretend agent, on a Mac and, since the review, on Linux: 218 Rust tests, 180 unit tests for the app, and 57 checks in the variables suite.
 
-**Not done yet:** the security review by someone who didn't write it, and a try of the finished tools with real agents. Use made-up values until the review is done.
+**The security review** by an agent that didn't write the code is done. It found no way in which a whole secret leaves in the clear, and none in which an agent approves its own request. It found nine smaller faults, and each is fixed and has a test: a stop that many calls could hold back, a long command whose end was easy to miss, a count of changed files that could be old, pieces of a key that an import took for names, output that was cut inside of a value, mixed ways to write a value, approvals that outlived a stop or a changed plain variable, and a secret that could be replaced with a plain one.
+
+**Not done yet:** a try of the finished tools with real agents. Use test values.
 
 Known gaps:
 
 - When the server is killed with `SIGKILL`, a command that runs lives on. So does a program that leaves its process group on purpose.
 - Copies of a value in the buffers of an HTTP request and in the environment of a command can't be wiped.
-- No test checks that phones don't get the `variables` message.
+- When Git can't look at the folder, because it gives an error or takes over 10 seconds, the last count of changed files stays on the card.
 - OpenCode's calls of ADE's tools may still show a row of their own.
 
 ## The promise
@@ -73,7 +75,7 @@ type Variable = {
 | Request | Answer |
 | --- | --- |
 | `GET /variables` | `{variables: Variable[]; projects: {key; name}[]; broken: string[]; uses: Use[]}`. `projects` are those of the sessions. `broken` holds ids that can't be opened |
-| `POST /variables` | `{variables: {name; kind; value; project: string \| null; environment: Environment \| null}[]; replace: boolean}`, 1 to 200, all or none. An entry that exists: `409` with `{error, names}`, unless `replace` |
+| `POST /variables` | `{variables: {name; kind; value; project: string \| null; environment: Environment \| null}[]; replace: boolean}`, 1 to 200, all or none. An entry that exists: `409` with `{error, names}`, unless `replace`. A secret can't be replaced with a plain one: `400` |
 | `POST /variables/:id` | `{value?; kind?}`. A secret can't become plain: `400` |
 | `POST /variables/:id/remove` | `{ok: true}` |
 
@@ -106,6 +108,7 @@ Each agent that says `mcpCapabilities.http` gets one tool server in `session/new
 - The address is `http://127.0.0.1:<port>/mcp` with `Authorization: Bearer <token>`. The token is new for each start of an agent, belongs to one session, and ends with the process. It opens **only** `/mcp`, and the app's token doesn't open `/mcp`. A request with an `Origin` or a wrong `Host` is refused. Not through the phone's door.
 - The server's name is `ade_` and 6 random characters, and stays the same for the session. So a project can't bring a tool server with the same name.
 - Plain JSON answers, no streams: `GET` is `405`. `initialize` takes the versions `2025-03-26` to `2025-11-25` and otherwise answers with the newest. `ping`, `tools/list`, `tools/call`. Everything else, `server/discover` too, is the error -32601. At most 1 MiB for each request.
+- At most 16 calls wait until the session looks at them, in a queue of their own. So they never hold back a stop or an answer of the user. One more gets "ADE is busy. Call this again".
 - **Every call answers within 45 seconds**, because Claude gives up after 60. The hidden option `--tool-seconds N` makes this shorter for tests, and never longer.
 
 | Tool | Arguments | Answer, as text |
@@ -139,7 +142,7 @@ type SecretRow = { type: "secret"; name: string; reason: string; usedFor: string
 - While something is open the session is `needs_you`, with `waiting: "value"` or `"command"`, also after the turn.
 - `RowsPage` gets `open: Row[]`: the rows of this session that wait for a value or an approval, also when they are older than the page. Otherwise a card could be missing after many new messages.
 - After the turn, a message of the user starts a new turn at once, also while something is open.
-- **Stop** cancels what is open and ends commands that run, and no message from ADE follows. So does settling the session, unless a turn works or a message waits. A restart of the server cancels too.
+- **Stop** cancels what is open and ends commands that run, and no message from ADE follows. What was allowed for the session must be allowed again. Until the next message, the agent can ask for nothing, also when it works in the background. So does settling the session, unless a turn works or a message waits. A restart of the server cancels too.
 
 `POST /sessions/:id/secrets/:rowId` with `{result: "saved" | "session" | "declined"; value?; allProjects?: boolean; environment?: Environment | null}` answers `{ok: true}`. `409` when it isn't open any more. `404` for an unknown row, and `400` for a value that isn't allowed. No error repeats the value. Without `environment`, it is the one of the row. `null` means both, and the other environment is `400`. It is also `400` when a more specific variable would still win over the new one. With `saved`, an entry with the same name and place is replaced, because the user just typed the new value (it can be there as a plain variable, or as one that can't be opened). `session` keeps the value only in memory, until the session is settled or the server ends, and it wins over every other value. Values never travel over the WebSocket.
 
@@ -148,15 +151,16 @@ type SecretRow = { type: "secret"; name: string; reason: string; usedFor: string
 ```ts
 type CommandRow = { type: "command"; command: string; names: string[]; environment: Environment; folder: string   // relative, "" for the session's folder
                     state: "waiting" | "running" | "done" | "refused" | "cancelled"
-                    exitCode: number | null; ms: number | null; hidden: number; changedFiles: number }
+                    exitCode: number | null; ms: number | null; hidden: number }
 // Events. `state` is "running" when it was allowed before, for this session.
-| { kind: "command"; rowId: string; command: string; names: string[]; environment: Environment; folder: string; changedFiles: number; state: "waiting" | "running" }
+| { kind: "command"; rowId: string; command: string; names: string[]; environment: Environment; folder: string; state: "waiting" | "running" }
 | { kind: "command_start"; rowId: string }        // the user allowed it
 | { kind: "command_end"; rowId: string; state: "done" | "refused" | "cancelled"; exitCode: number | null; ms: number | null; hidden: number }
 ```
 
 - Every name must exist as a secret for this session. Otherwise the tool answers with the missing names, and nobody is asked.
-- `POST /sessions/:id/commands/:rowId` with `{answer: "once" | "session" | "no"}`. `session` allows exactly the same command, names, environment and folder again, until the session is settled, the server ends, or one of the values changes.
+- `POST /sessions/:id/commands/:rowId` with `{answer: "once" | "session" | "no"; changes?: number | null}`. `session` allows exactly the same command, names, environment and folder again, until the user stops the agent, the session is settled, the server ends, or one of the values changes, also a plain one.
+- `changes` is the `rev` of the session's changed files that the user saw with the command, and `null` without Git. The server looks at the files when the agent asks, and again when the user allows it. When the `rev` isn't the same any more, the answer is `400`, and the row stays open. So nobody allows a command for files that they don't know about.
 - When a value is missing by the time of the approval, the answer is `400`, and the row stays open.
 - While an approved command runs after the turn, the session is `running`. **Stop** ends it.
 - Only the app's token can answer. An agent's "always allow" never counts here.
@@ -164,7 +168,7 @@ type CommandRow = { type: "command"; command: string; names: string[]; environme
 - At most 30 minutes, then it is ended. The output goes to the row's `outputs`, with the first 64 KiB and the last 960 KiB. The agent gets the last 30,000 characters. Before the command has ended, `GET …/output` is `404`.
 - A folder in which a command runs can't be deleted.
 
-**Removing values.** The output goes through a filter before it is stored, sent or given to the agent. It finds the value, and the value as Base64 (both alphabets, all three positions), URL form, hex and JSON text, also when it is split over two writes. It also finds Base64 and hex that are broken over lines. For a value with several lines it also finds each line. Every find becomes `[DATABASE_URL hidden]` and counts in `hidden`. Values and lines under 8 characters are not removed, because that would damage normal text. The app says so when such a secret is saved. The filter also goes over the command in the row and in `Use`.
+**Removing values.** The output goes through a filter before it is stored, sent or given to the agent. It finds the value, and the value as Base64 (both alphabets, all three positions) and hex. In each of them, every character can also be written as in an address (`%2B`, `+` for a space) or as in a JSON text (`\n`, `\u002b`), in any mixture, and also split over two writes. It also finds Base64 and hex that are broken over lines. For a value with several lines it also finds each line. When the output was cut, because the command was stopped or took too long, the start of a value at its very end goes too, from 3 characters on. Every find becomes `[DATABASE_URL hidden]` and counts in `hidden`. Values and lines under 8 characters are not removed, because that would damage normal text. The app says so when such a secret is saved. The filter also goes over the command in the row and in `Use`.
 
 **What this can't do.** A program that leaves its process group on purpose lives on, as with agents. When the server itself is killed with `SIGKILL`, a command that runs is not ended.
 
@@ -174,20 +178,20 @@ Mockups 31, 32 and 33, without servers, because there is only one machine.
 
 - **The cards** take the place of the question card above the composer, with the same guards: no focus when they appear, and no click that was meant for what was there before.
   - Value: "Claude needs DATABASE_URL", "Claude wrote: …", `used_for` as code, a hidden field, a chip with "For acme-api, development" that can change the place, the note, **Save variable**, **Only for this session**, **Decline**.
-  - Command: "Run this with DATABASE_URL?", the whole command, the folder when it isn't the session's own, "The server runs it, not Claude", "The value is removed from the output". When `changedFiles` is over 0: "4 files changed in this session. Code in them could reveal the value", with **See changes**. **Don't allow**, **Allow in this session**, **Allow once**. Enter never allows.
+  - Command: "Run this with DATABASE_URL?", the whole command, which must have been in view to its end before it can be allowed, the folder when it isn't the session's own, "The server runs it, not Claude", "The value is removed from the output". When files have changed: "4 files changed in this session. Code in them could reveal the value", with **See changes**. The count is the live one. Without Git: "Without Git, ADE can't tell which files changed. Code in them could reveal the value". **Don't allow**, **Allow in this session**, **Allow once**. Enter never allows.
 - **The note:** "Claude is told only that the variable exists. Commands you approve can use the value, and code they run could reveal it, so use a test value."
 - **In the chat**, one line each: "You added DATABASE_URL for acme-api, development", "You declined DATABASE_URL", "Ran pnpm db:migrate with DATABASE_URL", with time, exit code and "1 value hidden". A click shows the output. These rows stay visible when a turn is folded.
 - **Session list:** "Needs value" with a key, and "Approve" for a command. Notification: "Needs a value", without the name.
 - **The page** is **Environment** in Settings, and search finds it. It moves to Servers in step 4. The filters are All and the projects. Secrets have **Replace**, plain ones show their value and have **Edit**. Delete asks first. Below is "Recent use" with **Open session**.
 - **Add:** name, value, secret or plain, project, environment. It starts as a secret.
 - **Checks before saving**, in the app: a value that starts with `sk_live_` or `rk_live_` ("This looks like a live key"), spaces or a new line at the ends, and under 8 characters.
-- **Import:** choose, drop or paste a `.env` file. It is read in the page. A table with name, secret or plain, and a tick. Values stay hidden. It starts as a secret, except for a few harmless names such as `PORT`, `LOG_LEVEL` and `NODE_ENV`. It says which names exist already. Afterwards: "Agents can still open the file. Delete it when you no longer need it." ADE doesn't delete it.
+- **Import:** choose, drop or paste a `.env` file. It is read in the page. A table with name, secret or plain, and a tick. Values stay hidden. It starts as a secret, except for a few harmless names such as `PORT`, `LOG_LEVEL` and `NODE_ENV`. It says which names exist already. Of lines that it doesn't understand, it shows only the number. Those are also all lines of a key without quotes, and lines that look like the end of one, because their text could be a part of a secret. Afterwards: "Agents can still open the file. Delete it when you no longer need it." ADE doesn't delete it.
 - **A typed value** lives only in its field. It is never in the page's stores, drafts, `localStorage`, the cache of sessions or an error, and the field is emptied after saving, and when the card goes away. No spelling check, no autofill. `data-1p-ignore` and the like keep password managers from saving it.
 - **The phone** shows the lines, and for an open card: "Answer this on your computer". Its door gets no new request.
 
 ## Test ids
 
-`secret-card`, `secret-value`, `secret-place`, `secret-save`, `secret-session`, `secret-decline`, `command-card`, `command-text`, `command-once`, `command-session`, `command-no`, `command-changes`, `variables-page`, `variable` with `data-name`, `variable-add`, `variable-name`, `variable-value`, `variable-kind`, `variable-project`, `variable-environment`, `variable-save`, `variable-replace`, `variable-remove`, `variable-import`, `import-row`, `import-save`, `variable-use`. For the warnings: `secret-anyway`, `secret-another`, `variable-anyway`, `variable-another`, `variable-remove-sure`, `variable-keep`.
+`secret-card`, `secret-value`, `secret-place`, `secret-save`, `secret-session`, `secret-decline`, `command-card`, `command-text`, `command-once`, `command-session`, `command-no`, `command-changes`, `command-long`, `variables-page`, `variable` with `data-name`, `variable-add`, `variable-name`, `variable-value`, `variable-kind`, `variable-project`, `variable-environment`, `variable-save`, `variable-replace`, `variable-remove`, `variable-import`, `import-row`, `import-save`, `variable-use`. For the warnings: `secret-anyway`, `secret-another`, `variable-anyway`, `variable-another`, `variable-remove-sure`, `variable-keep`.
 
 ## Checks
 

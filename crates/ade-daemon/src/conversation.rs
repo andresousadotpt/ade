@@ -139,6 +139,8 @@ pub struct Conversation {
     agents: Arc<Agents>,
     id: String,
     commands: mpsc::Receiver<Command>,
+    /// The calls of the agent.
+    calls: mpsc::Receiver<Command>,
     idle: Arc<Mutex<Option<std::time::Instant>>>,
     agent: Option<Agent>,
     transcript: Transcript,
@@ -185,6 +187,7 @@ impl Conversation {
         agents: Arc<Agents>,
         id: String,
         commands: mpsc::Receiver<Command>,
+        calls: mpsc::Receiver<Command>,
         idle: Arc<Mutex<Option<std::time::Instant>>>,
         look: Arc<Notify>,
     ) -> Self {
@@ -192,6 +195,7 @@ impl Conversation {
             agents,
             id,
             commands,
+            calls,
             idle,
             agent: None,
             announced: None,
@@ -1268,6 +1272,7 @@ impl Conversation {
                 command.map(Next::Command).ok_or(End::Closing)
             }
             Some(ended) = self.requests.ended.recv() => Ok(Next::Command(Command::Ran(ended))),
+            Some(call) = self.calls.recv() => Ok(Next::Command(call)),
             line = line => {
                 let mut line = line?;
                 Ok(Next::Message(acp::read(&mut line)?, line.len()))
@@ -1477,6 +1482,8 @@ impl Conversation {
             Command::Stop => {
                 self.pause();
                 self.cancel_requests();
+                // Work in the background must not ask for more.
+                self.user_stops = true;
                 if self.transcript.has_open_rows() {
                     self.stop_turn()?;
                 }

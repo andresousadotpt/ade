@@ -1208,6 +1208,28 @@ async fn a_phone_should_follow_a_session_send_a_message_and_stop() {
 }
 
 #[tokio::test]
+async fn a_phone_should_not_hear_about_variables() {
+    let (_app, home) = home();
+    let mut socket = connect(&home.server, "phone").socket().await;
+    let mut app = home.server.connect().await;
+    let port = json!({
+        "name": "PORT", "kind": "plain", "value": "4000", "project": null, "environment": null,
+    });
+    let body = json!({ "variables": [port], "replace": false });
+    assert_eq!(home.server.try_post("/variables", &body).status, 200);
+    app.next_of("variables").await;
+    // Something that it does hear about, later.
+    let _chat = home.start("hello").await;
+    loop {
+        let message = socket.next().await.unwrap();
+        assert_ne!(message["type"], "variables");
+        if message["type"] == "sessions" || message["type"] == "session" {
+            break;
+        }
+    }
+}
+
+#[tokio::test]
 async fn the_server_should_stop_quickly_with_an_open_phone() {
     let mut place = Place::new();
     let mut socket = place.connect("phone").socket().await;

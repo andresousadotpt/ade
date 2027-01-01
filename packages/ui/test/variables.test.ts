@@ -52,6 +52,19 @@ COLOUR=#ffffff
     expect(readEnv("")).toEqual({ entries: [], unread: [] });
   });
 
+  it("never takes a piece of a key for a name", () => {
+    const key = "-----BEGIN MADE UP KEY-----\nbm90IGEga2V5\nc28gaXQgaXMgZmluZQ=\nabcdef==\nX=1\n-----END MADE UP KEY-----";
+    const names = (text: string) => { const { entries, unread } = readEnv(text); return [entries.map(({ name }) => name), unread]; };
+    expect(names(`A=1\nKEY=${key}\nB=2`)).toEqual([["A", "B"], [2, 3, 4, 5, 6, 7]]);
+    expect(names(`${key}\nB=2`)).toEqual([["B"], [1, 2, 3, 4, 5, 6]]);
+    expect(names(`KEY="${key}\nB=2`)).toEqual([["B"], [1, 2, 3, 4, 5, 6]]);
+    expect(names("KEY=-----BEGIN MADE UP KEY-----\nabc=\nB=2")).toEqual([[], [1, 2, 3]]);
+    expect(names(`KEY="${key}"\nB=2`)).toEqual([["KEY", "B"], []]);
+    expect(names(`KEY=${key.replaceAll("\n", "\\n")}\nB=2`)).toEqual([["KEY", "B"], []]);
+    // Without the first line, only the end gives it away.
+    expect(names("c28gaXQgaXMgZmluZQ=\nabcdef==\nbm90IGEga2V5IGF0IGFsbA=\nmyName=\nA1=\nEMPTY=")).toEqual([["myName", "A1", "EMPTY"], [1, 2, 3]]);
+  });
+
   it("starts with a secret, except for a few harmless names", () => {
     expect(["PORT", "node_env", "LOG_LEVEL", "DATABASE_URL", "PORT_KEY", "DEBUG"].map(startsPlain)).toEqual([true, true, true, false, false, false]);
   });
@@ -94,7 +107,7 @@ describe("where a variable counts", () => {
 describe("lines in the chat", () => {
   const base = { id: "r", index: 0, firstSeq: 1, lastSeq: 1, ts: 0 };
   const secret = (part: Partial<SecretRow>): SecretRow => ({ ...base, type: "secret", name: "DATABASE_URL", reason: "", usedFor: null, environment: "development", project: "acme-api", state: "waiting", savedFor: null, ...part });
-  const command = (part: Partial<CommandRow>): CommandRow => ({ ...base, type: "command", command: "pnpm db:migrate", names: ["A", "B", "C"], environment: "development", folder: "", changedFiles: 0, state: "done", exitCode: 0, ms: 4_100, hidden: 1, ...part });
+  const command = (part: Partial<CommandRow>): CommandRow => ({ ...base, type: "command", command: "pnpm db:migrate", names: ["A", "B", "C"], environment: "development", folder: "", state: "done", exitCode: 0, ms: 4_100, hidden: 1, ...part });
   it("say what happened to a value", () => {
     expect(secretWords(secret({ state: "saved", savedFor: { allProjects: false, environment: "development" } }))).toBe("You added DATABASE_URL for acme-api, development");
     expect(secretWords(secret({ state: "saved", savedFor: { allProjects: true, environment: null } }))).toBe("You added DATABASE_URL for all projects");

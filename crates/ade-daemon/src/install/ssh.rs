@@ -10,7 +10,8 @@ use anyhow::{Context, Result};
 use futures_util::future::join;
 use tokio::fs::File;
 use tokio::io::{AsyncRead, AsyncReadExt, AsyncWriteExt};
-use tokio::process::Command;
+use tokio::process::{Child, Command};
+use tokio::runtime::Handle;
 
 use crate::agents::lock;
 
@@ -189,7 +190,7 @@ impl Ssh {
         // An older ssh doesn't know that one. This one answers nothing.
         command.env("SSH_ASKPASS", "/usr/bin/false");
         crate::process::without_terminal(&mut command);
-        let mut child = Command::from(command)
+        let child = Command::from(command)
             .args(self.arguments())
             .arg(&self.target.host)
             .arg(remote)
@@ -199,6 +200,8 @@ impl Ssh {
             .kill_on_drop(true)
             .spawn()
             .context("cannot start ssh")?;
+        let mut child = Collected(Some(child));
+        let child = child.0.as_mut().expect("it was just put there");
         let mut stdin = child.stdin.take().expect("it is a pipe");
         let give = async move {
             // A command that ends early doesn't read all of it. Its own words say why.
@@ -235,6 +238,22 @@ impl Ssh {
             errors: text(&errors),
             code: ended.context("ssh did not end")?.code(),
         })
+    }
+}
+
+/// A process that is collected also when nobody waits for it any more. Tokio can miss the end of one
+/// that is dropped, and it then stays in the list of the system until another one ends.
+struct Collected(Option<Child>);
+
+impl Drop for Collected {
+    fn drop(&mut self) {
+        let Some(mut child) = self.0.take() else {
+            return;
+        };
+        let _ = child.start_kill();
+        if let Ok(runtime) = Handle::try_current() {
+            runtime.spawn(async move { child.wait().await });
+        }
     }
 }
 

@@ -637,6 +637,11 @@ impl Agent {
                 Some(message)
             }
             Err(RecvTimeoutError::Timeout) => None,
+            // Busy with something, so it sees late that nobody is there.
+            Err(RecvTimeoutError::Disconnected) if flag("--deaf") => {
+                std::thread::sleep(Duration::from_secs(10));
+                std::process::exit(0)
+            }
             Err(RecvTimeoutError::Disconnected) => std::process::exit(0),
         }
     }
@@ -663,6 +668,10 @@ impl Agent {
             Some("fail") => answer(id, json!({ "outcome": "failed" })),
             None if self.working => {
                 answer(id, json!({ "outcome": "injected" }));
+                // Thinks for long before it shows anything.
+                if flag("--thinks") {
+                    return;
+                }
                 let text = blocks(&params["prompt"]);
                 self.text(&format!("Read: {text}\n"));
                 self.finished |= text.starts_with("finish");
@@ -1720,6 +1729,19 @@ impl Agent {
             }
             "hidden" => self.ask_for_commands(&["rm \u{202e}txt.exe\u{202c} \u{1b}[8m# x"], None),
             "withdraw" => self.ask_for_commands(&[COMMAND], Some(Duration::from_millis(300))),
+            // Shows nothing of its work.
+            "quiet" if !flag("--not-quiet") => {
+                self.pause(Duration::from_secs(60));
+            }
+            // What ADE says after a restart.
+            // Hands it to a helper, and ends its turn.
+            "Go" if flag("--hands-again") => {
+                let arguments = json!({ "title": "Look", "task": "hello" });
+                self.call_tool("start_helper", arguments);
+            }
+            // What ADE says when that one has ended.
+            "The" if flag("--hands-again") => self.slow(false, MAX_PIECES),
+            "Go" if flag("--slow-again") => self.slow(false, MAX_PIECES),
             "slow" => {
                 let time = text
                     .split_whitespace()

@@ -332,6 +332,23 @@ pub struct Said {
     pub outside: Option<Outside>,
 }
 
+impl Said {
+    /// Makes one message of two.
+    pub fn add(&mut self, next: Self) {
+        if !self.text.is_empty() && !next.text.is_empty() {
+            self.text.push_str("\n\n");
+        }
+        self.text.push_str(&next.text);
+        self.images.extend(next.images);
+        self.files.extend(next.files);
+        self.named.extend(next.named);
+        self.comments.extend(next.comments);
+        // It is a message of the user as soon as one of them is.
+        self.from = self.from.and(next.from);
+        self.outside = self.outside.take().or(next.outside);
+    }
+}
+
 impl From<Queued> for Said {
     fn from(message: Queued) -> Self {
         Self {
@@ -379,6 +396,9 @@ pub struct Queued {
 pub struct Queue {
     pub paused: bool,
     pub messages: Vec<Queued>,
+    /// The one that is on its way into the turn. Nobody knows yet whether the agent has it.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub on_its_way: Option<String>,
 }
 
 /// One step of the agent's plan.

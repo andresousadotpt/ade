@@ -426,6 +426,8 @@ async fn nothing_should_start_by_itself_after_a_problem() {
 #[tokio::test]
 async fn messages_should_survive_a_restart_and_wait_for_the_user() {
     let mut home = Home::new(&["--no-steering"]);
+    let wait = json!({ "item": "setting/after-restart", "content": "wait" });
+    home.server.post("/shared/items", &wait);
     let mut chat = home.start("slow").await;
     chat.send("one").await;
     chat.waiting(|w| messages(w) == ["one"]).await;

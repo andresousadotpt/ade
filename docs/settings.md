@@ -63,6 +63,10 @@ They stay on each computer. The user can choose to sync any of them: **This comp
 - An agent without a mode that asks decides by itself, as in every session. ADE can only answer what an agent asks.
 - Content that is something else counts as `"never"`.
 
+### After a restart
+
+`setting/after-restart` is `"go-on"` or `"wait"`. Without it, it is `"go-on"`: what was cut off when a server stopped goes on by itself when it starts again. [chat.md](chat.md#after-a-restart) says when, and when not. Content that is something else counts as `"wait"`.
+
 ### Projects
 
 `setting/project-colours` is `{[name]: number}`, with a number from 0 to 9 for each project to which the user gave a colour. At most 300. The others get one by themselves, and it can be another one on each computer.

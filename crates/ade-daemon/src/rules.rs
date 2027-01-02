@@ -23,6 +23,7 @@ use crate::{App, log};
 
 pub const EDITS: &str = "setting/edits";
 pub const LIMITS: &str = "setting/limits";
+pub const AFTER_RESTART: &str = "setting/after-restart";
 
 const HOUR: i64 = 60 * 60 * 1000;
 const DAY: i64 = 24 * HOUR;
@@ -37,6 +38,8 @@ const PAUSE: Duration = Duration::from_secs(30);
 pub struct Rules {
     /// No setup can let an agent edit without asking.
     pub always_ask: bool,
+    /// What was cut off when this server stopped waits for the user.
+    pub waits_after_restart: bool,
     pub limits: Limits,
 }
 
@@ -106,6 +109,9 @@ pub fn check(item: &str, content: &Value) -> Result<(), String> {
         EDITS if !["setup", "never"].map(Value::from).contains(content) => {
             Err("ADE does not know this rule".to_owned())
         }
+        AFTER_RESTART if !["go-on", "wait"].map(Value::from).contains(content) => {
+            Err("ADE does not know this rule".to_owned())
+        }
         _ => Ok(()),
     }
 }
@@ -116,6 +122,7 @@ async fn read(shared: &Shared) -> Result<Rules> {
         match item.name.as_str() {
             // Anything else than a clear yes is a no.
             EDITS => rules.always_ask = item.content != "setup",
+            AFTER_RESTART => rules.waits_after_restart = item.content != "go-on",
             LIMITS => {
                 rules.limits = limits(&item.content).unwrap_or_else(|_| {
                     log(format_args!(

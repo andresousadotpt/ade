@@ -134,6 +134,7 @@ pub fn router(app: &Arc<App>) -> Router {
     let mut router = routes()
         .merge(shared::app::at_home())
         .merge(connected::at_home())
+        .merge(crate::restart::at_home())
         .route("/ws", get(web_socket))
         .route("/diff/bench", get(diff));
     if app.bench {

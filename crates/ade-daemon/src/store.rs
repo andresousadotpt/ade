@@ -36,6 +36,7 @@ use crate::model::{
 };
 use crate::options::{self, Chosen, Offer};
 use crate::outside::{CodeRef, MAX_ITEMS};
+use crate::restart::{COPIED, STOPPED};
 use crate::transcript::row_id;
 use crate::turns::{self, LastTurn};
 use crate::usage::Used;
@@ -53,6 +54,10 @@ const MAX_WAITING_BYTES: i64 = 4 * 1024 * 1024;
 const CHUNK_EVENTS: i64 = 500;
 const CHUNK_BYTES: usize = 256 * 1024;
 const MAX_IDLE_READERS: usize = 4;
+/// A turn in which nothing happened for so long doesn't go on after a restart.
+const TOO_OLD: i64 = 7 * 24 * 60 * 60 * 1000;
+/// A turn that was cut off so soon after it went on counts as one more in a row.
+const SOON: i64 = 5 * 60 * 1000;
 /// The longest event that is made by joining pieces of text.
 const MAX_JOINED: usize = 64 * 1024;
 
@@ -115,6 +120,11 @@ CREATE TABLE IF NOT EXISTS outputs (
 -- base is the commit that was current at the start, or empty when there was none. rev and digest
 -- belong to the last look at the changes. offers, chosen, commands and queue are JSON.
 -- project_key is the real path of the main repository. tool_server is the name of ADE's tools in this session.
+-- stage is how far the turn is: 1 when the agent has the message, 2 when the user stops it, 3 when
+-- the message goes to the agent at this moment. tries is
+-- how often in a row ADE went on with it after a restart, and tried_at when it last did. cut is when
+-- a turn did its last thing that the end of a server cut off, until that goes on or says that it
+-- waits. process is the number of the last agent process and its start, in seconds.
 -- own_title: ADE made the title out of the task, and the agent can give a better one.
 CREATE TABLE IF NOT EXISTS live (
     session       INTEGER PRIMARY KEY,
@@ -129,7 +139,18 @@ CREATE TABLE IF NOT EXISTS live (
     queue         TEXT,
     project_key   TEXT,
     tool_server   TEXT,
-    own_title     INTEGER NOT NULL DEFAULT 0
+    own_title     INTEGER NOT NULL DEFAULT 0,
+    stage         INTEGER NOT NULL DEFAULT 0,
+    tries         INTEGER NOT NULL DEFAULT 0,
+    tried_at      INTEGER NOT NULL DEFAULT 0,
+    cut           INTEGER NOT NULL DEFAULT 0,
+    process       TEXT
+);
+-- Which file this was, so that a copy is known as one. ended_at is when a server last ended by itself.
+CREATE TABLE IF NOT EXISTS last_server (
+    id       INTEGER PRIMARY KEY CHECK (id = 1),
+    file     TEXT NOT NULL,
+    ended_at INTEGER NOT NULL DEFAULT 0
 );
 -- What each agent offered for its last new session, as JSON.
 CREATE TABLE IF NOT EXISTS offers (
@@ -140,7 +161,8 @@ CREATE TABLE IF NOT EXISTS offers (
 CREATE TABLE IF NOT EXISTS abilities (
     agent       TEXT PRIMARY KEY,
     steers      INTEGER NOT NULL,
-    sees_images INTEGER NOT NULL
+    sees_images INTEGER NOT NULL,
+    continues   INTEGER NOT NULL DEFAULT 0
 );
 -- How the last use of each agent went, as JSON, and when.
 CREATE TABLE IF NOT EXISTS last_uses (
@@ -369,6 +391,12 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("variables", "value_at", "INTEGER NOT NULL DEFAULT 0"),
     ("shared_machines", "control", "INTEGER NOT NULL DEFAULT 0"),
     ("shared_machines", "host", "TEXT"),
+    ("live", "stage", "INTEGER NOT NULL DEFAULT 0"),
+    ("live", "tries", "INTEGER NOT NULL DEFAULT 0"),
+    ("live", "tried_at", "INTEGER NOT NULL DEFAULT 0"),
+    ("live", "cut", "INTEGER NOT NULL DEFAULT 0"),
+    ("live", "process", "TEXT"),
+    ("abilities", "continues", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "rev", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "digest", "TEXT"),
     ("live", "offers", "TEXT"),
@@ -450,6 +478,13 @@ pub struct Work {
     pub queue: Option<Arc<Queue>>,
     /// A turn starts with the first of these events.
     pub turn_starts: bool,
+    /// How often in a row ADE went on with it after a restart. Nothing when that doesn't change.
+    pub tries: Option<u32>,
+    /// It doesn't go on after the restart, and says so.
+    pub rests: bool,
+    /// The process of its agent, with its start.
+    pub process: Option<String>,
+    pub stage: Option<Stage>,
     /// The turn ends with the last of these events.
     pub turn_ends: bool,
     /// What the turn used, or what came after the last one.
@@ -479,6 +514,36 @@ pub struct Abilities {
     /// Read a message in the middle of a turn.
     pub steers: bool,
     pub sees_images: bool,
+    /// Go on with an earlier session.
+    pub continues: bool,
+}
+
+/// How far a turn is.
+#[derive(Debug, Clone, Copy)]
+pub enum Stage {
+    /// The agent has the message.
+    Given = 1,
+    /// The user wants it to end.
+    Stopped = 2,
+    /// The agent gets the message now.
+    Sends = 3,
+}
+
+/// Whether the agent got the last message before the end of the server.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum Got {
+    No,
+    /// It ended just then.
+    Maybe,
+    Yes,
+}
+
+/// A turn that the end of the last server cut off, and that can go on.
+pub struct Cut {
+    pub session: String,
+    pub got: Got,
+    /// How often in a row ADE went on with it already.
+    pub tries: u32,
 }
 
 /// What a look at the folder of a session found.
@@ -531,6 +596,10 @@ impl Work {
             && self.queue.is_none()
             && !self.turn_starts
             && !self.turn_ends
+            && self.tries.is_none()
+            && !self.rests
+            && self.process.is_none()
+            && self.stage.is_none()
             && self.used.is_none()
             && self.abilities.is_none()
             && self.place.is_none()
@@ -633,6 +702,10 @@ pub struct Store {
     /// Commands and helpers on other servers that were open when the last server here ended: the
     /// machine, and the row.
     lost: Mutex<Vec<(String, String)>>,
+    /// The turns that were cut off then, and can go on. The latest one is first.
+    cut: Mutex<Vec<Cut>>,
+    /// The agents of the last server, which may still run.
+    left: Mutex<Vec<String>>,
 }
 
 /// The next events for a socket.
@@ -669,7 +742,7 @@ impl Store {
         add_new_columns(&mut conn)?;
 
         let mut sessions = load_sessions(&conn)?;
-        let lost = end_interrupted(&mut conn, &mut sessions)?;
+        let Ended { lost, cut, left } = end_interrupted(&mut conn, &mut sessions, &path)?;
         let (publish, committed) = watch::channel(sessions.clone());
         let (writer, jobs) = sync_channel(1024);
         let leaving = Leaving::default();
@@ -684,7 +757,17 @@ impl Store {
             sessions: committed,
             leaving,
             lost: Mutex::new(lost),
+            cut: Mutex::new(cut),
+            left: Mutex::new(left),
         }))
+    }
+
+    pub fn take_cut(&self) -> Vec<Cut> {
+        std::mem::take(&mut *lock(&self.cut))
+    }
+
+    pub fn take_left(&self) -> Vec<String> {
+        std::mem::take(&mut *lock(&self.left))
     }
 
     pub fn take_lost(&self) -> Vec<(String, String)> {
@@ -1076,10 +1159,29 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
             }
             if job.work.turn_starts {
                 turns::start(entry, now);
+                tx.prepare_cached("UPDATE live SET stage = 0 WHERE session = ?1")?
+                    .execute([entry.num])?;
                 // Somebody is there.
                 if let Some(schedule) = &mut entry.session.schedule {
                     schedule.waits = false;
                 }
+            }
+            if job.work.turn_starts || job.work.rests {
+                tx.prepare_cached("UPDATE live SET cut = 0 WHERE session = ?1")?
+                    .execute([entry.num])?;
+            }
+            if let Some(tries) = job.work.tries {
+                let sql = "UPDATE live SET tries = ?2, tried_at = ?3 WHERE session = ?1";
+                tx.prepare_cached(sql)?
+                    .execute(params![entry.num, tries, now])?;
+            }
+            if let Some(process) = &job.work.process {
+                tx.prepare_cached("UPDATE live SET process = ?2 WHERE session = ?1")?
+                    .execute(params![entry.num, process])?;
+            }
+            if let Some(stage) = job.work.stage {
+                tx.prepare_cached("UPDATE live SET stage = ?2 WHERE session = ?1")?
+                    .execute(params![entry.num, stage as i64])?;
             }
             for (row_id, text) in &job.work.outputs {
                 save_output(&tx, entry.num, row_id, text)?;
@@ -1257,30 +1359,41 @@ fn create_session(
 fn save_abilities(conn: &Connection, entry: &mut Entry, new: Abilities) -> Result<()> {
     entry.session.steers = new.steers;
     entry.session.sees_images = Some(new.sees_images);
-    conn.prepare_cached("INSERT OR REPLACE INTO abilities VALUES (?1, ?2, ?3)")?
-        .execute(params![entry.session.agent, new.steers, new.sees_images])?;
+    conn.prepare_cached(
+        "INSERT OR REPLACE INTO abilities (agent, steers, sees_images, continues)
+         VALUES (?1, ?2, ?3, ?4)",
+    )?
+    .execute(params![
+        entry.session.agent,
+        new.steers,
+        new.sees_images,
+        new.continues
+    ])?;
     Ok(())
 }
 
 /// Nothing before the first start of this agent.
 pub fn read_abilities(conn: &Connection, agent: &str) -> Result<Option<Abilities>> {
     Ok(conn
-        .prepare_cached("SELECT steers, sees_images FROM abilities WHERE agent = ?1")?
+        .prepare_cached("SELECT steers, sees_images, continues FROM abilities WHERE agent = ?1")?
         .query_row([agent], |row| {
             Ok(Abilities {
                 steers: row.get(0)?,
                 sees_images: row.get(1)?,
+                continues: row.get(2)?,
             })
         })
         .optional()?)
 }
 
 pub fn read_all_abilities(conn: &Connection) -> Result<HashMap<String, Abilities>> {
-    let mut statement = conn.prepare("SELECT agent, steers, sees_images FROM abilities")?;
+    let mut statement =
+        conn.prepare("SELECT agent, steers, sees_images, continues FROM abilities")?;
     let abilities = statement.query_map([], |row| {
         let abilities = Abilities {
             steers: row.get(1)?,
             sees_images: row.get(2)?,
+            continues: row.get(3)?,
         };
         Ok((row.get(0)?, abilities))
     })?;
@@ -1350,15 +1463,70 @@ fn save_options(conn: &Connection, entry: &mut Entry, new: &Options) -> Result<(
     Ok(())
 }
 
+/// What the end of the last server left behind.
+struct Ended {
+    /// Commands and helpers that may still run on other servers: the machine, and the row.
+    lost: Vec<(String, String)>,
+    /// The turns that can go on.
+    cut: Vec<Cut>,
+    left: Vec<String>,
+}
+
+/// What a file is known by, also after the computer started again. A copy is another one.
+fn name_of(file: &Path) -> Result<String> {
+    let about = std::fs::metadata(file)?;
+    let made = about.created().ok();
+    let made = made.and_then(|made| made.duration_since(std::time::UNIX_EPOCH).ok());
+    Ok(format!(
+        "{} {}",
+        std::os::unix::fs::MetadataExt::ino(&about),
+        made.map_or(0, |made| made.as_millis())
+    ))
+}
+
+/// When the last server ended by itself, or nothing when this is a copy of its data. From now on,
+/// this is the file.
+fn last_end(conn: &Connection, path: &Path) -> Result<Option<i64>> {
+    let name = name_of(path)?;
+    let last: Option<(String, i64)> = conn
+        .query_row("SELECT file, ended_at FROM last_server", [], |row| {
+            Ok((row.get(0)?, row.get(1)?))
+        })
+        .optional()?;
+    conn.execute(
+        "INSERT INTO last_server (id, file) VALUES (1, ?1)
+         ON CONFLICT (id) DO UPDATE SET file = excluded.file",
+        [&name],
+    )?;
+    // It is from before ADE noted this.
+    let Some((file, ended_at)) = last else {
+        return Ok(Some(0));
+    };
+    Ok((file == name).then_some(ended_at))
+}
+
+/// Notes that the server ends by itself now.
+pub fn note_end(conn: &Connection) -> Result<()> {
+    conn.execute("UPDATE last_server SET ended_at = ?1", [now_ms()])?;
+    Ok(())
+}
+
 /// Ends the turns that a previous server left open, and everything that waits for the user. Made-up
-/// sessions are left alone. Gives what may still run on other servers.
-fn end_interrupted(
-    conn: &mut Connection,
-    sessions: &mut Sessions,
-) -> Result<Vec<(String, String)>> {
+/// sessions are left alone.
+fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions, path: &Path) -> Result<Ended> {
     let mut lost = Vec::new();
+    let mut cut = Vec::new();
     let tx = conn.transaction()?;
-    let working = |entry: &&mut Entry| entry.session.live && entry.session.status != Status::Done;
+    let last_end = last_end(&tx, path)?;
+    // A server that could not start left these.
+    let before: HashMap<i64, i64> = tx
+        .prepare("SELECT session, cut FROM live WHERE cut != 0")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let working = |entry: &&mut Entry| {
+        let open = entry.session.status != Status::Done;
+        entry.session.live && (open || before.contains_key(&entry.num))
+    };
     for entry in sessions.values_mut().filter(working) {
         let open: Vec<(String, String, Option<String>)> = tx
             .prepare(
@@ -1421,30 +1589,97 @@ fn end_interrupted(
                 },
             })
             .collect();
-        // A secret or a command can stay open after the turn. Then the agent lost no work.
-        let worked = entry
-            .turn
-            .as_ref()
-            .is_none_or(|last| last.turn.end.is_none());
-        if worked && entry.session.link.is_none() {
+        let at = before.get(&entry.num).copied();
+        let worked = at.is_some() || has_work(&tx, entry)?;
+        let at = at.unwrap_or(entry.session.updated_at);
+        let can_go_on = match last_end {
+            Some(end) if worked => can_go_on(&tx, entry, at, end.max(at))?,
+            _ => None,
+        };
+        tx.prepare_cached("UPDATE live SET cut = ?2 WHERE session = ?1")?
+            .execute(params![entry.num, can_go_on.as_ref().map_or(0, |_| at)])?;
+        if let Some(one) = can_go_on {
+            // Whether it does is for the one who knows the rules, and who says so if it doesn't.
+            cut.push((at, one));
+        } else if worked && entry.session.link.is_none() {
             bodies.push(EventBody::Notice {
                 row_id: row_id("notice"),
                 level: Level::Error,
-                text: "ADE stopped while the agent was working".to_owned(),
+                text: if last_end.is_some() { STOPPED } else { COPIED }.to_owned(),
                 action: None,
             });
         }
-        bodies.push(EventBody::Status {
-            status: Status::Done,
-        });
+        if entry.session.status != Status::Done {
+            bodies.push(EventBody::Status {
+                status: Status::Done,
+            });
+        }
         for body in bodies {
             apply(&tx, entry, now_ms(), body)?;
         }
         turns::save(&tx, entry, Some(now_ms()))?;
         save_session(&tx, entry)?;
     }
+    // The agents in a copy belong to the server of the first one.
+    let left = if last_end.is_none() {
+        tx.execute("UPDATE live SET process = NULL", [])?;
+        Vec::new()
+    } else {
+        tx.prepare("SELECT process FROM live WHERE process IS NOT NULL")?
+            .query_map([], |row| row.get(0))?
+            .collect::<rusqlite::Result<_>>()?
+    };
     tx.commit()?;
-    Ok(lost)
+    cut.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
+    let cut = cut.into_iter().map(|(_, one)| one).collect();
+    Ok(Ended { lost, cut, left })
+}
+
+/// Whether the end of the server cuts off something that the agent of this session does, or waits
+/// for. A secret or a command can stay open after the turn. Then the agent loses no work.
+pub fn has_work(conn: &Connection, entry: &Entry) -> Result<bool> {
+    let turn = entry.turn.as_ref();
+    if turn.is_none_or(|last| last.turn.end.is_none()) {
+        return Ok(true);
+    }
+    // ADE would have told it what the helper said.
+    Ok(conn
+        .prepare_cached(
+            "SELECT EXISTS (SELECT 1 FROM rows WHERE session = ?1 AND body ->> 'type' = 'command'
+               AND body ->> 'state' = 'running' AND body ->> 'helper' IS NOT NULL)",
+        )?
+        .query_row([entry.num], |row| row.get(0))?)
+}
+
+/// What is needed to go on with the turn of this session, unless it should rest. `last` is when the
+/// last thing happened in it, and `end` when the server ended.
+pub fn can_go_on(conn: &Connection, entry: &Entry, last: i64, end: i64) -> Result<Option<Cut>> {
+    let session = &entry.session;
+    // Somebody else asked for these, and is gone or asks again.
+    let is_for_others = session.link.is_some() || session.asker.is_some() || session.side;
+    if is_for_others || session.alone().is_some() || now_ms() - last > TOO_OLD {
+        return Ok(None);
+    }
+    let (stage, tries, tried_at, has_begun): (i64, u32, i64, bool) = conn.query_row(
+        "SELECT stage, tries, tried_at, agent_session IS NOT NULL FROM live WHERE session = ?1",
+        [entry.num],
+        |row| Ok((row.get(0)?, row.get(1)?, row.get(2)?, row.get(3)?)),
+    )?;
+    let continues = read_abilities(conn, &session.agent)?.is_some_and(|can| can.continues);
+    if stage == Stage::Stopped as i64 || (has_begun && !continues) {
+        return Ok(None);
+    }
+    Ok(Some(Cut {
+        session: session.id.clone(),
+        // Before it has shown anything, an agent may have nothing that it could go on with.
+        got: match stage {
+            _ if !has_begun => Got::No,
+            stage if stage == Stage::Given as i64 => Got::Yes,
+            stage if stage == Stage::Sends as i64 => Got::Maybe,
+            _ => Got::No,
+        },
+        tries: if end - tried_at < SOON { tries } else { 0 },
+    }))
 }
 
 /// Saves one event, and updates its row and `entry`. The caller saves `entry` and commits.
@@ -2058,7 +2293,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let mut queue: Queue = queue
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
-    // After a restart, nothing starts by itself.
+    // After a restart, none of them starts by itself. They follow a turn that goes on.
     queue.paused = !queue.messages.is_empty();
     Ok(Entry {
         queue: Arc::new(queue),
@@ -2348,9 +2583,15 @@ pub fn read_refused_message(conn: &Connection, num: i64) -> Result<Option<Said>>
         [num],
         |row| row.get(0),
     )?;
-    if !refused {
-        return Ok(None);
+    if refused {
+        read_last_message(conn, num)
+    } else {
+        Ok(None)
     }
+}
+
+/// The last message of the session.
+fn read_last_message(conn: &Connection, num: i64) -> Result<Option<Said>> {
     let body: Option<String> = conn
         .query_row(
             "SELECT body FROM rows WHERE session = ?1 AND body ->> 'type' = 'user'
@@ -2359,28 +2600,66 @@ pub fn read_refused_message(conn: &Connection, num: i64) -> Result<Option<Said>>
             |row| row.get(0),
         )
         .optional()?;
-    Ok(
-        match body.map(|body| serde_json::from_str(&body)).transpose()? {
-            Some(RowBody::User {
-                text,
-                images,
-                files,
-                named,
-                comments,
-                from,
-                outside,
-            }) => Some(Said {
-                text,
-                images,
-                files,
-                named,
-                comments,
-                from,
-                outside,
-            }),
-            _ => None,
-        },
-    )
+    Ok(match body {
+        Some(body) => said(serde_json::from_str(&body)?),
+        None => None,
+    })
+}
+
+fn said(body: RowBody) -> Option<Said> {
+    match body {
+        RowBody::User {
+            text,
+            images,
+            files,
+            named,
+            comments,
+            from,
+            outside,
+        } => Some(Said {
+            text,
+            images,
+            files,
+            named,
+            comments,
+            from,
+            outside,
+        }),
+        _ => None,
+    }
+}
+
+/// What the last turn got, as one message, when the agent knows nothing of it: the message that it
+/// began with, and those that came into it. A turn without a first message sent the one before again.
+pub fn read_unheard(conn: &Connection, num: i64) -> Result<Option<Said>> {
+    let start: Option<i64> = conn
+        .query_row(
+            "SELECT idx FROM turns JOIN rows ON rows.session = turns.session
+                    AND idx = turns.json ->> '$.turn.start' AND body ->> 'type' = 'user'
+              WHERE turns.session = ?1 ORDER BY num DESC LIMIT 1",
+            [num],
+            |row| row.get(0),
+        )
+        .optional()?;
+    let Some(start) = start else {
+        return read_last_message(conn, num);
+    };
+    let mut statement = conn.prepare(
+        "SELECT body FROM rows WHERE session = ?1 AND idx >= ?2 AND body ->> 'type' = 'user'
+          ORDER BY idx",
+    )?;
+    let bodies = statement.query_map([num, start], |row| row.get::<_, String>(0))?;
+    let mut all: Option<Said> = None;
+    for body in bodies {
+        let Some(next) = said(serde_json::from_str(&body?)?) else {
+            continue;
+        };
+        match &mut all {
+            Some(all) => all.add(next),
+            None => all = Some(next),
+        }
+    }
+    Ok(all)
 }
 
 /// The comment with this id, as this session got it last: its title, and where it belongs.

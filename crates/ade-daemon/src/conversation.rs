@@ -39,9 +39,10 @@ use crate::model::{
 use crate::options::{self, Category, Chosen, Offer};
 use crate::outside::CodeRef;
 use crate::process::{Errors, Process};
-use crate::processes::Runs;
+use crate::processes::{self, Runs};
 use crate::questions;
-use crate::store::{self, Abilities, Options, Saved, Work};
+use crate::restart;
+use crate::store::{self, Abilities, Cut, Got, Options, Saved, Stage, Work};
 use crate::transcript::{Closed, TooMuch, Transcript, no_answer, no_reply};
 use crate::usage::Meter;
 use crate::variables::Kind;
@@ -54,6 +55,8 @@ const SETUP_TIME: Duration = Duration::from_secs(60);
 const STOP_TIME: Duration = Duration::from_secs(10);
 /// Text that arrives outside a turn is closed when no more comes for this long.
 const PAUSE: Duration = Duration::from_millis(500);
+/// An agent and this server that end within this time got the same signal.
+const AT_ONCE: Duration = Duration::from_millis(300);
 /// How much may wait for the disk before the server stops reading from the agent.
 const MAX_UNSAVED: usize = 64;
 const MAX_UNSAVED_BYTES: usize = 8 * 1024 * 1024;
@@ -191,6 +194,12 @@ pub struct Conversation {
     user_stops: bool,
     /// The last turn went wrong, so nothing may start by itself.
     halted: bool,
+    /// The turn goes on after a restart of the server, for so many times in a row.
+    tries: Option<u32>,
+    /// The commit of the last message says that the agent gets it.
+    sends: bool,
+    /// The agent must not start before this.
+    start: Option<Instant>,
     /// A message should go at once, but the agent was not ready yet.
     hurried: bool,
     /// What the agent asked ADE for.
@@ -260,6 +269,9 @@ impl Conversation {
             hold: false,
             user_stops: false,
             halted: false,
+            tries: None,
+            sends: false,
+            start: None,
             hurried: false,
             requests: Requests::default(),
             from_link: None,
@@ -379,6 +391,21 @@ impl Conversation {
                         None => Ok(()),
                     }
                 }
+                Ok(Next::Command(Command::GoOn { cut, start, reply })) => {
+                    *lock(&self.idle) = None;
+                    let (accepted, said) = match self.accept_cut(&cut).await {
+                        Ok(said) => (Ok(()), Some(said)),
+                        Err(problem) => (Err(problem), None),
+                    };
+                    let _ = reply.send(accepted);
+                    match said {
+                        Some(said) => {
+                            self.start = Some(start);
+                            self.turn(&said, start.into_std()).await
+                        }
+                        None => Ok(()),
+                    }
+                }
                 Ok(Next::Command(Command::Release)) => {
                     if !self.transcript.has_open_asks() {
                         self.end_agent().await;
@@ -471,8 +498,13 @@ impl Conversation {
         if let Some(outside) = &said.outside {
             outside.check()?;
         }
-        if said.outside.is_some() || self.is_guarded() {
-            return self.agents.may_read(&agent);
+        self.check_reader(said.outside.is_some())
+    }
+
+    /// Text that other people wrote goes only to agents that ask.
+    fn check_reader(&self, outside: bool) -> Result<(), String> {
+        if outside || self.is_guarded() {
+            return self.agents.may_read(&self.agent_id());
         }
         Ok(())
     }
@@ -531,6 +563,7 @@ impl Conversation {
     async fn accept(&mut self, said: &Said) -> Result<(), String> {
         self.check(said)?;
         self.resume();
+        self.tries = Some(0);
         self.note_outside(said);
         self.transcript.user(said);
         self.save_now().await
@@ -548,9 +581,66 @@ impl Conversation {
             .map_err(|_| "ADE cannot read this session")?;
         let said = refused.ok_or("no message waits for a sign-in")?;
         self.resume();
+        self.tries = Some(0);
         self.transcript.begin();
         self.save_now().await?;
         Ok(said)
+    }
+
+    /// Saves that a turn goes on which the end of the last server cut off.
+    async fn accept_cut(&mut self, cut: &Cut) -> Result<Said, String> {
+        self.only_here()?;
+        self.check_reader(false)?;
+        let said = if cut.got == Got::Yes {
+            restart::message()
+        } else {
+            let num = self.agents.store.session_num(&self.id).unwrap_or_default();
+            let last = self
+                .agents
+                .store
+                .read(move |conn| store::read_unheard(conn, num));
+            let last = last.await.map_err(|_| "ADE cannot read this session")?;
+            let last = last.ok_or("there is no message to send again")?;
+            match cut.got {
+                Got::Maybe => restart::message_with(last),
+                _ => last,
+            }
+        };
+        if self.queue.on_its_way.take().is_some() {
+            // Nobody knows whether the agent has it. So what waits stays paused, and the user decides.
+            self.queue_changed = true;
+            self.halted = false;
+        } else {
+            self.resume();
+        }
+        self.tries = Some(cut.tries + 1);
+        if cut.got != Got::No {
+            self.transcript.user(&said);
+        } else {
+            let text = restart::SENT_AGAIN.to_owned();
+            self.transcript.notice(Level::Info, text);
+            self.transcript.begin();
+        }
+        self.save_now().await?;
+        Ok(said)
+    }
+
+    /// Lets the agents that started before this one have their time.
+    async fn wait_for_start(&mut self) -> Result<(), End> {
+        let Some(start) = self.start.take() else {
+            return Ok(());
+        };
+        loop {
+            match self.next(Some(start)).await? {
+                Next::TimeIsUp => return Ok(()),
+                Next::Command(Command::Stop) => {
+                    self.stop_early();
+                    return Err(End::Stopped);
+                }
+                Next::Command(command) => self.obey(command).await?,
+                Next::Message(message, bytes) => self.follow(message, bytes).await?,
+            }
+        }
     }
 
     // ---- Messages that wait ----
@@ -617,6 +707,9 @@ impl Conversation {
         } else {
             self.queue.messages.len()
         };
+        if message.from.is_none() {
+            self.tries = Some(0);
+        }
         self.queue.messages.insert(position, message);
         self.queue.paused = false;
         self.halted = false;
@@ -648,6 +741,7 @@ impl Conversation {
         let message = self.take_out(id).ok_or(NOT_WAITING)?;
         self.queue.messages.insert(0, Queued { when, ..message });
         self.queue.paused = false;
+        self.tries = Some(0);
         Ok(())
     }
 
@@ -657,6 +751,13 @@ impl Conversation {
             return Ok(());
         };
         let said = Said::from(next);
+        // The agent can have changed since the user wrote it.
+        if let Err(problem) = self.check_reader(said.outside.is_some()) {
+            self.pause();
+            self.transcript.notice(Level::Error, problem);
+            self.save();
+            return Ok(());
+        }
         let before = self.queue.clone();
         self.queue.messages.remove(0);
         self.queue_changed = true;
@@ -693,6 +794,11 @@ impl Conversation {
             // Without this, a message that comes too late would start a turn on its own.
             "_meta": { "steering": { "idleBehavior": "promptRequired" } },
         });
+        // First, so that it doesn't go again by itself after a crash.
+        self.queue.on_its_way = Some(message.clone());
+        self.queue_changed = true;
+        self.save();
+        self.all_saved().await?;
         let request = self.request("_session/steering", params)?;
         self.steering = Some(Steering { request, message });
         Ok(())
@@ -713,6 +819,8 @@ impl Conversation {
         let Some(Steering { message, .. }) = self.steering.take() else {
             return;
         };
+        self.queue.on_its_way = None;
+        self.queue_changed = true;
         let outcome = answer.ok().and_then(|answer| read::<Steered>(&answer).ok());
         match outcome.as_ref().map(|steered| steered.outcome.as_str()) {
             Some("injected" | "startedNewTurn") => {
@@ -721,7 +829,10 @@ impl Conversation {
                     self.save();
                 }
             }
-            Some("promptRequired") => self.hold = true,
+            Some("promptRequired") => {
+                self.hold = true;
+                self.save();
+            }
             _ => self.wait_for_end(&message),
         }
     }
@@ -786,6 +897,11 @@ impl Conversation {
     async fn save_now(&mut self) -> Result<(), String> {
         let mut work = self.transcript.take();
         work.queue = self.take_queue();
+        work.tries = self.tries.take();
+        if work.turn_starts {
+            self.sends = self.agent.is_some();
+            work.stage = self.sends.then_some(Stage::Sends);
+        }
         (work.guard, work.item) = (self.guard.is_some(), self.guard.take());
         let saved = self
             .agents
@@ -832,18 +948,31 @@ impl Conversation {
         self.hold = false;
         self.halted = false;
         self.hear_user(said).await;
-        let end = match self.work(said, received).await {
+        let mut end = match self.work(said, received).await {
             Ok(end) | Err(end) => end,
         };
-        self.steering = None;
+        // When the computer shuts down, the agent can end just before this server.
+        if matches!(end, End::Failed(_)) {
+            let closing = self.agents.stop.cancelled();
+            if tokio::time::timeout(AT_ONCE, closing).await.is_ok() {
+                end = End::Closing;
+            }
+        }
         match end {
-            // The next server adds a notice to a turn that was cut.
+            // The next server goes on with it.
             End::Closing => {
                 self.end_agent().await;
+                while !self.unsaved.is_empty() {
+                    let _ = self.saved().await;
+                }
                 return Err(end);
             }
             End::Stopped | End::Failed(_) => self.end_agent().await,
             End::Reason(_) | End::Refused(_) | End::NotAccepted(_) => {}
+        }
+        self.steering = None;
+        if self.queue.on_its_way.take().is_some() {
+            self.queue_changed = true;
         }
         if self.from_link.take().is_some() {
             // Nothing goes on when the task is over.
@@ -948,6 +1077,7 @@ impl Conversation {
     }
 
     async fn work(&mut self, said: &Said, received: std::time::Instant) -> Result<End, End> {
+        self.wait_for_start().await?;
         self.check_folder()?;
         self.hear_main().await?;
         let guarded = self.is_guarded();
@@ -980,7 +1110,14 @@ impl Conversation {
 
         let prompt = self.blocks(said).await?;
         let params = json!({ "sessionId": self.agent()?.session, "prompt": prompt });
+        // First, so that no agent gets a message twice after a crash. An agent that ran already has
+        // this from the commit of its message, because one more would take time.
+        if !self.sends {
+            self.note_stage(Stage::Sends);
+            self.all_saved().await?;
+        }
         let id = self.request("session/prompt", params)?;
+        self.note_stage(Stage::Given);
         let mut clock = Some(Clock {
             received,
             sent: std::time::Instant::now(),
@@ -988,6 +1125,7 @@ impl Conversation {
         let mut stop_by = None;
         if self.hurried && !self.agent()?.steers {
             self.user_stops = true;
+            self.note_stage(Stage::Stopped);
             self.stop_turn()?;
             stop_by = Some(Instant::now() + STOP_TIME);
         }
@@ -1071,6 +1209,7 @@ impl Conversation {
                     self.pause();
                     self.cancel_requests();
                     self.user_stops = true;
+                    self.note_stage(Stage::Stopped);
                     self.stop_turn()?;
                     stop_by.get_or_insert(Instant::now() + STOP_TIME);
                 }
@@ -1083,6 +1222,7 @@ impl Conversation {
                     let _ = reply.send(result);
                     if stop && stop_by.is_none() {
                         self.user_stops = true;
+                        self.note_stage(Stage::Stopped);
                         self.stop_turn()?;
                         stop_by = Some(Instant::now() + STOP_TIME);
                     }
@@ -1128,9 +1268,7 @@ impl Conversation {
                 guard: true,
                 ..Work::default()
             });
-            while !self.unsaved.is_empty() {
-                self.saved().await?;
-            }
+            self.all_saved().await?;
         }
         (self.told, self.told_to) = (Some(told.text), Some(told.last));
         // Once for each change, so that a choice that the agent refuses does not come back.
@@ -1187,9 +1325,7 @@ impl Conversation {
 
     /// Writes down how long the first text took, split between ADE and the agent.
     async fn report_time(&mut self, clock: &Clock, arrived: std::time::Instant) -> Result<(), End> {
-        while !self.unsaved.is_empty() {
-            self.saved().await?;
-        }
+        self.all_saved().await?;
         let ms = |from: std::time::Instant, to: std::time::Instant| {
             to.saturating_duration_since(from).as_secs_f64() * 1_000.0
         };
@@ -1259,6 +1395,11 @@ impl Conversation {
                 agents.note_use(&agent_id, How::Failed);
                 End::Failed(format!("{} cannot start: {error}", program.name))
             })?;
+        // For the next server, if this one can't end it.
+        self.queue_work(Work {
+            process: processes::name_of(process.id()),
+            ..Work::default()
+        });
         self.agent = Some(Agent {
             _runs: agents.running.add(&self.id, process.id()),
             process,
@@ -1290,6 +1431,7 @@ impl Conversation {
         let abilities = Abilities {
             steers: started.steers(),
             sees_images: started.agent_capabilities.prompt_capabilities.image,
+            continues: started.agent_capabilities.continue_with().is_some(),
         };
         let agent = self.agent()?;
         (agent.steers, agent.sees_images) = (abilities.steers, abilities.sees_images);
@@ -1342,15 +1484,9 @@ impl Conversation {
                 self.agent()?.session = session;
                 // Loading repeats the old messages. They arrive before the answer, and `call`
                 // ignores them.
-                let method = if can.session_capabilities.resume.is_some() {
-                    "session/resume"
-                } else if can.load_session {
-                    "session/load"
-                } else {
-                    return Err(failed(
-                        "This agent cannot continue an earlier session. Start a new session",
-                    ));
-                };
+                let method = can.continue_with().ok_or_else(|| {
+                    failed("This agent cannot continue an earlier session. Start a new session")
+                })?;
                 self.call(method, params).await?
             }
         };
@@ -1662,9 +1798,7 @@ impl Conversation {
                     | Command::End { .. }),
                 ) if self.applying => self.later.push_back(command),
                 Next::Command(Command::Stop) => {
-                    self.pause();
-                    self.cancel_requests();
-                    self.user_stops = true;
+                    self.stop_early();
                     // It was sent before the stop.
                     for command in std::mem::take(&mut self.later) {
                         match command {
@@ -1685,6 +1819,21 @@ impl Conversation {
         }
     }
 
+    /// The user stops a turn whose agent has no work yet.
+    fn stop_early(&mut self) {
+        self.pause();
+        self.cancel_requests();
+        self.user_stops = true;
+        self.note_stage(Stage::Stopped);
+    }
+
+    fn note_stage(&mut self, stage: Stage) {
+        self.queue_work(Work {
+            stage: Some(stage),
+            ..Work::default()
+        });
+    }
+
     // ---- During and between turns ----
 
     /// Waits for the next event. Nothing is lost if the caller stops waiting.
@@ -1703,7 +1852,15 @@ impl Conversation {
         };
         tokio::select! {
             biased;
-            () = self.agents.stop.cancelled() => Err(End::Closing),
+            () = self.agents.stop.cancelled() => {
+                // A stop that came just before counts.
+                while let Ok(command) = self.commands.try_recv() {
+                    if matches!(command, Command::Stop) && self.transcript.works() {
+                        self.note_stage(Stage::Stopped);
+                    }
+                }
+                Err(End::Closing)
+            }
             command = self.commands.recv() => {
                 command.map(Next::Command).ok_or(End::Closing)
             }
@@ -1744,6 +1901,11 @@ impl Conversation {
     }
 
     async fn follow(&mut self, message: Message, bytes: usize) -> Result<(), End> {
+        // Who asks for something is at work.
+        self.worked |= matches!(
+            message,
+            Message::Permission { .. } | Message::Elicitation { .. }
+        );
         match message {
             Message::Update { session, update } if session == self.agent()?.session => {
                 self.worked |= matches!(
@@ -1970,6 +2132,7 @@ impl Conversation {
             }
             Command::Retry { reply, .. }
             | Command::End { reply }
+            | Command::GoOn { reply, .. }
             | Command::Settle { reply }
             | Command::EndRun { reply }
             | Command::Guard { reply } => {
@@ -2170,6 +2333,13 @@ impl Conversation {
     }
 
     /// Waits until the oldest queued work is on disk.
+    async fn all_saved(&mut self) -> Result<(), End> {
+        while !self.unsaved.is_empty() {
+            self.saved().await?;
+        }
+        Ok(())
+    }
+
     async fn saved(&mut self) -> Result<(), End> {
         let Some((_, saved)) = self.unsaved.front_mut() else {
             return Ok(());

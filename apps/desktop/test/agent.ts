@@ -438,11 +438,54 @@ try {
   await card(page).waitFor();
   await sleep(2_300);
   await app.close();
-  ({ app, page } = await launch(own));
-  await until("after a restart, the approval is cancelled", async () => (await card(page).count()) === 0 && (await card(page, "cancelled").count()) > 0);
-  check("a restart leaves no buttons", (await page.locator('[data-testid="ask-option"]').count()) === 0);
-  check("a restart is explained", ((await page.locator(".row.notice").last().textContent()) ?? "").includes("ADE stopped"), await page.locator(".row.notice").last().textContent());
-  await app.close();
+  ({ app, page } = await launch({ ...own, ADE_ASK_TO_QUIT: "1" }));
+  const told = () => page.locator('[data-testid="from-ade"]');
+  const goesOn = async () => {
+    await told().last().waitFor();
+    await until("the agent goes on", async () => (await lastText(page)).startsWith("You said: Go on where you stopped."));
+    await idle(page);
+  };
+  await goesOn();
+  check("after a restart, the approval is cancelled", (await card(page).count()) === 0 && (await card(page, "cancelled").count()) > 0 && (await page.locator('[data-testid="ask-option"]').count()) === 0);
+  const words = "ADE told Pretend agent: Go on where you stopped. ADE was closed";
+  const line = (await told().textContent()) ?? "";
+  check("one line says what the agent got", (await told().count()) === 1 && line.startsWith(words) && (await told().boundingBox())!.height < 30, line);
+  await shot(page, "restart");
+  await told().click();
+  check("a click shows all of it", (await told().boundingBox())!.height > 40);
+  await shot(page, "restart-open");
+
+  // Before the app closes
+  const answer = (response: number) => app!.evaluate(({ dialog }, response) => {
+    dialog.showMessageBox = (async (options: object) => {
+      (globalThis as { asked?: object }).asked = options;
+      return { response, checkboxChecked: false };
+    }) as typeof dialog.showMessageBox;
+  }, response);
+  const asked = () => app!.evaluate(() => (globalThis as { asked?: { message: string; detail: string } }).asked);
+  await say(page, "slow");
+  await page.locator(".row.text").last().waitFor();
+  await until("the agent works", async () => (await lastText(page)).startsWith("piece"));
+  await answer(1);
+  await app.evaluate(({ app }) => app.quit());
+  await until("the app asks before it closes", async () => (await asked()) !== undefined);
+  const quit = await asked();
+  check("it says that the agent goes on", quit?.message === "An agent is still working" && quit.detail === "It stops when you quit ADE, and goes on when you open it again.", quit);
+  check("after Cancel, all is as before", /piece/.test(await lastText(page)));
+  await answer(0);
+  const closed = app.waitForEvent("close");
+  await app.evaluate(({ app }) => app.quit()).catch(() => {});
+  await closed;
+  ({ app, page } = await launch({ ...own, ADE_ASK_TO_QUIT: "1" }));
+  await until("the next start goes on, too", async () => (await told().count()) === 2);
+  await goesOn();
+  // The end of the user's desktop waits for nobody.
+  await say(page, "slow");
+  await until("the agent works again", async () => (await lastText(page)).startsWith("piece"));
+  await answer(1);
+  const ended = app.waitForEvent("close", { timeout: 10_000 }).then(() => true, () => false);
+  app.process().kill("SIGTERM");
+  check("a signal ends the app without a question", await ended);
 
   // Bad network. This server is started here, so that a proxy can stand between it and the app.
   const { ADE_TOKEN: _, ...env } = process.env;

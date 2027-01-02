@@ -3,6 +3,7 @@
 use serde_json::{Value, json};
 
 use crate::agents::{Chat, Home, notices, statuses, text};
+use crate::helpers::wait;
 
 impl Chat<'_> {
     pub async fn question(&mut self) -> Value {
@@ -161,7 +162,9 @@ async fn a_question_should_end_with_its_turn() {
     home.restart();
     let chat = home.watch(&id).await;
     assert_eq!(chat.question_row()["state"], "cancelled");
-    assert_eq!(chat.page()["session"]["status"], "done");
+    // The agent goes on without it.
+    let is_done = || (chat.page()["session"]["status"] == "done").then_some(());
+    wait("the end of the turn", is_done).await;
 }
 
 #[tokio::test]

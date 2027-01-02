@@ -406,16 +406,16 @@ async fn a_restart_should_change_nothing() {
 #[tokio::test]
 async fn a_machine_with_an_old_folder_should_be_removable() {
     let mut first = Machine::new("This Mac");
-    let second = Machine::new("hetzner-1");
+    let mut second = Machine::new("hetzner-1");
     second.join(&first, "hetzner-1");
     until_same(&[&first, &second]).await;
     first.stop();
     let old = tempfile::tempdir().unwrap();
     copy(first.folder.path(), old.path());
     first.start();
-    let third = Machine::new("mac-mini");
+    let mut third = Machine::new("mac-mini");
     third.join(&first, "mac-mini");
-    let fourth = Machine::new("homelab");
+    let mut fourth = Machine::new("homelab");
     fourth.join(&third, "homelab");
     second.until("four", |now| count(now) == 4).await;
     fourth.set(
@@ -426,8 +426,15 @@ async fn a_machine_with_an_old_folder_should_be_removable() {
     let first_id = first.id();
     first.stop();
     restore(old.path(), first.folder.path());
+    // Alone, or it could hear what it has forgotten before it writes something else.
+    for one in [&mut second, &mut third, &mut fourth] {
+        one.stop();
+    }
     first.start();
     first.set("setting/a", json!("after the backup"));
+    for one in [&mut second, &mut third, &mut fourth] {
+        one.start();
+    }
     for one in [&second, &third, &fourth] {
         let split = |now: &Value| {
             machine_of(now, &first_id)["problem"]

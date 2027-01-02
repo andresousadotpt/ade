@@ -12,6 +12,9 @@ export const settingOf = (items: Items, name: string): SharedItem | undefined =>
 /** Anything else than a clear yes is a no. */
 export const readEdits = (content: unknown): "setup" | "never" => (content === undefined || content === "setup" ? "setup" : "never");
 
+/** The same: what was cut off by a restart goes on, or waits for the user. */
+export const readAfterRestart = (content: unknown): "go-on" | "wait" => (content === undefined || content === "go-on" ? "go-on" : "wait");
+
 /** How a session with an agent begins. */
 export function readBegin(content: unknown): Record<string, string> {
   if (!isObject(content) || !isObject(content.options)) return {};

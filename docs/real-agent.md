@@ -142,7 +142,7 @@ New rows:
 
 **Continuing.** A message to a session without a process starts the agent again and picks up its earlier session with `session/resume`, or with `session/load`, whose repeated updates are ignored. If the agent offers neither, say so in a notice.
 
-**After the server restarts,** live sessions that were working get the notice "ADE stopped while the agent was working" and the status `done`. Open approvals become `cancelled`. Made-up sessions are left alone.
+**After the server restarts,** live sessions that were working go on by themselves, as [chat.md](chat.md#after-a-restart) says. One that can't go on gets the notice "ADE stopped while the agent was working" and the status `done`. Open approvals become `cancelled`. Made-up sessions are left alone.
 
 ## App
 

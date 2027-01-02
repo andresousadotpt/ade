@@ -83,7 +83,7 @@ type Waiting = { id: string; text: string; images: Image[]; when: "next_step" | 
 - With `next_step` and an agent that can't do it, the message waits for the end of the turn.
 - `waiting_now` puts a message first. An agent with `steers` reads it at the next step. For another agent the turn stops, and the message follows. Without a turn it starts one.
 - When a turn ends well (`end_turn`), the next message starts a new turn, with everything that is checked before any message: the options, then `askMode`.
-- **Nothing starts by itself after something went wrong.** Stop, an error, a refusal, a missing sign-in and a restart of the server set `paused`. So does every other end, such as a step limit. `paused` is only true while messages wait. `waiting_resume`, `waiting_now` and `retry` go on. So does a message that the user sends by hand: it goes first, and the others follow.
+- **Nothing starts by itself after something went wrong.** Stop, an error, a refusal and a missing sign-in set `paused`. A restart of the server does, too, unless the session [goes on after it](#after-a-restart). So does every other end, such as a step limit. `paused` is only true while messages wait. `waiting_resume`, `waiting_now` and `retry` go on. So does a message that the user sends by hand: it goes first, and the others follow.
 - A message becomes a `user` row at the moment when the agent gets it. Until then it is not part of the chat.
 - At most 20 messages for one session. They survive a restart.
 - A session with waiting messages can't be settled.
@@ -152,6 +152,56 @@ type Check = { row: number                          // the row of the command
 - The same command again replaces the one before, also when its result is then unknown. Commands with other words are other checks.
 - `changedSince`: the agent edited, moved or deleted a file with a tool after the check. A command that changes files isn't noticed.
 - **App.** What failed comes first, then what is unknown. Five lines, and a button for more. A click opens the turn and goes to the command. Without any check: "ADE saw no tests or other checks".
+
+### After a restart
+
+The server of this computer ends with the app. It also ends with an update, a crash, or a restart of the computer. The turns that run then are cut off. **When the server starts again, those sessions go on by themselves.** This is the only time when a turn starts after something went wrong.
+
+**What the agent gets:**
+
+| The agent | It gets |
+| --- | --- |
+| has shown or asked something in this session, and has this message | A message from ADE. It says that the turn was cut off, and that the agent should look before it does a step twice |
+| may have this message, because the server ended just when it went to the agent | The same, with the message after it |
+| has not got the last message yet, or has shown nothing in its first turn | That message again, with those that the user sent into the turn. The chat has a line: "ADE stopped before the agent was at work, so it sends this message again" |
+
+The message from ADE is a `user` row with `from: "ade"`, which the app draws as one line. A click on such a line shows all of it. The turn after that is a turn like any other. When it ends well, the messages that waited go. When one of them was on its way into the turn, nobody knows whether the agent has it. Then all of them stay paused, and the user decides.
+
+**Only one agent for each session.** After a crash, an agent can still run for a moment. The server notes the number and the start of each process, and ends what is left before anything goes on.
+
+**Nothing happens without a yes that needed one.** An approval or a question that was open is closed as `cancelled`. The agent has to ask again. What the user allowed "for this session" counts no more. The agent starts with the rules that count now: its mode, the setup, and the shared rule for edits. So does a session with text that other people wrote.
+
+**A session does not go on when**
+
+- the user had stopped the turn,
+- nothing happened in it for 7 days,
+- the agent can't continue an earlier session, or is gone,
+- the [usage limit](settings.md#usage-limits) of the server is reached,
+- it was cut off twice in a row, each time less than 5 minutes after it went on. So a session that brings the server down doesn't do that for ever. Only a new message of the user begins the count again, and not one of ADE, such as the news of a helper. After a crash, the time of the last event counts as the end,
+- the data is a copy, or was moved: the file of the database is not the one from before. Otherwise an old copy would repeat what is done, or work beside the first one,
+- it has text that other people wrote, and the agent doesn't ask any more,
+- this computer [only controls others](first-run.md) now,
+- the setting says so.
+
+Then it is `done`, and has a notice: "ADE stopped while the agent was working". For a limit, and after the second time, the notice says why. A message of the user goes on with it, as always.
+
+**What else was open:**
+
+| | After the restart |
+| --- | --- |
+| A [helper](helpers.md) on this server | It doesn't go on. Its asker does, also when it had ended its turn and waited for the helper. It hears that helpers have ended, and can ask again |
+| A helper or a command on [another server](links.md) | That server gets a stop. The agent here goes on, as above |
+| Work here for an agent of another server | It doesn't go on. That agent hears that this server doesn't know the task |
+| A [side chat](beside-the-chat.md) | It doesn't go on. Ask again |
+| A run of a [schedule](schedules.md) | It counts as failed, and the next time comes as planned. Once the user has written in it, it is a session like any other |
+| A value or a command that the agent [asked for](variables.md) | The request is closed. An agent that had ended its turn before doesn't go on |
+| A command that ran | It ended with the server, or soon after it. The message says that it may still run |
+
+**Setting:** Settings > Agents and approvals > **Go on after a restart**. It is `setting/after-restart`, and counts for all servers of the group: `"go-on"` or `"wait"`. Without it, it is `"go-on"`. Content that is something else counts as `"wait"`.
+
+**Order.** All of them are `running` before an app can connect. The first agent starts at once, and each other one a second after the one before. The latest session goes first. Stop works at any time, also while one waits for its second. Agents that run at the same time are limited as always. When a start of the server fails, the next one still knows which sessions were cut off.
+
+**Before you quit** while agents work on this computer, the app asks. It says how many work, and if they go on the next time. It doesn't ask when the computer shuts down, or when the server was [installed](install.md) and so goes on without the app.
 
 ### Compacting
 

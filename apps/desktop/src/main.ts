@@ -1,4 +1,4 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, protocol, screen, session, shell, type IpcMainInvokeEvent } from "electron";
+import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerMonitor, protocol, screen, session, shell, type IpcMainInvokeEvent } from "electron";
 import { existsSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
@@ -8,6 +8,7 @@ import { mayOpen } from "./links.ts";
 import { Notices, readNotice } from "./notices.ts";
 import { mayShow } from "./page-address.ts";
 import { Pages } from "./pages.ts";
+import { quitWords } from "./quit-words.ts";
 import { isRole, isStep, SetupFile, type Setup } from "./role.ts";
 import { Ways } from "./ways.ts";
 
@@ -255,6 +256,10 @@ void app.whenReady().then(() => {
   } else {
     Menu.setApplicationMenu(null);
   }
+  // Not before, because Electron sets its own, and the last one counts.
+  endOnSignals();
+  // The computer shuts down, and waits for no answer.
+  powerMonitor.on("shutdown", () => void (mayQuit = true));
   openWindow();
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) openWindow();
@@ -265,6 +270,34 @@ app.on("window-all-closed", () => {
   if (process.platform !== "darwin" || bench) app.quit();
 });
 
+/** The user said yes, nobody is there to ask, or nothing works. */
+let mayQuit = (!!quiet || bench) && process.env.ADE_ASK_TO_QUIT !== "1";
+let asking = false;
+app.on("before-quit", (event) => {
+  if (mayQuit || !daemon) return;
+  event.preventDefault();
+  if (asking) return;
+  asking = true;
+  void askToQuit(daemon).catch(() => true).then((quit) => {
+    asking = false;
+    if (quit) {
+      mayQuit = true;
+      app.quit();
+    } else if (BrowserWindow.getAllWindows().length === 0) {
+      // Closing the last window was how the user wanted to quit.
+      openWindow();
+    }
+  });
+});
+
+async function askToQuit(daemon: Daemon): Promise<boolean> {
+  const now = await daemon.working();
+  // The signal to end can come while the server answers.
+  if (!now || now.working === 0 || mayQuit) return true;
+  const { response } = await dialog.showMessageBox({ type: "question", ...quitWords(now), buttons: ["Quit ADE", "Cancel"], defaultId: 0, cancelId: 1 });
+  return response === 0;
+}
+
 let stopped = false;
 app.on("will-quit", (event) => {
   if (stopped || !daemon) return;
@@ -274,4 +307,12 @@ app.on("will-quit", (event) => {
     app.quit();
   });
 });
-for (const signal of ["SIGINT", "SIGTERM"] as const) process.on(signal, () => app.quit());
+/** Somebody ends the app from outside, such as the system when the user logs out. */
+function endOnSignals(): void {
+  const end = () => {
+    mayQuit = true;
+    app.quit();
+  };
+  // The signal can come more than once.
+  for (const signal of ["SIGINT", "SIGTERM", "SIGHUP"] as const) process.on(signal, end);
+}

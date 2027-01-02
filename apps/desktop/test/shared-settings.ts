@@ -95,6 +95,14 @@ try {
   await page.click(id("edits-toggle"));
   await arrives("edits", null);
 
+  // After a restart
+  await page.click(id("after-restart-toggle"));
+  await arrives("after-restart", "wait");
+  await until("the page says that agents wait", async () => (await textOf(page, setting("after-restart"))).includes("Off"));
+  await shot(page, "2-after-restart");
+  await page.click(id("after-restart-toggle"));
+  await arrives("after-restart", null);
+
   // Projects
   await openSettings("projects");
   await page.click(`${id("project")}[data-name="acme-api"] ${id("colour-change")}`);

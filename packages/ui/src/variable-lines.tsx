@@ -1,5 +1,5 @@
 import type { CommandRow, ProposalRow, Row, SecretRow } from "@ade/client";
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { getNow, subscribeNow } from "./clock.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { HelperCard } from "./helper-card.tsx";
@@ -78,9 +78,23 @@ export function FromAsker({ sessionId, row }: { sessionId: string; row: Extract<
   return <div className="bubble" data-testid="from-asker"><p className="task-from">{taskFrom(session, asker)}</p>{showHidden(row.text).text}</div>;
 }
 
+/** The long lines that are unfolded. They stay so while the chat scrolls. */
+const unfolded = new Set<string>();
+
 /** ADE wrote this to the agent, so it is no message of the user. */
 export function FromAde({ sessionId, row }: { sessionId: string; row: Extract<Row, { type: "user" }> }) {
   const agent = useAgentName(sessionId);
   const words = showHidden(`ADE told ${agent}: ${row.text}`).text;
-  return <div className="tool-line variable-line" title={words}><Icon name="bot" /><span className="cut">{words}</span><Since row={row} waits={false} /></div>;
+  const key = `${sessionId}:${row.id}`;
+  const [open, setOpen] = useState(() => unfolded.has(key));
+  const toggle = () => {
+    if (open) unfolded.delete(key);
+    else unfolded.add(key);
+    setOpen(!open);
+  };
+  return (
+    <button type="button" className="tool-line variable-line from-ade" data-testid="from-ade" title={open ? undefined : words} aria-expanded={open} onClick={toggle}>
+      <Icon name="bot" /><span className={open ? "whole" : "cut"}>{words}</span><Since row={row} waits={false} />
+    </button>
+  );
 }

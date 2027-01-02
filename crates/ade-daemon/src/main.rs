@@ -53,6 +53,7 @@ mod project;
 mod projects;
 mod push;
 mod questions;
+mod restart;
 mod rules;
 mod run;
 mod schedules;
@@ -184,6 +185,9 @@ struct ServeArgs {
     /// How long a session must need the user before a phone hears of it. Only for tests
     #[arg(long, hide = true, default_value_t = 5_000)]
     push_wait_ms: u64,
+    /// The time between two sessions that go on after a restart. Only for tests
+    #[arg(long, hide = true, default_value_t = 1_000)]
+    go_on_apart_ms: u64,
     /// The address of a pretend GitHub, as http://localhost:<port>. A GitLab can then be on this
     /// computer too. Only for tests
     #[arg(long, hide = true)]
@@ -549,6 +553,11 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
         stop: stop.clone(),
     });
 
+    // Before anybody gets an answer here.
+    processes::end_left(app.store.take_left()).await;
+    let apart = Duration::from_millis(args.go_on_apart_ms);
+    restart::go_on(&app.agents, app.client, app.store.take_cut(), apart).await;
+
     let mut ready = serde_json::json!({ "ready": true, "port": port });
     if let Some(made) = made.filter(|_| !args.service) {
         ready["token"] = made.into();
@@ -595,6 +604,10 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
 
     ended.await;
     stop.cancel();
+    // Without it, the next server takes the last event for the end.
+    if let Ok(noted) = app.store.write(store::note_end) {
+        let _ = noted.await;
+    }
     app.tasks.close();
     // The store needs no closing: everything that an app has seen is on disk.
     let tasks = tokio::time::timeout(STOP_TIME, app.tasks.wait()).await;

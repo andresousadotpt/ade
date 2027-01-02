@@ -142,7 +142,7 @@ pub struct Chat<'a> {
 
 impl Chat<'_> {
     /// Reads until `wanted` is true for a new event, and gives the new events.
-    pub async fn until(&mut self, wanted: impl Fn(&Value) -> bool) -> Vec<Value> {
+    pub async fn until(&mut self, mut wanted: impl FnMut(&Value) -> bool) -> Vec<Value> {
         let start = self.events.len();
         loop {
             let message = self.socket.next().await.expect("the connection ended");
@@ -155,7 +155,7 @@ impl Chat<'_> {
                 assert_eq!(event["seq"], next, "gap or repeat");
                 self.events.push(event.clone());
             }
-            if self.events[start..].iter().any(&wanted) {
+            if self.events[start..].iter().any(&mut wanted) {
                 return self.events[start..].to_vec();
             }
         }
@@ -733,7 +733,10 @@ async fn a_session_should_continue_after_a_restart() {
 
 #[tokio::test]
 async fn a_turn_that_was_cut_should_be_closed_by_the_next_server() {
+    // `restart.rs` has what goes on after it.
     let mut home = Home::new(&[]);
+    let wait = json!({ "item": "setting/after-restart", "content": "wait" });
+    home.server.post("/shared/items", &wait);
     let mut chats = Vec::new();
     for word in ["slow", "ask-two"] {
         let mut chat = home.start(word).await;
@@ -750,18 +753,17 @@ async fn a_turn_that_was_cut_should_be_closed_by_the_next_server() {
     }
     for id in &chats {
         let mut chat = home.watch(id).await;
-        let events = chat.done().await;
-        assert_eq!(
-            notices(&events),
-            ["ADE stopped while the agent was working"]
-        );
+        let why = "ADE stopped while the agent was working";
+        chat.until(|event| event["kind"] == "notice" && event["text"] == why)
+            .await;
         chat.closed_rows();
     }
     // It works again, and only once: another restart adds nothing.
-    let count = home.watch(&chats[1]).await.done().await.len();
+    let rows = home.watch(&chats[1]).await.closed_rows();
     home.restart();
     let mut chat = home.watch(&chats[1]).await;
-    assert_eq!(chat.done().await.len(), count);
+    assert_eq!(chat.closed_rows(), rows);
+    chat.done().await;
     assert_eq!(text(&chat.say("session").await), "resume");
 }
 

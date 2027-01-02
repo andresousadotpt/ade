@@ -2,7 +2,7 @@ import type { AgentOption, SharedItem } from "@ade/client";
 import { expect, test } from "vitest";
 import { offeredOf, pickOption, withChosen } from "../src/agent-choices.ts";
 import { clashesOf, compareLines, linesOf, titleOf } from "../src/compare-words.ts";
-import { costOf, hoursOf, NO_LIMITS, readBegin, readEdits, readLimits, readSharedColours, settingOf } from "../src/shared-values.ts";
+import { costOf, hoursOf, NO_LIMITS, readAfterRestart, readBegin, readEdits, readLimits, readSharedColours, settingOf } from "../src/shared-values.ts";
 
 const personal = [{ name: "text-size", title: "Text size", check: (content: unknown) => (content === "large" ? content : undefined), words: () => "Large" }];
 const item = (name: string, content: unknown, ...others: unknown[]): SharedItem => ({ item: name, content, by: "a", at: 5, others: others.map((content) => ({ content, by: "b", at: 4 })) });
@@ -19,6 +19,7 @@ test("only limits that a server takes are limits", () => {
 
 test("what is not clearly allowed asks", () => {
   expect([undefined, "setup", "never", null, { edits: "setup" }].map(readEdits)).toEqual(["setup", "setup", "never", "never", "never"]);
+  expect([undefined, "go-on", "wait", null, { "after-restart": "go-on" }].map(readAfterRestart)).toEqual(["go-on", "go-on", "wait", "wait", "wait"]);
 });
 
 test("colours and choices take only what they know", () => {

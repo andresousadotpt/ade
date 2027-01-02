@@ -6,6 +6,8 @@ export type Endpoint = { url: string; token: string };
 
 const LOCAL = new Set(["127.0.0.1", "localhost"]);
 const STOP_TIMEOUT = 2_000;
+/** A server that hangs must not keep the app open. */
+const WORKING_TIMEOUT = 1_000;
 
 /** A server that someone else started. Only this machine is allowed. */
 export function givenEndpoint(env: NodeJS.ProcessEnv): Endpoint | undefined {
@@ -154,6 +156,21 @@ export class Daemon {
     });
     this.#changing = change.catch(() => {});
     return change;
+  }
+
+  /** How many agents end with this server, and how many of them go on the next time. Nothing when it doesn't say. */
+  async working(): Promise<{ working: number; goOn: number } | undefined> {
+    if (!this.#child) return undefined;
+    try {
+      const signal = AbortSignal.timeout(WORKING_TIMEOUT);
+      const gone = new Promise<never>((_, no) => signal.addEventListener("abort", () => no(new Error("no answer"))));
+      const { url, token } = await Promise.race([this.#endpoint, gone]);
+      const answer = await fetch(`${url}/working`, { headers: { authorization: `Bearer ${token}` }, signal });
+      const { working, goOn } = await answer.json() as { working: unknown; goOn: unknown };
+      return Number.isInteger(working) && Number.isInteger(goOn) ? { working: working as number, goOn: goOn as number } : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   async stop(): Promise<void> {

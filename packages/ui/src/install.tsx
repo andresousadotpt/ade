@@ -242,7 +242,7 @@ function Looked({ wanted, job, name, goal, problem, log, see, other, close, go }
           {found.version !== null && <Fact icon="check" side={shown(found.version)}>ADE's server is there{task === "install" ? " already. It gets this version, and keeps its data" : ""}</Fact>}
           {found.problem === null && task !== "remove" && (found.size === null ? <Fact icon="alert" warn>This app has no server program for that system</Fact>
             : <Fact icon="download" side={space(found.size)}>{task === "install" ? "Next: put ADE's server into the home folder there, and let the app on this computer use it. Nothing runs as root. It is open on that computer only" : "Next: put the server of this app in place of that one. Sessions and chats stay"}</Fact>)}
-          {task === "update" && works > 0 && <Fact icon="alert" warn>{works === 1 ? "1 session works there now. Its turn ends" : `${works} sessions work there now. Their turns end`}, and your next message goes on with it</Fact>}
+          {task === "update" && works > 0 && <Fact icon="alert" warn>{works === 1 ? "1 session works there now. Its turn is cut off, and goes on" : `${works} sessions work there now. Their turns are cut off, and go on`} after the update, or with your next message</Fact>}
           {task === "remove" && <Fact icon="alert" warn>This deletes ADE's server there, with its sessions, chats and variables{works > 0 ? `. ${works === 1 ? "1 session works" : `${works} sessions work`} there now` : ""}</Fact>}
           {task === "remove" && <Fact icon="folder">Your projects, the separate copies in ~/ade/worktrees, and the sign-ins of agents stay there</Fact>}
         </ul>

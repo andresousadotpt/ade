@@ -20,7 +20,7 @@ A computer either **runs agents**, or **only controls other computers**. The use
 
 **A client still has a helper.** Something must hold the key of this computer, its copy of the shared settings and the connections over SSH. That is the same program, started as `ade-daemon --client`. It starts with the app and ends with it, so nothing runs in the background. It listens on 127.0.0.1 for this app only.
 
-A server also ends with the app, as before: when the user quits ADE, the agents on this computer stop. Only a server that was [installed](install.md) on another computer goes on by itself.
+A server also ends with the app, as before: when the user quits ADE, the agents on this computer stop. They [go on](chat.md#after-a-restart) when ADE starts again. Only a server that was [installed](install.md) on another computer goes on by itself.
 
 ## What the helper refuses
 

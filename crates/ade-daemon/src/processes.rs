@@ -6,15 +6,21 @@
 use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
+use std::time::Duration;
 
 use anyhow::{Context, Result};
+use rustix::process::{Signal, kill_process_group};
 use serde::Serialize;
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
 use crate::agents::lock;
 use crate::describe::visible_line;
+use crate::log;
 
 const MAX_PORTS: usize = 200;
+/// An agent of the last server gets a second to end, looked at this often.
+const PAUSE: Duration = Duration::from_millis(50);
+const TRIES: usize = 20;
 
 /// The sessions whose agent runs, with its process.
 #[derive(Default)]
@@ -44,6 +50,74 @@ impl Drop for Runs {
         // The next one can be there already.
         if running.get(&self.session) == Some(&self.process) {
             running.remove(&self.session);
+        }
+    }
+}
+
+/// A process with its start in seconds, because its number can belong to another one later.
+pub fn name_of(process: i32) -> Option<String> {
+    let started = started(&[process]).remove(&process)?;
+    Some(format!("{process} {started}"))
+}
+
+/// When these started, as far as they still run.
+fn started(processes: &[i32]) -> HashMap<i32, u64> {
+    let ids = processes.iter().filter_map(|id| u32::try_from(*id).ok());
+    let ids: Vec<_> = ids.map(Pid::from_u32).collect();
+    let Ok(mut system) = System::new() else {
+        return HashMap::new();
+    };
+    let what = ProcessRefreshKind::nothing();
+    system.refresh_processes_specifics(ProcessesToUpdate::Some(&ids), true, what);
+    let found = system.processes().values();
+    found
+        .filter(|process| {
+            !matches!(
+                process.status(),
+                ProcessStatus::Zombie | ProcessStatus::Dead
+            )
+        })
+        .filter_map(|process| {
+            Some((
+                i32::try_from(process.pid().as_u32()).ok()?,
+                process.start_time(),
+            ))
+        })
+        .collect()
+}
+
+/// Ends the agents that a server left behind when it crashed, with what they started. Otherwise two
+/// agents could work in one session.
+pub async fn end_left(names: Vec<String>) {
+    let read = |name: &String| {
+        let (process, started) = name.split_once(' ')?;
+        Some((process.parse::<i32>().ok()?, started.parse::<u64>().ok()?))
+    };
+    let mut left: Vec<_> = names.iter().filter_map(read).collect();
+    for signal in [Signal::TERM, Signal::KILL] {
+        let mut told = false;
+        for _ in 0..TRIES {
+            let ids: Vec<_> = left.iter().map(|(process, _)| *process).collect();
+            let now = started(&ids);
+            // The system counts from its clock, which can have been put right since then.
+            left.retain(|(process, then)| {
+                now.get(process).is_some_and(|now| now.abs_diff(*then) <= 2)
+            });
+            if left.is_empty() {
+                return;
+            }
+            if !std::mem::replace(&mut told, true) {
+                for (process, _) in &left {
+                    log(format_args!(
+                        "process {process} of the last server still runs, so ADE ends it"
+                    ));
+                    // It leads its group. Nothing when it doesn't, because then it isn't ours.
+                    if let Some(group) = rustix::process::Pid::from_raw(*process) {
+                        let _ = kill_process_group(group, signal);
+                    }
+                }
+            }
+            tokio::time::sleep(PAUSE).await;
         }
     }
 }

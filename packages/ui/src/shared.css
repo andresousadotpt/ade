@@ -294,6 +294,8 @@ textarea.value-field[data-secret] { -webkit-text-security: disc; }
 /* The names of the values stay readable longer than the command, which is whole when the line is open. */
 .variable-line .target { flex: 0 1 auto; min-width: 80px; color: var(--text); }
 .variable-line .verb.cut { flex: none; max-width: 40%; }
+.from-ade[aria-expanded="true"] { height: auto; align-items: flex-start; padding: 4px 0; white-space: normal; }
+.from-ade .whole { flex: 1; min-width: 0; line-height: 20px; text-align: left; overflow-wrap: anywhere; }
 .variable-line .result { flex: none; margin-left: auto; }
 .variable-line .result:empty { display: none; }
 @media (max-width: 1000px) { .variable-line .result { flex: 0 1 auto; min-width: 64px; } }

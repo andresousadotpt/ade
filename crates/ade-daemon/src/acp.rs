@@ -789,6 +789,16 @@ pub struct Capabilities {
     pub auth: Option<AuthCapabilities>,
 }
 
+impl Capabilities {
+    /// The method that goes on with an earlier session, if the agent has one.
+    pub fn continue_with(&self) -> Option<&'static str> {
+        match self.session_capabilities.resume {
+            Some(_) => Some("session/resume"),
+            None => self.load_session.then_some("session/load"),
+        }
+    }
+}
+
 #[derive(Default, Deserialize)]
 #[serde(default)]
 pub struct PromptCapabilities {

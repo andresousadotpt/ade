@@ -34,7 +34,7 @@ use crate::outside::Outside;
 use crate::process::Program;
 use crate::processes::Running;
 use crate::schedules::Alone;
-use crate::store::{self, NewSession, Store, Work};
+use crate::store::{self, Cut, NewSession, Store, Work};
 use crate::transcript::Transcript;
 use crate::variables::Variables;
 use crate::{branch, environment, files, log, project, rules, side, worktrees};
@@ -98,6 +98,12 @@ pub enum Command {
     /// Sends the last message again, if it waits for a sign-in.
     Retry {
         received: Instant,
+        reply: Reply,
+    },
+    /// Goes on with a turn that the end of the last server cut off, at this time.
+    GoOn {
+        cut: Cut,
+        start: tokio::time::Instant,
         reply: Reply,
     },
     Stop,

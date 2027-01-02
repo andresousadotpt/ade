@@ -98,7 +98,7 @@ The address of a computer on the tailnet is its full name there, with the port o
 
 - A server says its version in `GET /about`. When the one of the app is higher, the page of the server has **Update**.
 - **Update and Uninstall** go only to the server of that page. It has to sign the random text of **Look** with its key. Otherwise the app says that another server is there, and changes nothing.
-- An update is the same steps, without joining. The server stops in between, so turns that run there end. Sessions, chats and waiting messages are saved, and go on with the next message. The app says how many are running before it starts.
+- An update is the same steps, without joining. The server stops in between, so turns that run there are cut off. They [go on](chat.md#after-a-restart) when it starts again. Sessions, chats and waiting messages are saved. The app says how many are running before it starts.
 - A server that was installed by hand, or by another computer, needs the SSH host once. This computer keeps it. It is not shared, and apps of other computers don't get it.
 - **Uninstall** deletes the server, its service and its data there, and then takes it out of the group. Projects, separate copies and the sign-ins of agents stay. **Remove** only takes it out of the group.
 

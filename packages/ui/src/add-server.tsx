@@ -1,4 +1,4 @@
-import type { Invitation } from "@ade/client";
+import type { Invitation, Tailnet } from "@ade/client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
 import { AgentsStep } from "./agents-step.tsx";
 import type { AddStep } from "./app.ts";
@@ -11,6 +11,7 @@ import { words } from "./page.tsx";
 import { CarryHelp } from "./carry-help.tsx";
 import { runsHere } from "./role.ts";
 import { addressProblem, serverName, timeLeft } from "./server-words.ts";
+import { isOff, TailscaleHelp } from "./tailscale-help.tsx";
 import { PRIVATE } from "./value-field.tsx";
 
 // Two computers get to know each other. One of them makes an invitation, and the user carries it to the other one.
@@ -22,18 +23,32 @@ export function AddServer({ first, close }: { first: AddStep; close: () => void 
   const home = client.shared();
   const address = home?.machines.find(({ id }) => id === home.me)?.addresses[0];
   const [step, setStep] = useState<Step>(first);
+  const [tailnet, setTailnet] = useState<Tailnet>();
+  /** The user wants to go on without Tailscale, or it works now. */
+  const [passed, setPassed] = useState(false);
+  useEffect(() => {
+    let on = true;
+    client.home.tailnet().then((next) => on && setTailnet(next), () => {});
+    return () => void (on = false);
+  }, []);
   /** The servers from before, so that a new one is known when it is here. */
   const [before] = useState(() => new Set(servers.map(({ key }) => key)));
   const added = servers.find(({ key }) => !before.has(key));
   const [agents, setAgents] = useState(false);
   if (agents && added) return <AgentsStep server={added} close={close} />;
+  const pick = (next: Step) => {
+    // What comes later must not take a field away that somebody is typing in.
+    if (!isOff(tailnet)) setPassed(true);
+    setStep(next);
+  };
+  if (!passed && !added && (step === "install" || step === "invite" || step === "address") && isOff(tailnet)) return <TailscaleHelp state={tailnet!.state} go={() => setPassed(true)} close={close} />;
   if (step === "invite" && added) return <Added name={serverName(added)} refused={added.state === "refused"} ready={added.state === "ready"} open={() => setAgents(true)} close={close} />;
   if (step === "address") return <Address first={address ?? ""} door={home?.door ?? null} close={close} next={() => setStep("invite")} />;
   if (step === "invite") return <Invite close={close} />;
   if (step === "install") return <InstallServer wanted={{ task: "install" }} close={close} />;
   if (step === "join") return <Join close={close} />;
   const choice = (to: Step, testId: string, icon: "download" | "plus" | "link", title: string, about: string) => (
-    <button type="button" className="server-way" data-testid={testId} disabled={!home} onClick={() => setStep(to)}><Icon name={icon} /><span>{title}<small>{about}</small></span><Icon name="right" /></button>
+    <button type="button" className="server-way" data-testid={testId} disabled={!home} onClick={() => pick(to)}><Icon name={icon} /><span>{title}<small>{about}</small></span><Icon name="right" /></button>
   );
   return (
     <Dialog name="add-server" title="Add a server" about="Another computer that runs your agents" close={close}>

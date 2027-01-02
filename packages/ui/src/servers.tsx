@@ -20,13 +20,15 @@ import { ServerAgents } from "./server-agents.tsx";
 import { isOlder } from "./install-words.ts";
 import { runsHere } from "./role.ts";
 import { useLooks, type Look } from "./server-looks.ts";
-import { addressProblem, addressWords, awayWords, behindWords, clientsOf, countSessions, countWords, cpuWords, facts, isClient, keyWords, memoryWords, seenWords, serverName, span, STATES, usedWords, allWants, wayWords, isDirect } from "./server-words.ts";
+import { addressProblem, addressWords, awayWords, behindWords, clientsOf, countSessions, countWords, cpuWords, facts, keyWords, memoryWords, seenWords, serverName, span, STATES, usedWords, allWants, wayWords, isDirect } from "./server-words.ts";
 import { Yes } from "./link-panel.tsx";
 import { countLinks, linkKey, linksOf, linkWords, projectWords, type LinkLook, type MapLink } from "./server-links.ts";
 import { MapPage } from "./server-map.tsx";
 import { ConnectedApps, Ports, Projects, TABS, type ServerTab } from "./server-tabs.tsx";
 import { useLinks } from "./use-links.ts";
 import { useProcesses, useTailnet } from "./use-processes.ts";
+import { OneServerCard } from "./one-server.tsx";
+import { OpenCutOffs, RemoveServer } from "./remove-server.tsx";
 import { SharedPage } from "./shared-page.tsx";
 import { groupSessions } from "./session-list.ts";
 import { space } from "./settings-pages.ts";
@@ -161,6 +163,8 @@ function AllServers({ servers, sessions, add, remove }: { servers: Server[]; ses
       action={<button type="button" className="primary with-icon" data-testid="server-add" onClick={add}><Icon name="plus" />Add server</button>}
     >
       {removed && servers.length === 1 && <p className="form-note warning" data-testid="servers-removed">Another computer removed this one from the group. Its own sessions and settings are still here.</p>}
+      <OpenCutOffs />
+      {servers.length === 1 && <OneServerCard />}
       <ul className="server-rows">
         {servers.map((server) => <ServerRow key={server.key} server={server} sessions={sessions} look={looks.get(server.key)} now={now} remove={() => remove(server)} />)}
       </ul>
@@ -555,51 +559,5 @@ function Leave() {
       </div>
       {asked && <LeaveQuestion close={() => setAsked(false)} />}
     </section>
-  );
-}
-
-/** "DATABASE_URL, STRIPE_KEY and 2 more". */
-const someOf = (names: string[]) => (names.length > 6 ? `${names.slice(0, 5).join(", ")} and ${names.length - 5} more` : list(names));
-
-/** Says what is only on that computer before it goes away here. */
-function RemoveServer({ server, servers, close }: { server: Server; servers: Server[]; close: () => void }) {
-  const { all, shared } = useAllVariables(servers);
-  const there = [...new Set(all.filter(({ kind, on, sealedFor }) => kind === "secret" && [...on, ...sealedFor].some((one) => one.server.key === server.key)).map((one) => one.name))];
-  const known = new Set(all.map(({ id }) => id));
-  const unnamed = (shared?.variables ?? []).filter(({ id, machine }) => machine === server.id && !known.has(id)).length;
-  const [problem, setProblem] = useState("");
-  const [busy, setBusy] = useState(false);
-  const name = serverName(server);
-  const keep = useRef<HTMLButtonElement>(null);
-  useEffect(() => keep.current!.focus(), []);
-  const remove = () => {
-    setBusy(true);
-    client.home.removeMachine(server.id!).then(() => {
-      close();
-      openServers(isClient(server) ? "shared" : "all");
-    }, (error: unknown) => {
-      setBusy(false);
-      setProblem(words(error));
-    });
-  };
-  return (
-    <Dialog name="remove-server" title={`Remove ${name}?`} about="From all your computers, not only from this one" close={close}>
-      <ul className="facts">
-        {isClient(server) ? <li><Icon name="laptop" /><span>Nothing is deleted on {name}. It can't use your other computers any more.</span></li> : (
-          <>
-            <li><Icon name="server" /><span>Nothing is deleted on {name}. ADE's server goes on there, alone, and so do its agents.</span></li>
-            <li className="warn"><Icon name="alert" /><span>Its sessions and chats, and code that was not pushed, are only there. This app forgets what it saved of them.</span></li>
-          </>
-        )}
-        <li><Icon name="key" /><span>Its key begins with <b className="code-order" data-testid="remove-server-key">{keyWords(server.id!)}</b>. Two computers can have the same name.</span></li>
-        <li className="warn"><Icon name="alert" /><span>It can't come back with the same key. To add it again, it needs a new invitation.</span></li>
-        {there.length + unnamed > 0 && <li className="warn" data-testid="remove-server-variables"><Icon name="lock" /><span>{there.length > 0 ? `It still knows ${someOf(there)}${unnamed > 0 ? `, and ${unnamed} more without a name here` : ""}` : `It still knows ${unnamed === 1 ? "1 variable" : `${unnamed} variables`}`}. Afterwards, the page Environment shows what to replace.</span></li>}
-      </ul>
-      <p className="dialog-error" role="alert">{problem}</p>
-      <div className="dialog-actions">
-        <button type="button" className="secondary error" data-testid="remove-server-sure" disabled={busy} onClick={remove}>{busy ? "Removing" : "Remove"}</button>
-        <button ref={keep} type="button" className="primary" onClick={close}>Keep it</button>
-      </div>
-    </Dialog>
   );
 }

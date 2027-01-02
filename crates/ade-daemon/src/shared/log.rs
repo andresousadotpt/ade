@@ -742,6 +742,16 @@ impl Log {
         missing.sum()
     }
 
+    /// The items of these changes, each once.
+    pub fn missing_items(&self, last: &Numbers) -> BTreeSet<&str> {
+        let missing = self.chains.iter().flat_map(|(machine, chain)| {
+            let last = last.get(machine).copied().unwrap_or(0);
+            let entries = chain.entries.iter().rev();
+            entries.take_while(move |entry| entry.change.number > last)
+        });
+        missing.map(|entry| entry.change.item.as_str()).collect()
+    }
+
     /// When it was removed, by the clock of the one that did it.
     pub fn removal_of(&self, machine: &str) -> Option<&Arc<Entry>> {
         self.removals.get(machine)

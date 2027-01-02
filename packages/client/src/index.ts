@@ -10,3 +10,4 @@ export type { Upload } from "./upload.ts";
 export { FrameLoop } from "./frame.ts";
 export { SignIns, type SignIn } from "./sign-ins.ts";
 export type { TerminalHandlers } from "./terminals.ts";
+export { readSchedules } from "./check.ts";

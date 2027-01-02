@@ -10,7 +10,6 @@ import { LeaveQuestion } from "./leave-group.tsx";
 import { RowView, SectionView, shown, words, type Row } from "./page.tsx";
 import Phones from "./phones.tsx";
 import { RestoreDialog } from "./restore-dialog.tsx";
-import { AGAIN } from "./role-dialog.tsx";
 import { ServerAgents } from "./server-agents.tsx";
 import { saveRole, saveStep, type Role } from "./role.ts";
 import "./first-run.css";
@@ -144,7 +143,7 @@ function NoServer() {
         <RowView row={row("none-install", "server", "Set up another computer", "A Mac or Linux computer, over SSH", <button type="button" className="secondary" data-testid="none-install" disabled={busy || !connected} onClick={() => openAdd("install")}>Set up</button>)} />
         <RowView row={row("none-join", "link", "Use an invitation", others > 0 ? "Leave the group of this computer first" : "ADE runs on another computer already", <button type="button" className="secondary" data-testid="none-join" disabled={busy || !connected || others > 0} onClick={() => openAdd("join")}>Join</button>)} />
         {others > 0 && <RowView row={row("none-leave", "sync", "Leave the group", `The ${others === 1 ? "other computer" : `${others} other computers`} in it only ${others === 1 ? "controls" : "control"} computers, too`, <button type="button" className="secondary" data-testid="none-leave" disabled={busy || !connected} onClick={() => setLeaving(true)}>Leave</button>)} />}
-        <RowView row={row("none-here", "laptop", "Run agents here instead", AGAIN, <button type="button" className="secondary" data-testid="none-here" disabled={busy} onClick={turnOn}>{busy ? "Starting" : "Turn on"}</button>)} />
+        <RowView row={row("none-here", "laptop", "Run agents here instead", `Makes ${computer.replace(/^This c/, "this c")} a server, too`, <button type="button" className="secondary" data-testid="none-here" disabled={busy} onClick={turnOn}>{busy ? "Starting" : "Turn on"}</button>)} />
       </ul>
       <ul className="facts" data-testid="none-tailnet">
         {!tailnet ? <li><Icon name="running" /><span>Asking Tailscale</span></li>

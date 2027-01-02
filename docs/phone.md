@@ -128,7 +128,7 @@ When a phone is removed, its WebSocket closes with code `4401`. The app then del
 - A web manifest and icons, so that it opens without browser bars.
 - Removing the phone, or **Disconnect this phone**, deletes the saved sessions on it.
 
-**On the computer:** a small **Phones** dialog. It shows the address as a QR code and as text, the code with its remaining time, the command for Tailscale Serve, and the list of phones with **Remove**. The QR code holds only the address, never the code.
+**On the computer:** a small **Phones** dialog. It shows two short steps, the address as a QR code and as text, the code in large digits with its remaining time, the command for Tailscale Serve, and the list of phones with **Remove**. The QR code holds only the address, never the code.
 
 ## Other servers
 

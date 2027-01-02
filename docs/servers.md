@@ -147,7 +147,7 @@ ADE sees only the programs of its own user. What two programs share counts for b
 - **Invite another computer:** the address at which the others reach this one, and then one line of text, with **Copy** and the time that is left. It waits until the other one has joined, and shows its name.
 - **Use an invitation:** the line from the other computer, a name for this one, and the box "Let the app on … use this computer".
 
-**Remove** says what is lost: sessions, chats and code that wasn't pushed are only on that computer. ADE's server keeps running there, alone.
+**Remove** first asks if you retire the computer or if it is lost, as [removing.md](removing.md) says. Then it says what is lost: sessions, chats and code that wasn't pushed are only on that computer. ADE's server keeps running there, alone.
 
 ## Checks
 

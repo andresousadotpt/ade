@@ -46,6 +46,25 @@
 }
 .update-box { margin: 0 0 24px; }
 .server-box + .server-box { margin-top: 8px; }
+.cut-off-box { margin-bottom: 16px; border-color: var(--warning); }
+.cut-off-box + .cut-off-box { margin-top: -8px; }
+.one-server > .form-note { margin: -6px 0 9px; }
+.one-server .dialog-actions { margin-top: 8px; }
+.cut-off li > div, .move-rows li > div { flex: 1; min-width: 0; }
+.cut-off li p, .move-rows li p { margin: 0; overflow-wrap: anywhere; }
+.cut-off li > .i { flex: none; color: var(--dim); }
+.cut-off li[data-done="true"] > .i { color: var(--ok); }
+.cut-off li > button, .cut-off li > .status { flex: none; }
+.cut-off li > .app-icon { flex: none; width: 16px; height: 16px; border-radius: 4px; }
+.cut-off li > .app-icon svg, .setting-icon > .app-icon svg { width: 11px; height: 11px; }
+.setting-icon > .app-icon { width: 16px; height: 16px; border-radius: 4px; }
+.import-rows.move-rows li { align-items: start; padding: 10px 12px; }
+.move-rows li > :first-child { flex: none; margin-top: 2px; }
+.move-about details { margin-top: 2px; font-size: 12.5px; line-height: 18px; }
+.move-about summary { color: var(--dim); cursor: pointer; }
+.move-about summary:hover { color: var(--text); }
+.move-rows li .move-text { max-height: 140px; margin: 6px 0; padding: 8px 10px; overflow-y: auto; border-radius: 8px; background: var(--background); white-space: pre-wrap; user-select: text; }
+.move-about code { display: block; font: 12px/18px var(--mono); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }
 label.server-way { cursor: pointer; }
 label.server-way:has(:checked) { border-color: #8e8e8e; background: #212121; }
 label.server-way:has(:disabled) { opacity: 0.45; cursor: default; }

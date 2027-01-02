@@ -74,6 +74,15 @@ impl Home {
         self.server = Self::serve(self.folder.path(), &flags);
     }
 
+    /// The same computer, when it only controls others. `restart` makes it a server again.
+    pub fn restart_as_client(&mut self) {
+        let _ = self.server.child.kill();
+        let _ = self.server.child.wait();
+        let own = self.server_flags.iter().map(String::as_str);
+        let flags: Vec<_> = own.chain(["--client"]).collect();
+        self.server = Server::start_with(self.folder.path(), &flags, None);
+    }
+
     /// Starts again with other flags.
     pub fn restart_with(&mut self, flags: &[&str]) {
         self.server_flags = flags.iter().map(|flag| (*flag).to_owned()).collect();

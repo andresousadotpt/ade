@@ -4,8 +4,9 @@ import { client } from "./core.ts";
 import { Icon } from "./icons.tsx";
 import { Menu } from "./menu.tsx";
 import { shown, words } from "./page.tsx";
-import { isMore, isSame, linkKey, NOTHING, projectWords, ruleName, RULES, type LinkLook, type MapLink } from "./server-links.ts";
-import { keyWords, serverName, span } from "./server-words.ts";
+import { couldWords, isMore, isSame, linkKey, NOTHING, projectWords, ruleName, RULES, type LinkLook, type MapLink } from "./server-links.ts";
+import { RemoveServer } from "./remove-server.tsx";
+import { clientsOf, keyWords, serverName, span } from "./server-words.ts";
 import { useClickGuard } from "./use-click-guard.ts";
 
 // The panel beside the map: what one link allows, and a new one.
@@ -130,11 +131,16 @@ export function LinkPanel({ link, from, to, servers, look, now, close, reload }:
   );
 }
 
-/** More access that another computer of the group wrote down. It counts only after a yes on the server that is opened up. */
+/** The button that changes nothing. */
+const KEEP: Partial<Record<Level, string>> = { none: "Don't allow", read: "Keep it read only", ask: "Keep asking me" };
+
+/** More access that another computer of the group wrote down. It counts only after a yes on the server that is opened up. From the mockup 30. */
 export function Yes({ wants, from, to, servers, done }: { wants: WaitingAccess; from: Server; to: Server; servers: Server[]; done: () => Promise<void> }) {
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
-  const by = servers.find(({ id }) => id === wants.by);
+  const [cutting, setCutting] = useState(false);
+  // One that only controls others can ask for it, too.
+  const by = [...servers, ...clientsOf(servers, client.shared())].find(({ id }) => id === wants.by);
   const ready = to.state === "ready";
   const box = useRef<HTMLElement>(null);
   // It can turn into another question at any moment.
@@ -145,17 +151,25 @@ export function Yes({ wants, from, to, servers, done }: { wants: WaitingAccess; 
     setProblem("");
     client.at(to.key).setLink(to.id!, wants.from, access).then(done, (error: unknown) => setProblem(words(error))).finally(() => setBusy(false));
   };
+  const [name, there] = [serverName(from), serverName(to)];
+  const own = wants.by === client.shared()?.me;
+  const where = by ? serverName(by) : "a computer that is not in the list";
   return (
     <section ref={box} className="link-yes" data-testid="link-yes">
-      <h3>Let {serverName(from)} do more on {serverName(to)}?</h3>
-      <p><b>{ruleName(wants.level)}</b>, {projectWords(wants).replace(/^All/, "all")}. {wants.now.level === "none" ? "Now it may do nothing." : `Until you say yes: ${ruleName(wants.now.level)}, ${projectWords(wants.now).replace(/^All/, "all")}.`}</p>
-      <p className="form-note code-order">{by ? (by.id === wants.from ? "It asks for this itself" : `${serverName(by)} asks for this`) : "A computer that is not in the list asks for this"}. Key of {serverName(from)}: {keyWords(wants.from)}</p>
-      {wants.level === "full" || wants.level === "auto" ? <p className="form-note warning">This is as good as a login on {serverName(to)}.</p> : null}
+      <h3>Give {name} more access?</h3>
+      <p className="form-note">This change was made on {own ? "this computer" : where}{!own && <>, key <span className="code-order">{keyWords(wants.by)}</span></>}</p>
+      <ul className="facts">
+        <li className={wants.level === "full" || wants.level === "auto" ? "bad" : "warn"}><Icon name="alert" /><span>{couldWords(wants, name, there)}</span></li>
+        <li><Icon name="link" /><span><b>{ruleName(wants.level)}</b>, {projectWords(wants).replace(/^All/, "all")}. {wants.now.level === "none" ? "Now it may do nothing." : `Until you say yes: ${ruleName(wants.now.level)}, ${projectWords(wants.now).replace(/^All/, "all")}.`} Key of {name}: <span className="code-order">{keyWords(wants.from)}</span></span></li>
+        {!own && <li><Icon name="shield" /><span>If you didn't make this change, {where} may be hacked.</span></li>}
+      </ul>
       <p className="form-note error" role="alert">{problem}</p>
       <div>
-        <button type="button" className="secondary" data-testid="link-yes-no" disabled={!ready || busy} onClick={answer(wants.now)}>Don't allow</button>
+        {by && !own && by.id !== to.id && <button type="button" className="quiet-button apart" data-testid="link-yes-cut" disabled={busy} onClick={(event) => { if (counts(event.nativeEvent)) setCutting(true); }}>Cut off {where}</button>}
         <button type="button" className="secondary" data-testid="link-yes-sure" disabled={!ready || busy} onClick={answer({ level: wants.level, projects: wants.projects })}>Allow</button>
+        <button type="button" className="primary" data-testid="link-yes-no" disabled={!ready || busy} onClick={answer(wants.now)}>{KEEP[wants.now.level] ?? "Keep it as it is"}</button>
       </div>
+      {cutting && by && <RemoveServer server={by} servers={servers} lost close={() => setCutting(false)} />}
     </section>
   );
 }

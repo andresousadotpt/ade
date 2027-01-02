@@ -1,6 +1,7 @@
 import type { Phone, PhoneCode, Phones as Answer } from "@ade/client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { client, useConnected } from "./core.ts";
+import { Icon } from "./icons.tsx";
 import { showHidden } from "./hidden-characters.ts";
 import { serveCommand } from "./links.ts";
 import { qrCode } from "./qr.ts";
@@ -52,9 +53,13 @@ export default function Phones() {
         : answer.address === null || answer.port === null ? <Off />
         : (
           <>
+            <ul className="facts">
+              <li><Icon name="phone" /><span>Open Tailscale on the phone and sign in.</span></li>
+              <li><Icon name="camera" /><span>Scan the code with the camera, and add the page to your Home Screen.</span></li>
+            </ul>
             <Address address={answer.address} />
-            <p className="form-note" data-testid="phones-reach">A phone can use this computer and the other servers that this computer can control. It can't change variables.</p>
             <Code code={code} busy={asking || !connected} make={make} />
+            <p className="form-note" data-testid="phones-reach">A phone can use this computer and the other servers that this computer can control. It can't change variables.</p>
             {serveCommand(answer.address, answer.port) && (
               <details open={answer.phones.length === 0 || undefined}>
                 <summary>If the phone can't open the address, turn on Tailscale Serve</summary>
@@ -124,9 +129,8 @@ function Address({ address }: { address: string }) {
         </svg>
       )}
       <div>
-        <p><strong>1.</strong> Open this address on your phone, with Tailscale on</p>
+        <p>Or open this address on the phone</p>
         <p className="address" data-testid="phone-address">{address}</p>
-        <p><strong>2.</strong> Type a code there</p>
       </div>
     </div>
   );
@@ -141,11 +145,12 @@ function Code({ code, busy, make }: { code: PhoneCode | undefined; busy: boolean
     return () => clearInterval(timer);
   }, [code]);
   const left = code ? Math.ceil((code.expiresAt - now) / 1_000) : 0;
+  const valid = code !== undefined && left > 0;
   return (
     <div className="phone-code">
-      {code && left > 0 && <output className="code" data-testid="phone-code" aria-label={[...code.code].join(" ")}>{code.code}</output>}
+      {valid && <output className="code" data-testid="phone-code" aria-label={[...code.code].join(" ")}>{/* Two halves are easier to read. The space is no part of it. */}<span>{code.code.slice(0, 3)}</span><span>{code.code.slice(3)}</span></output>}
       <span className="form-note" data-testid="phone-code-time">
-        {!code ? "A code works once, for 5 minutes" : left > 0 ? `Valid for ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}. It works once` : "This code is too old"}
+        {!code ? "Then type a code on the phone. It works once, for 5 minutes" : valid ? `Then type this on the phone. It works once, for ${Math.floor(left / 60)}:${String(left % 60).padStart(2, "0")}` : "This code is too old"}
       </span>
       <button type="button" className={code ? "secondary" : "primary"} data-testid="phone-code-new" disabled={busy} onClick={make}>{code ? "New code" : "Show a code"}</button>
     </div>

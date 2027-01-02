@@ -40,6 +40,19 @@ export function projectWords({ projects }: Pick<Access, "projects">): string {
   return `${list(names)} only`;
 }
 
+/** What the agents could do after a yes, in one sentence. */
+export function couldWords({ level, projects }: Access, from: string, to: string): string {
+  const end = projects === null ? "" : ", in these projects";
+  switch (level) {
+    case "none": return `Agents on ${from} could do nothing on ${to}.`;
+    case "read": return `Agents on ${from} could read projects and sessions on ${to}${end}.`;
+    case "ask": return `Agents on ${from} could work on ${to}${end}. You approve commands and file changes.`;
+    case "edit": return `Agents on ${from} could change files on ${to} without asking you${end}.`;
+    case "auto": return `Agents on ${from} could run a command on ${to} again without asking you, after one yes${end}. That is as good as a login there.`;
+    case "full": return `Agents on ${from} could run commands on ${to} without asking you${end}. That is as good as a login there.`;
+  }
+}
+
 /** What a server says about the links that lead to it. */
 export type LinkLook = { links: Links; waiting: WaitingAccess[] };
 export type MapLink = {

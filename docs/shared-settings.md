@@ -165,7 +165,7 @@ type Offer = {
 
 ### Leaving, and removing a machine
 
-- **Remove:** any machine can remove any other. What was only on that machine is gone with it: sessions, chats, and code that wasn't pushed.
+- **Remove:** any machine can remove any other. What was only on that machine is gone with it: sessions, chats, and code that wasn't pushed. What the app asks before that, and what else to cut off, is in [removing.md](removing.md).
 - **Leave:** the machine removes itself, and tells the others if they answer. It first makes a new key and is alone again, with a copy of the settings. Only then it tells the others. So this computer doesn't go back to the old key after a crash. A copy of the old key is worth nothing to the others, once they know.
 - One machine can sign at most 16 MB. When the group has more settings than that, those that don't fit are left out, and the log of the server says how many.
 - A machine learns that it was removed when it reaches one of the others. Then it does the same, and says who removed it. It keeps its copy.
@@ -186,7 +186,7 @@ Only on the desktop's port. Not for phones.
 ```ts
 type Shared = {
   me: string
-  machines: { id: string; name: string; addresses: string[]; lastSeen: number | null; lastChange: number | null; missing: number | null; problem: string | null }[]
+  machines: { id: string; name: string; addresses: string[]; lastSeen: number | null; lastChange: number | null; missing: number | null; behind?: string[] | null; problem: string | null }[]
   items: { item: string; content: unknown; by: string; at: number; others: { content: unknown; by: string; at: number }[] }[]
   waiting: { from: string; level: "ask" | "allow"; now: "none" | "ask"; by: string }[]
   door: number | null           // the port for other machines
@@ -194,7 +194,7 @@ type Shared = {
 }
 ```
 
-`missing` is how many changes that machine doesn't have yet, as far as this one knows. `{type: "shared"}` on the WebSocket tells desktop apps to ask again.
+`missing` is how many changes that machine doesn't have yet, as far as this one knows. `behind` has the names of these items, at most 100. `{type: "shared"}` on the WebSocket tells desktop apps to ask again.
 
 ## What this protects, and what it doesn't
 

@@ -14,6 +14,7 @@ import { foldHelpers } from "./helper-words.ts";
 import type { PageId } from "./settings-pages.ts";
 import { getSetup, runsHere, saveStep } from "./role.ts";
 import { openFormOf } from "./setups.ts";
+import { startKnowing } from "./cut-offs.ts";
 import { startSync } from "./synced.ts";
 import { showTextSize } from "./text-size.ts";
 import { ToolLogo } from "./tool-logo.tsx";
@@ -475,6 +476,7 @@ export function start(): void {
   const last = localStorage.getItem(LAST_SESSION);
   if (last && client.knows(last)) openSession(last);
   startSync();
+  startKnowing();
   client.start();
   installBench(client, list);
 }

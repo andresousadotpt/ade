@@ -414,7 +414,7 @@ async function page(): Promise<void> {
     await desktop.page.click(id("phone-code-new"));
     await desktop.page.locator(id("phone-code")).waitFor();
     const code = (await desktop.page.locator(id("phone-code")).textContent())!;
-    check("it shows the code and its time", code === door.code?.code && /^Valid for (5:00|4:5\d)/.test((await desktop.page.locator(id("phone-code-time")).textContent())!), code);
+    check("it shows the code and its time", code === door.code?.code && /It works once, for (5:00|4:5\d)$/.test((await desktop.page.locator(id("phone-code-time")).textContent())!), code);
     check("the QR code has the address", (await desktop.page.locator(`${id("qr")}`).getAttribute("aria-label")) === `QR code for ${door.address}`);
 
     // Connecting

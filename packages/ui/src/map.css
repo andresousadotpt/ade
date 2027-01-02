@@ -82,9 +82,12 @@
 .link-remove { display: flex; flex-wrap: wrap; gap: 8px; }
 .link-remove p { flex-basis: 100%; margin: 0; }
 .link-yes { padding: 12px 14px; border: 1px solid var(--warning); border-radius: 12px; background: var(--raised); }
-.link-yes p { margin: 0 0 8px; overflow-wrap: anywhere; }
+.link-yes h3 { margin: 0; font-size: 14px; line-height: 22px; font-weight: 600; overflow-wrap: anywhere; }
+.link-yes p { margin: 0 0 10px; overflow-wrap: anywhere; }
 .link-yes p:empty { display: none; }
-.link-yes > div { display: flex; gap: 8px; }
+.link-yes .facts { margin-bottom: 12px; }
+.link-yes > div { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.link-yes > div > .apart { margin-right: auto; overflow-wrap: anywhere; }
 [data-testid="server-page"] > .link-yes { margin-bottom: 24px; }
 .link-choice { display: flex; align-items: center; gap: 12px; }
 .link-choice > span { flex: none; width: 72px; color: var(--dim); }

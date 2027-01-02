@@ -20,7 +20,7 @@ Different from mockup 26:
 
 ## Where it lives
 
-On the server that does the work, in its own database. This server has the timer, so your own computer can be off. A computer that sleeps misses its times.
+On the server that does the work, in its own database. This server has the timer, so your own computer can be off. A computer that sleeps misses its times, and so does one that only controls others. When a computer goes, its schedules can [move to another one](removing.md#schedules-of-a-computer-that-goes).
 
 A schedule is **not** in the [shared settings](shared-settings.md), and ADE has no way for another server to make or change one. Only an app that controls this server can. It has a copy of the setup, as it was when you saved the schedule. When somebody changes the setup later, also a hacked server of the group, the schedule stays as you saw it. Agents and phones can't make or change one, either.
 

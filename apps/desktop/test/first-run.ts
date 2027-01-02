@@ -193,6 +193,8 @@ try {
   await page.click(id("rail-servers"));
   await page.click(id("servers-shared"));
   await page.click(id("copy-remove"));
+  await page.check(id("remove-retire"));
+  await page.click(id("remove-next"));
   await until("the question says what it knows", async () => (await count(page, id("remove-server-variables"))) === 1);
   await shot(page, "16-remove");
   await page.click(id("remove-server-sure"));

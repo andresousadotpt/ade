@@ -1,17 +1,22 @@
 import type { BackupState, Server } from "@ade/client";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { openAdd } from "./app.ts";
-import { FEW, few, nameWithKey } from "./backup-names.ts";
+import { AppIcon } from "./app-icon.tsx";
+import { agentName, openAdd } from "./app.ts";
+import { codeHostOf, FEW, few, nameWithKey } from "./backup-names.ts";
+import { behindOf, oldRulesWords, type Behind } from "./behind-words.ts";
 import { getNow, subscribeNow } from "./clock.ts";
 import { useClashes } from "./compare.tsx";
+import { titleOf } from "./compare-words.ts";
 import { client, useSelf } from "./core.ts";
+import { Dialog } from "./dialog.tsx";
 import { KitDialog } from "./kit-dialog.tsx";
 import { Icon } from "./icons.tsx";
 import { PageView, SectionView, shown, words, type Row } from "./page.tsx";
+import { PERSONAL } from "./personal.ts";
 import { RepositoryDialog } from "./repository-dialog.tsx";
 import { RestoreDialog } from "./restore-dialog.tsx";
 import { SyncChoice, syncWords } from "./sync-choice.tsx";
-import { useSyncedNames } from "./synced.ts";
+import { machineName, useSharedItems, useSyncedNames } from "./synced.ts";
 import { clientsOf, copyWords, isClient, keyWords, seenWords, serverName } from "./server-words.ts";
 import { list, whenWords } from "./variables.ts";
 
@@ -39,6 +44,19 @@ function useBackup(ready: boolean) {
     return client.home.onShared(load);
   }, [ready, load]);
   return { state, problem, load, take };
+}
+
+const NAMES = { machine: machineName, title: (item: Parameters<typeof titleOf>[0]) => titleOf(item, PERSONAL, agentName) };
+
+/** It can get them while the user looks. */
+function Missing({ name, behind, close }: { name: string; behind: Behind | null; close: () => void }) {
+  return (
+    <Dialog name="missing-changes" title={behind ? `${name} doesn't know these yet` : `${name} is up to date`} about="It gets them when it hears from one of your computers" close={close}>
+      {behind && <ul className="import-rows" data-testid="missing-rows">{behind.lines.map((line, i) => <li key={i}><span className="code-order">{shown(line)}</span></li>)}</ul>}
+      {behind && behind.links > 0 && <p className="form-note warning">{oldRulesWords(behind)}. What you took away there still counts until then.</p>}
+      <div className="dialog-actions"><button type="button" className="primary" onClick={close}>Close</button></div>
+    </Dialog>
+  );
 }
 
 export function SharedPage({ servers, remove }: { servers: Server[]; remove: (server: Server) => void }) {
@@ -84,15 +102,24 @@ export function SharedPage({ servers, remove }: { servers: Server[]; remove: (se
   const controllers = clientsOf(servers, client.shared()).filter(({ id }) => id !== self.id);
   const all = [...(servers.some(({ key }) => key === "") ? [] : [self]), ...servers, ...controllers];
   const several = all.length > 1;
+  const items = useSharedItems();
+  const [seeing, setSeeing] = useState<string>();
   const copies: Row[] = all.map((server) => {
     const changed = server.machine?.lastChange;
-    const about = [isClient(server) && `Only controls other computers. Key ${keyWords(server.id!)}`, server.state === "offline" && seenWords(server.lastSeen, now), changed ? `Last changed a setting ${whenWords(changed, now)}` : "Has not changed a setting"].filter(Boolean).join(". ");
+    const behind = server.key !== "" && server.machine ? behindOf(server.machine, items, NAMES) : null;
+    const about = [isClient(server) && `Only controls other computers. Key ${keyWords(server.id!)}`, server.state === "offline" && seenWords(server.lastSeen, now), behind && oldRulesWords(behind), changed ? `Last changed a setting ${whenWords(changed, now)}` : "Has not changed a setting"].filter(Boolean).join(". ");
     const { tone, ...state } = copyWords(server);
     return { id: `copy-${server.key}`, testId: "copy", dataName: server.name, name: serverName(server), about, icon: <Icon name={server.key === "" || isClient(server) ? "laptop" : "server"} />, state: { ...state, tone },
-      // A server has it on its own page.
-      ...(controllers.includes(server) ? { control: <button type="button" className="secondary" data-testid="copy-remove" aria-label={`Remove ${serverName(server)}`} onClick={() => remove(server)}>Remove</button> } : {}),
+      control: (
+        <>
+          {behind && <button type="button" className="secondary" data-testid="copy-changes" aria-label={`Show the changes that ${serverName(server)} hasn't got`} onClick={() => setSeeing(server.key)}>Show changes</button>}
+          {/* A server has it on its own page. */}
+          {controllers.includes(server) && <button type="button" className="secondary" data-testid="copy-remove" aria-label={`Remove ${serverName(server)}`} onClick={() => remove(server)}>Remove</button>}
+        </>
+      ),
     };
   });
+  const seen = all.find(({ key }) => key === seeing);
   const clashes = useClashes(now);
   const settings: Row[] = [
     ...clashes.rows,
@@ -102,7 +129,7 @@ export function SharedPage({ servers, remove }: { servers: Server[]; remove: (se
   const first = "Make a recovery kit first";
   const backup: Row[] = !state ? [] : [
     {
-      id: "backup-repository", name: "Git repository", icon: <Icon name="branch" />,
+      id: "backup-repository", name: "Git repository", icon: repository && codeHostOf(repository.url) ? <AppIcon app={codeHostOf(repository.url)!} /> : <Icon name="branch" />,
       about: repository ? `Saves to ${repository.url} every day when something changed. ${repository.savedAt ? `Last saved ${whenWords(repository.savedAt, now)}` : "Not saved yet"}` : kit ? "Saves one encrypted file to a repository of yours every day" : first,
       state: repository ? (repository.problem || !kit?.works ? { words: "Not saved", tone: "needs_you" } : { words: "On", tone: "allowed" }) : undefined,
       control: (
@@ -172,6 +199,7 @@ export function SharedPage({ servers, remove }: { servers: Server[]; remove: (se
           ),
         }} />
       </PageView>
+      {seen?.machine && <Missing name={serverName(seen)} behind={behindOf(seen.machine, items, NAMES)} close={() => setSeeing(undefined)} />}
       {clashes.dialog}
       {state && open === "kit" && <KitDialog state={state} close={close} finish={finish} />}
       {state && open === "repository" && <RepositoryDialog state={state} close={close} finish={finish} />}

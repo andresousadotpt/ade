@@ -32,6 +32,7 @@ A server also ends with the app, as before: when the user quits ADE, the agents 
 - Over the WebSocket, it takes only `hello`, `subscribe`, `unsubscribe` and `ping`. Each other message gets an error with the same words.
 - It takes no new value of a variable that someone sealed for it. What is taken away from it goes away. A value that waits is taken when the computer runs agents again.
 - Everything can still be read. Old sessions and variables of this computer stay on its disk.
+- Its schedules stay, too, but none runs. They miss their times until it runs agents again.
 
 ## How the others know
 

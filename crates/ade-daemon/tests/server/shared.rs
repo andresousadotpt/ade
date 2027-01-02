@@ -191,6 +191,25 @@ pub async fn until_same(machines: &[&Machine]) -> Value {
 }
 
 #[tokio::test]
+async fn a_server_should_say_which_settings_another_one_has_not_got() {
+    let [first, mut second] = ["first", "second"].map(Machine::new);
+    second.join(&first, "second");
+    first.until_the_others_know().await;
+    let id = second.id();
+    let behind = || machine_of(&first.shared(), &id)["behind"].clone();
+    assert_eq!(behind(), json!([]));
+    second.stop();
+    // Each once, whatever was in it.
+    first.set("setting/theme", json!("dark"));
+    first.set("setting/theme", json!("light"));
+    first.set("setting/edits", json!("never"));
+    assert_eq!(behind(), json!(["setting/edits", "setting/theme"]));
+    second.start();
+    first.until_the_others_know().await;
+    assert_eq!(behind(), json!([]));
+}
+
+#[tokio::test]
 async fn servers_should_reach_the_same_state_after_changes_while_some_were_off() {
     let [mut first, mut second, mut third] = Machine::three().await;
     first.set("setting/theme", json!("dark"));

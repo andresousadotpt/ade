@@ -146,6 +146,20 @@ pub fn wants(more: Value) -> String {
 }
 
 #[tokio::test]
+async fn schedules_should_wait_while_a_computer_only_controls_others() {
+    let mut timed = Timed::new();
+    let id = timed.save(&timed.schedule("hello", json!({})));
+    timed.set(2 * HOUR);
+    timed.home.restart_as_client();
+    let all = timed.home.server.get("/schedules").json();
+    assert_eq!(all["checkedAt"], Value::Null, "{all:#}");
+    timed.home.restart();
+    // The first one that there is. Without agents, it would have failed before.
+    let run = timed.ended(&id, 1).await;
+    assert_eq!(run["state"], "news", "{run:#}");
+}
+
+#[tokio::test]
 async fn a_run_should_start_by_itself_and_leave_nothing_when_it_found_nothing() {
     let timed = Timed::new();
     let id = timed.save(&timed.schedule(&finish("nothing_new", "All tests pass"), json!({})));

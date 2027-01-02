@@ -132,6 +132,12 @@ ipcMain.handle("ade:open-link", async (event, address: unknown): Promise<boolean
   return shell.openExternal(address).then(() => true, () => false);
 });
 
+/** The page can't name another program. */
+ipcMain.handle("ade:open-tailscale", async (event): Promise<boolean> => {
+  checkSender(event);
+  return process.platform === "darwin" && await shell.openPath("/Applications/Tailscale.app") === "";
+});
+
 /** Without this, a notification could be thrown away before it is clicked. */
 const onScreen = new Set<Notification>();
 const notices = new Notices(({ title, body, sessionId }) => {

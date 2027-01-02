@@ -824,6 +824,9 @@ impl Shared {
                 "missing": peer
                     .and_then(|peer| peer.last.as_ref())
                     .map(|last| state.log.count_missing(last)),
+                "behind": peer
+                    .and_then(|peer| peer.last.as_ref())
+                    .map(|last| behind(&state.log, last)),
                 "problem": split.or(peer.and_then(|peer| peer.problem)),
             })
         };
@@ -867,6 +870,15 @@ impl Shared {
             door: self.door,
         })?)
     }
+}
+
+/// How many items the app hears of that another machine hasn't got.
+const MOST_BEHIND: usize = 100;
+fn behind<'a>(log: &'a Log, last: &Numbers) -> Vec<&'a str> {
+    log.missing_items(last)
+        .into_iter()
+        .take(MOST_BEHIND)
+        .collect()
 }
 
 const GONE: &str = "This computer is not in the group any more";

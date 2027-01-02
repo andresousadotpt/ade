@@ -134,6 +134,8 @@ try {
   await page.click(id("servers-all"));
   await page.locator(named("server", "hetzner-1")).locator(id("server-menu")).click();
   await page.click(id("server-remove"));
+  await page.check(id("remove-retire"));
+  await page.click(id("remove-next"));
   await until("the question names what it knows", async () => (await page.locator(id("remove-server-variables")).textContent({ timeout: 1_000 }).catch(() => ""))!.includes("DATABASE_URL, NPM_TOKEN and STAGING_KEY"));
   await shot(page, "5-remove");
   await page.click(id("remove-server-sure"));

@@ -12,3 +12,9 @@ export function nameWithKey(id: string, name: string, servers: { id: string | un
   const isUsed = servers.some((other) => other.id !== id && other.name === name);
   return isUsed || /[^\x20-\x7e]/.test(name) ? `${name} (${keyWords(id)})` : name;
 }
+
+/** Whose logo the repository has. Only the two sites themselves: another name can be anybody's. */
+export function codeHostOf(url: string): "github" | "gitlab" | undefined {
+  const host = /^(?:(?:https|ssh|git):\/\/(?:[^@/]*@)?|[^@/:]+@)([^/:@]+)[:/]/.exec(url)?.[1]?.toLowerCase();
+  return host === "github.com" ? "github" : host === "gitlab.com" ? "gitlab" : undefined;
+}

@@ -554,6 +554,8 @@ export type Machine = {
   lastChange: number | null;
   /** How many changes it doesn't have yet. */
   missing: number | null;
+  /** The names of the settings in these, at most 100. */
+  behind?: string[] | null;
   problem: string | null;
   /** It runs no agents, and only controls other computers. */
   client?: boolean;

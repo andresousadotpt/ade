@@ -16,6 +16,8 @@ export type Shell = {
   /** The name of the folder of a file, or nothing. */
   folderOf: (file: File) => string;
   openLink: (address: string) => Promise<boolean>;
+  /** Opens the app of Tailscale. Only on a Mac. */
+  openTailscale: () => Promise<boolean>;
   setTextSize: (size: "small" | "normal" | "large") => void;
   notify: (notice: { sessionId: string; title: string; state: "approval" | "question" | "value" | "command" | "proposal" | "done" | "left" }) => void;
   onOpenSession: (listener: (sessionId: string) => void) => void;

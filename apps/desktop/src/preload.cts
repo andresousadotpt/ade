@@ -23,6 +23,8 @@ electron.contextBridge.exposeInMainWorld("ade", {
   pickFolder: (): Promise<string | null> => electron.ipcRenderer.invoke("ade:pick-folder"),
   /** The name of the folder that a file of the user is in, and not its path. Empty when it is on no disk. */
   folderOf: (file: File): string => electron.webUtils.getPathForFile(file).split(/[\\/]/).at(-2) ?? "",
+  /** Only on a Mac. False when it did not open. */
+  openTailscale: (): Promise<boolean> => electron.ipcRenderer.invoke("ade:open-tailscale"),
   /** Opens an https page in the user's browser. False when the address is not allowed, or did not open. */
   openLink: (address: string): Promise<boolean> => electron.ipcRenderer.invoke("ade:open-link", address),
   /** Everything gets larger or smaller together, so sizes in pixels stay right. */

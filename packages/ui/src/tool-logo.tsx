@@ -29,11 +29,13 @@ client.subscribeServers(() => {
   for (const [key, one] of known) if (!now.has(key)) { one.stop(); known.delete(key); }
 });
 
+function wantMarket(): void {
+  if (market) return;
+  market = [];
+  client.home.marketApps().then(({ apps }) => { find = entryFinder((market = apps)); changed(); }, () => { market = undefined; });
+}
 function want(key: string): void {
-  if (!market) {
-    market = [];
-    client.home.marketApps().then(({ apps }) => { find = entryFinder((market = apps)); changed(); }, () => { market = undefined; });
-  }
+  wantMarket();
   if (known.has(key)) return;
   const one: Known = { apps: [], stop: () => {} };
   known.set(key, one);
@@ -47,4 +49,11 @@ export function ToolLogo({ server, account, name }: { server: string; account: s
   want(server);
   const app = known.get(server)?.apps.find(({ accounts }) => accounts.some(({ id }) => id === account));
   return <AppLogo name={name} app={app && find?.(app.place)} />;
+}
+
+/** The same for an app of a server that nobody can ask any more. `url`: its address, if it has one. */
+export function PlaceLogo({ url, name }: { url: string | null; name: string }) {
+  useSyncExternalStore(subscribe, () => version);
+  wantMarket();
+  return <AppLogo name={name} app={url === null ? undefined : find?.({ url })} />;
 }

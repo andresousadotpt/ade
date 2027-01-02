@@ -219,7 +219,7 @@ try {
   await page.mouse.down();
   await page.mouse.up();
   await page.locator(`${id("link-yes-sure")}:not([aria-disabled])`).waitFor();
-  check("a click in the moment of a change does nothing: it waits, and the old rule counts", (await home<Links>(page, "GET", "/links")).links[0]?.level === "ask" && (await textOf(page, id("link-yes"))).includes("It asks for this itself"), await textOf(page, id("link-yes")));
+  check("a click in the moment of a change does nothing: it waits, and the old rule counts", (await home<Links>(page, "GET", "/links")).links[0]?.level === "ask" && (await textOf(page, id("link-yes"))).includes("This change was made on hetzner-1"), await textOf(page, id("link-yes")));
   await shot(page, "11-waits");
   await page.click(named("servers-one", here));
   await page.locator(`${id("server-page")} ${id("link-yes")}`).waitFor();

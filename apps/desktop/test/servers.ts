@@ -375,6 +375,9 @@ try {
   await openServers(page);
   await page.locator(named("server", "hetzner-1")).locator(id("server-menu")).click();
   await page.click(id("server-remove"));
+  await page.check(id("remove-retire"));
+  await page.click(id("remove-next"));
+  await page.locator(id("remove-server-sure")).waitFor();
   await shot(page, "10-remove");
   await page.click(id("remove-server-sure"));
   await until("it is gone from the list", async () => (await page.locator(id("server")).count()) === 2);

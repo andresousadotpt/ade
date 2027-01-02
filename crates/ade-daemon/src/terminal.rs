@@ -172,7 +172,7 @@ impl Terminals {
         let folder = data.join("bin");
         std::fs::create_dir_all(&folder)?;
         std::fs::set_permissions(&folder, Permissions::from_mode(0o700))?;
-        let server = std::env::current_exe().context("cannot find this program")?;
+        let server = crate::own_program::place().context("cannot find this program")?;
         let data = data.canonicalize()?;
         let programs = data.join("bin");
         let quote = |path: &Path| path.to_str().map(quoted).context("a path is not text");

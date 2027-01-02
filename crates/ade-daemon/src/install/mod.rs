@@ -249,7 +249,7 @@ impl Installs {
         }
         let other = self.programs.as_ref();
         let other = other.map(|folder| folder.join(format!("ade-daemon-{kind}")));
-        let own = || (kind == own_kind()).then(std::env::current_exe)?.ok();
+        let own = || (kind == own_kind()).then(crate::own_program::file)?.ok();
         let path = other.filter(|path| path.is_file()).or_else(own)?;
         let size = path.metadata().ok()?.len();
         Some((path, size))

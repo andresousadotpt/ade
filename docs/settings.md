@@ -19,7 +19,7 @@ The app suite `shared-settings` goes through the pages with two servers: how a s
 Different from the mockups:
 
 - **GitHub and GitLab** are apps of the Marketplace, as [apps.md](apps.md) decided. So there is no page for them.
-- **Start when you log in** and **updates** come with the installed app. The screen access comes with [computer use](README.md#decided). Nothing is shown for them before.
+- **Start when you log in** and **About and updates** are there only in the [installed app](installed-app.md), for now on Linux. The screen access comes with [computer use](README.md#decided). Nothing is shown for them before.
 - **Phones** has a page here, because a phone is connected to one computer.
 
 ## Personal settings

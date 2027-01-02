@@ -1,0 +1,9 @@
+[Desktop Entry]
+Type=Application
+Name=ADE
+Comment=Runs coding agents on your own computers
+Exec=/opt/ADE/ade
+Icon=ade
+Terminal=false
+Categories=Development;
+StartupWMClass=ade

@@ -4,6 +4,7 @@ import { agentsDot, familyOf, type Dot } from "./beside.ts";
 import { probe } from "./bench.ts";
 import { client, useServers } from "./core.ts";
 import { Icon, type IconName } from "./icons.tsx";
+import { newsWords, useInstalled } from "./installed.ts";
 import { Menu } from "./menu.tsx";
 import { ProblemCards } from "./problem-card.tsx";
 import { signWords } from "./problems.ts";
@@ -26,6 +27,7 @@ function RailButton({ testId, name, icon, on, keys, dot, click }: Item) {
 
 export function LeftRail() {
   const { list, creating, settings, servers, market, issues, schedules, usage } = useSyncExternalStore(subscribeScreen, getScreen);
+  const news = newsWords(useInstalled());
   return (
     <nav className="rail left" aria-label="Places">
       <RailButton testId="rail-sessions" name="Sessions" icon="sessions" on={(list || creating) && !settings && !servers && !market && !issues && !schedules && !usage} click={toggleList} />
@@ -36,7 +38,7 @@ export function LeftRail() {
       <Problems />
       <RailButton testId="rail-usage" name="Usage" icon="chart" on={usage !== undefined} click={toggleUsage} />
       <RailButton testId="rail-market" name="Marketplace" icon="market" on={market !== undefined} click={toggleMarket} />
-      <RailButton testId="rail-settings" name="Settings" icon="settings" on={settings !== undefined} click={toggleSettings} />
+      <RailButton testId="rail-settings" name="Settings" icon="settings" on={settings !== undefined} dot={news ? { tone: "info", words: news } : undefined} click={toggleSettings} />
     </nav>
   );
 }

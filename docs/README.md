@@ -140,6 +140,7 @@ Four rules do most of the work:
 10. [Settings](settings.md#status): which ones count for all computers, which ones stay on each, limits of use, and deleting old sessions. Built. Also [what follows when a computer goes](removing.md#status).
 11. How much the agents worked: time, turns, tokens and cost, and a year in review. [Built](usage.md#status).
 12. A [warning](problems.md#status) when a server is almost out of disk space, in the app and on the phone.
+13. An app that can be [installed](installed-app.md#status). Built for Ubuntu and Debian, and not published. A Mac is open.
 
 ## Still open
 
@@ -180,6 +181,7 @@ The design file is [design/ade.figcraft](design/ade.figcraft). A picture of each
 | 46 | One task for several models: the form, the list, the page that compares them, and keeping one |
 | 47 | A page of an agent in the chat, in the whole window, and on the phone |
 | 48 | A schedule that something starts: the form, its page, and the key for requests |
+| 49 | The installed app: starting with the computer, and a newer version |
 
 ## Research
 

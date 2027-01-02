@@ -18,6 +18,8 @@ import { copyText } from "./copy.ts";
 import { client, useServers } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
 import { Icon, type IconName } from "./icons.tsx";
+import { useInstalled, type Installed } from "./installed.ts";
+import { appSection, startRows } from "./installed-rows.tsx";
 import { shortPath } from "./links.ts";
 import { notifications } from "./news.ts";
 import { moveFocus, PageView, SectionView, shown, type Row, type Section } from "./page.tsx";
@@ -52,10 +54,11 @@ const OF_A_SERVER: ReadonlySet<PageId> = new Set<PageId>(["phones"]);
 /** All pages, with what is on them now. */
 function usePages(copies: Copies, cleaned: string, setCleaned: (said: string) => void, go: (id: PageId) => void, setLicence: (licence: { name: string; text: string }) => void): Page[] {
   const setup = useSetup();
+  const installed = useInstalled();
   return [
-    computerPage(copies, setup, useSyncedNames(), useSettled(), cleaned, setCleaned), appearancePage(useSyncExternalStore(textSize.subscribe, textSize.get), useSyncExternalStore(thoughts.subscribe, thoughts.get)), shortcutsPage(), notificationsPage(useSyncExternalStore(notifications.subscribe, notifications.get)), phonesPage(go),
+    computerPage(copies, setup, installed, useSyncedNames(), useSettled(), cleaned, setCleaned), appearancePage(useSyncExternalStore(textSize.subscribe, textSize.get), useSyncExternalStore(thoughts.subscribe, thoughts.get)), shortcutsPage(), notificationsPage(useSyncExternalStore(notifications.subscribe, notifications.get)), phonesPage(go),
     agentsPage(useAgentRules(), useAgents(), runsHere(setup)), projectsPage(useProjects()), limitsPage(useLimits()),
-    aboutPage(setLicence),
+    aboutPage(installed, setLicence),
   ].filter(({ id }) => runsHere(setup) || !OF_A_SERVER.has(id));
 }
 /** Nothing is counted for a search from outside. */
@@ -156,18 +159,18 @@ const page = (id: PageId, name: string, about: string, icon: IconName, sections:
 
 // This computer
 
-const roleSection = (setup: Setup): Section => ({
+const roleSection = (setup: Setup, installed: Installed | null): Section => ({
   title: "What this computer does",
   rows: setup.fixed ? [] : [{
     id: "role", name: "Run agents here", words: "server client role control other computers", icon: <Icon name="bot" />, state: runsHere(setup) ? { words: "On", tone: "allowed" } : { words: "Off", tone: "info" },
     about: runsHere(setup) ? "Server and client. Turn this off to make it a client only" : `This computer only controls other computers. When it runs agents: ${AGAIN[0]!.toLowerCase()}${AGAIN.slice(1)}`, control: <RoleSwitch />,
-  }],
+  }, ...(runsHere(setup) ? startRows(installed) : [])],
 });
 
 /** How many sessions of this computer are settled, without the helpers of an agent. */
 const useSettled = (): number => useSyncExternalStore(client.subscribeSessions, () => client.sessions().filter(({ id, settled, asker }) => settled && !asker && serverOf(id) === "").length);
 
-function computerPage(own: Copies, setup: Setup, synced: readonly string[], settled: number, cleaned: string, setCleaned: (said: string) => void): Page {
+function computerPage(own: Copies, setup: Setup, installed: Installed | null, synced: readonly string[], settled: number, cleaned: string, setCleaned: (said: string) => void): Page {
   const { answer, problem, tryLoad } = own;
   const about = `These settings change only ${isMac ? thisComputer : "this computer"}.`;
   const note = problem ? <p className="settings-note">{problem} <button type="button" className="quiet-button" onClick={tryLoad}>Try again</button></p>
@@ -175,7 +178,7 @@ function computerPage(own: Copies, setup: Setup, synced: readonly string[], sett
   const { copies, data, dataBytes, worktrees } = answer ?? {};
   const count = `${settled} settled ${settled === 1 ? "session" : "sessions"}`;
   return page("computer", "This computer", about, "laptop", [
-    roleSection(setup),
+    roleSection(setup, installed),
     {
       title: isMac ? "On this Mac" : "On this computer",
       rows: [
@@ -345,8 +348,8 @@ const LICENCES: [name: string, about: string, text: string][] = [
   ["Lucide", "ISC licence. The icons", lucideLicence],
   ["gitleaks", "MIT licence. Rules that find keys in a message", gitleaksLicence],
 ];
-const aboutPage = (read: (licence: { name: string; text: string }) => void): Page => page("about", "About", "ADE runs coding agents on your own computers.", "download", [
-  { title: "This app", rows: [{ id: "version", name: "Version", about: "", icon: <Icon name="download" />, state: { words: window.ade!.version || "Unknown", tone: "info" } }] },
+const aboutPage = (installed: Installed | null, read: (licence: { name: string; text: string }) => void): Page => page("about", installed ? "About and updates" : "About", "ADE runs coding agents on your own computers.", "download", [
+  appSection(installed, window.ade!.version),
   {
     title: "Licences",
     rows: LICENCES.map(([name, about, text]) => ({

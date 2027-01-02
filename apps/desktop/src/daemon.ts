@@ -46,6 +46,8 @@ export type DaemonOptions = {
   /** This computer only controls others. Most of the rest is then left out. */
   client: boolean;
   program: string;
+  /** The same program, which stays when its file is replaced. */
+  kept?: string | undefined;
   data: string;
   /** The file that says how to start each agent. */
   agents: string | undefined;
@@ -99,13 +101,14 @@ export class Daemon {
 
   #start(): Promise<Endpoint> {
     const started = new Promise<Endpoint>((resolve, reject) => {
-      const { program, data } = this.#options;
+      const { program, kept, data } = this.#options;
       if (!existsSync(program)) throw new Error(`no server at ${program}. Build it, or set ADE_DAEMON`);
       mkdirSync(data, { recursive: true });
       // The server makes its own token and gives it to us in its first line, through a pipe that only we read.
       // An agent runs as the same user, so it might read a token from the server's environment or arguments.
       const { ADE_TOKEN: _, ...env } = process.env;
-      const child = spawn(program, daemonArgs(this.#options), {
+      const child = spawn(kept ?? program, daemonArgs(this.#options), {
+        argv0: program,
         env,
         stdio: ["ignore", "pipe", "inherit"],
       });

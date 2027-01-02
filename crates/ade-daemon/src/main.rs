@@ -45,6 +45,7 @@ mod news;
 mod options;
 mod outgoing;
 mod outside;
+mod own_program;
 mod phone_files;
 mod phone_http;
 mod phones;

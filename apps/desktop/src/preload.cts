@@ -39,6 +39,18 @@ electron.contextBridge.exposeInMainWorld("ade", {
     electron.ipcRenderer.on("ade:page-leaves", heard);
     return () => void electron.ipcRenderer.off("ade:page-leaves", heard);
   },
+  /** What only an installed ADE can do. Null for one from the source code. docs/installed-app.md is the contract. */
+  installed: (): Promise<unknown> => electron.ipcRenderer.invoke("ade:installed"),
+  setAutostart: (on: boolean): Promise<unknown> => electron.ipcRenderer.invoke("ade:installed-do", "autostart", on === true),
+  setLooking: (on: boolean): Promise<unknown> => electron.ipcRenderer.invoke("ade:installed-do", "looking", on === true),
+  lookNow: (): Promise<unknown> => electron.ipcRenderer.invoke("ade:installed-do", "look"),
+  /** Opens the page with the newest version in the user's browser. */
+  getVersion: (): Promise<boolean> => electron.ipcRenderer.invoke("ade:get-version"),
+  /** Asks first when agents work. */
+  quit: (): Promise<void> => electron.ipcRenderer.invoke("ade:quit"),
+  onInstalled(listener: (state: unknown) => void): void {
+    electron.ipcRenderer.on("ade:installed-changed", (_event, state: unknown) => listener(state));
+  },
   /** Everything gets larger or smaller together, so sizes in pixels stay right. */
   setTextSize(size: unknown): void {
     const factor = TEXT_SIZES.get(size);

@@ -2,6 +2,19 @@
 import type { Endpoint, Fleet, Row } from "@ade/client";
 import type { ChatList } from "./chat-list.ts";
 
+export type Installed = {
+  /** If the computer starts ADE. Null where ADE can't do that. */
+  autostart: boolean | null;
+  /** If ADE looks for new versions. Null without a place to look. */
+  looks: boolean | null;
+  /** A version that can be had. */
+  newer: string | null;
+  /** A version that is installed, and not yet running. */
+  waiting: string | null;
+  lookedAt: number | null;
+  /** The last try had no answer. */
+  failed: boolean;
+};
 export type Shell = {
   bench: boolean;
   version: string;
@@ -24,6 +37,16 @@ export type Shell = {
   onPageLeaves: (listener: (part: string, address: string) => void) => () => void;
   /** Opens the app of Tailscale. Only on a Mac. */
   openTailscale: () => Promise<boolean>;
+  /** What only an installed ADE can do. Null for one from the source code. docs/installed-app.md is the contract. */
+  installed: () => Promise<Installed | null>;
+  setAutostart: (on: boolean) => Promise<Installed>;
+  setLooking: (on: boolean) => Promise<Installed>;
+  lookNow: () => Promise<Installed>;
+  /** Opens the page with the newest version in the user's browser. */
+  getVersion: () => Promise<boolean>;
+  /** Asks first when agents work. */
+  quit: () => Promise<void>;
+  onInstalled: (listener: (state: Installed) => void) => void;
   setTextSize: (size: "small" | "normal" | "large") => void;
   notify: (notice: { sessionId: string; title: string; state: "approval" | "question" | "value" | "command" | "proposal" | "done" | "left" | "limit" | "back" }) => void;
   onOpenSession: (listener: (sessionId: string) => void) => void;

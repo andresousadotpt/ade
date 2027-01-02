@@ -6,7 +6,7 @@ import { join, resolve } from "node:path";
 import { _electron, type ElectronApplication, type Page } from "playwright-core";
 
 export const root = resolve(import.meta.dirname, "../../..");
-const argument = (name: string) => {
+export const argument = (name: string) => {
   const at = process.argv.indexOf(name);
   return at > 0 ? resolve(process.argv[at + 1]!) : undefined;
 };

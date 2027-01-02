@@ -1,9 +1,10 @@
-import { app, BrowserWindow, dialog, ipcMain, Menu, Notification, powerMonitor, protocol, screen, session, shell, type IpcMainInvokeEvent } from "electron";
-import { existsSync } from "node:fs";
+import { app, BrowserWindow, dialog, ipcMain, Menu, net, Notification, powerMonitor, protocol, screen, session, shell, type IpcMainInvokeEvent } from "electron";
+import { existsSync, openSync, readdirSync } from "node:fs";
 import { readFile } from "node:fs/promises";
 import { homedir } from "node:os";
 import { dirname, extname, join, resolve, sep } from "node:path";
 import { Daemon, givenEndpoint, machinePort, phoneDoor, type Endpoint } from "./daemon.ts";
+import { Installed, programOf } from "./installed.ts";
 import { mayOpen } from "./links.ts";
 import { Notices, readNotice } from "./notices.ts";
 import { mayShow } from "./page-address.ts";
@@ -39,6 +40,8 @@ const TYPES: Record<string, string> = {
 };
 
 if (process.env.ADE_USER_DATA) app.setPath("userData", resolve(process.env.ADE_USER_DATA));
+// Two servers must not use the same data. The one that runs already shows its window.
+if (!app.requestSingleInstanceLock()) process.exit(0);
 
 protocol.registerSchemesAsPrivileged([
   // codeCache keeps compiled scripts between starts.
@@ -53,13 +56,15 @@ const given = givenEndpoint(process.env);
 if (given) {
   endpoint = async () => given;
 } else {
-  const built = ["release", "debug"].map((kind) => join(ROOT, "target", kind, "ade-daemon")).find(existsSync);
-  const program = process.env.ADE_DAEMON ?? built ?? join(ROOT, "target/release/ade-daemon");
+  const program = process.env.ADE_DAEMON ?? programOf(ROOT, app.isPackaged ? process.resourcesPath : undefined);
+  // A newer version can come while this one runs. Through an open file, a restart of the server still gets the old one.
+  const kept = process.platform === "linux" && app.isPackaged && existsSync(program) ? `/proc/${process.pid}/fd/${openSync(program, "r")}` : undefined;
   const servers = process.env.ADE_SERVERS ? resolve(process.env.ADE_SERVERS) : join(dirname(program), "servers");
   const data = process.env.ADE_DATA ?? join(app.getPath("userData"), "server");
   setup = new SetupFile(join(app.getPath("userData"), "computer.json"), data);
   daemon = new Daemon({
     program,
+    kept,
     data,
     client: setup.now().role !== "server",
     agents: process.env.ADE_AGENTS ? resolve(process.env.ADE_AGENTS) : undefined,
@@ -94,12 +99,54 @@ ipcMain.handle("ade:set-role", async (event, role: unknown): Promise<void> => {
   checkSender(event);
   if (!setup || !daemon || !isRole(role)) throw new Error("refused");
   setup.setRole(role);
-  await daemon.setClient(role === "client");
+  try {
+    // Nothing runs in the background on a computer that only controls others.
+    if (role === "client" && installed?.startsWithComputer()) installed.setAutostart(false);
+  } finally {
+    // Also when that file can't be deleted, because the role is saved already.
+    await daemon.setClient(role === "client");
+  }
 });
 ipcMain.handle("ade:set-step", (event, step: unknown): void => {
   checkSender(event);
   if (!setup || !isStep(step)) throw new Error("refused");
   setup.setStep(step);
+});
+
+/** Undefined for an ADE from the source code. docs/installed-app.md is the contract. */
+const installed = app.isPackaged ? new Installed({
+  version: app.getVersion(),
+  app: ROOT,
+  // Nobody tried it on a Mac yet.
+  program: process.platform === "linux" ? process.execPath : undefined,
+  env: process.env,
+  home: homedir(),
+  file: join(app.getPath("userData"), "installed.json"),
+  fetch: (address, options) => net.fetch(address, options),
+  changed: (state) => BrowserWindow.getAllWindows().forEach((window) => window.webContents.send("ade:installed-changed", state)),
+}) : undefined;
+ipcMain.handle("ade:installed", (event) => {
+  checkSender(event);
+  return installed?.now() ?? null;
+});
+/** The page names what to do, and no address and no file. */
+ipcMain.handle("ade:installed-do", async (event, what: unknown, on: unknown) => {
+  checkSender(event);
+  if (!installed) throw new Error("refused");
+  if (what === "autostart") installed.setAutostart(on === true);
+  else if (what === "looking") installed.setLooking(on === true);
+  else if (what === "look") await installed.look();
+  else throw new Error("refused");
+  return installed.now();
+});
+ipcMain.handle("ade:get-version", async (event): Promise<boolean> => {
+  checkSender(event);
+  const page = installed?.page();
+  return page !== undefined && shell.openExternal(page).then(() => true, () => false);
+});
+ipcMain.handle("ade:quit", (event): void => {
+  checkSender(event);
+  app.quit();
 });
 
 const ways = new Ways(() => endpoint());
@@ -162,12 +209,8 @@ const notices = new Notices(({ title, body, sessionId }) => {
   notification.once("close", () => onScreen.delete(notification));
   notification.once("click", () => {
     onScreen.delete(notification);
-    const [window] = BrowserWindow.getAllWindows();
-    if (!window) return openWindow();
-    if (window.isMinimized()) window.restore();
-    window.show();
-    window.focus();
-    if (sessionId !== undefined) window.webContents.send("ade:open-session", sessionId);
+    const window = showWindow();
+    if (sessionId !== undefined) window?.webContents.send("ade:open-session", sessionId);
   });
   notification.show();
 }, () => BrowserWindow.getFocusedWindow() !== null);
@@ -199,13 +242,21 @@ app.on("web-contents-created", (_event, contents) => {
   });
 });
 
+/** An installed ADE keeps its page in memory, because a newer version can take the files away while this one runs. */
+const keptFiles = new Map(app.isPackaged && existsSync(PAGE) ? readdirSync(PAGE, { recursive: true, withFileTypes: true }).filter((entry) => entry.isFile()).map((entry) => {
+  const file = join(entry.parentPath, entry.name);
+  const content = readFile(file);
+  content.catch(() => {});
+  return [file, content] as const;
+}) : []);
+
 async function serve(request: Request): Promise<Response> {
   const url = new URL(request.url);
   const file = resolve(PAGE, `.${url.pathname === "/" ? "/index.html" : decodeURIComponent(url.pathname)}`);
   const type = TYPES[extname(file)];
   if (url.host !== "ade" || request.method !== "GET" || !file.startsWith(PAGE + sep) || !type) return new Response(null, { status: 404 });
   try {
-    return new Response(await readFile(file), {
+    return new Response(await (keptFiles.get(file) ?? readFile(file)), {
       headers: { "Content-Type": type, "Content-Security-Policy": POLICY, "X-Content-Type-Options": "nosniff" },
     });
   } catch {
@@ -221,19 +272,32 @@ const quiet = process.env.ADE_WINDOW === "hidden" || process.env.ADE_WINDOW === 
 // No icon in the Dock, and the keyboard stays with the app that has it.
 if (quiet && process.platform === "darwin") app.setActivationPolicy("accessory");
 
-function openWindow(): void {
+/** The window that is there, in front of the others. Nothing when it has to be opened first. */
+function showWindow(): BrowserWindow | undefined {
+  const [window] = BrowserWindow.getAllWindows();
+  if (!window) return void openWindow();
+  if (window.isMinimized()) window.restore();
+  window.show();
+  window.focus();
+  return window;
+}
+
+/** `unseen`: the page knows what to notify the user about, so it runs also when nobody wants to see it. */
+function openWindow(unseen = false): void {
   const main = screen.getPrimaryDisplay().id;
   const other = quiet === "second" ? screen.getAllDisplays().find(({ id }) => id !== main)?.workArea : undefined;
   const window = new BrowserWindow({
     width: 1440,
     height: 900,
-    show: !quiet,
+    show: !quiet && !unseen,
     ...(other && { x: other.x, y: other.y }),
     minWidth: 800,
     minHeight: 500,
     backgroundColor: "#0d0d0d",
-    titleBarStyle: "hiddenInset",
+    titleBarStyle: process.platform === "linux" ? "hidden" : "hiddenInset",
     trafficLightPosition: { x: 14, y: 12 },
+    // Linux has no buttons of its own in such a window. They are as high as the empty strip at the top of the page.
+    ...(process.platform === "linux" && { titleBarOverlay: { color: "#0d0d0d", symbolColor: "#a3a3a3", height: 36 } }),
     webPreferences: {
       preload: join(import.meta.dirname, "preload.cjs"),
       contextIsolation: true,
@@ -248,8 +312,26 @@ function openWindow(): void {
     },
   });
   if (quiet === "second") window.showInactive();
+  window.on("close", (event) => {
+    // Schedules would stop until the next login.
+    if (quitting || !installed?.startsWithComputer()) return;
+    event.preventDefault();
+    window.hide();
+  });
   void window.loadURL(`${ORIGIN}/`);
 }
+
+/** The computer starts ADE with it, when nobody asked for a window. */
+const BACKGROUND = "--background";
+let startsAgain = false;
+app.on("second-instance", (_event, words) => {
+  if (quitting) {
+    // That one has ended already, so this one starts the next when it is done.
+    if (!startsAgain) app.relaunch({ args: words.includes(BACKGROUND) ? [BACKGROUND] : [] });
+    return void (startsAgain = true);
+  }
+  if (app.isReady() && !words.includes(BACKGROUND)) showWindow();
+});
 
 void app.whenReady().then(() => {
   protocol.handle("app", serve);
@@ -267,7 +349,9 @@ void app.whenReady().then(() => {
   endOnSignals();
   // The computer shuts down, and waits for no answer.
   powerMonitor.on("shutdown", () => void (mayQuit = true));
-  openWindow();
+  openWindow(installed !== undefined && process.argv.includes(BACKGROUND));
+  installed?.start();
+  app.on("browser-window-focus", () => installed?.tell());
   app.on("activate", () => {
     if (BrowserWindow.getAllWindows().length === 0) openWindow();
   });
@@ -280,8 +364,10 @@ app.on("window-all-closed", () => {
 /** The user said yes, nobody is there to ask, or nothing works. */
 let mayQuit = (!!quiet || bench) && process.env.ADE_ASK_TO_QUIT !== "1";
 let asking = false;
+/** The windows close because ADE ends. */
+let quitting = false;
 app.on("before-quit", (event) => {
-  if (mayQuit || !daemon) return;
+  if (mayQuit || !daemon) return void (quitting = true);
   event.preventDefault();
   if (asking) return;
   asking = true;

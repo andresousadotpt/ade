@@ -194,12 +194,12 @@ impl Connected {
             return Err("The arguments must be an object".to_owned());
         }
         let all = self.entry(agents, session, entry).await?;
-        let (app, _, tool) = find(&all, entry, tool)?;
+        let (app, account, tool) = find(&all, entry, tool)?;
         let call = AppCall {
             account: entry.account.clone(),
             tool: tool.name.clone(),
             print: tool.print.clone(),
-            ruled: all.stamp(app, tool),
+            ruled: all.stamp(app, account, tool),
             arguments,
         };
         let asked = Asked {
@@ -221,7 +221,7 @@ impl Connected {
         if tool.print != call.print {
             return Err("The app has changed this tool. Look at your tools again".to_owned());
         }
-        if all.stamp(app, tool) != call.ruled {
+        if all.stamp(app, account, tool) != call.ruled {
             return Err(
                 "The user has just changed what this tool may do. Call it again".to_owned(),
             );

@@ -1004,6 +1004,13 @@ async fn an_app_should_get_more_rights_only_after_a_new_sign_in() {
     assert_eq!(pretend.count("token", "refresh_token"), 0);
 
     pretend.control(json!({ "needs": null }));
+    // The app chose this right, so the user can sign in again without it.
+    let url = |more: bool| {
+        let begun = begin(&home, json!({ "account": id, "more": more })).json();
+        begun["url"].as_str().unwrap().to_owned()
+    };
+    assert!(url(true).contains("issues%3Aadmin"), "{}", url(true));
+    assert!(url(false).contains("issues%3Aread") && !url(false).contains("admin"));
     assert_eq!(sign_in(&home, json!({ "account": id })).status, 200);
     let log = pretend.log();
     let asked = log

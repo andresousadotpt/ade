@@ -60,6 +60,9 @@ const MAX_PRINTS: usize = 20;
 /// How long a sign-in waits for the browser, and how many of them wait.
 const SIGN_IN_TIME: Duration = Duration::from_secs(10 * 60);
 const MAX_SIGN_INS: usize = 10;
+/// How long ADE asks an address that is not connected, and how many of them at once.
+const ASK_TIME: Duration = Duration::from_secs(25);
+const MAX_ASKED: usize = 3;
 /// A list of tools that is older is read again when an agent starts.
 const OLD_LIST_MS: i64 = 60 * 60 * 1000;
 const PROJECT_ALL: &str = "*";
@@ -180,6 +183,8 @@ struct Account {
     used_by: Option<(String, String)>,
     /// The agents that may use it, by their ids. Nothing for all of them, also those to come.
     agents: Option<Vec<String>>,
+    /// Another one each time that the user says who may use it.
+    stamp: String,
     added_at: i64,
 }
 
@@ -379,8 +384,22 @@ pub struct Connected {
     changing: tokio::sync::Mutex<()>,
     changes: watch::Sender<u64>,
     room: Arc<Semaphore>,
+    /// For addresses that are not connected.
+    asking: Semaphore,
     tasks: TaskTracker,
     stop: CancellationToken,
+}
+
+/// What was made to ask an address goes, also when nobody waits for the answer any more.
+struct Left<'a> {
+    connected: &'a Connected,
+    id: &'a str,
+}
+
+impl Drop for Left<'_> {
+    fn drop(&mut self) {
+        self.connected.let_go(self.id);
+    }
 }
 
 impl Connected {
@@ -400,6 +419,7 @@ impl Connected {
             changing: tokio::sync::Mutex::default(),
             changes: watch::Sender::new(0),
             room: Arc::new(Semaphore::new(MAX_PROGRAMS)),
+            asking: Semaphore::new(MAX_ASKED),
             tasks,
             stop,
         }
@@ -785,6 +805,7 @@ impl Connected {
             used_at: None,
             used_by: None,
             agents: None,
+            stamp: String::new(),
             added_at: now_ms(),
         };
         let sealed = match account.how {
@@ -946,7 +967,20 @@ impl Connected {
     /// What an address says about itself without a sign-in: its name and version when it says them,
     /// how many tools it has, how one signs in, and its name here when it is connected already.
     /// Saves nothing.
+    /// It ends when nobody waits for it, because its caller drops it.
     async fn ask_about(&self, place: &Place) -> Result<Result<serde_json::Value, Refusal>> {
+        let Ok(_one) = self.asking.try_acquire() else {
+            return Ok(Err(bad("ADE asks other addresses already. Try again")));
+        };
+        tokio::select! {
+            () = self.stop.cancelled() => Ok(Err(bad("ADE is stopping"))),
+            asked = tokio::time::timeout(ASK_TIME, self.ask_place(place)) => {
+                asked.unwrap_or(Ok(Err(Problem::Unsure.into())))
+            }
+        }
+    }
+
+    async fn ask_place(&self, place: &Place) -> Result<Result<serde_json::Value, Refusal>> {
         let all = self.all().await?;
         let known = all.apps.iter().find(|app| app.place == *place);
         let app = AppRow {
@@ -957,12 +991,16 @@ impl Connected {
             added_at: 0,
         };
         let id = crate::random_id();
+        let _left = Left {
+            connected: self,
+            id: &id,
+        };
         let met = self.meet(&app, &id, &Hidden::default()).await;
-        self.let_go(&id);
         let mut said = match met {
             Ok((about, tools, _)) => serde_json::json!({
                 "how": How::None,
-                "name": about.name,
+                // As long as a name may be here.
+                "name": about.name.chars().take(MAX_NAME).collect::<String>().trim(),
                 "version": about.version,
                 "tools": tools.len(),
             }),
@@ -986,14 +1024,14 @@ impl Connected {
     async fn start_sign_in(
         &self,
         mut new: New,
-        renews: Option<String>,
+        renews: Option<(String, bool)>,
         client: Option<Client>,
         seen: Option<String>,
         back: String,
     ) -> Result<Result<(String, String, String, String), Refusal>> {
         let all = self.all().await?;
         let mut more = Vec::new();
-        if let Some(id) = &renews {
+        if let Some((id, asks_more)) = &renews {
             let Some((app, account)) = all.account(id) else {
                 return Ok(Err(Refusal::Unknown));
             };
@@ -1001,7 +1039,8 @@ impl Connected {
                 return Ok(Err(bad("This account has no sign-in with the browser")));
             }
             new.place = app.place.clone();
-            more.extend(account.wants.clone());
+            // The app chose these, so they are for the user to agree to.
+            more.extend(account.wants.clone().filter(|_| *asks_more));
             if let Some(tokens) = self.hidden(app, account).await?.and_then(|h| h.tokens) {
                 more.extend(tokens.scope);
             }
@@ -1036,7 +1075,7 @@ impl Connected {
         }
         let pending = Pending {
             started,
-            renews,
+            renews: renews.map(|(id, _)| id),
             new,
             until: Instant::now() + SIGN_IN_TIME,
         };
@@ -1208,14 +1247,26 @@ impl Connected {
     }
 
     /// Says which projects may use an account.
-    async fn give(&self, id: &str, projects: Vec<String>) -> Result<bool> {
+    /// Says who may use an account: its projects, its agents, or both at once. What is missing
+    /// stays. The list of agents can be nothing, for all of them.
+    async fn give(
+        &self,
+        id: &str,
+        projects: Option<Vec<String>>,
+        agents: Option<Option<Vec<String>>>,
+    ) -> Result<bool> {
         let id = id.to_owned();
+        let stamp = crate::random_id();
         self.save(move |conn| {
             let change = conn.unchecked_transaction()?;
-            let found = change
-                .prepare("SELECT 1 FROM tool_accounts WHERE id = ?1")?
-                .exists([&id])?;
-            if found {
+            let sql = "UPDATE tool_accounts SET stamp = ?2 WHERE id = ?1";
+            let found = change.execute(sql, params![id, stamp])? > 0;
+            if let Some(agents) = agents.filter(|_| found) {
+                let agents = agents.map(|agents| serde_json::to_string(&agents));
+                let sql = "UPDATE tool_accounts SET agents = ?2 WHERE id = ?1";
+                change.execute(sql, params![id, agents.transpose()?])?;
+            }
+            if let Some(projects) = projects.filter(|_| found) {
                 change.execute("DELETE FROM tool_projects WHERE account = ?1", [&id])?;
                 for project in &projects {
                     change.execute(
@@ -1226,18 +1277,6 @@ impl Connected {
             }
             change.commit()?;
             Ok(found)
-        })
-        .await
-    }
-
-    /// Says which agents may use an account. Nothing for all of them.
-    async fn give_to(&self, id: &str, agents: Option<Vec<String>>) -> Result<bool> {
-        let id = id.to_owned();
-        let agents = agents.map(|agents| serde_json::to_string(&agents));
-        let agents = agents.transpose()?;
-        self.save(move |conn| {
-            let sql = "UPDATE tool_accounts SET agents = ?2 WHERE id = ?1";
-            Ok(conn.execute(sql, params![id, agents])? > 0)
         })
         .await
     }
@@ -1336,10 +1375,12 @@ impl All {
         counts(ruled, tool)
     }
 
-    /// Empty for a tool without a rule.
-    fn stamp(&self, app: &AppRow, tool: &Tool) -> String {
+    /// Another text after each change of what the tool may do, and of who may use the account. A yes
+    /// from before doesn't count then.
+    fn stamp(&self, app: &AppRow, account: &Account, tool: &Tool) -> String {
         let ruled = self.rules.get(&(app.id.clone(), tool.name.clone()));
-        ruled.map_or_else(String::new, |ruled| ruled.stamp.clone())
+        let ruled = ruled.map_or("", |ruled| &ruled.stamp);
+        format!("{ruled} {}", account.stamp)
     }
 }
 
@@ -1366,7 +1407,7 @@ fn read(conn: &Connection, only: Option<&str>) -> Result<All> {
         .collect::<Result<_>>()?;
     let mut accounts = conn.prepare_cached(
         "SELECT id, app, given_name, how, fields, state, wants, tools, left_out, looked_at,
-                used_at, used_agent, used_project, agents, added_at
+                used_at, used_agent, used_project, agents, stamp, added_at
          FROM tool_accounts WHERE ?1 IS NULL OR id = ?1 ORDER BY added_at, id",
     )?;
     let accounts = accounts.query_and_then([only], read_account)?;
@@ -1431,6 +1472,7 @@ fn read_account(row: &Row<'_>) -> Result<Account> {
         agents: { row.get::<_, Option<String>>("agents")? }
             .map(|agents| serde_json::from_str(&agents))
             .transpose()?,
+        stamp: { row.get::<_, Option<String>>("stamp")? }.unwrap_or_default(),
         added_at: row.get("added_at")?,
     })
 }

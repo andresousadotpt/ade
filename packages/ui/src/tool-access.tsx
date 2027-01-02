@@ -25,20 +25,20 @@ export function AccountForm({ server, app, account, projects, parts, button, sav
   const [forAgents, setForAgents] = useState<string[] | null>(account.agents ?? null);
   const agents = useAgentNames(server.key);
   const work = useWork();
+  /** As it was when this opened. What the user didn't touch stays as it is now, and that can be something else. */
+  const [before] = useState({ projects: account.projects, agents: account.agents ?? null });
   const save = async () => {
     const at = client.at(server.key);
     if (called.current) {
       const name = called.current.value.trim();
       if (name !== (account.name ?? "")) await at.nameToolAccount(account.id, name);
     }
-    if (parts.includes("projects")) {
-      const next = inProjects ?? [ALL];
-      if (!isSame(next, account.projects)) await at.giveTool(account.id, next);
-    }
-    if (parts.includes("agents")) {
-      const before = account.agents ?? null;
-      if (forAgents === null ? before !== null : before === null || !isSame(forAgents, before)) await at.giveToolTo(account.id, forAgents);
-    }
+    const next = inProjects ?? [ALL];
+    const projects = parts.includes("projects") && !isSame(next, before.projects) ? next : undefined;
+    const others = forAgents === null ? before.agents !== null : before.agents === null || !isSame(forAgents, before.agents);
+    // Both at once: between two changes, more could be open than the user wants.
+    if (parts.includes("agents") && others) await at.giveToolTo(account.id, forAgents, projects);
+    else if (projects) await at.giveTool(account.id, projects);
   };
   return (
     <form className="variable-form" onSubmit={(event) => { event.preventDefault(); if (!work.busy) work.run(save(), saved); }}>

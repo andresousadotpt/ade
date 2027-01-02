@@ -69,7 +69,8 @@ export function PermissionMenu({ chosen, disabled, pick }: { chosen: Permission;
   );
 }
 
-export function AppsMenu({ apps, chosen, disabled, pick }: { apps: SetupChoices["apps"]; chosen: string[] | null; disabled: boolean; pick: (apps: string[] | null) => void }) {
+/** `others`: apps that only another agent may use. What was chosen for them stays. */
+export function AppsMenu({ apps, others, chosen, disabled, pick }: { apps: SetupChoices["apps"]; others: string[]; chosen: string[] | null; disabled: boolean; pick: (apps: string[] | null) => void }) {
   const all = apps.map(({ id }) => id);
   return (
     <Menu testId="setup-apps" disabled={disabled} button={<><Icon name="servers" /><span className="cut">{appsText(all, chosen)}</span></>}>
@@ -78,7 +79,7 @@ export function AppsMenu({ apps, chosen, disabled, pick }: { apps: SetupChoices[
           {apps.map(({ id, name }) => {
             const on = chosen === null || chosen.includes(id);
             return (
-              <button key={id} type="button" role="menuitemcheckbox" aria-checked={on} data-testid="setup-app" data-name={name} onClick={() => pick(appsWith(all, chosen, id))}>
+              <button key={id} type="button" role="menuitemcheckbox" aria-checked={on} data-testid="setup-app" data-name={name} onClick={() => pick(appsWith([...all, ...others], chosen, id))}>
                 <span>{shown(name)}</span>
                 {on && <Icon name="check" />}
               </button>

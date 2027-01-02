@@ -83,15 +83,17 @@ type Found = { url: string; said: AskedTool } | { url: string; problem: string }
 /** Asks an address that somebody pasted or left. Nothing is saved, and while someone types, nobody is asked. */
 function useFound(server: Server) {
   const [found, setFound] = useState<Found | { url: string }>();
-  const turn = useRef(0);
-  useEffect(() => () => void turn.current++, []);
-  const forget = () => { turn.current++; setFound(undefined); };
+  /** The question that counts. An older one ends, here and at the server. */
+  const turn = useRef<AbortController>(undefined);
+  useEffect(() => () => turn.current?.abort(), []);
+  const forget = () => { turn.current?.abort(); turn.current = undefined; setFound(undefined); };
   const look = (text: string, again = false) => {
     const url = addressIn(text)?.url;
     if (url === undefined || (!again && found?.url === url)) return;
-    const mine = ++turn.current;
+    turn.current?.abort();
+    const mine = (turn.current = new AbortController());
     setFound({ url });
-    at(server).askTool({ url }).then((said) => { if (mine === turn.current) setFound({ url, said }); }, (error: unknown) => {
+    at(server).askTool({ url }, mine.signal).then((said) => { if (mine === turn.current) setFound({ url, said }); }, (error: unknown) => {
       // An older server can't be asked before. Then it says everything after "Continue".
       if (mine === turn.current) setFound(error instanceof CodeError ? { url, problem: words(error) } : undefined);
     });
@@ -100,12 +102,12 @@ function useFound(server: Server) {
 }
 const SIGN_INS: Record<AskedTool["how"], [icon: string, words: string, more: string]> = { browser: ["lock", "You sign in with your browser", "OAuth"], fields: ["key", "It wants a token or a header", ""], none: ["check", "It needs no sign-in", ""] };
 
-function FoundView({ said }: { said: AskedTool }) {
+function FoundView({ url, said }: { url: string; said: AskedTool }) {
   const [icon, signIn, more] = SIGN_INS[said.how];
   return (
     <ul className="facts" data-testid="tool-found" data-how={said.how}>
-      <li className="good"><Icon name="check" /><span>{said.connected === undefined ? "There is an app" : <>This is <strong className="code-order">{shown(said.connected)}</strong>, which is connected already. It gets another account</>}</span>{said.name && <small className="code-order">{shown(`${said.name} ${said.version ?? ""}`.trim())}</small>}</li>
-      <li><Icon name={icon as "lock"} /><span>{signIn}{said.server !== undefined && <small className="tool-field-about code-order">{shown(said.server)} gets it</small>}</span>{more && <small>{more}</small>}</li>
+      <li className="good"><Icon name="check" /><span>{said.connected === undefined ? "There is an app" : <>This is <strong className="code-order">{shown(said.connected)}</strong>, which is connected already{said.how !== "none" && ". It gets another account"}</>}</span>{said.name && <small className="code-order">{shown(`${said.name} ${said.version ?? ""}`.trim())}</small>}</li>
+      <li><Icon name={icon as "lock"} /><span>{signIn}{said.server !== undefined && <small className="tool-field-about code-order">At {shown(said.server)}{said.server !== hostOf(url) && <>. Then {shown(hostOf(url))} can use your account there</>}</small>}</span>{more && <small>{more}</small>}</li>
     </ul>
   );
 }
@@ -218,7 +220,7 @@ export function AddToolDialog({ servers, to, from, picture, close, finish }: { s
         <form className="variable-form" onSubmit={(event) => { event.preventDefault(); if (!work.busy) look(); }}>
           <label>Address, command or configuration
             <textarea
-              ref={typed} className="value-field" data-testid="tool-where" rows={said ? 1 : 4} readOnly={work.busy} {...PRIVATE} onBlur={(event) => { /* A button must not move while it is pressed. */ if (!event.relatedTarget?.matches("button:active")) ask(event.currentTarget.value); }}
+              ref={typed} className="value-field" data-testid="tool-where" rows={said ? 1 : 4} readOnly={work.busy} {...PRIVATE} onBlur={(event) => { /* Another window is in front, and the address may be half of one. */ if (document.activeElement === event.currentTarget) return; /* A button must not move while it is pressed. */ if (!event.relatedTarget?.matches("button:active")) ask(event.currentTarget.value); }}
               onInput={(event) => { forget(); work.say(""); if ((event.nativeEvent as InputEvent).inputType === "insertFromPaste") ask(event.currentTarget.value, true); }}
               placeholder={"https://mcp.example.com/mcp\nnpx -y @acme/postgres-mcp\n{ \"mcpServers\": … }"}
               onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !/^\s*[{["]/.test(event.currentTarget.value)) { event.preventDefault(); event.currentTarget.form!.requestSubmit(); } }}
@@ -226,7 +228,8 @@ export function AddToolDialog({ servers, to, from, picture, close, finish }: { s
             <span className="form-note">ADE asks an address what it offers, as soon as you paste it. A program starts only after you said yes to the whole command.</span>
           </label>
           {several && <ServerChoice servers={servers} chosen={server} busy={work.busy} choose={(next) => { forget(); setServer(next); }} />}
-          {said && <FoundView said={said} />}
+          {said && <FoundView url={asked!.url} said={said} />}
+          {said && <PlaceNote place={{ url: asked!.url }} />}
           {said && said.connected === undefined && <label>Name<input key={asked!.url} ref={called} type="text" className="value-field" data-testid="tool-found-name" defaultValue={said.name ?? ""} placeholder="The one that it gives itself" maxLength={60} autoComplete="off" spellCheck={false} /></label>}
           {(work.busy || (asked && !("said" in asked) && !("problem" in asked))) && <p className="status running" data-testid="tool-busy"><span>Asking this address</span></p>}
           <Problem of={work.problem.words === "" && asked && "problem" in asked ? { words: asked.problem, printed: "" } : work.problem} />
@@ -286,7 +289,7 @@ export function AddToolDialog({ servers, to, from, picture, close, finish }: { s
       )}
       {step.is === "browser" && (
         <BrowserStep
-          server={server} wanted={{ place: step.place, ...(named ? { name: named } : {}) }} finish={made} leave={leave} leaveWords={to ? "Cancel" : "Back"}
+          server={server} url={"url" in step.place ? step.place.url : ""} wanted={{ place: step.place, ...(named ? { name: named } : {}) }} finish={made} leave={leave} leaveWords={to ? "Cancel" : "Back"}
           token={() => { setRows([plain("Authorization")]); setStep({ is: "fields", place: step.place }); }}
         />
       )}
@@ -317,8 +320,11 @@ function PlaceNote({ place }: { place: ToolPlace }) {
   return <p className="key-note" data-testid="tool-place-note"><Icon name="alert" /><span>{key ? `There seems to be a key in this ${what}.` : "This address has values after the “?”."} ADE keeps and shows the {what} as it is. {"url" in place ? "If the app also takes a header, use that for a key." : "Put a key into a variable, if the program can read it there."}</span></p>;
 }
 
+const hostOf = (url: string) => URL.parse(url)?.host ?? url;
 /** Where Google takes the client of everybody. */
 const GOOGLE = "oauth2.googleapis.com";
+/** Anybody can write an app that asks for a sign-in at Google. Only its own ones get the steps of Google. */
+const isOfGoogle = (url: string) => /(?:^|\.)(?:google|googleapis)\.com$/.test(URL.parse(url)?.hostname ?? "");
 const GOOGLE_STEPS: [words: string, name: string, address: string][] = [
   ["Turn on the interface of this app, in a project of yours.", "Open the library", "https://console.cloud.google.com/apis/library"],
   ["Say who may sign in, and add yourself as a test user.", "Open the audience", "https://console.cloud.google.com/auth/audience"],
@@ -334,8 +340,8 @@ const GoogleSteps = () => (
 const ENDS = { denied: "You said no there, or the page did", failed: "The sign-in did not work there", over: "Nobody came back from the browser in time" };
 
 /** The address opens only after a click, and what comes back goes to the server that asked. */
-function BrowserStep({ server, wanted, finish, leave, leaveWords, token }: {
-  server: Server; wanted: { place: ToolPlace; name?: string } | { account: string }; finish: (made: MadeAccount) => void; leave: () => void; leaveWords: string; /** Another way to sign in. */ token?: () => void;
+function BrowserStep({ server, url, wanted, finish, leave, leaveWords, token }: {
+  server: Server; /** Of the app. */ url: string; wanted: { place: ToolPlace; name?: string } | { account: string; more?: false }; finish: (made: MadeAccount) => void; leave: () => void; leaveWords: string; /** Another way to sign in. */ token?: () => void;
 }) {
   const [phase, setPhase] = useState<"asks" | "client" | "waits" | "ends" | "failed">("asks");
   const [started, setStarted] = useState<StartedSignIn>();
@@ -406,6 +412,7 @@ function BrowserStep({ server, wanted, finish, leave, leaveWords, token }: {
     window.ade!.openLink(URL.parse(url)?.href ?? url).then((isOpen) => setOpened(isOpen ? "yes" : "failed"), () => setOpened("failed"));
   };
   const cancel = <button type="button" className="refuse" data-testid="tool-browser-leave" onClick={() => { stop(); leave(); }}>{leaveWords}</button>;
+  const scopes = (started && URL.parse(started.url)?.searchParams.get("scope")?.split(" ").filter(Boolean)) || [];
   const other = token && phase !== "ends" && <button type="button" className="quiet-button apart" data-testid="tool-use-token" onClick={() => { stop(); token(); }}>Use a token instead</button>;
   if (phase === "client") {
     return (
@@ -415,8 +422,8 @@ function BrowserStep({ server, wanted, finish, leave, leaveWords, token }: {
         if (clientId === "") return setProblem("Write the client id first");
         void begin({ clientId, ...(gets !== undefined ? { server: gets } : {}), ...(secret.current!.value.trim() ? { clientSecret: secret.current!.value.trim() } : {}) });
       }}>
-        {gets === GOOGLE ? <GoogleSteps /> : <p>This app wants to know ADE first. Make a client for it in your account there, and write its id here.</p>}
-        <p>{gets !== undefined && <> <strong className="code-order" data-testid="tool-client-server">{shown(gets)}</strong> gets what you write, so check that you know this name.</>} {gets === GOOGLE ? "If it asks for the address to return to, it is this one:" : "It asks for the address to return to:"}</p>
+        {gets === GOOGLE && isOfGoogle(url) ? <GoogleSteps /> : <p>This app wants to know ADE first. Make a client for it in your account there, and write its id here.</p>}
+        <p>{gets !== undefined && <> <strong className="code-order" data-testid="tool-client-server">{shown(gets)}</strong> gets what you write, so check that you know this name. With your sign-in, <strong className="code-order">{shown(hostOf(url))}</strong> can use your account there.</>} {gets === GOOGLE ? "If it asks for the address to return to, it is this one:" : "It asks for the address to return to:"}</p>
         <div className="terminal-line">
           <code data-testid="tool-back">{back}</code>
           <button type="button" className="secondary" onClick={() => setCopied(copyText(back) ? "back" : "")}>{copied === "back" ? "Copied" : "Copy"}</button>
@@ -434,6 +441,7 @@ function BrowserStep({ server, wanted, finish, leave, leaveWords, token }: {
       {phase === "asks" ? <p className="status running"><span>Asking how to sign in</span></p> : phase === "failed" ? null : (
         <>
           <p>You sign in at <strong className="code-order" data-testid="tool-sign-in-server">{shown(started!.opens)}</strong>. Check that you know this name before you type a password there.</p>
+          <p data-testid="tool-sign-in-app">With it, {hostOf(url) === started!.opens ? "the app" : <strong className="code-order">{shown(hostOf(url))}</strong>} can use your account there{scopes.length > 0 && <>. It asks for these rights: {scopes.map((scope, i) => <span key={i}>{i > 0 && ", "}<code className="code-order">{shown(scope)}</code></span>)}</>}</p>
           {started!.server !== started!.opens && <p className="key-note" data-testid="tool-sign-in-gets"><Icon name="alert" /><span>The app says that <strong className="code-order">{shown(started!.server)}</strong> gets this sign-in, and not {shown(started!.opens)}. Go on only if you know that both belong together.</span></p>}
           <p className="status running" role="status"><span>{phase === "ends" ? "You are back. Connecting" : opened === "yes" ? "Waiting for your browser" : "Waiting until you opened it"}</span></p>
           {opened === "failed" && <p className="dialog-error" role="alert" data-testid="tool-not-opened">ADE could not open this page. Copy the link and open it yourself, on this computer.</p>}
@@ -477,7 +485,7 @@ function GiveStep({ server, made, close, finish }: { server: Server; made: MadeA
         <li className="good"><Icon name="check" /><span><strong className="code-order">{shown(app.name)}</strong> is connected</span>{app.version && <small className="code-order">{shown(`${app.says} ${app.version}`)}</small>}</li>
         <li><Icon name="shield" /><span>{account.tools === 1 ? "1 tool" : `${account.tools} tools`}{app.tools.length > 0 ? `: ${rulesText(app.tools)}` : ""}</span></li>
       </ul>
-      <AccountForm server={server} app={app} account={account} projects={known.projects} parts={["name", "projects"]} button="Done" saved={() => finish(`${shown(app.name)} is connected.`)} />
+      <AccountForm server={server} app={app} account={account} projects={known.projects} parts={app.accounts.some(({ agents }) => agents) ? ["name", "projects", "agents"] : ["name", "projects"]} button="Done" saved={() => finish(`${shown(app.name)} is connected.`)} />
     </>
   );
 }
@@ -534,9 +542,19 @@ export function RenewToolDialog({ server, app, account, picture, close, finish }
   const values = useRef<Values>(new Map());
   const work = useWork();
   const done = () => finish(`${shown(app.name)}: ${name} has a new sign-in.`);
+  /** The app chose these rights, when an agent called it. */
+  const { wants } = account;
+  const [more, setMore] = useState<boolean>();
   return (
     <Dialog name="tool-renew" title={`Reconnect ${name}`} about={`${shown(app.name)}, on ${where}`} picture={picture} close={() => { if (!work.busy) close(); }}>
-      {account.how === "browser" ? <BrowserStep server={server} wanted={{ account: account.id }} finish={done} leave={close} leaveWords="Cancel" /> : (
+      {wants !== null && (account.how !== "browser" || more === undefined) && <p data-testid="tool-wants">An agent asked for something that this sign-in may not do. The app wants: <code className="code-order">{shown(wants)}</code>. {account.how === "browser" ? "Ask for it only if agents should be able to do that." : "Use a token with these rights if agents should be able to do that."}</p>}
+      {account.how === "browser" && wants !== null && more === undefined ? (
+        <div className="dialog-actions">
+          <button type="button" className="refuse" onClick={close}>Cancel</button>
+          <button type="button" className="secondary" data-testid="tool-renew-same" onClick={() => setMore(false)}>Without it</button>
+          <button type="button" className="secondary" data-testid="tool-renew-more" onClick={() => setMore(true)}>Ask for it, too</button>
+        </div>
+      ) : account.how === "browser" ? <BrowserStep server={server} url={"url" in app.place ? app.place.url : ""} wanted={{ account: account.id, ...(more === false ? { more } : {}) }} finish={done} leave={close} leaveWords="Cancel" /> : (
         <form className="variable-form" onSubmit={(event) => {
           event.preventDefault();
           if (work.busy) return;

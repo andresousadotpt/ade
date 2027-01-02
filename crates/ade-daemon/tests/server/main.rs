@@ -46,6 +46,7 @@ mod signin;
 mod support;
 mod terminals;
 mod tools;
+mod tools_attacks;
 mod usage;
 mod variables;
 mod worktrees;

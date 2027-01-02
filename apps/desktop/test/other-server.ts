@@ -75,5 +75,5 @@ export class Other {
 export const home = <T>(page: Page, method: string, path: string, body?: object) => page.evaluate(async ([method, path, body]) => {
   const { url, token } = await window.ade!.connection();
   const response = await fetch(url + path, { method, headers: { Authorization: `Bearer ${token}`, "Content-Type": "application/json" }, ...(body ? { body: JSON.stringify(body) } : {}) });
-  return await response.json() as any;
+  return (response.status === 204 ? undefined : await response.json()) as any;
 }, [method, path, body] as const) as Promise<T>;

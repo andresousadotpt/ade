@@ -224,6 +224,24 @@ try {
   await row(browser.place).locator(id("tool-app-open")).click();
   await until("it is connected again", async () => (await textOf(page, private_)).includes("Connected"));
 
+  // An app that wants more rights says so, and the user decides
+  await browser.control({ needs: "issues:admin" });
+  const [oauth] = (await home<{ apps: { id: string; place: { url?: string }; tools: { name: string; versions: { print: string }[] }[] }[] }>(page, "GET", "/tools")).apps.filter(({ place }) => place.url === browser.url);
+  await home(page, "POST", `/tools/apps/${oauth!.id}/rules`, { rules: oauth!.tools.filter(({ name }) => name === "create_issue").map(({ name, versions }) => ({ tool: name, rule: "allow", prints: versions.map(({ print }) => print) })) });
+  await home(page, "POST", "/sessions", { agent: "pretend", folder: work, text: "app pretend_is_work create_issue {\"title\":\"x\"}" });
+  const work_ = `${id("tool-account-row")}[data-name="Work"]`;
+  await until("the account wants more rights", async () => /rights/i.test(await textOf(page, work_)));
+  await browser.control({ needs: null });
+  await page.click(`${work_} ${id("tool-renew")}`);
+  await until("the dialog says which", async () => (await textOf(page, id("tool-wants"))).includes("issues:admin"));
+  check("before it asks anybody", (await count(page, id("tool-browser"))) === 0);
+  await shot(page, "10-wants");
+  await page.click(id("tool-renew-same"));
+  await until("without them", async () => (await count(page, id("tool-copy-link"))) === 1);
+  check("the link has only the old rights", !/admin/.test((await page.locator(id("tool-copy-link")).getAttribute("data-address"))!));
+  await visit();
+  await until("and it works as before", async () => (await textOf(page, work_)).includes("Connected"));
+
   // A program
   await page.click(id("app-back"));
   await add(`PRETEND_KEY=${secret} '${program}' stdio --end`);

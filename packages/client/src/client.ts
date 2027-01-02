@@ -1201,7 +1201,7 @@ export class AdeClient {
   /** Runs when one of them changed. */
   onTools = (listener: Listener) => subscribeTo(this.#toolListeners, listener);
   /** What an address says about itself. Nothing is saved. */
-  askTool = async (place: ToolPlace): Promise<AskedTool> => readAsked(await this.#post("/tools/ask", { place }));
+  askTool = async (place: ToolPlace, signal?: AbortSignal): Promise<AskedTool> => readAsked(await this.#post("/tools/ask", { place }, signal));
   /** Asks the app for its tools, and saves it when that works. */
   addTool = async (wanted: NewTool): Promise<MadeAccount> => readMade(await this.#post("/tools", wanted));
   startToolSignIn = async (wanted: ToolSignIn): Promise<StartedSignIn> => readStarted(await this.#post("/tools/sign-in", wanted));
@@ -1213,8 +1213,8 @@ export class AdeClient {
   /** Nothing: it is called like its app again. */
   nameToolAccount = (account: string, name: string): Promise<unknown> => this.#toolAccount(account, "name", { name });
   giveTool = (account: string, projects: string[]): Promise<unknown> => this.#toolAccount(account, "projects", { projects });
-  /** Null is all agents. */
-  giveToolTo = (account: string, agents: string[] | null): Promise<unknown> => this.#toolAccount(account, "agents", { agents });
+  /** Null is all agents. With projects, both change at once, or nothing does. */
+  giveToolTo = (account: string, agents: string[] | null, projects?: string[]): Promise<unknown> => this.#toolAccount(account, "agents", { agents, ...(projects ? { projects } : {}) });
   lookAtTool = (account: string): Promise<unknown> => this.#toolAccount(account, "look");
   removeTool = (account: string): Promise<unknown> => this.#toolAccount(account, "remove");
   nameToolApp = (app: string, name: string): Promise<unknown> => this.#post(`/tools/apps/${encodeURIComponent(app)}/name`, { name });
@@ -1260,8 +1260,8 @@ export class AdeClient {
   about = async (): Promise<About> => readAbout(await this.#look("/about"));
 
   /** Throws an error whose message can be shown. */
-  async #post<T>(path: string, content?: object): Promise<T> {
-    return this.#answer(await this.#request(path, { method: "POST", ...(content ? { body: JSON.stringify(content) } : {}) }));
+  async #post<T>(path: string, content?: object, signal?: AbortSignal): Promise<T> {
+    return this.#answer(await this.#request(path, { method: "POST", ...(signal ? { signal } : {}), ...(content ? { body: JSON.stringify(content) } : {}) }));
   }
 
   /** Like #post(), without changing anything. */

@@ -55,8 +55,8 @@ This is OAuth 2.1 as the MCP standard of 2026-07-28 says.
 
 1. The app answers 401. ADE reads where its description is (`resource_metadata`, or the two well-known addresses), and the description names the sign-in server. The description must be for this very address or a part of it.
 2. ADE reads the description of the sign-in server. Its `issuer` must be exactly the one that was asked. Without PKCE with S256, ADE refuses.
-3. ADE needs a name there. It takes the client id that you typed. Without one, it registers itself, when the server offers that. Otherwise it asks you for one, and shows the address to return to. What was made at one sign-in server is never used at another one. For Google, which wants a client from everybody, the dialog has three steps with a link to each page. ADE knows it by the address that gets the sign-in, `oauth2.googleapis.com`, and not by what the app says.
-4. The dialog shows the name of the page that opens, taken from its address. The app chooses this page, and who gets the sign-in in the end. When these are two places, the dialog names both. ADE can only be sure that the answer comes from the right server when that server sends `iss`, and many don't. **Open the browser** opens its page, and **Copy link** is for a browser that ADE can't open. ADE opens only `https` by itself.
+3. ADE needs a name there. It takes the client id that you typed. Without one, it registers itself, when the server offers that. Otherwise it asks you for one, and shows the address to return to. What was made at one sign-in server is never used at another one. For Google, which wants a client from everybody, the dialog has three steps with a link to each page. ADE knows it by the address that gets the sign-in, `oauth2.googleapis.com`, and shows the steps only for an app at an address of Google. Anybody can write an app that asks for a sign-in at Google.
+4. The dialog shows the name of the page that opens, taken from its address. The app chooses this page, and who gets the sign-in in the end. When these are two places, the dialog names both. It also says who can use your account after that, which is the app and not ADE alone, and which rights the app asks for. ADE can only be sure that the answer comes from the right server when that server sends `iss`, and many don't. **Open the browser** opens its page, and **Copy link** is for a browser that ADE can't open. ADE opens only `https` by itself.
 5. The browser comes back to this computer: `http://127.0.0.1:<port>/tools/signed-in`. This address needs no token of ADE, because a browser has none. So it takes only an answer with a `state` that a dialog waits for right now, once, and it shows one fixed sentence. The app then gives the answer to the server where the account will be. That works for servers on other machines too.
 6. That server compares `state`, and `iss` when it is there or was promised. Then it changes the code for tokens, with the proof of PKCE that never left it, and with `resource`.
 
@@ -66,7 +66,7 @@ A sign-in ends after 10 minutes without an answer, and when you close the dialog
 
 **Renewing.** ADE uses the refresh token shortly before the end, and after a 401. Only one of these runs at a time for an account. The new tokens are on the disk before they are used, because the old refresh token can be worth nothing by then. A renewal goes on to its end, also when the agent that caused it has gone. When the sign-in server says that it is over, the account says **Sign-in ended** and has **Reconnect**, also in the list of apps. It is not "Expired", because the app can also have taken it back. When only the network fails, nothing changes.
 
-**More rights.** An app can answer 403 with `insufficient_scope`. The agent hears that the sign-in may not do this, and the account says it with **Reconnect**. The next sign-in then asks for these rights too. ADE takes only text that can be the name of a right, and nothing that is secret in this account. ADE never asks for more by itself.
+**More rights.** An app can answer 403 with `insufficient_scope`. The agent hears that the sign-in may not do this, and the account says it with **Reconnect**. The app chooses these rights, so the dialog shows them, and you say whether the next sign-in asks for them too. ADE takes only text that can be the name of a right, and nothing that is secret in this account. ADE never asks for more by itself.
 
 **Disconnect** deletes the sealed text here. ADE says so, and that the access at the service itself ends on its own page there.
 
@@ -119,15 +119,15 @@ For the app on a desktop, also on other servers of the group. Not for phones and
 | Request | What it does |
 | --- | --- |
 | `GET /tools` | `{ apps, projects, back }`: all apps with their accounts, tools and rules, the projects of this server, and the address where a browser comes back. Nothing secret |
-| `POST /tools/ask` | `{ place }`, only an address. Gives `{ how, name?, version?, tools?, server?, connected? }`: `how` is `none`, `fields` or `browser`, `server` gets a sign-in with the browser, and `connected` is its name here when it is connected already. Saves nothing |
+| `POST /tools/ask` | `{ place }`, only an address. Gives `{ how, name?, version?, tools?, server?, connected? }`: `how` is `none`, `fields` or `browser`, `server` gets a sign-in with the browser, and `connected` is its name here when it is connected already. Saves nothing. It ends after 25 seconds, and when the app doesn't wait any more. Only 3 run at once |
 | `POST /tools` | `{ place, name?, givenName?, fields }`. `fields` has the headers or the variables, as pairs of a name and a value. Connects, reads the tools, and saves. Gives `{ app, account }` |
-| `POST /tools/sign-in` | `{ place, name?, givenName? }` or `{ account }`, with `back`, `clientId?`, `clientSecret?` and `server?`: who the user saw when they typed the client. Gives `{ id, url, state, server }`. `server` gets the sign-in in the end, and the page of `url` can be at another place |
+| `POST /tools/sign-in` | `{ place, name?, givenName? }` or `{ account, more? }`, with `back`, `clientId?`, `clientSecret?` and `server?`: who the user saw when they typed the client. Gives `{ id, url, state, server }`. `server` gets the sign-in in the end, and the page of `url` can be at another place |
 | `POST /tools/sign-in/{id}` | `{ state, code, iss? }`. Ends the sign-in. Gives `{ app, account }` |
 | `POST /tools/sign-in/{id}/cancel` | Forgets it |
 | `POST /tools/accounts/{id}/renew` | `{ fields }`. All of them, and not only the new ones. Gives `{ app, account }` |
 | `POST /tools/accounts/{id}/name` | `{ name }`. An empty one takes the name away |
 | `POST /tools/accounts/{id}/projects` | `{ projects }`: keys of projects, or `["*"]` |
-| `POST /tools/accounts/{id}/agents` | `{ agents }`: ids of agents, or `null` for all of them |
+| `POST /tools/accounts/{id}/agents` | `{ agents, projects? }`: ids of agents, or `null` for all of them. With `projects`, both change at once |
 | `POST /tools/accounts/{id}/look` | Reads the tools again |
 | `POST /tools/accounts/{id}/remove` | Disconnects it. The app goes with its last account |
 | `POST /tools/apps/{id}/rules` | `{ rules: [{ tool, rule, prints }] }`. `prints` are the fingerprints that the user saw, one for each version in the accounts. When there is another one by now, it is refused |

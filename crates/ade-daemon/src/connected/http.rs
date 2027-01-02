@@ -269,9 +269,9 @@ async fn ask(State(app): State<Arc<App>>, body: Body) -> Result<Json<Value>, Wro
     if matches!(place, Place::Program { .. }) {
         return Err(bad("ADE asks only an address").into());
     }
-    let connected = Arc::clone(&app.agents.connected);
-    let met = finished(&app, async move { connected.ask_about(&place).await }).await?;
-    Ok(Json(met))
+    // Nothing is saved, so it ends with the request, and with the server.
+    let met = app.agents.connected.ask_about(&place).await?;
+    Ok(Json(met?))
 }
 
 #[derive(Deserialize)]
@@ -351,6 +351,13 @@ struct SignIn {
     /// Who gets the sign-in, as the user saw it when they typed the client.
     server: Option<String>,
     back: String,
+    /// Whether it asks for the rights that an agent needed before. Only for an account.
+    #[serde(default = "yes")]
+    more: bool,
+}
+
+fn yes() -> bool {
+    true
 }
 
 async fn sign_in(State(app): State<Arc<App>>, body: Body) -> Result<Json<Value>, Wrong> {
@@ -379,7 +386,8 @@ async fn sign_in(State(app): State<Arc<App>>, body: Body) -> Result<Json<Value>,
         _ => None,
     };
     let connected = &app.agents.connected;
-    let started = connected.start_sign_in(new, asks.account, client, asks.server, asks.back);
+    let renews = asks.account.map(|id| (id, asks.more));
+    let started = connected.start_sign_in(new, renews, client, asks.server, asks.back);
     let (id, url, state, server) = started.await??;
     Ok(Json(
         json!({ "id": id, "url": url, "state": state, "server": server }),
@@ -587,7 +595,17 @@ async fn give(
     Path(id): Path<String>,
     body: Body,
 ) -> Result<StatusCode, Wrong> {
-    let Projects { mut projects } = read(body).await?;
+    let Projects { projects } = read(body).await?;
+    let projects = known_projects(&app, &id, projects).await?;
+    let connected = &app.agents.connected;
+    changed(connected.give(&id, Some(projects), None).await?)
+}
+
+async fn known_projects(
+    app: &App,
+    id: &str,
+    mut projects: Vec<String>,
+) -> Result<Vec<String>, Wrong> {
     if projects.len() > MAX_PROJECTS {
         return Err(bad("These are too many projects").into());
     }
@@ -595,7 +613,7 @@ async fn give(
         projects = vec![PROJECT_ALL.to_owned()];
     }
     let all = app.agents.connected.all().await?;
-    let before = all.projects.get(&id).map_or(&[][..], Vec::as_slice);
+    let before = all.projects.get(id).map_or(&[][..], Vec::as_slice);
     let known = crate::variables::projects(&app.store);
     let is_known = |project: &String| {
         project == PROJECT_ALL
@@ -605,14 +623,17 @@ async fn give(
     if !projects.iter().all(is_known) {
         return Err(bad("This server doesn't know this project").into());
     }
-    changed(app.agents.connected.give(&id, projects).await?)
+    Ok(projects)
 }
 
 #[derive(Deserialize)]
 #[serde(deny_unknown_fields)]
 struct GiveTo {
-    /// Nothing for all of them, also those that come later.
+    /// `null` for all of them, also those that come later. It has to be there.
+    #[serde(deserialize_with = "Option::deserialize")]
     agents: Option<Vec<String>>,
+    /// Its projects with the same change, when they are others now.
+    projects: Option<Vec<String>>,
 }
 
 async fn give_to(
@@ -620,7 +641,7 @@ async fn give_to(
     Path(id): Path<String>,
     body: Body,
 ) -> Result<StatusCode, Wrong> {
-    let GiveTo { agents } = read(body).await?;
+    let GiveTo { agents, projects } = read(body).await?;
     if let Some(agents) = &agents {
         if agents.len() > MAX_AGENTS {
             return Err(bad("These are too many agents").into());
@@ -637,7 +658,12 @@ async fn give_to(
             return Err(bad("This server doesn't know this agent").into());
         }
     }
-    changed(app.agents.connected.give_to(&id, agents).await?)
+    let projects = match projects {
+        Some(projects) => Some(known_projects(&app, &id, projects).await?),
+        None => None,
+    };
+    let connected = &app.agents.connected;
+    changed(connected.give(&id, projects, Some(agents)).await?)
 }
 
 async fn look(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<StatusCode, Wrong> {

@@ -709,7 +709,7 @@ export type ToolApps = { apps: ToolApp[]; projects: Project[]; back: string };
 /** `fields`: headers, or variables of the program. */
 export type NewTool = { place: ToolPlace; name?: string; givenName?: string; fields: [name: string, value: string][] };
 /** For a new account, or for a new sign-in of one that is there. */
-export type ToolSignIn = ({ place: ToolPlace; name?: string; givenName?: string } | { account: string }) & { clientId?: string; clientSecret?: string; /** Who gets the client, as the user saw it. */ server?: string; back: string };
+export type ToolSignIn = ({ place: ToolPlace; name?: string; givenName?: string } | { account: string; /** False: without the rights that an agent needed before. */ more?: false }) & { clientId?: string; clientSecret?: string; /** Who gets the client, as the user saw it. */ server?: string; back: string };
 /** The app chooses both places. `opens`: where the page is, from `url` itself. `server`: who gets the sign-in in the end. */
 export type StartedSignIn = { id: string; url: string; state: string; opens: string; server: string };
 /** What the browser brought. */

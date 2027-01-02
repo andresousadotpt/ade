@@ -99,7 +99,7 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
       ...(Object.keys(fields.options).length > 0 ? { options: fields.options } : {}),
       ...(ready.images.length > 0 ? { images: ready.images } : {}),
     };
-    const more = moreOf(fields, canEdit);
+    const more = moreOf(own, canEdit);
     const session = await (more ? host.createChosen({ ...wanted, ...more }) : host.createSession(wanted));
     rememberChoices(wanted);
     detach(DRAFT, ready.keys);
@@ -125,7 +125,11 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
   const from = info?.branch == null ? "the current commit" : words(info.branch);
   const canEdit = info?.git === true && copy && agent?.asks === true;
   const choices = useChoices(server.key, info ? folder : undefined);
-  const apps = choices?.apps.filter(({ agents }) => !agents || agents.includes(fields.agent)) ?? [];
+  const isForAgent = ({ agents }: { agents?: string[] | null }) => !agents || agents.includes(fields.agent);
+  const apps = choices?.apps.filter(isForAgent) ?? [];
+  const others = choices?.apps.filter((app) => !isForAgent(app)).map(({ id }) => id) ?? [];
+  /** What goes to the server has no app that this agent may not use. */
+  const own = { ...fields, apps: fields.apps?.filter((id) => !others.includes(id)) ?? null };
   const model = options.find(({ category }) => category === "model");
   const form = (
       <form className="new-session" aria-label={first && "First task"} onSubmit={submit}>
@@ -150,7 +154,7 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
           <div className="choices">
             <AttachButtons draft={DRAFT} disabled={starting} />
             {canEdit && <PermissionMenu chosen={fields.permission} disabled={starting} pick={(permission) => change({ permission })} />}
-            {apps.length > 0 && <AppsMenu apps={apps} chosen={fields.apps} disabled={starting} pick={(apps) => change({ apps })} />}
+            {apps.length > 0 && <AppsMenu apps={apps} others={others} chosen={fields.apps} disabled={starting} pick={(apps) => change({ apps })} />}
             <span className="space" />
             <ModelPicker
               testId="new-session-agent" end leave={first} agents={agents} agent={agent} name={agent?.name ?? noAgent(agents)} options={options} disabled={starting} server={server.key} signIn={{ disabled: !connected, open: (agent) => openSignIn(agent, { server: server.key }) }}
@@ -191,7 +195,7 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
       {form}
       {saving && agent && info && (
         <SetupDialog
-          old={saving === "chosen" ? fields.setup : null} fields={{ ...fields, text: newSession.text }} about={{ agent: agent.name, worktree: copy, permission: canEdit ? fields.permission : "ask", model: model?.choices.find(({ value }) => value === model.value)?.name ?? null }}
+          old={saving === "chosen" ? fields.setup : null} fields={{ ...own, text: newSession.text }} about={{ agent: agent.name, worktree: copy, permission: canEdit ? fields.permission : "ask", model: model?.choices.find(({ value }) => value === model.value)?.name ?? null }}
           server={servers.length > 1 && server.id !== undefined ? server : undefined} shares={servers.length > 1} variables={choices?.variables ?? []} project={info.project} close={() => setSaving(undefined)}
           saved={async (id) => {
             const now = (await load())?.find((one) => one.id === id);

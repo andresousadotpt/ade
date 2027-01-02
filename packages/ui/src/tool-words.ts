@@ -1,5 +1,5 @@
 import type { AppTool, Server, ToolAccount, ToolApp, ToolPlace, ToolRule } from "@ade/client";
-import { withoutHidden } from "./hidden-characters.ts";
+import { showHidden, withoutHidden } from "./hidden-characters.ts";
 import { serverName } from "./server-words.ts";
 import { whenWords } from "./variables.ts";
 
@@ -55,7 +55,7 @@ export function usedText({ accounts }: ToolApp, now: number, projectNames: Reado
   if (!last) return "Never";
   const by = last.usedBy ? ` by ${agentNames.get(last.usedBy.agent) ?? "an agent that is gone"} in ${projectNames.get(last.usedBy.project) ?? "a project that is gone"}` : "";
   const words = whenWords(last.usedAt!, now);
-  return `${words.charAt(0).toUpperCase()}${words.slice(1)}${by}${accounts.length > 1 && last.name !== null ? `, with ${last.name}` : ""}`;
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}${by}${accounts.length > 1 && last.name !== null ? `, with ${showHidden(last.name).text}` : ""}`;
 }
 
 /** One line for an app in the list. */

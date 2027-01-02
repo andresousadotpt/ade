@@ -100,6 +100,7 @@ fn routes() -> Router<Arc<App>> {
         .route("/sessions/{id}/file", get(read_file))
         .route("/sessions/{id}/find", get(find_files))
         .route("/sessions/{id}/search", get(search_text))
+        .route("/search", get(search_all))
         .route("/images", post(add_image))
         .route("/images/{id}", get(image))
         .route("/sessions/{id}/secrets/{row_id}", post(answer_secret))
@@ -992,6 +993,23 @@ pub async fn find_files(
     Ok(Json(json!({ "paths": found.paths, "more": found.more })))
 }
 
+async fn search_all(
+    State(app): State<Arc<App>>,
+    Query(wanted): Query<Wanted>,
+) -> Result<Json<search::AllSaid>, Failure> {
+    Ok(Json(
+        search::search_all(&app.store, question(&wanted)?).await?,
+    ))
+}
+
+fn question(wanted: &Wanted) -> Result<&str, Failure> {
+    if wanted.q.chars().count() > search::MAX_QUESTION {
+        let message = format!("search for at most {} characters", search::MAX_QUESTION);
+        return Err(Failure(StatusCode::BAD_REQUEST, message));
+    }
+    Ok(&wanted.q)
+}
+
 async fn search_text(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
@@ -999,11 +1017,9 @@ async fn search_text(
 ) -> Result<Json<Finds>, Failure> {
     let num = app.store.session_num(&id);
     let num = num.ok_or_else(|| not_found("session"))?;
-    if wanted.q.chars().count() > search::MAX_QUESTION {
-        let message = format!("search for at most {} characters", search::MAX_QUESTION);
-        return Err(Failure(StatusCode::BAD_REQUEST, message));
-    }
-    Ok(Json(search::search(&app.store, num, &wanted.q).await?))
+    Ok(Json(
+        search::search(&app.store, num, question(&wanted)?).await?,
+    ))
 }
 
 // ---- Variables and secrets ----

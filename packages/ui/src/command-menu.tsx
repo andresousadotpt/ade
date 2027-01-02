@@ -7,8 +7,8 @@ import { Menu } from "./menu.tsx";
 import { shown } from "./page.tsx";
 import { useCommands } from "./use-commands.ts";
 
-const openOf = (session: string) => openCommands({ server: serverOf(session), of: { session } });
-const click = (session: string, { id, allowed }: ProjectCommand) => (allowed ? runCommand(session, id) : openOf(session));
+export const openOf = (session: string) => openCommands({ server: serverOf(session), of: { session } });
+export const click = (session: string, { id, allowed }: ProjectCommand) => (allowed ? runCommand(session, id) : openOf(session));
 
 /** The buttons of the project, in the header of a chat. It asks for them when it opens. */
 export function CommandMenu({ sessionId }: { sessionId: string }) {

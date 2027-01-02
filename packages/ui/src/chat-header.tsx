@@ -1,6 +1,6 @@
-import { memo, useState, useSyncExternalStore } from "react";
+import { memo, useSyncExternalStore } from "react";
 import { AgentIcon, useAgent } from "./agent-icon.tsx";
-import { isMac, openFind } from "./app.ts";
+import { isMac, openFind, openSnooze } from "./app.ts";
 import { copyText } from "./copy.ts";
 import { client, entry, useServer, useSession } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
@@ -9,7 +9,6 @@ import { Menu } from "./menu.tsx";
 import { requestWords } from "./proposal-words.ts";
 import { serverName } from "./server-words.ts";
 import { canSettle, canSnooze } from "./session-list.ts";
-import { SnoozeDialog } from "./snooze.tsx";
 
 export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: string | undefined }) {
   const session = useSession(sessionId);
@@ -17,7 +16,6 @@ export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: s
   const agent = useAgent(session?.agent, sessionId);
   const waits = useSyncExternalStore(client.subscribeRequests, () => sessionId !== undefined && client.waiting(sessionId).messages.length > 0);
   const ended = useSyncExternalStore(client.onFrame, () => sessionId !== undefined && client.turnEnded(sessionId));
-  const [snoozing, setSnoozing] = useState<string>();
   if (!session) return <header className="panel-header" />;
   const { id, title, branch, project, folder, settled } = session;
   return (
@@ -36,7 +34,7 @@ export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: s
             {session.live && !session.link && !session.asker && entry.saveSetup && <button type="button" role="menuitem" data-testid="setup-of-session" onClick={() => { close(); entry.saveSetup!(id); }}>Save as a setup</button>}
             {canSnooze(session) && (session.snoozed
               ? <button type="button" role="menuitem" data-testid="wake-menu" onClick={() => { close(); void client.snooze(id, null); }}>Wake</button>
-              : <button type="button" role="menuitem" data-testid="snooze" onClick={() => { close(); setSnoozing(id); }}>Snooze</button>)}
+              : <button type="button" role="menuitem" data-testid="snooze" onClick={() => { close(); openSnooze(id); }}>Snooze</button>)}
             {canSettle(session, waits, ended) && (
               <button type="button" role="menuitem" data-testid="settle" onClick={() => { close(); void client.settle(id, !settled); }}>{settled ? "Move out of Settled" : "Settle"}</button>
             )}
@@ -44,7 +42,6 @@ export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: s
           </div>
         )}
       </Menu>
-      {snoozing === id && <SnoozeDialog sessionId={id} close={() => setSnoozing(undefined)} />}
     </header>
   );
 });

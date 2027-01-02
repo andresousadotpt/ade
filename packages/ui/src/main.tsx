@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { AboveComposer } from "./above-composer.tsx";
-import { closeAdd, closeCommands, closeRequest, closeWatch, firstScreen, getScreen, loadPanels, ownerOf, panels, start, subscribeScreen } from "./app.ts";
+import { closeAdd, closeCommands, closeRequest, closeSnooze, closeWatch, firstScreen, getScreen, loadAhead, ownerOf, panels, start, subscribeScreen } from "./app.ts";
 import { ChatHeader } from "./chat-header.tsx";
 import { Composer } from "./composer.tsx";
 import { useServers } from "./core.ts";
@@ -15,12 +15,13 @@ import { useSetup } from "./role.ts";
 import { LeftRail, RightRail } from "./rails.tsx";
 import { Sessions } from "./sessions.tsx";
 import { Side } from "./side.tsx";
+import { SnoozeDialog } from "./snooze.tsx";
 import { TerminalRuns } from "./terminal-run.tsx";
 import { Transcript } from "./transcript.tsx";
 
 function App() {
-  const { sessionId, creating, signIn, list, tool, find, settings, servers, market, issues, schedules, usage, request, watch, commands, adding, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
-  const { SignIn, Settings, Servers, Market, Issues, Schedules, Usage, Request, Watch, Commands, FindBar, FirstRun, AddServer } = panels;
+  const { sessionId, creating, signIn, list, tool, find, findFor, settings, setting, servers, market, issues, schedules, usage, request, watch, snooze, everything, commands, adding, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
+  const { SignIn, Settings, Servers, Market, Issues, Schedules, Usage, Request, Watch, Commands, FindBar, Everything, FirstRun, AddServer } = panels;
   useSetup();
   useServers();
   const first = firstScreen();
@@ -32,7 +33,7 @@ function App() {
         <LeftRail />
         <div className="window">
           {list && !settings && !servers && !market && !issues && !schedules && !usage && <Guard key="list"><Sessions openId={sessionId} creating={creating} /></Guard>}
-          <Guard key="page" shows={JSON.stringify([settings, servers, market, issues?.view, issues?.open?.url, schedules, usage, creating, sessionId])}>{settings && Settings ? <Settings key="settings" page={settings} />
+          <Guard key="page" shows={JSON.stringify([settings, servers, market, issues?.view, issues?.open?.url, schedules, usage, creating, sessionId])}>{settings && Settings ? <Settings key="settings" page={settings} setting={setting} />
             : servers && Servers ? <Servers key="servers" page={servers} />
             : market && Market ? <Market key="market" page={market} />
             : issues && Issues ? <Issues key="issues" page={issues} />
@@ -43,7 +44,7 @@ function App() {
               <section key="chat" className="chat">
                 <ChatHeader sessionId={sessionId} />
                 <Transcript />
-                {sessionId && find > 0 && FindBar && <FindBar key={sessionId} sessionId={sessionId} asked={find} />}
+                {sessionId && find > 0 && FindBar && <FindBar key={sessionId} sessionId={sessionId} asked={find} first={findFor} />}
                 {sessionId && <AboveComposer sessionId={sessionId} />}
                 {sessionId && <OpenCard sessionId={sessionId} />}
                 {sessionId && <Composer sessionId={sessionId} />}
@@ -57,6 +58,8 @@ function App() {
       {commands && Commands && <Guard instead={null}><Commands {...commands} close={closeCommands} /></Guard>}
       {request && Request && <Guard instead={null}><Request key={request.sessionId} {...request} close={closeRequest} /></Guard>}
       {watch !== undefined && Watch && <Guard instead={null}><Watch key={watch} sessionId={watch} close={closeWatch} /></Guard>}
+      {snooze !== undefined && <Guard instead={null}><SnoozeDialog key={snooze} sessionId={snooze} close={closeSnooze} /></Guard>}
+      {everything && Everything && <Guard instead={null}><Everything /></Guard>}
       {signIn && SignIn && <Guard key={`${signIn.server} ${signIn.agent}`}><SignIn {...signIn} /></Guard>}
       <Guard instead={null}><TerminalRuns /></Guard>
       <KeyWarning />
@@ -68,4 +71,4 @@ function App() {
 start();
 flushSync(() => createRoot(document.getElementById("root")!).render(<App />));
 markPainted("ade:shell-painted");
-requestIdleCallback(() => void loadPanels(), { timeout: 3_000 });
+requestIdleCallback(() => void loadAhead(), { timeout: 3_000 });

@@ -1,6 +1,6 @@
 import type { Finds } from "@ade/client";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import { closeFind } from "./app.ts";
+import { closeFind, type FindFor } from "./app.ts";
 import { client, list } from "./core.ts";
 import { FindMarks } from "./find-marks.ts";
 import { Places } from "./find-steps.ts";
@@ -12,8 +12,8 @@ const LONGEST = 200;
 type Result = { query: string; places: Places; more: boolean; /** The session had come this far. */ seq: number; at: number };
 type State = { result: Result | undefined; problem: string };
 
-/** Finds text in the whole session. `asked` grows each time that the user asks for the bar. */
-export function FindBar({ sessionId, asked }: { sessionId: string; asked: number }) {
+/** Finds text in the whole session. `asked` grows each time that the user asks for the bar, and `first` is what it then looks for. */
+export function FindBar({ sessionId, asked, first }: { sessionId: string; asked: number; first: FindFor | undefined }) {
   const field = useRef<HTMLInputElement>(null);
   const before = useRef<Element | null>(null);
   const marks = useRef<FindMarks>(undefined);
@@ -76,6 +76,12 @@ export function FindBar({ sessionId, asked }: { sessionId: string; asked: number
       return again === undefined ? places.near(origin.current ?? list.lastRow()) : next(places, again);
     });
   };
+  useEffect(() => {
+    if (!first) return;
+    field.current!.value = first.text;
+    origin.current = first.row;
+    typed(first.text);
+  }, [asked]);
   const close = () => {
     closeFind();
     (before.current as HTMLElement | null)?.focus?.();

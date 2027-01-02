@@ -13,11 +13,18 @@ use serde::Serialize;
 use unicode_normalization::UnicodeNormalization;
 use unicode_normalization::char::is_combining_mark;
 
-use crate::model::{Content, RowBody, Value};
+use crate::describe::visible_line;
+use crate::model::{Author, Content, RowBody, Value};
 use crate::store::{self, Store};
 
 pub const MAX_QUESTION: usize = 200;
 const MAX_ROWS: usize = 1_000;
+const MAX_SESSIONS: usize = 20;
+/// What a place shows of the text before it, and in all, in characters.
+const BEFORE: usize = 40;
+const AROUND: usize = 198;
+/// For a search through all sessions.
+const TIME_FOR_ALL: Duration = Duration::from_secs(2);
 /// For the whole search.
 const TIME: Duration = Duration::from_secs(3);
 /// For one visit to the database. Between two of them, a search that nobody waits for can end.
@@ -61,6 +68,99 @@ pub async fn search(store: &Arc<Store>, num: i64, question: &str) -> Result<Find
         finds,
         more: before.is_some(),
     })
+}
+
+/// Something that was said in a session.
+#[derive(Debug, PartialEq, Serialize)]
+pub struct Said {
+    session: String,
+    row: i64,
+    /// That place, on one line.
+    text: String,
+}
+
+#[derive(Debug, Serialize)]
+pub struct AllSaid {
+    finds: Vec<Said>,
+    more: bool,
+}
+
+/// The last place in each session where the user or the agent said it, in the newest sessions.
+pub async fn search_all(store: &Arc<Store>, question: &str) -> Result<AllSaid> {
+    let question = Arc::new(Question::new(question));
+    let end = Instant::now() + TIME_FOR_ALL;
+    let mut left: Vec<(i64, i64, String)> = {
+        let sessions = store.sessions();
+        let sessions = sessions.borrow();
+        let all = sessions.values().filter(|one| !one.session.side);
+        all.map(|one| (one.session.updated_at, one.num, one.session.id.clone()))
+            .collect()
+    };
+    left.sort_unstable();
+    if question.empty {
+        left.clear();
+    }
+    let mut finds = Vec::new();
+    let mut before = i64::MAX;
+    while let Some((_, num, _)) = left.last() {
+        if finds.len() >= MAX_SESSIONS || Instant::now() >= end {
+            break;
+        }
+        let (num, question) = (*num, Arc::clone(&question));
+        let read = move |conn: &Connection| last_said(conn, num, &question, before);
+        match store.read(read).await? {
+            Looked::Until(row) => before = row,
+            looked => {
+                before = i64::MAX;
+                let (_, _, session) = left.pop().unwrap_or_default();
+                if let Looked::Found(row, text) = looked {
+                    finds.push(Said { session, row, text });
+                }
+            }
+        }
+    }
+    Ok(AllSaid {
+        finds,
+        more: !left.is_empty(),
+    })
+}
+
+enum Looked {
+    Found(i64, String),
+    Nothing,
+    /// It took long, and goes on before this row.
+    Until(i64),
+}
+
+fn last_said(conn: &Connection, num: i64, question: &Question, before: i64) -> Result<Looked> {
+    let start = Instant::now();
+    let mut statement = conn.prepare_cached(
+        "SELECT idx, id, first_seq, last_seq, body FROM rows
+          WHERE session = ?1 AND idx < ?2 AND body ->> 'type' IN ('text', 'user')
+          ORDER BY idx DESC",
+    )?;
+    let mut rows = statement.query(params![num, before])?;
+    let mut folded = Vec::new();
+    while let Some(row) = rows.next()? {
+        let index = row.get(0)?;
+        let text = match serde_json::from_str(row.get_ref(4)?.as_str()?)? {
+            RowBody::Text { done: false, .. } => {
+                let id: String = row.get(1)?;
+                store::join_text(conn, num, &id, row.get(2)?, row.get(3)?)?
+            }
+            RowBody::Text { text, .. } => text,
+            // What ADE says is the same in many sessions.
+            RowBody::User { text, from, .. } if from != Some(Author::Ade) => text,
+            _ => continue,
+        };
+        if question.is_in(&text, &mut folded) {
+            return Ok(Looked::Found(index, question.around(&text)));
+        }
+        if start.elapsed() >= VISIT {
+            return Ok(Looked::Until(index));
+        }
+    }
+    Ok(Looked::Nothing)
 }
 
 /// Looks at the rows before `before`, the last one first. Also gives where to go on, if there is
@@ -193,6 +293,34 @@ impl Question {
         self.words.find_iter(folded).count()
     }
 
+    /// The last place in a text that has it, with the words around it, on one line.
+    fn around(&self, text: &str) -> String {
+        let mut folded = Vec::new();
+        let starts: Vec<usize> = text.char_indices().map(|(at, _)| at).collect();
+        // It is in what begins at each character up to that place, and not in what comes after.
+        let after = starts.partition_point(|at| self.is_in(&text[*at..], &mut folded));
+        let place = after.saturating_sub(1);
+        let mut start = place.saturating_sub(BEFORE);
+        if start > 0 {
+            // From the next whole word, if one begins before the place.
+            let space =
+                (start..place).find(|at| text[starts[*at]..].starts_with(char::is_whitespace));
+            start = space.unwrap_or(start);
+        }
+        let from = &text[starts.get(start).copied().unwrap_or_default()..];
+        // More than what is left of it, because signs and spaces go.
+        let from: String = from.chars().take(4 * AROUND).collect();
+        let words: Vec<_> = from.split_whitespace().collect();
+        let line = words.join(" ").replace("**", "").replace('`', "");
+        let line = visible_line(&line);
+        let dots = if start > 0 { "…" } else { "" };
+        let mut short: String = dots.chars().chain(line.chars()).take(AROUND).collect();
+        if line.chars().count() + dots.chars().count() > AROUND {
+            short.push('…');
+        }
+        short
+    }
+
     fn is_in(&self, text: &str, folded: &mut Vec<u8>) -> bool {
         fold(text, self.signs, folded);
         self.words.find(folded).is_some()
@@ -282,5 +410,25 @@ mod tests {
         }
         assert_eq!(count("aa", "aaaaa"), 2);
         assert_eq!(count("x", "\x1b["), 0);
+    }
+
+    #[test]
+    fn a_place_should_have_some_words_around_it() {
+        let around = |question: &str, text: &str| Question::new(question).around(text);
+        assert_eq!(around("SLOW", "It is slow"), "It is slow");
+        let long = "word ".repeat(50);
+        assert_eq!(
+            around("lookups", &format!("{long}the **lookups**\n\n are `slow`")),
+            "…word word word word word word the lookups are slow"
+        );
+        let text = around("first", &format!("first {long}{long}"));
+        assert_eq!(text.chars().count(), 199);
+        assert!(text.starts_with("first word") && text.ends_with('…'));
+        // The last one counts, and a text without spaces has a start too.
+        assert!(around("ab", &format!("ab{}ab end", "x".repeat(300))).ends_with("xab end"));
+        assert_eq!(
+            around("sessão", "日本 A SESSÃO\u{202e}"),
+            "日本 A SESSÃO<U+202E>"
+        );
     }
 }

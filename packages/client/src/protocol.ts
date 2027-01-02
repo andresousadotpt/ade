@@ -112,6 +112,10 @@ export type PlacedImage = { row: number; image: Image };
 export type Found = { row: number; count: number; /** Its output has it, too. */ output?: true };
 /** With `more`, the search ended before the start of the session. */
 export type Finds = { finds: Found[]; more: boolean };
+/** The last place in a session where the user or the agent said it. `text`: that place, on one line. */
+export type Said = { session: string; row: number; text: string };
+/** With `more`, the search ended before the oldest session. */
+export type AllSaid = { finds: Said[]; more: boolean };
 
 /**
  * A command of a turn that was a test, a build or the like. `passed` and `failed` come from an exit code that is certainly

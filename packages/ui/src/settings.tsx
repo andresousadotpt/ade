@@ -1,4 +1,4 @@
-import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import adeLicence from "../../../LICENSE?raw";
 import gitleaksLicence from "../LICENSE-gitleaks?raw";
 import lucideLicence from "../LICENSE-lucide?raw";
@@ -49,14 +49,30 @@ const GROUPS: { title: string; pages: PageId[] }[] = [
 /** A computer that only controls others has no port for phones. */
 const OF_A_SERVER: ReadonlySet<PageId> = new Set<PageId>(["phones"]);
 
-export default function Settings({ page }: { page: PageId }) {
+/** All pages, with what is on them now. */
+function usePages(copies: Copies, cleaned: string, setCleaned: (said: string) => void, go: (id: PageId) => void, setLicence: (licence: { name: string; text: string }) => void): Page[] {
+  const setup = useSetup();
+  return [
+    computerPage(copies, setup, useSyncedNames(), useSettled(), cleaned, setCleaned), appearancePage(useSyncExternalStore(textSize.subscribe, textSize.get), useSyncExternalStore(thoughts.subscribe, thoughts.get)), shortcutsPage(), notificationsPage(useSyncExternalStore(notifications.subscribe, notifications.get)), phonesPage(go),
+    agentsPage(useAgentRules(), useAgents(), runsHere(setup)), projectsPage(useProjects()), limitsPage(useLimits()),
+    aboutPage(setLicence),
+  ].filter(({ id }) => runsHere(setup) || !OF_A_SERVER.has(id));
+}
+/** Nothing is counted for a search from outside. */
+const NOT_COUNTED: Copies = { server: "", answer: undefined, problem: "", load: () => Promise.reject(new Error("not counted")), tryLoad: () => {}, sessions: [], removing: undefined, setRemoving: () => {}, removed: "", setRemoved: () => {} };
+/** Gives the pages to somebody else who searches them, and shows nothing. */
+export const TellPages = memo(function TellPages({ tell }: { tell: (pages: Page[]) => void }) {
+  const pages = usePages(NOT_COUNTED, "", () => {}, openSettings, () => {});
+  useEffect(() => tell(pages));
+  return null;
+});
+
+export default function Settings({ page, setting }: { page: PageId; setting: { id: string } | undefined }) {
   const [query, setQuery] = useState("");
   const field = useRef<HTMLInputElement>(null);
   const nav = useRef<HTMLElement>(null);
   const [licence, setLicence] = useState<{ name: string; text: string }>();
   const copies = useCopies("");
-  const setup = useSetup();
-  const isShown = (id: PageId) => runsHere(setup) || !OF_A_SERVER.has(id);
   const clear = () => {
     setQuery("");
     field.current!.value = "";
@@ -66,17 +82,20 @@ export default function Settings({ page }: { page: PageId }) {
     openSettings(id);
   };
   const [cleaned, setCleaned] = useState("");
-  const pages: Page[] = [
-    computerPage(copies, setup, useSyncedNames(), useSettled(), cleaned, setCleaned), appearancePage(useSyncExternalStore(textSize.subscribe, textSize.get), useSyncExternalStore(thoughts.subscribe, thoughts.get)), shortcutsPage(), notificationsPage(useSyncExternalStore(notifications.subscribe, notifications.get)), phonesPage(go),
-    agentsPage(useAgentRules(), useAgents(), runsHere(setup)), projectsPage(useProjects()), limitsPage(useLimits()),
-    aboutPage(setLicence),
-  ].filter(({ id }) => isShown(id));
+  const pages = usePages(copies, cleaned, setCleaned, go, setLicence);
   const searching = query.trim() !== "";
   const servers = useServersFound();
   const found = searchSettings<Row, { id: string; name: string; rows: Row[] }>([...pages, servers], query);
   const open = pages.find(({ id }) => id === page) ?? pages[0]!;
 
   useLayoutEffect(() => nav.current!.querySelector<HTMLElement>("[aria-current]")?.focus(), []);
+  useEffect(() => {
+    const row = setting && document.querySelector<HTMLElement>(`.settings-page [data-setting="${CSS.escape(setting.id)}"]`);
+    if (!row) return;
+    row.scrollIntoView({ block: "center" });
+    row.querySelector<HTMLElement>("button, input:checked, select")?.focus({ preventScroll: true });
+    row.animate([{ backgroundColor: "#363636" }, { backgroundColor: "transparent" }], { duration: 1_500, easing: "ease-in" });
+  }, [setting]);
   useEffect(() => {
     const keyDown = (event: globalThis.KeyboardEvent) => {
       if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || document.querySelector("dialog[open]")) return;
@@ -98,7 +117,7 @@ export default function Settings({ page }: { page: PageId }) {
           <Icon name="search" />
           <input ref={field} type="text" placeholder="Search settings" aria-label="Search settings" data-testid="settings-search" spellCheck={false} autoComplete="off" onInput={(event) => setQuery(event.currentTarget.value)} />
         </label>
-        {GROUPS.map((group) => ({ ...group, pages: group.pages.filter(isShown) })).filter(({ pages }) => pages.length > 0).map((group) => (
+        {GROUPS.map((group) => ({ ...group, pages: group.pages.filter((id) => pages.some((page) => page.id === id)) })).filter(({ pages }) => pages.length > 0).map((group) => (
           <div key={group.title} className="settings-group">
             {group.title && <h2>{group.title}</h2>}
             {group.pages.map((id) => {
@@ -232,6 +251,7 @@ type Shortcut = [id: string, name: string, about: string, mac: string, other: st
 const SHORTCUTS: Record<string, Shortcut[]> = {
   "Anywhere": [
     ["new", "New session", "Opens the form", "⌘N", "Ctrl+N"],
+    ["everything", "One field for everything", "Finds sessions, what was said in them, pages, settings and commands. In a terminal, Ctrl+K belongs to the shell", "⌘K", "Ctrl+K"],
     ["next", "Next session that needs you", "An approval, a question, a value or a command", "⌘⇧A", "Ctrl+Shift+A"],
     ["find", "Find in session", "Searches all of the open session. In a terminal, Ctrl+F belongs to the shell", "⌘F", "Ctrl+F"],
     ["close", "Close", "A dialog, a menu, a search, an open file, or Settings", "Esc", "Esc"],

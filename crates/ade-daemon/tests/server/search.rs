@@ -100,3 +100,62 @@ fn a_search_should_give_the_last_1000_rows() {
     assert!(rows.is_sorted());
     assert!(rows[999] >= session["rowCount"].as_i64().unwrap() - 5);
 }
+
+#[tokio::test]
+async fn what_was_said_should_be_found_in_all_sessions() {
+    let home = Home::new(&[]);
+    let mut first = home.start("The pool is slow").await;
+    first.done().await;
+    first.say("blocks The **pool** was\n\nslow here").await;
+    let mut second = home.start("blocks Nothing of the kind").await;
+    second.done().await;
+    let mut third = home.start("Is the POOL slów too?").await;
+    third.done().await;
+    // The output of a tool doesn't count, and a side chat doesn't either.
+    second.say("meta-output").await;
+    let side = format!("/sessions/{}/side", first.id);
+    home.server
+        .post(&side, &json!({ "text": "pool slow pool" }));
+
+    let all = |question: &str| {
+        let answer = home.server.get(&format!("/search?q={question}"));
+        assert_eq!(answer.status, 200, "{}", answer.body);
+        answer.json()
+    };
+    let found = all("pool%20slow");
+    assert_eq!(found["finds"].as_array().unwrap().len(), 1, "{found}");
+    assert_eq!(found["finds"][0]["session"], third.id);
+    assert_eq!(found["finds"][0]["row"], 1);
+    let text = found["finds"][0]["text"].as_str().unwrap();
+    assert!(text.ends_with("Is the POOL slów too?"), "{text}");
+    let found = all("pool");
+    let places: Vec<_> = found["finds"].as_array().unwrap().iter().collect();
+    assert_eq!(places.len(), 2, "{found}");
+    assert_eq!(places[1]["session"], first.id);
+    let text = places[1]["text"].as_str().unwrap();
+    assert!(text.ends_with("The pool was slow here"), "{text}");
+    assert_eq!(
+        first.page()["rows"][places[1]["row"].as_u64().unwrap() as usize]["type"],
+        "text"
+    );
+    for nothing in ["", "%20", "compiling%20an"] {
+        assert_eq!(all(nothing), json!({ "finds": [], "more": false }));
+    }
+    let long = format!("/search?q={}", "x".repeat(201));
+    assert_eq!(home.server.get(&long).status, 400);
+    assert_eq!(home.server.get("/search").status, 400);
+}
+
+#[test]
+fn a_search_in_all_sessions_should_end_soon() {
+    let folder = tempfile::tempdir().unwrap();
+    seed(folder.path(), 40, 2_000);
+    let server = Server::start(folder.path());
+    let found = server.get("/search?q=e").json();
+    assert_eq!(found["finds"].as_array().unwrap().len(), 20);
+    assert_eq!(found["more"], true);
+    let start = std::time::Instant::now();
+    let found = server.get("/search?q=nowhere%20to%20be%20found").json();
+    assert_eq!(found["finds"], json!([]));
+    eprintln!("nothing in 40 sessions: {:?}", start.elapsed());
+}

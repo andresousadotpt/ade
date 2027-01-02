@@ -615,6 +615,7 @@ async fn a_phone_should_have_only_the_listed_requests() {
             "/bench/memory",
             "/sessions/s1/options",
             "/sessions/s1/search?q=a",
+            "/search?q=abc",
             "/sessions/s1/files",
             "/sessions/s1/file?path=a",
             "/computer",

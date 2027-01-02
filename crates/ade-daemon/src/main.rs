@@ -61,6 +61,7 @@ mod seed;
 mod setups;
 mod shared;
 mod shell;
+mod side;
 mod signin;
 mod spread;
 mod store;

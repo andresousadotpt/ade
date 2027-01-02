@@ -2,7 +2,7 @@
 
 The right rail has six tools for the session that is open. Mockup 12, and 05, 11 and 31 for the dots. **Changes** and **Files** are in [sessions.md](sessions.md) and [chat.md](chat.md). Here are the others. **Computer** comes with the desktops of agents.
 
-Not built yet: **Side chat** and **Browser**.
+Not built yet: **Browser**.
 
 | Tool | Key | Content |
 | --- | --- | --- |
@@ -40,17 +40,18 @@ A second conversation with the same agent and the same model, in the same folder
 | Request | Answer |
 | --- | --- |
 | `POST /sessions/:id/side` `{text}` | `{session}`. Makes the side chat with its first question, or asks the question in the one that is there |
+| `POST /sessions/:id/side/end` `{}` | Stops the side chat and deletes it. Also fine without one |
 
 More questions go the same way. `409` with words for the user when the agent can't have one, or still answers.
 
-- **It knows the chat.** With each question, the agent gets what was said in the main chat since the last one, at most the last 60,000 characters: the messages, the answers, and the names of tools. Not their output, no values and no images. ADE says that this is for information, and no task.
-- **It can only read.** Everything that the agent asks for, ADE refuses, without a card. So this needs an agent with a mode that asks. Without one, the tool says so and has no field. What the agent does without asking, such as reading files, goes on. Its own settings decide that, and ADE can't see it.
+- **It knows the chat.** With each question, the agent gets what was said in the main chat since the last one, at most the last 60 KB: the messages, the answers, the commands, and the names of tools with what they worked on. Not their output, no values and no images. ADE says that this is for information, and no task.
+- **It can only read.** Everything that the agent asks for, ADE refuses, without a card. So this needs an agent with a mode that asks. Without one, the tool says so and has no field. When the agent leaves that mode, ADE ends it. What the agent does without asking, such as reading files, goes on. Its own settings decide that, and ADE can't see it.
 - It gets no tools of ADE, no connected apps, no values and no helpers.
 - When the main chat has text of other people, this one counts as having it, too.
-- It counts as an agent that runs, for the limits and in Usage.
+- It counts as an agent that runs, for the limits and in Usage. It takes one of the four places for agents that work at the same time.
 - It is in no list of sessions, gives no notification and is in no count of helpers. It is settled and deleted together with its session. Settling the session, and **Stop** there, don't wait for it: they stop it.
 - **Add to main chat** puts the last question and its answer into the field for messages, as a quote. You send it.
-- There is one for each session. **Start over** ends it and begins an empty one.
+- There is one for each session. **Start over** deletes it, and the next question begins an empty one.
 
 ## Browser
 

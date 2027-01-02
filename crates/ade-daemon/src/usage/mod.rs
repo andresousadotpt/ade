@@ -210,8 +210,8 @@ pub fn note(conn: &Connection, entry: &Entry, used: &Used, now: i64) -> Result<(
         Some(ms) => {
             let began = entry.turn.as_ref().map(|last| last.turn.started_at);
             let began = began.unwrap_or(now).min(now);
-            let is_helper =
-                session.asker.is_some() || session.link.as_ref().is_some_and(|link| link.helper);
+            let is_helper = session.asker.is_some() && !session.side
+                || session.link.as_ref().is_some_and(|link| link.helper);
             conn.prepare_cached(
                 "INSERT INTO usage_turns
                      (session, agent, project, project_name, helper, began, ended, ms, model)

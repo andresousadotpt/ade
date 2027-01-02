@@ -9,7 +9,7 @@ const STEP = 24;
  * running. The width is the same for every session.
  */
 export const Side = memo(function Side({ tool, sessionId, terminals, loaded }: { tool: Tool | undefined; sessionId: string | undefined; terminals: boolean; loaded: boolean }) {
-  const { Agents, Diff, Files, Terminals } = panels;
+  const { Agents, Diff, Files, SideChat, Terminals } = panels;
   const width = useSyncExternalStore(sideWidth.subscribe, sideWidth.get);
   const side = useRef<HTMLElement>(null);
   const from = useRef<{ x: number; width: number }>(undefined);
@@ -47,6 +47,7 @@ export const Side = memo(function Side({ tool, sessionId, terminals, loaded }: {
       {tool === "changes" && Diff && sessionId !== undefined && <Diff key={sessionId} sessionId={sessionId} />}
       {tool === "files" && Files && sessionId !== undefined && <Files key={sessionId} sessionId={sessionId} />}
       {tool === "agents" && Agents && sessionId !== undefined && <Agents key={sessionId} sessionId={sessionId} />}
+      {tool === "side" && SideChat && sessionId !== undefined && <SideChat key={sessionId} sessionId={sessionId} />}
       {terminals && Terminals && <Terminals sessionId={sessionId} shown={tool === "terminal"} />}
     </aside>
   );

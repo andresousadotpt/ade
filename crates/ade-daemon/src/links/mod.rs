@@ -959,6 +959,7 @@ async fn session_for(
             helper: false,
         }),
         asker: None,
+        side: false,
         schedule: None,
         begun: Begun::default(),
     };

@@ -57,6 +57,7 @@ const MAX_IDLE_READERS: usize = 4;
 const MAX_JOINED: usize = 64 * 1024;
 
 const SCHEMA: &str = "
+-- side: the last event of the asker that a side chat heard of. Without one, it is no side chat.
 CREATE TABLE IF NOT EXISTS sessions (
     num        INTEGER PRIMARY KEY,
     id         TEXT NOT NULL UNIQUE,
@@ -80,6 +81,7 @@ CREATE TABLE IF NOT EXISTS sessions (
     guarded    INTEGER NOT NULL DEFAULT 0,
     link       TEXT,
     asker      TEXT,
+    side       INTEGER,
     begun      TEXT,
     schedule   TEXT,
     items      TEXT
@@ -355,6 +357,7 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "guarded", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "link", "TEXT"),
     ("sessions", "asker", "TEXT"),
+    ("sessions", "side", "INTEGER"),
     ("sessions", "begun", "TEXT"),
     ("sessions", "schedule", "TEXT"),
     ("sessions", "items", "TEXT"),
@@ -397,6 +400,8 @@ pub struct Entry {
     /// session, and for an older one until its agent starts.
     pub project_key: Option<String>,
     pub tool_server: Option<String>,
+    /// The last event of its asker that a side chat heard of.
+    pub side_heard: i64,
 }
 
 impl Entry {
@@ -410,6 +415,7 @@ impl Entry {
             turn: None,
             project_key: None,
             tool_server: None,
+            side_heard: 0,
         }
     }
 }
@@ -459,6 +465,8 @@ pub struct Work {
     pub run_over: Option<bool>,
     /// The user wrote something after the run of a schedule.
     pub heard: bool,
+    /// A side chat heard what was said in its asker, up to this event.
+    pub side_heard: Option<i64>,
     /// An issue or a request that the session belongs to from now on.
     pub item: Option<CodeRef>,
     /// A name from the agent. It counts only when ADE made the one before out of the task.
@@ -530,6 +538,7 @@ impl Work {
             && !self.ask_again
             && self.run_over.is_none()
             && !self.heard
+            && self.side_heard.is_none()
             && self.item.is_none()
             && self.title.is_none()
     }
@@ -557,6 +566,7 @@ pub struct NewSession {
     pub link: Option<Linked>,
     /// The session whose agent asked for it.
     pub asker: Option<String>,
+    pub side: bool,
     pub schedule: Option<OfSchedule>,
     pub begun: Begun,
 }
@@ -867,7 +877,7 @@ fn write_loop(
             }
         }
 
-        refuse(&mut batch, leaving);
+        refuse(&mut batch, &sessions, leaving);
         match save(&mut conn, &sessions, &batch) {
             Ok(changed) => {
                 last_commit = Some(Instant::now());
@@ -909,8 +919,16 @@ fn write_loop(
 /// Marks the sessions that are about to be deleted. Only this thread knows their last state.
 fn leave(sessions: &Sessions, leaving: &Leaving, family: Vec<String>) -> bool {
     let mut leaving = lock(leaving);
+    // A side chat can have begun since somebody looked.
+    let has_all = sessions.values().all(|entry| {
+        let Session { id, asker, .. } = &entry.session;
+        let of = asker.as_ref().filter(|_| entry.session.side);
+        of.is_none_or(|of| !family.contains(of) || family.contains(id))
+    });
     // Another request may delete them already.
-    let may = clean::is_over(sessions, &family) && !family.iter().any(|id| leaving.contains(id));
+    let may = has_all
+        && clean::is_over(sessions, &family)
+        && !family.iter().any(|id| leaving.contains(id));
     if may {
         leaving.extend(family);
     }
@@ -918,12 +936,17 @@ fn leave(sessions: &Sessions, leaving: &Leaving, family: Vec<String>) -> bool {
 }
 
 /// Takes what is for a session that is being deleted out of the batch.
-fn refuse(batch: &mut Vec<Append>, leaving: &Leaving) {
+fn refuse(batch: &mut Vec<Append>, sessions: &Sessions, leaving: &Leaving) {
     let leaving = lock(leaving);
-    if leaving.is_empty() {
-        return;
-    }
-    for job in batch.extract_if(.., |job| leaving.contains(&job.session)) {
+    // Nobody would ever delete a side chat that begins after its session has gone.
+    let is_late = |new: &NewSession| {
+        let asker = new.asker.as_ref().filter(|_| new.side);
+        asker.is_some_and(|asker| leaving.contains(asker) || !sessions.contains_key(asker))
+    };
+    let goes = |job: &mut Append| {
+        leaving.contains(&job.session) || job.work.create.as_ref().is_some_and(is_late)
+    };
+    for job in batch.extract_if(.., goes) {
         for reply in job.replies {
             let _ = reply.send(Err(LEAVING.to_owned()));
         }
@@ -1120,6 +1143,9 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
             {
                 schedule.heard = true;
             }
+            if let Some(heard) = job.work.side_heard {
+                entry.side_heard = heard;
+            }
             if let Some(item) = &job.work.item {
                 let items = &mut entry.session.items;
                 items.retain(|other| other != item);
@@ -1218,6 +1244,7 @@ fn create_session(
             items: Vec::new(),
             link: new.link.clone(),
             asker: new.asker.clone(),
+            side: new.side,
             schedule: new.schedule.clone(),
             begun: new.begun.clone(),
         },
@@ -1918,14 +1945,14 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
         "INSERT INTO sessions
              (num, id, title, project, agent, worktree, status, last_seq, row_count, updated_at,
               status_at, waiting, settled, branch, changes, model, steers, sees_images, exposed,
-              guarded, items, link, asker, begun, schedule)
+              guarded, items, link, asker, begun, schedule, side)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25)
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
          ON CONFLICT (num) DO UPDATE SET status = ?7, last_seq = ?8, row_count = ?9,
              updated_at = ?10, status_at = ?11, waiting = ?12, settled = ?13, branch = ?14,
              changes = ?15, model = ?16, steers = ?17, sees_images = ?18,
              exposed = ?19, guarded = ?20, items = ?21, title = ?3, begun = ?24,
-             schedule = ?25",
+             schedule = ?25, side = ?26",
     )?
     .execute(params![
         entry.num,
@@ -1967,6 +1994,7 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
             .then(|| serde_json::to_string(&s.begun))
             .transpose()?,
         s.schedule.as_ref().map(serde_json::to_string).transpose()?,
+        s.side.then_some(entry.side_heard),
     ])?;
     Ok(())
 }
@@ -2002,7 +2030,7 @@ const SESSION_COLUMNS: &str =
      (SELECT project_key FROM live WHERE live.session = sessions.num) AS project_key,
      (SELECT tool_server FROM live WHERE live.session = sessions.num) AS tool_server,
      status_at, waiting, settled, branch, worktree, changes, model, steers, sees_images, exposed,
-     guarded, items, link, asker, begun, schedule";
+     guarded, items, link, asker, begun, schedule, side";
 
 fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let status: String = row.get("status")?;
@@ -2015,6 +2043,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let link: Option<String> = row.get("link")?;
     let begun: Option<String> = row.get("begun")?;
     let schedule: Option<String> = row.get("schedule")?;
+    let side: Option<i64> = row.get("side")?;
     let mut queue: Queue = queue
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
@@ -2024,6 +2053,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
         queue: Arc::new(queue),
         project_key: row.get("project_key")?,
         tool_server: row.get("tool_server")?,
+        side_heard: side.unwrap_or_default(),
         ..Entry::new(
             row.get("num")?,
             Session {
@@ -2063,6 +2093,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
                     .unwrap_or_default(),
                 link: link.and_then(|json| serde_json::from_str(&json).ok()),
                 asker: row.get("asker")?,
+                side: side.is_some(),
                 schedule: schedule.and_then(|json| serde_json::from_str(&json).ok()),
                 begun: begun.map_or_else(Begun::default, |json| {
                     // One that can't be read gives less, and not all.

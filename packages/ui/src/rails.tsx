@@ -68,6 +68,7 @@ function Tools({ sessionId, tool, screen }: { sessionId: string; tool: Screen["t
   const known = useServers();
   const agents = useMemo(() => agentsDot(sessionId, familyOf(sessionId, sessions, known)), [sessionId, sessions, known]);
   const runs = useSyncExternalStore(client.onFrame, () => screen.terminals.some((shell) => shell.sessionId === sessionId && client.of(sessionId).terminals.command(shell.id) !== null));
+  const answers = useSyncExternalStore(client.subscribeSessions, () => client.side(sessionId)?.status === "running");
   const names = useNamesShown();
   return (
     <nav className="rail right" aria-label="Tools for this session" data-names={names || undefined}>
@@ -75,6 +76,7 @@ function Tools({ sessionId, tool, screen }: { sessionId: string; tool: Screen["t
       <RailButton testId="open-terminal" name="Terminal" icon="terminal" on={tool === "terminal"} keys={option("T")} dot={runs ? { tone: "info", words: "a program runs" } : undefined} click={() => toggleTool("terminal")} />
       <RailButton testId="open-files" name="Files" icon="file" on={tool === "files"} keys={option("F")} click={() => toggleTool("files")} />
       <RailButton testId="open-agents" name="Agents" icon="bot" on={tool === "agents"} keys={option("A")} dot={agents} click={() => toggleTool("agents")} />
+      <RailButton testId="open-side" name="Side chat" icon="sessions" on={tool === "side"} keys={option("S")} dot={answers ? { tone: "info", words: "it answers" } : undefined} click={() => toggleTool("side")} />
       {probe && <button type="button" data-testid="open-flood" aria-label="Terminal that prints without end" data-tip="Flood" disabled={isFull(screen, screen.sessionId)} onClick={openFlood}>F</button>}
     </nav>
   );

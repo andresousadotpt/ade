@@ -715,6 +715,27 @@ export class AdeClient {
     }
   }
 
+  /** Asks about a session, next to its chat. Makes the side chat when there is none. Says why when that is not possible. */
+  async askSide(sessionId: string, text: string): Promise<PromptResult> {
+    try {
+      const { session } = await this.#post<{ session: Session }>(`/sessions/${encodeURIComponent(sessionId)}/side`, { text });
+      this.#putSession(this.#own(readSession(session)));
+      this.requestFrame();
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: wordsOf(error) };
+    }
+  }
+  /** Ends the side chat and deletes it. */
+  async endSide(sessionId: string): Promise<PromptResult> {
+    try {
+      await this.#post(`/sessions/${encodeURIComponent(sessionId)}/side/end`, {});
+      return { ok: true };
+    } catch (error) {
+      return { ok: false, message: wordsOf(error) };
+    }
+  }
+
   /** Changes the files of the session as a helper did in its copy: all of them, or none. */
   bringIn = async (sessionId: string, rowId: string): Promise<number> => (await this.#post<{ files: number }>(`/sessions/${encodeURIComponent(sessionId)}/bring-in`, { rowId })).files;
 

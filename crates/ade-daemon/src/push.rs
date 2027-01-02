@@ -409,6 +409,8 @@ struct Light {
     #[serde(default)]
     asker: Option<String>,
     #[serde(default)]
+    side: bool,
+    #[serde(default)]
     schedule: Option<OfSchedule>,
 }
 
@@ -508,7 +510,7 @@ impl Watch {
         self.true_now.remove(&session.id);
         // The end of its work is news for the agent there, and not for the user.
         let is_news = match seen.status {
-            _ if seen.alone => false,
+            _ if seen.alone || session.side => false,
             Status::Running => false,
             Status::Done => !seen.linked && !seen.helps,
             Status::NeedsYou => true,
@@ -675,6 +677,7 @@ impl From<&Session> for Light {
                 name: link.name.clone(),
             }),
             asker: session.asker.clone(),
+            side: session.side,
             schedule: session.schedule.as_ref().map(|run| OfSchedule {
                 over: run.over,
                 waits: run.waits,
@@ -915,6 +918,7 @@ mod tests {
             live: true,
             link: None,
             asker: None,
+            side: false,
             schedule: None,
         }
     }

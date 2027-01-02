@@ -46,6 +46,8 @@ export type Session = {
   link?: Linked | null;
   /** The session whose agent started this one as a helper. `docs/helpers.md` says more. */
   asker?: string | null;
+  /** It only answers questions about its asker. `docs/beside-the-chat.md` says more. */
+  side?: boolean;
   /** The name of the setup that it began from. `docs/setups.md` says more. */
   setup?: string | null;
   permission?: Permission;

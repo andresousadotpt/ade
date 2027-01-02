@@ -9,7 +9,7 @@ export const useCard = (sessionId: string): CardRow | undefined => useSyncExtern
 
 /** The name of the agent that works in a session. */
 export function useAgentName(sessionId: string): string {
-  const id = useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === sessionId)?.agent);
+  const id = useSyncExternalStore(client.subscribeSessions, () => client.session(sessionId)?.agent);
   const agent = useAgent(id, sessionId);
   return showHidden(agent?.name ?? id ?? "The agent").text;
 }

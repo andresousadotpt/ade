@@ -15,7 +15,7 @@ use crate::git::{self, Git};
 use crate::log;
 use crate::model::{RowBody, Status};
 use crate::shared::link::Told;
-use crate::store::{now_ms, read_rows};
+use crate::store::{Entry, now_ms, read_rows};
 
 /// In characters. The server that asks has the same limit.
 pub const MAX_TEXT: usize = 30_000;
@@ -93,7 +93,7 @@ async fn sessions(app: &App, key: &str) -> Result<String, String> {
         let all = all.borrow();
         let own = all
             .values()
-            .filter(|entry| entry.project_key.as_deref() == Some(key));
+            .filter(|entry| entry.project_key.as_deref() == Some(key) && !entry.session.side);
         own.map(|entry| entry.session.clone()).collect()
     };
     all.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
@@ -133,7 +133,8 @@ async fn messages(app: &App, key: &str, id: &str) -> Result<String, String> {
         let sessions = app.store.sessions();
         let sessions = sessions.borrow();
         let entry = sessions.get(id);
-        let entry = entry.filter(|entry| entry.project_key.as_deref() == Some(key));
+        let of_project = |e: &&Entry| e.project_key.as_deref() == Some(key) && !e.session.side;
+        let entry = entry.filter(of_project);
         let entry = entry.ok_or(unknown)?;
         // The agent that asks would read it without anybody knowing.
         if entry.session.guarded {

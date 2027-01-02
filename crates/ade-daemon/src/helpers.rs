@@ -302,6 +302,7 @@ pub async fn follow(
                 // Its own helpers can need the user, too.
                 let below = sessions.values().any(|other| {
                     other.session.asker.as_deref() == Some(session)
+                        && !other.session.side
                         && other.session.status == Status::NeedsYou
                 });
                 let waits = below || entry.session.status == Status::NeedsYou;

@@ -59,6 +59,8 @@ pub struct Session {
     pub link: Option<Linked>,
     /// The session here whose agent started it. `docs/helpers.md` is the contract.
     pub asker: Option<String>,
+    /// It only answers questions about that session. `docs/beside-the-chat.md` is the contract.
+    pub side: bool,
     /// A schedule started it. Apps hear only what they need.
     #[serde(serialize_with = "for_apps")]
     pub schedule: Option<OfSchedule>,
@@ -580,6 +582,19 @@ pub enum Value {
     Number(serde_json::Number),
     Text(String),
     Texts(Vec<String>),
+}
+
+impl Value {
+    /// For a person, or for an agent that reads about it.
+    pub fn shown(&self) -> String {
+        match self {
+            Self::YesNo(true) => "yes".to_owned(),
+            Self::YesNo(false) => "no".to_owned(),
+            Self::Number(number) => number.to_string(),
+            Self::Text(text) => text.clone(),
+            Self::Texts(texts) => texts.join(", "),
+        }
+    }
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]

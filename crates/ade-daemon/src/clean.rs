@@ -103,10 +103,11 @@ fn settled(sessions: &Sessions) -> Vec<(Family, i64)> {
     found
 }
 
-/// Whether a family is settled, and nothing of it works or waits.
+/// Whether a family is settled, and nothing of it works or waits. Nobody settles a side chat, which
+/// can go alone.
 pub fn is_over(sessions: &Sessions, family: &[String]) -> bool {
     let top = family.first().and_then(|id| sessions.get(id));
-    top.is_some_and(|top| top.session.settled)
+    top.is_some_and(|top| top.session.settled || top.session.side)
         && family.iter().all(|id| {
             sessions.get(id).is_some_and(|entry| {
                 entry.session.status == Status::Done && entry.queue.messages.is_empty()

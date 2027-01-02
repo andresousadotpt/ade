@@ -103,6 +103,8 @@ export class Fleet {
   #homeTimer: ReturnType<typeof setTimeout> | undefined;
 
   #sessions: Session[] = [];
+  /** The side chats, by the session that each one is about. */
+  #sides = new Map<string, Session>();
   /** The lists that it was made of. */
   #lists: Session[][] = [];
   #servers: Server[] = [];
@@ -338,7 +340,12 @@ export class Fleet {
 
   // Everything together
 
+  /** Without the side chats, which belong to another session and are in no list. */
   sessions = (): Session[] => this.#sessions;
+  side = (sessionId: string): Session | undefined => this.#sides.get(sessionId);
+  /** One session, also a side chat. */
+  session = (sessionId: string | undefined): Session | undefined =>
+    this.#sessions.find(({ id }) => id === sessionId) ?? [...this.#sides.values()].find(({ id }) => id === sessionId);
   subscribeSessions = this.#listeners.sessions.subscribe;
   onSessionNews = (listener: Listener): (() => void) => {
     this.#newsListeners.add(listener);
@@ -363,7 +370,10 @@ export class Fleet {
     if (lists.length === this.#lists.length && lists.every((list, i) => list === this.#lists[i])) return;
     this.#lists = lists;
     // With one server, its own list, which changes only when something in it does.
-    this.#sessions = lists.length === 1 ? lists[0]! : lists.flat();
+    const all = lists.length === 1 ? lists[0]! : lists.flat();
+    const sides = all.filter(({ side, asker }) => side && asker);
+    this.#sides = new Map(sides.map((session) => [session.asker!, session]));
+    this.#sessions = sides.length === 0 ? all : all.filter((session) => !sides.includes(session));
   }
 
   /** One update of the screen for all servers. */
@@ -447,6 +457,8 @@ export class Fleet {
   addItem = (id: string, item: CodeRef): Promise<unknown> => this.of(id).addItem(id, item);
   bringIn = (id: string, rowId: string): Promise<number> => this.of(id).bringIn(id, rowId);
   askAgain = (id: string): Promise<unknown> => this.of(id).askAgain(id);
+  askSide = (id: string, text: string): Promise<PromptResult> => this.of(id).askSide(id, text);
+  endSide = (id: string): Promise<PromptResult> => this.of(id).endSide(id);
   settle = (id: string, settled: boolean): Promise<void> => this.of(id).settle(id, settled);
   stopTurn = (id: string): boolean => this.of(id).stopTurn(id);
   retry = (id: string): boolean => this.of(id).retry(id);

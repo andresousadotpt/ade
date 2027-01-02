@@ -37,7 +37,7 @@ use crate::schedules::Alone;
 use crate::store::{self, NewSession, Store, Work};
 use crate::transcript::Transcript;
 use crate::variables::Variables;
-use crate::{branch, environment, files, log, project, rules, worktrees};
+use crate::{branch, environment, files, log, project, rules, side, worktrees};
 
 /// How many agents may run at the same time.
 const MAX_PROCESSES: usize = 4;
@@ -248,6 +248,8 @@ pub struct Agents {
     pub last_uses: Arc<LastUses>,
     /// The process of each agent that runs.
     pub running: Arc<Running>,
+    /// Held while a side chat begins, is asked or ends.
+    pub sides: tokio::sync::Mutex<()>,
     room: Arc<Semaphore>,
     contacts: Mutex<HashMap<String, Contact>>,
     /// The last sign-in for each agent.
@@ -356,6 +358,7 @@ impl Agents {
             looks: Looks::default(),
             last_uses: Arc::new(LastUses::new(Arc::clone(&parts.store), parts.tasks.clone())),
             running: Arc::default(),
+            sides: tokio::sync::Mutex::default(),
             store: parts.store,
             tasks: parts.tasks,
             stop: parts.stop,
@@ -580,6 +583,7 @@ impl Agents {
             tool_server: mcp::new_server_name(),
             link: None,
             asker: task.begin.as_ref().map(|begin| begin.asker.clone()),
+            side: false,
             schedule: task.schedule,
             begun,
             folder,
@@ -723,6 +727,12 @@ impl Agents {
 
     /// Passes a command to a live session, and starts looking after it if nobody does yet.
     pub fn send(self: &Arc<Self>, id: &str, command: Command) -> Result<()> {
+        if matches!(command, Command::Stop)
+            && let Some(side) = side::of(self, id)
+        {
+            // Who stops a session wants nothing of it to go on.
+            let _ = self.send(&side.id, Command::Stop);
+        }
         let (commands, calls) = self.contact(id, None);
         let queue = match command {
             Command::Tool { .. } | Command::App { .. } => calls,
@@ -735,7 +745,7 @@ impl Agents {
     }
 
     /// `first` is a turn whose text is already saved.
-    fn contact(
+    pub fn contact(
         self: &Arc<Self>,
         id: &str,
         first: Option<(Transcript, Said, Instant)>,
@@ -759,12 +769,15 @@ impl Agents {
         // Tracked, so that the server waits for its agent to end.
         let look = Arc::new(Notify::new());
         look.notify_one();
-        self.tasks.spawn(changes::watch(
-            Arc::clone(self),
-            id.to_owned(),
-            Arc::clone(&look),
-            gone,
-        ));
+        // A side chat changes nothing, and the session that it is about looks at the same folder.
+        if !self.session(id).is_some_and(|session| session.side) {
+            self.tasks.spawn(changes::watch(
+                Arc::clone(self),
+                id.to_owned(),
+                Arc::clone(&look),
+                gone,
+            ));
+        }
         let conversation =
             Conversation::new(Arc::clone(self), id.to_owned(), queue, called, idle, look);
         self.tasks.spawn(conversation.run(first));

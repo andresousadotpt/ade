@@ -1,8 +1,8 @@
 export type Key = Pick<KeyboardEvent, "code" | "altKey" | "metaKey" | "ctrlKey" | "shiftKey">;
-export type Command = "new" | "next" | "changes" | "terminal" | "files" | "agents" | "find";
+export type Command = "new" | "next" | "changes" | "terminal" | "files" | "agents" | "side" | "find";
 
 /** The tools beside the chat, by the key that opens them together with Option. */
-const TOOLS: Record<string, Command> = { KeyD: "changes", KeyT: "terminal", KeyF: "files", KeyA: "agents" };
+const TOOLS: Record<string, Command> = { KeyD: "changes", KeyT: "terminal", KeyF: "files", KeyA: "agents", KeyS: "side" };
 
 /**
  * What a key does. With Option, a Mac types letters such as "∂", so those keys count only where nobody

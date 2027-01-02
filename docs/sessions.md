@@ -152,7 +152,7 @@ type AgentOption = { id: string; name: string; category: "model" | "thought_leve
 
 Match the mockups in colour, size and spacing.
 
-- **Left rail:** Sessions, and at the bottom Phones. **Right rail:** Changes, Terminal, Files and Agents ([beside-the-chat.md](beside-the-chat.md)). Each icon has a name for screen readers and a tooltip. A click on the open tool closes it. Each session remembers which tool was open. The width is shared, can be dragged and is remembered.
+- **Left rail:** Sessions, and at the bottom Phones. **Right rail:** Changes, Terminal, Files, Agents and Side chat ([beside-the-chat.md](beside-the-chat.md)). Each icon has a name for screen readers and a tooltip. A click on the open tool closes it. Each session remembers which tool was open. The width is shared, can be dragged and is remembered.
 - **Session list:** first what needs the user, then what is done, then "Working", then "Settled", which starts closed. Each row: project, status with its age ("Approve 2m", "Answer 2m", "Running 11m", "Done"), title, computer, counts, and the agent's icon. Ages change once a minute. Nothing in the list is animated.
 - **Search** filters by title and project.
 - **Header:** icon, title, "This Mac, <branch>", and a menu with Settle and Copy folder path.
@@ -161,7 +161,7 @@ Match the mockups in colour, size and spacing.
 - **Question card:** mockup 16, above the composer. One field at a time with tabs when there are several. "Let the agent decide" declines. The user's own answer is typed in the card. A card never takes the focus, and the click guard of approvals applies. Under a text field: "Don't type passwords or keys here. The answer is saved in the chat."
 - **Model:** one button for the agent, its model and the effort, at the right in the composer and in the forms. It opens the picker: the agents at the left (in a session only its own one), the models with a search, the keys ⌘1 to ⌘9 and a star, and the efforts at the right. Models with a star stand in the first tab. They are saved in this app only. An agent says which models it has when it runs for the first time.
 - **Composer:** from mockup 10 and pictures of the owner: a paperclip at the left, the picker and a round button at the right. Stop is red. What Send does at this moment is in its tip and its name for screen readers.
-- **Keys:** `Cmd+N` new session, `Option+D` changes, `Option+T` terminal, `Option+F` files, `Option+A` agents, `Cmd+Shift+A` the next session that needs the user. Option keys must not stop someone from typing a letter such as "∂" in a text field or a terminal, so they work only outside those.
+- **Keys:** `Cmd+N` new session, `Option+D` changes, `Option+T` terminal, `Option+F` files, `Option+A` agents, `Option+S` side chat, `Cmd+Shift+A` the next session that needs the user. Option keys must not stop someone from typing a letter such as "∂" in a text field or a terminal, so they work only outside those.
 - **Phone:** the same question card for a thumb, the groups in the list, and the ages. No changes, terminals, model or new sessions yet.
 - Text from agents, file names, branch names and icons are untrusted. Show them as text.
 - New test ids: `settle`, `search-sessions`, `group-working`, `group-settled`, `rail-sessions`, `rail-phones`, `question`, `question-option` with `data-value`, `question-submit`, `question-decline`, `model`, `worktree`. All earlier ids stay, and `open-diff` and `open-terminal` move to the right rail.

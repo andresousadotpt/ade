@@ -72,18 +72,7 @@ const RowView = memo(function RowView({ view, index, fold, bare, result }: { vie
   }
   const content = (
     <>
-      {row.type === "user" ? row.from === "ade" ? <FromAde sessionId={view.id} row={row} /> : row.from ? <FromAsker sessionId={view.id} row={row} /> : <UserMessage sessionId={view.id} row={row} />
-        : row.type === "text" ? <Markdown text={row.text} />
-        : row.type === "images" ? <ImageGroup sessionId={view.id} row={row.index} images={row.images} />
-        : row.type === "plan" ? <section className="plan-box" aria-label="Plan"><h2>Plan</h2><PlanList entries={row.entries} /></section>
-        : row.type === "tool" ? <Tool sessionId={view.id} row={row} />
-        // The key keeps a click for one approval from ever reaching another.
-        : row.type === "ask" ? entry.phone && row.state === "open" ? <Waits since={row.ts} words="Waiting for you" /> : <Ask key={row.id} sessionId={view.id} row={row} />
-        : row.type === "question" ? <Asked row={row} />
-        : row.type === "secret" ? <SecretLine row={row} />
-        : row.type === "proposal" ? <ProposalLine row={row} />
-        : row.type === "command" ? <CommandLine key={row.id} sessionId={view.id} row={row} />
-        : <Notice view={view} row={row} />}
+      <RowContent view={view} row={row} />
       {result && <Result view={view} />}
     </>
   );
@@ -93,6 +82,22 @@ const RowView = memo(function RowView({ view, index, fold, bare, result }: { vie
     </div>
   );
 });
+
+/** What a row says, without its place in the chat. */
+export function RowContent({ view, row }: { view: SessionView; row: Row }) {
+  return row.type === "user" ? row.from === "ade" ? <FromAde sessionId={view.id} row={row} /> : row.from ? <FromAsker sessionId={view.id} row={row} /> : <UserMessage sessionId={view.id} row={row} />
+    : row.type === "text" ? <Markdown text={row.text} />
+    : row.type === "images" ? <ImageGroup sessionId={view.id} row={row.index} images={row.images} />
+    : row.type === "plan" ? <section className="plan-box" aria-label="Plan"><h2>Plan</h2><PlanList entries={row.entries} /></section>
+    : row.type === "tool" ? <Tool sessionId={view.id} row={row} />
+    // The key keeps a click for one approval from ever reaching another.
+    : row.type === "ask" ? entry.phone && row.state === "open" ? <Waits since={row.ts} words="Waiting for you" /> : <Ask key={row.id} sessionId={view.id} row={row} />
+    : row.type === "question" ? <Asked row={row} />
+    : row.type === "secret" ? <SecretLine row={row} />
+    : row.type === "proposal" ? <ProposalLine row={row} />
+    : row.type === "command" ? <CommandLine key={row.id} sessionId={view.id} row={row} />
+    : <Notice view={view} row={row} />;
+}
 
 function UserMessage({ sessionId, row }: { sessionId: string; row: Extract<Row, { type: "user" }> }) {
   return (
@@ -214,7 +219,7 @@ function Notice({ view, row }: { view: SessionView; row: NoticeRow }) {
 function SignInButton({ view, row }: { view: SessionView; row: NoticeRow }) {
   const last = useSyncExternalStore(client.onFrame, () => view.state.rowCount === row.index + 1);
   const connected = useConnected(view.id);
-  const agent = client.sessions().find((session) => session.id === view.id)?.agent;
+  const agent = client.session(view.id)?.agent;
   if (!last || agent === undefined) return null;
   const { signIn } = entry;
   if (!signIn) return <span data-testid="notice-sign-in">Sign in on the computer</span>;
@@ -271,7 +276,7 @@ function Tool({ sessionId, row }: { sessionId: string; row: ToolRow }) {
   const result = runs ? (waits ? "Waiting for you" : "Running") : [row.result, TIMED.has(row.verb) && row.ms !== undefined && row.ms >= 100 && seconds(row.ms)].filter(Boolean).join(", ");
   const did = row.state === "ok" || row.verb === "Run" ? DID[row.verb] : undefined;
   const { openFile } = entry;
-  const folder = useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === sessionId)?.folder);
+  const folder = useSyncExternalStore(client.subscribeSessions, () => client.session(sessionId)?.folder);
   const file = openFile && FILES.has(row.verb) ? filePath(folder, row.target) : undefined;
   const show = () => openFile!(sessionId, file!.path, file!.line);
   const click = (event: MouseEvent) => (file && (event.target as Element).closest(".path") ? show() : toggle());

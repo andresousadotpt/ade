@@ -1,4 +1,4 @@
-import type { Server, Session } from "@ade/client";
+import type { Row, Server, Session } from "@ade/client";
 import { foldHelpers } from "./helper-words.ts";
 import { showHidden } from "./hidden-characters.ts";
 
@@ -24,4 +24,22 @@ export function agentsDot(id: string, family: readonly Session[]): Dot | undefin
   const others = family.filter((session) => session.id !== id);
   if (others.some(({ status }) => status === "needs_you")) return { tone: "needs_you", words: "an agent needs you" };
   return others.some(({ status }) => status === "running") ? { tone: "info", words: "an agent works" } : undefined;
+}
+
+/** Why a session can't have a side chat. */
+export function noSideChat({ side, link }: Session, agent: { name: string; asks?: boolean } | undefined): string | undefined {
+  if (link) return "Agents of another server use this session, so it has no side chat.";
+  if (side === undefined) return "The server of this session has an older version of ADE. Update it to ask here.";
+  if (agent?.asks === false) return `${agent.name} decides by itself when to ask. So ADE can't make sure that it only reads, and there is no side chat.`;
+  return undefined;
+}
+
+/** The last question of a side chat with its answer, as a quote. Nothing while there is no answer. */
+export function quoteOf(rows: readonly (Row | undefined)[]): string | undefined {
+  const asked = rows.findLastIndex((row) => row?.type === "user");
+  const said = rows.slice(asked + 1).findLast((row) => row?.type === "text" && row.text.trim() !== "");
+  const question = rows[asked];
+  if (question?.type !== "user" || said?.type !== "text" || !said.done) return undefined;
+  const quote = (text: string) => text.trim().split("\n").map((line) => `> ${line}`.trimEnd()).join("\n");
+  return `From the side chat:\n\n${quote(`**${question.text.trim().replace(/\s*\n\s*/g, " ")}**`)}\n>\n${quote(said.text)}`;
 }

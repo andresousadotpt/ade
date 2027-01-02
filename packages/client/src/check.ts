@@ -60,6 +60,7 @@ const session = shape({
   seesImages: maybe(flag),
   link: maybe(shape({ machine: text, name: text, session: text, title: text, helper: optional(flag) })),
   asker: maybe(text),
+  side: optional(flag),
   setup: maybe(text),
   permission: optional(oneOf("ask", "edits")),
   apps: maybe(listOf(text)),

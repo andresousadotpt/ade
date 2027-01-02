@@ -1,4 +1,4 @@
-// The tools beside the chat: terminals, the dots on the rail, and the list of agents. docs/beside-the-chat.md.
+// The tools beside the chat: terminals, the dots on the rail, the list of agents, and the side chat. docs/beside-the-chat.md.
 // Usage: cargo build && cargo build --example fake_agent, build the app, then:
 // node test/beside.ts [--target <cargo target folder>] [--app <folder with the built app>] [--shots <folder>]
 import { execFileSync } from "node:child_process";
@@ -95,9 +95,49 @@ try {
   const written = (await page.inputValue(id("composer"))).replaceAll("\u00a0", "");
   check("a choice begins a message and sends nothing", written === "First this.\n\nAsk @Agent at home to ", written);
   check("the cursor is at its end", await page.locator(id("composer")).evaluate((field: HTMLTextAreaElement) => document.activeElement === field && field.selectionStart === field.value.length));
+  await page.fill(id("composer"), "");
+
+  // Side chat
+  await page.locator(".chat h1").click();
+  await page.keyboard.press("Alt+KeyS");
+  const side = page.locator(id("side-chat"));
+  const question = page.locator(id("side-text"));
+  const ask = async (words: string) => {
+    await question.fill(words);
+    await question.press("Enter");
+  };
+  await question.waitFor();
+  check("it says what it is, and its field has the cursor", (await text(id("side-chat"))).includes("a second one answers here") && await question.evaluate((field) => document.activeElement === field));
+  const before = (await sessions()).length;
+  const listed = await page.locator(".session").count();
+  await ask("messages");
+  await until("it answers", async () => (await side.locator(".row.text").allTextContents()).join() === "first,second");
+  check("the field is empty again", (await question.inputValue()) === "");
+  check("it is a session of its own, in no list", (await sessions()).length === before + 1 && (await page.locator(".session").count()) === listed);
+  check("the chat heard nothing", !(await page.locator(id("transcript")).textContent())!.includes("messages"));
+  await shot(page, "6-side");
+  await ask("ask");
+  await until("what needs an approval is refused", async () => (await side.textContent())!.includes("can only read, so ADE refused"));
+  await page.locator(id("side-send")).or(page.locator(id("side-stop"))).waitFor({ state: "detached" });
+  check("nobody is asked", (await page.locator(`${id("side-chat")} .card`).count()) === 0 && (await label("open-agents")) === "Agents, an agent needs you");
+  await page.click(id("side-add"));
+  const quoted = await page.inputValue(id("composer"));
+  check("the answer goes into the next message, and nothing is sent", /^From the side chat:\n\n> \*\*ask\*\*\n>\n> .+\n\n$/s.test(quoted), quoted);
+  await page.fill(id("composer"), "");
+  await ask("slow");
+  await page.click(id("open-side"));
+  await page.locator(id("open-side-dot")).waitFor();
+  check("a closed one says that it answers", (await label("open-side")) === "Side chat, it answers", await label("open-side"));
+  await page.click(id("open-side"));
+  await page.click(id("side-stop"));
+  await until("it stops", async () => (await side.textContent())!.endsWith("Stopped"));
+  await page.click(id("side-over"));
+  await until("starting over gives an empty one", async () => (await text(id("side-chat"))).includes("a second one answers here") && (await sessions()).length === before);
+  await page.click(id("open-agents"));
+  await page.locator(id("agents")).waitFor();
   await page.setViewportSize({ width: 820, height: 620 });
   check("a small window fits the list", await page.locator(id("agents")).evaluate((box) => box.scrollWidth <= box.clientWidth));
-  await shot(page, "6-small");
+  await shot(page, "7-small");
 } catch (error) {
   check("no error", false, String(error));
 } finally {

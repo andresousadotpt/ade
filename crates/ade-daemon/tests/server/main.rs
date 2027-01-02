@@ -47,6 +47,7 @@ mod settle;
 mod setups;
 mod shared;
 mod shell;
+mod side;
 mod signin;
 mod support;
 mod terminals;

@@ -47,8 +47,8 @@ use crate::store::Work;
 use crate::variables::{self, Kind, New, Refusal};
 use crate::ws::Visitor;
 use crate::{
-    App, branch, changes, content, files, find, images, log, mcp, memory, named, store, terminal,
-    turns, ws,
+    App, branch, changes, content, files, find, images, log, mcp, memory, named, side, store,
+    terminal, turns, ws,
 };
 
 const ORIGINS: [&str; 2] = ["app://ade", "http://localhost:5173"];
@@ -86,6 +86,8 @@ fn routes() -> Router<Arc<App>> {
         .route("/sessions/{id}/commands", get(session_commands))
         .route("/sessions/{id}/helpers", get(named::offered))
         .route("/sessions/{id}/settle", post(settle))
+        .route("/sessions/{id}/side", post(ask_side))
+        .route("/sessions/{id}/side/end", post(end_side))
         .route("/sessions/{id}/bring-in", post(bring_in))
         .route("/sessions/{id}/rows", get(rows))
         .route("/sessions/{id}/rows/{row_id}/output", get(output))
@@ -609,12 +611,59 @@ pub async fn settle(
         saved => saved.map_err(|error| anyhow!(error))?,
     };
     match app.agents.session(&id) {
-        Some(session) if session.settled == settled => Ok(Json(json!({ "session": session }))),
+        Some(session) if session.settled == settled => {
+            if settled {
+                // Nobody has to wait for its end.
+                let agents = Arc::clone(&app.agents);
+                app.tasks
+                    .spawn(async move { side::stop(&agents, &id).await });
+            }
+            Ok(Json(json!({ "session": session })))
+        }
         _ => Err(Failure(
             StatusCode::CONFLICT,
             "only a session that is done, and where no message waits, can be settled".to_owned(),
         )),
     }
+}
+
+#[derive(Deserialize)]
+struct AskSide {
+    text: String,
+}
+
+/// Asks a question about a session. `docs/beside-the-chat.md` is the contract.
+async fn ask_side(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    request: Result<Json<AskSide>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    let request = request.map_err(|error| Failure(StatusCode::BAD_REQUEST, error.body_text()))?;
+    let text = request.0.text;
+    if app.store.session_num(&id).is_none() {
+        return Err(not_found("session"));
+    }
+    // Goes on when the app is gone, so that a saved question also gets to the agent.
+    let agents = Arc::clone(&app.agents);
+    let asked = app
+        .tasks
+        .spawn(async move { side::ask(&agents, &id, text).await });
+    let asked = asked.await.map_err(|error| anyhow!(error))??;
+    let session = asked.map_err(|problem| Failure(StatusCode::CONFLICT, problem))?;
+    Ok(Json(json!({ "session": session })))
+}
+
+async fn end_side(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+) -> Result<Json<Value>, Failure> {
+    let agents = Arc::clone(&app.agents);
+    let ended = app
+        .tasks
+        .spawn(async move { side::forget(&agents, &id).await });
+    let ended = ended.await.map_err(|error| anyhow!(error))??;
+    ended.map_err(|problem| Failure(StatusCode::CONFLICT, problem))?;
+    Ok(Json(json!({ "ok": true })))
 }
 
 #[derive(Serialize, Deserialize)]

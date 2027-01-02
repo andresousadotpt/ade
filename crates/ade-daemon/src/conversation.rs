@@ -45,7 +45,7 @@ use crate::store::{self, Abilities, Options, Saved, Work};
 use crate::transcript::{Closed, TooMuch, Transcript, no_answer, no_reply};
 use crate::usage::Meter;
 use crate::variables::Kind;
-use crate::{log, named, project, schedules, setups};
+use crate::{log, named, project, schedules, setups, side};
 use requests::{FromLink, Requests};
 
 /// How long an agent may take to start, and to answer everything except a prompt.
@@ -200,6 +200,16 @@ pub struct Conversation {
     from_link: Option<FromLink>,
     /// A text that other people wrote comes with the next commit, and belongs to this.
     guard: Option<CodeRef>,
+    /// The session that this one is the side chat of.
+    main: Option<String>,
+    /// What was said there since the last question. It goes with the next one.
+    told: Option<String>,
+    /// The last event in it, until the agent has answered.
+    told_to: Option<i64>,
+    /// What the user chose there, as it was taken over the last time.
+    main_chosen: Chosen,
+    /// The user knows that this turn wanted something that a side chat may not.
+    told_refused: bool,
     /// What the user chose, such as the model.
     chosen: Chosen,
     /// The commands that the agent announced last, since this started.
@@ -219,7 +229,14 @@ impl Conversation {
         idle: Arc<Mutex<Option<std::time::Instant>>>,
         look: Arc<Notify>,
     ) -> Self {
+        let session = agents.session(&id);
+        let main = session.filter(|session| session.side);
         Self {
+            main: main.and_then(|session| session.asker),
+            told: None,
+            told_to: None,
+            main_chosen: Chosen::new(),
+            told_refused: false,
             agents,
             id,
             commands,
@@ -254,7 +271,10 @@ impl Conversation {
 
     pub async fn run(mut self, first: Option<(Transcript, Said, std::time::Instant)>) {
         match self.live().await {
-            Some(live) => self.chosen = live.chosen,
+            Some(live) => {
+                self.main_chosen.clone_from(&live.chosen);
+                self.chosen = live.chosen;
+            }
             None => log(format_args!("{}: cannot read its settings", self.id)),
         }
         if let Some(entry) = self.agents.store.sessions().borrow().get(&self.id) {
@@ -741,6 +761,12 @@ impl Conversation {
                 text.map_err(|error| End::NotAccepted(format!("ADE cannot send it: {error}")))?;
             blocks.push(json!({ "type": "text", "text": text }));
         }
+        if let Some(told) = self.told.take() {
+            let text = side::for_agent(&told);
+            let text =
+                text.map_err(|error| End::NotAccepted(format!("ADE cannot send it: {error}")))?;
+            blocks.push(json!({ "type": "text", "text": text }));
+        }
         Ok(blocks.into())
     }
 
@@ -906,6 +932,7 @@ impl Conversation {
 
     async fn work(&mut self, said: &Said, received: std::time::Instant) -> Result<End, End> {
         self.check_folder()?;
+        self.hear_main().await?;
         let guarded = self.is_guarded();
         if guarded {
             self.transcript.guard();
@@ -927,6 +954,12 @@ impl Conversation {
         // In this order, because a model can bring its own mode.
         self.set_options().await?;
         self.set_ask_mode().await?;
+        if self.main.is_some() && !self.agent()?.asks {
+            return Err(End::Failed(format!(
+                "{} decides by itself when to ask, so ADE can't make sure that it only reads",
+                self.agent_name()
+            )));
+        }
 
         let prompt = self.blocks(said).await?;
         let params = json!({ "sessionId": self.agent()?.session, "prompt": prompt });
@@ -964,6 +997,12 @@ impl Conversation {
                         Ok(result) => match read::<acp::Prompted>(&result) {
                             Ok(prompted) => {
                                 self.worked = true;
+                                if let Some(heard) = self.told_to.take() {
+                                    self.queue_work(Work {
+                                        side_heard: Some(heard),
+                                        ..Work::default()
+                                    });
+                                }
                                 if let Some(usage) = prompted.usage {
                                     self.meter.turn(&usage);
                                 }
@@ -1039,6 +1078,66 @@ impl Conversation {
                 }
             }
         }
+    }
+
+    /// For a side chat: takes over what has changed in the other session since the last question.
+    async fn hear_main(&mut self) -> Result<(), End> {
+        let Some(main) = self.main.clone() else {
+            return Ok(());
+        };
+        self.told_refused = false;
+        let gone = || End::Failed("The other chat is gone".to_owned());
+        let (num, guarded, heard) = {
+            let sessions = self.agents.store.sessions();
+            let sessions = sessions.borrow();
+            let main = sessions.get(&main).ok_or_else(gone)?;
+            let heard = sessions.get(&self.id).map_or(0, |own| own.side_heard);
+            (main.num, main.session.guarded, heard)
+        };
+        if guarded && !self.is_guarded() {
+            self.queue_work(Work {
+                guard: true,
+                ..Work::default()
+            });
+            while !self.unsaved.is_empty() {
+                self.saved().await?;
+            }
+        }
+        let store = &self.agents.store;
+        let read = store.read(move |conn| {
+            let live = store::read_live(conn, num)?;
+            Ok((live, side::told(conn, num, heard)?))
+        });
+        let (live, told) = read.await.map_err(|error| {
+            log(format_args!("{}: cannot read {main}: {error:#}", self.id));
+            End::Failed("ADE cannot read the other chat".to_owned())
+        })?;
+        (self.told, self.told_to) = (Some(told.0), Some(told.1));
+        // Once for each change, so that a choice that the agent refuses does not come back.
+        let chosen = live.ok_or_else(gone)?.chosen;
+        if chosen != self.main_chosen {
+            self.main_chosen.clone_from(&chosen);
+            self.chosen = chosen;
+        }
+        Ok(())
+    }
+
+    /// Nobody can allow anything in a side chat, whatever it is.
+    fn refuse_all(&mut self, id: &RawValue, ask: acp::Permission, bytes: usize) -> Result<(), End> {
+        let mut options = ask.options.iter();
+        let no = options.find(|option| option.kind == OptionKind::RejectOnce);
+        let answer = no.map_or_else(
+            no_answer,
+            |no| json!({ "outcome": { "outcome": "selected", "optionId": no.option_id } }),
+        );
+        if Some(&ask.session) == self.agent.as_ref().map(|agent| &agent.session) {
+            self.transcript.tool(ask.tool, false, bytes)?;
+            if !std::mem::replace(&mut self.told_refused, true) {
+                let text = "A side chat can only read, so ADE refused what the agent asked for";
+                self.transcript.notice(Level::Info, text);
+            }
+        }
+        self.answer(id, &answer)
     }
 
     /// Lets a message go before all others.
@@ -1131,7 +1230,7 @@ impl Conversation {
             })?;
         let plain: Vec<_> = variables
             .iter()
-            .filter(|(_, usable)| usable.kind == Kind::Plain)
+            .filter(|(_, usable)| usable.kind == Kind::Plain && self.main.is_none())
             .filter_map(|(name, usable)| Some((name.as_str(), usable.value.as_ref()?.reveal())))
             .collect();
         let folder = Path::new(&live.folder);
@@ -1180,8 +1279,8 @@ impl Conversation {
 
         let can = started.agent_capabilities;
         let mut servers = Vec::new();
-        // Otherwise a link could lead on to what it does not allow.
-        if can.mcp_capabilities.http && !self.is_linked() {
+        // Otherwise a link could lead on to what it does not allow. And a side chat only reads.
+        if can.mcp_capabilities.http && !self.is_linked() && self.main.is_none() {
             let apps = &agents.connected;
             let session = agents.session(&self.id);
             let who = Who {
@@ -1485,6 +1584,13 @@ impl Conversation {
                 self.agent_name()
             )));
         }
+        if self.main.is_some() {
+            return Err(End::Failed(format!(
+                "{} left the mode that asks before it does something. A side chat can only read, so \
+                 ADE ended it",
+                self.agent_name()
+            )));
+        }
         if !self.is_guarded() {
             return Ok(());
         }
@@ -1642,6 +1748,9 @@ impl Conversation {
                     Update::Other => {}
                 }
             }
+            Message::Permission { id, ask } if self.main.is_some() => {
+                self.refuse_all(&id, ask, bytes)?;
+            }
             Message::Permission { id, ask } => {
                 if ask.session != self.agent()?.session {
                     self.answer(&id, &no_answer())?;
@@ -1670,6 +1779,9 @@ impl Conversation {
             }
             Message::Refused { id, code } => {
                 self.agent()?.process.send(&acp::refusal(&id, code))?;
+            }
+            Message::Elicitation { id, .. } if self.main.is_some() => {
+                self.answer(&id, &json!({ "action": "decline" }))?;
             }
             Message::Elicitation { id, ask } => {
                 let ours = ask.session_id.as_ref() == Some(&self.agent()?.session);

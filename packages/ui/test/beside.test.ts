@@ -1,6 +1,6 @@
-import type { Server, Session } from "@ade/client";
+import type { Row, Server, Session } from "@ade/client";
 import { describe, expect, it } from "vitest";
-import { agentsDot, familyOf, tabNames } from "../src/beside.ts";
+import { agentsDot, familyOf, noSideChat, quoteOf, tabNames } from "../src/beside.ts";
 import { commandFor } from "../src/keys.ts";
 
 const session = (id: string, part: Partial<Session> = {}): Session => ({
@@ -32,5 +32,20 @@ describe("the tools beside the chat", () => {
   it("open with a key", () => {
     const key = { code: "KeyA", altKey: true, metaKey: false, ctrlKey: false, shiftKey: false };
     expect([commandFor(key, true, false), commandFor(key, true, true), commandFor({ ...key, altKey: false, metaKey: true, shiftKey: true }, true, false)]).toEqual(["agents", undefined, "next"]);
+  });
+  it("quote the last question of a side chat with its answer", () => {
+    const row = (part: object) => ({ id: "r", index: 0, ts: 0, ...part }) as unknown as Row;
+    const [old, before] = [row({ type: "user", text: "Old?" }), row({ type: "text", text: "Yes", done: true })];
+    const asked = row({ type: "user", text: "Does it\n use the index? " });
+    const said = [row({ type: "text", text: "I will look.", done: true }), row({ type: "tool" }), row({ type: "text", text: "Yes.\n\nIt reads `a`.\n", done: true })];
+    expect(quoteOf([old, before, asked, ...said])).toBe("From the side chat:\n\n> **Does it use the index?**\n>\n> Yes.\n>\n> It reads `a`.");
+    expect(quoteOf([old, before, asked])).toBeUndefined();
+    expect(quoteOf([asked, row({ type: "text", text: "Ye", done: false })])).toBeUndefined();
+    expect(quoteOf([undefined, before])).toBeUndefined();
+  });
+  it("say why there is no side chat", () => {
+    expect(noSideChat(session("a", { side: false }), { name: "Pretend", asks: true })).toBeUndefined();
+    expect(noSideChat(session("a", { side: false }), { name: "Pretend", asks: false })).toMatch(/^Pretend decides by itself/);
+    expect(noSideChat(session("a"), undefined)).toMatch(/older version/);
   });
 });

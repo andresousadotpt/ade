@@ -54,6 +54,21 @@ afterEach(async () => {
   await Promise.all([home.stop(), other.stop()]);
 });
 
+describe("side chats", () => {
+  it("are in no list, and stand by the session that they are about", async () => {
+    const fleet = connect();
+    await until(() => fleet.sessions().length === 2);
+    reply(other, "an answer", "s2");
+    other.tell("s2", { asker: "s1", side: true, status: "running" });
+    await until(() => fleet.side(far("s1"))?.status === "running");
+    expect(fleet.sessions().map(({ id }) => id).sort()).toEqual([far("s1"), "s1"].sort());
+    expect(fleet.side("s1")).toBeUndefined();
+    expect(fleet.session(far("s2"))?.asker).toBe(far("s1"));
+    other.remove("s2");
+    await until(() => fleet.side(far("s1")) === undefined);
+  });
+});
+
 describe("on a phone", () => {
   it("connects to the others after a restart too, which is how the first code starts it", async () => {
     const fleet = new Fleet({ endpoint: async () => ({ url: home.url, token: home.token }), other: async () => ({ url: other.url, token: other.token }), known: { get: () => [], set: () => {} }, frameHost: { requestFrame: (run) => setTimeout(run, 4) as unknown as number, cancelFrame: (id) => clearTimeout(id) }, phone: true });

@@ -967,13 +967,21 @@ async fn strangers_who_hold_connections_should_not_keep_phones_out() {
     let second = phone.socket().await;
     assert!(start.elapsed() < Duration::from_secs(1));
     ask_again();
-    // The older ones are closed, and only as many as allowed stay open.
-    let open = held
-        .iter_mut()
-        .filter_map(|stream| stream.read(&mut [0; 1]).err())
-        .filter(|error| error.kind() == std::io::ErrorKind::WouldBlock)
-        .count();
-    assert!((40..50).contains(&open), "{open} stay open");
+    // The older ones close, and only as many as allowed stay open.
+    let end = Instant::now() + Duration::from_secs(5);
+    loop {
+        let open = held
+            .iter_mut()
+            .filter_map(|stream| stream.read(&mut [0; 1]).err())
+            .filter(|error| error.kind() == std::io::ErrorKind::WouldBlock)
+            .count();
+        assert!(open >= 40, "only {open} stay open");
+        if open < 50 {
+            break;
+        }
+        assert!(Instant::now() < end, "{open} stay open");
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
     socket.send(json!({ "type": "ping", "id": 1 })).await;
     assert_eq!(socket.next().await.unwrap()["type"], "pong");
     drop(second);

@@ -10,7 +10,7 @@ Built on 1 January 2027. Tested with the pretend agent, on a Mac and, since the 
 
 **The warnings and `ade run` had a review of their own**, also by an agent that didn't write them. It found no way for a page, the phone's door or an agent to read a stored value or to answer a card. It found two ways to mislead the user at the approval: an agent could save a part of its command as a secret, so that the card hid that part, and it could add secrets with names that decide what a program runs. It also found a card that promised too much for short values, a secret of an agent that won over a later one of the user, a filter that could block the server for seconds, and seven smaller faults. A second look at the fixes found a way to guess weak values without a limit, a card that could allow a secret that an agent had put in the place of the shown one, and six smaller faults, such as a reader that stood still and held up the end of the server. All are fixed, and what was fixed is in the text below.
 
-**Not done yet:** a try of the finished tools with real agents. Use test values.
+**Tried by hand:** real Claude asked for a made-up secret and used it. Not tried with other agents.
 
 Known gaps:
 

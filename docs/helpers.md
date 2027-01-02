@@ -6,7 +6,7 @@ An agent hands a part of its work to another agent: on this server with another 
 
 Built: helpers on this server and on a linked one, the cards, the strip above the field for messages, **Stop all** and **Bring in**, also on the phone. Two servers on one computer try each rule with the pretend agent.
 
-**Not tried:** real agents, two real computers, and a real phone.
+Tried once with real Claude. **Not tried:** other real agents, two real computers, and a real phone.
 
 ## Words
 

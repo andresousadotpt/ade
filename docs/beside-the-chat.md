@@ -107,7 +107,7 @@ What is in the page comes from others.
 - A page with a service worker can still open the window of the system for printing.
 - A page on this computer can send requests to other programs on this computer, as in any browser. ADE's own server answers only with its token.
 - The side chat reads the same files as the agent. What it read goes to the same company.
-- ADE can't stop an agent that doesn't ask. Its own settings say what those are.
+- ADE can't stop an agent that doesn't ask. Its own settings say what those are. **Also a yes that you gave for always can be one of them.** Claude Code saves it for the whole project, so the side chat and every other session of Claude there run this command without asking. Tried on 2 January 2027.
 
 ## Checks
 

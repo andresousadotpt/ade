@@ -6,7 +6,7 @@ A setup is a saved way to start a session. It builds on [sessions.md](sessions.m
 
 Built: the form, the dialog, **Save as a setup** for a session, the permission, and the phone. Two servers on one computer try it with the pretend agent.
 
-**Not tried:** real agents. What an agent says about an edit differs from one to the other, so the permission can ask more often than you expect.
+Tried once with [real Claude](real-agent.md#claude-in-the-app-on-linux). **Not tried:** other real agents. What an agent says about an edit differs from one to the other, so the permission can ask more often than you expect.
 
 ## Words
 

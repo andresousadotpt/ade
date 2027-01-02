@@ -4,7 +4,7 @@ An app can give tools to agents. It does that with a **tool server**, as the Mod
 
 ## Status
 
-Built, and tested with a pretend tool server and a pretend agent. **Not tested:** a real app, a real sign-in, a program from npm, a real agent, a Mac, and two real computers.
+Built, and tested with a pretend tool server and a pretend agent. **Not tested:** a real app, a real sign-in, a program from npm, a Mac, and two real computers. Real Claude used the pretend tool server once.
 
 ## What it is, in short
 

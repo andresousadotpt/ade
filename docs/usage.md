@@ -4,7 +4,7 @@ How much your agents worked: time, turns, tokens and cost, for each project, age
 
 ## Status
 
-Built on 1 January 2027, and tested with the pretend agent and with a made-up year of work on two servers, whose numbers are known. **Not tested yet:** what real agents report, and macOS.
+Built on 1 January 2027, and tested with the pretend agent and with a made-up year of work on two servers, whose numbers are known. Real Claude reports tokens and a cost. **Not tested yet:** what other real agents report, whether the cost is the one on the bill, and macOS.
 
 Different from the mockups:
 

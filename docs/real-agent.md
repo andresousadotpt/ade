@@ -42,7 +42,27 @@ The protocol is [ACP v1](https://agentclientprotocol.com). Reports [01](research
 
 Codex's **API Key** method needs `CODEX_API_KEY` or `OPENAI_API_KEY` in the server's environment. Without it, Codex reports an error.
 
-Not tested with real agents: the app's own screens, several approvals at once, long sessions, and a login from start to finish. The pretend agent covers all but the long sessions.
+Not tested with real agents: several approvals at once, long sessions, and a login from start to finish. The pretend agent covers all but the long sessions.
+
+### Claude in the app, on Linux
+
+Tried by hand on 1 and 2 January 2027 on a server with Ubuntu, in the real app on a virtual screen, with the adapter 0.120.1 from the marketplace, and short tasks in a small project.
+
+| What | What happened |
+| --- | --- |
+| A secret that the agent asks for, questions, the context that gets smaller, and going on after a restart | They work |
+| [A setup with **Edit files without asking**](setups.md) | Two edits with its edit tool passed without a question, and the command after them asked. An edit with `sed` is a command, so it asks, too |
+| [A helper](helpers.md) | It answered, and the first agent went on by itself with the answer |
+| [One task for two models](several-models.md) | Haiku and Sonnet began from the same commit, and the page shows the time and the cost of each |
+| [A page in the chat](pages.md) | A chart, in the colours of the app, without being asked for a page by name |
+| [Going back](going-back.md) to the second of three messages, with its files | Claude knew only what came before, and the files of the later messages were gone |
+| [A connected app](connected-apps.md), a pretend one as a program | Claude found its tools, ADE asked once, and the answer came back |
+| [A schedule](schedules.md) with a list of commands | The command in the list ran. Another one ended the run as **Needs you**, and after **Allow from now on** the next run went through. Claude gave the line for the history itself |
+| A schedule that a request starts | Claude did the task, and ignored a trap in the request. The chat said that a command had run that Claude's own settings allow |
+| [A side chat](beside-the-chat.md) | It knew the main chat, and could write no file. A command with "always yes" from the main chat ran there without asking |
+| [Usage](usage.md) | The sum of 40 turns had tokens and a cost for all but one |
+
+**"Always yes" goes further than it says.** Claude keeps it in `.claude/settings.local.json` of the project. So it counts for all later sessions of Claude in this project, also in separate copies, in side chats, and in runs of schedules that have text from other people. To take it back, delete the line in that file.
 
 ## Included
 

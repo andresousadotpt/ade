@@ -21,6 +21,8 @@ electron.contextBridge.exposeInMainWorld("ade", {
   leaveServer: (machine: string): Promise<void> => electron.ipcRenderer.invoke("ade:leave-server", String(machine)),
   /** Opens the system's folder dialog. Gives the path that the user chose, or null. */
   pickFolder: (): Promise<string | null> => electron.ipcRenderer.invoke("ade:pick-folder"),
+  /** The name of the folder that a file of the user is in, and not its path. Empty when it is on no disk. */
+  folderOf: (file: File): string => electron.webUtils.getPathForFile(file).split(/[\\/]/).at(-2) ?? "",
   /** Opens an https page in the user's browser. False when the address is not allowed, or did not open. */
   openLink: (address: string): Promise<boolean> => electron.ipcRenderer.invoke("ade:open-link", address),
   /** Everything gets larger or smaller together, so sizes in pixels stay right. */

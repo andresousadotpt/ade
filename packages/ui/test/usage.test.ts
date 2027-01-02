@@ -60,12 +60,15 @@ test("only what is reported can be chosen, and the rest is said", () => {
   expect(gapWords([agent("A", 9, 0, 0), agent("B", 9, 0, 9), agent("C", 9, 9, 9), agent("D", 9, 1, 0)])).toEqual(["B reports no cost.", "C reports no cost and no tokens.", "D reported no tokens for 1 of 9 turns."]);
 });
 
-test("an axis has even steps and room for the highest bar", () => {
-  expect(axisOf(9.8, "cost").ticks).toEqual([0, 5, 10]);
-  expect(axisOf(10, "cost").top).toBe(10);
-  expect(axisOf(101, "tokens").ticks).toEqual([0, 100, 200]);
-  expect(axisOf(50 * 60_000, "time").ticks).toEqual([0, 30 * 60_000, HOUR]);
-  expect(axisOf(7 * HOUR, "time").ticks).toEqual([0, 5 * HOUR, 10 * HOUR]);
+test("an axis has even steps, and the highest bar fills it", () => {
+  expect(axisOf(10.4, "cost")).toEqual({ top: 10.4, ticks: [0, 5, 10] });
+  expect(axisOf(10, "cost")).toEqual({ top: 10, ticks: [0, 5, 10] });
+  expect(axisOf(9.8, "cost").ticks).toEqual([0, 2.5, 5, 7.5]);
+  expect(axisOf(101, "tokens").ticks).toEqual([0, 50, 100]);
+  expect(axisOf(5, "tokens").ticks).toEqual([0, 2, 4]);
+  expect(axisOf(50 * 60_000, "time").ticks).toEqual([0, 15, 30, 45].map((minutes) => minutes * 60_000));
+  expect(axisOf(7 * HOUR, "time").ticks).toEqual([0, 2 * HOUR, 4 * HOUR, 6 * HOUR]);
+  for (const metric of ["cost", "tokens", "time"] as const) for (let most = 0.001; most < 1e10; most *= 1.37) expect(axisOf(most, metric).ticks.length, `${metric} ${most}`).toBeLessThanOrEqual(6);
   for (const metric of ["cost", "tokens", "time"] as const) for (const most of [0, 0.003, 1, 7_777, 1e9]) expect(axisOf(most, metric).top).toBeGreaterThanOrEqual(most);
 });
 
@@ -111,8 +114,8 @@ test("the story of a year", () => {
   const all = addYears([{ server: "a", year: year({ sessions: 359, days, hours: at(24, { 15: 9 }), months: at(12, { 9: 41 }), ms: HOUR, helpers: 2 }) }]);
   const story = storyOf(all, 2026, now);
   expect(story.title).toBe("359 sessions on 349 days");
-  expect(story.about).toBe("October was the busiest month. In August, 16 days had no session.");
-  expect(story.facts).toEqual([["Busiest day", "Tuesday 13 October, 11 sessions"], ["Busiest hour", "15:00 to 16:00"], ["Time", "1 h"], ["Started by another agent", "2 sessions"]]);
+  expect(story.about).toBe("October was your busiest month. In August you took 16 days off. Agents worked for 1 h.");
+  expect(story.facts).toEqual([["Busiest day", "Tuesday 13 October, 11 sessions"], ["Busiest hour", "15:00 to 16:00"], ["Started by another agent", "2 sessions"]]);
   const squares = squaresOf(all, 2026, now);
   expect(squares[0]).toMatchObject({ row: 3, column: 0 });
   expect(squares[4]).toMatchObject({ row: 0, column: 1 });
@@ -125,7 +128,7 @@ test("days that nobody counted are not empty days", () => {
   const known = squaresOf(all, 2026, now).filter(({ unknown }) => !unknown);
   expect([known[0]!.day, known.at(-1)!.day]).toEqual([160, 181]);
   // June and July are not whole, so nobody can say how many days were free.
-  expect(storyOf(all, 2026, now).about).toBe("June was the busiest month.");
+  expect(storyOf(all, 2026, now).about).toBe("June was your busiest month.");
   expect(yearsSince(new Date(2024, 3, 1).getTime(), now)).toEqual([2026, 2025, 2024]);
   expect(yearsSince(null, now)).toEqual([]);
 });

@@ -57,7 +57,7 @@ export function YearReview({ year, servers, answers, colors, icon, now }: { year
         <Bars title="Projects" counts={all.projects} sign={(name) => { const { letters, colour } = badge(name); return <span className={`badge colour-${colour}`} aria-hidden>{letters}</span>; }} />
         <Bars title="Servers" counts={all.servers} sign={(name) => <Icon name={servers.some((server) => server.key === "" && server.name === name) ? "laptop" : "server"} />} />
       </div>
-      <p className="usage-note">{[...(all.since !== null && all.since > new Date(year, 0, 2).getTime() ? [`Counted since ${new Date(all.since).toLocaleDateString("en-GB", { day: "numeric", month: "long" })}.`] : []), ...notes, "Made from the records on your own computers. Nothing leaves them."].join(" ")}</p>
+      <p className="usage-note">{[...(all.since !== null && all.since > new Date(year, 0, 2).getTime() ? [`Counted since ${new Date(all.since).toLocaleDateString("en-GB", { day: "numeric", month: "long" })}.`] : []), ...notes, "Built from the records on your own computers. Nothing is uploaded."].join(" ")}</p>
       {saving && <SaveDialog all={all} year={year} now={now} colors={colors} close={() => setSaving(false)} />}
     </section>
   );

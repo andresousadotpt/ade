@@ -306,9 +306,12 @@ async function pageChecks(): Promise<void> {
     "DATABASE_URL=postgres://made-up:four@localhost/shop", "REDIS_URL=redis://localhost:6379", "LOG_LEVEL=info", "PORT=3000", "STRIPE_KEY=sk_live_made_up",
     "NODE_OPTIONS=--inspect", "SESSION_SECRET='made up for this check'", "WHAT IS THIS", "API_URL=$HOST/api", "",
   ].join("\n");
-  await page.setInputFiles(id("import-file"), { name: ".env.local", mimeType: "text/plain", buffer: Buffer.from(file) });
+  mkdirSync(join(folder, "import/acme-api"), { recursive: true });
+  writeFileSync(join(folder, "import/acme-api/.env.local"), file);
+  await page.setInputFiles(id("import-file"), join(folder, "import/acme-api/.env.local"));
   const lines = page.locator(id("import-row"));
   await until("the file is read", async () => (await lines.count()) === 8);
+  check("it says where the file is", /From acme-api\/\.env\.local on This (Mac|computer)/.test(await textOf(page, dialog)), await textOf(page, dialog));
   const ticked = () => lines.evaluateAll((all) => all.filter((e) => e.querySelector<HTMLInputElement>("input[type=checkbox]")!.checked).map((e) => e.getAttribute("data-name")).join());
   check("a live key and a refused name have no tick", (await ticked()) === "DATABASE_URL,REDIS_URL,LOG_LEVEL,PORT,SESSION_SECRET,API_URL", await ticked());
   check("harmless names start as plain", (await lines.evaluateAll((all) => all.filter((e) => e.querySelector<HTMLInputElement>('input[value="plain"]')?.checked).map((e) => e.getAttribute("data-name")).join())) === "LOG_LEVEL,PORT");

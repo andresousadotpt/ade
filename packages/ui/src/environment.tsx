@@ -80,7 +80,8 @@ export function EnvironmentPage({ servers, book }: { servers: Server[]; book: Kn
     };
   };
 
-  const visible = project === undefined ? all : all.filter((variable) => variable.project === null || choiceOf(choices, variable)?.key === project);
+  // By name, and the secrets first.
+  const visible = (project === undefined ? all : all.filter((variable) => variable.project === null || choiceOf(choices, variable)?.key === project)).toSorted((a, b) => Number(a.kind === "plain") - Number(b.kind === "plain"));
   const away = onlyAway(several ? servers : [home], all, shared).filter(({ server }) => several || server !== home);
   const problem = failed || [...[...problems].map(([key, problem]) => (several ? `${serverName(servers.find((server) => server.key === key))}: ${problem}` : problem)), ...(unread ? [`ADE can't tell which computers have a copy. ${unread}`] : [])].join(". ");
   const uses = servers.flatMap(({ key }) => (answers.get(key)?.uses ?? []).map((use) => ({ key, use }))).sort((a, b) => b.use.at - a.use.at).slice(0, MOST_USES);

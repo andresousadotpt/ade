@@ -1,4 +1,4 @@
-import type { Allowed, Run, Scheduled, Server } from "@ade/client";
+import type { Agent as AgentOf, Allowed, Run, Scheduled, Server } from "@ade/client";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AgentIcon } from "./agent-icon.tsx";
 import { closeSchedules, openSession, showSchedules, type SchedulesPage } from "./app.ts";
@@ -206,7 +206,7 @@ function Detail({ at: { server, one }, waits, edit, load, close }: { at: At; wai
         {unread && !away && <p className="error" role="alert">{shown(unread)}</p>}
         {runs && runs.length > 0 && (
           <ul className="schedule-runs" aria-label="History" data-testid="schedule-runs">
-            {foldRuns(runs).map((line) => <LineRow key={line.runs.at(-1)!.id} line={line} one={one} waits={waits} now={now} away={away} allow={setAllowing} />)}
+            {foldRuns(runs).map((line) => <LineRow key={line.runs.at(-1)!.id} line={line} one={one} agent={agent} waits={waits} now={now} away={away} allow={setAllowing} />)}
           </ul>
         )}
       </div>
@@ -216,7 +216,7 @@ function Detail({ at: { server, one }, waits, edit, load, close }: { at: At; wai
   );
 }
 
-function LineRow({ line, one, waits, now, away, allow }: { line: Line; one: Scheduled; waits: Waits; now: number; away: boolean; allow: (run: Run) => void }) {
+function LineRow({ line, one, agent, waits, now, away, allow }: { line: Line; one: Scheduled; agent: AgentOf | undefined; waits: Waits; now: number; away: boolean; allow: (run: Run) => void }) {
   const [open, setOpen] = useState(false);
   const [run] = line.runs as [Run, ...Run[]];
   const row = (run: Run, title: string, about: string, more?: React.ReactNode) => {
@@ -226,12 +226,14 @@ function LineRow({ line, one, waits, now, away, allow }: { line: Line; one: Sche
     const isNew = run.wanted && !one.commands.some((known) => JSON.stringify([known.command, known.names]) === JSON.stringify([run.wanted!.command, run.wanted!.names]));
     return (
       <li key={run.id} data-testid="schedule-run-line" data-state={run.state}>
-        <span className={`schedule-sign ${over ? "" : tone}`}><Icon name={icon} /></span>
+        <span className={`schedule-sign ${over ? "" : tone}`}>{run.state === "news" ? <AgentIcon name={agent?.name ?? one.setup.agent.name} icon={agent?.icon} /> : <Icon name={icon} />}</span>
         <div><p>{title}</p><small>{about}</small></div>
-        {isLoud && <span className={`status ${over ? "" : tone}`}><span>{over ? "You looked after it" : words}</span></span>}
-        {isNew && <button type="button" className="secondary" data-testid="schedule-allow" disabled={away} onClick={() => allow(run)}>Allow from now on</button>}
-        {run.session && <button type="button" className="secondary" data-testid="schedule-session" onClick={() => openSession(run.session!)}>Open session</button>}
-        {more}
+        {(isLoud || run.session || isNew || more) && <div className="schedule-actions">
+          {isLoud && <span className={`status ${over ? "" : tone}`}><span>{over ? "You looked after it" : words}</span></span>}
+          {isNew && <button type="button" className="secondary" data-testid="schedule-allow" disabled={away} onClick={() => allow(run)}>Allow from now on</button>}
+          {run.session && <button type="button" className="secondary" data-testid="schedule-session" onClick={() => openSession(run.session!)}>Open session</button>}
+          {more}
+        </div>}
       </li>
     );
   };

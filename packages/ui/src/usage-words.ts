@@ -123,7 +123,7 @@ export function metricWords(value: number | null, metric: Metric, currency: stri
 /** What there is to choose: nobody can look at a chart of gaps. */
 export const metricsOf = ({ total }: All): Metric[] => [...(total.costs.length > 0 ? ["cost" as const] : []), ...(total.tokens !== null ? ["tokens" as const] : []), "time"];
 export const METRICS: Record<Metric, { name: string; title: string; about: string }> = {
-  cost: { name: "Cost", title: "at list prices", about: "The agents work this out. It is not your bill." },
+  cost: { name: "Cost", title: "at API prices", about: "What the agents say that these tokens cost at list prices. Not your bill." },
   tokens: { name: "Tokens", title: "tokens", about: "New and cached ones together." },
   time: { name: "Time", title: "of work", about: "From your message to the end of the work, without the time in which it waited for you." },
 };
@@ -143,15 +143,16 @@ export function gapWords(agents: All["agents"]): string[] {
 export type Axis = { top: number; ticks: number[] };
 const STEPS = [1, 2, 2.5, 5, 10];
 const MINUTE_STEPS = [1, 2, 5, 10, 15, 30, 60];
-/** Two even steps from zero. The top is never lower than the highest bar. */
+/** Even steps from zero. The highest bar fills the height, or the second step when that is higher. */
 export function axisOf(most: number, metric: Metric): Axis {
   const half = Math.max(most, metric === "time" ? 2 * MINUTE : metric === "tokens" ? 2 : 0.02) / 2;
   const nice = (wanted: number) => {
     const unit = 10 ** Math.floor(Math.log10(wanted));
-    return STEPS.find((step) => step * unit >= wanted * 0.999_999)! * unit;
+    return STEPS.findLast((step) => step * unit <= wanted * 1.000_001 && (metric === "cost" || Number.isInteger(step * unit)))! * unit;
   };
-  const step = metric !== "time" ? nice(half) : half <= HOUR ? MINUTE_STEPS.find((minutes) => minutes * MINUTE >= half)! * MINUTE : nice(half / HOUR) * HOUR;
-  return { top: step * 2, ticks: [0, step, step * 2] };
+  const step = metric !== "time" ? nice(half) : half <= HOUR ? MINUTE_STEPS.findLast((minutes) => minutes * MINUTE <= half)! * MINUTE : nice(half / HOUR) * HOUR;
+  const top = half * 2;
+  return { top, ticks: Array.from({ length: Math.floor((top / step) * 1.000_001) + 1 }, (_, i) => step * i) };
 }
 export function tickWords(value: number, metric: Metric, currency: string | undefined): string {
   if (metric === "time") return value === 0 ? "0" : timeWords(value);
@@ -238,11 +239,11 @@ export function storyOf(all: WholeYear, year: number, now: number): Story {
   const facts: Story["facts"] = [];
   if (day !== undefined) facts.push(["Busiest day", `${new Date(year, 0, day + 1).toLocaleDateString("en-GB", { weekday: "long", day: "numeric", month: "long" }).replace(",", "")}, ${many(all.days[day]!, "session")}`]);
   if (hour !== undefined) facts.push(["Busiest hour", `${two(hour)} to ${two(hour + 1)}`]);
-  facts.push(["Time", timeWords(all.ms)]);
-  if (all.helpers > 0) facts.push(["Started by another agent", many(all.helpers, "session")]);
+  // Three facts stand above the three lists.
+  facts.push(all.helpers > 0 ? ["Started by another agent", many(all.helpers, "session")] : ["Time", timeWords(all.ms)]);
   return {
     title: `${many(all.sessions, "session")} on ${many(active, "day")}`,
-    about: [month !== undefined && `${MONTHS[month]} was the busiest month.`, quiet !== undefined && free[quiet]! >= MANY_FREE && `In ${MONTHS[quiet]}, ${free[quiet]} days had no session.`].filter(Boolean).join(" "),
+    about: [month !== undefined && `${MONTHS[month]} was your busiest month.`, quiet !== undefined && free[quiet]! >= MANY_FREE && `In ${MONTHS[quiet]} you took ${free[quiet]} days off.`, all.helpers > 0 && `Agents worked for ${timeWords(all.ms)}.`].filter(Boolean).join(" "),
     facts,
   };
 }

@@ -164,6 +164,18 @@ try {
   await page.click(`${named("variable", "IMPORTED_ONE")} ${id("variable-remove")}`);
   await page.click(id("variable-remove-sure"));
   await until("a deleted one goes away there", async () => (await on(mini, "IMPORTED_ONE")) === undefined);
+
+  // An agent there asks
+  await mini.ask("POST", "/sessions", { agent: "pretend", folder: join(folder, "mac-mini-work/acme-api"), text: "secret MAPS_KEY" });
+  await page.click(id("rail-sessions"));
+  await page.locator(".session", { hasText: "MAPS_KEY" }).click();
+  await until("the card says where the value is saved", async () => (await count(page, id("secret-server"))) === 1 && (await textOf(page, id("secret-server"))) === "On mac-mini");
+  await shot(page, "8-value-card");
+  await page.click(id("secret-decline"));
+  await mini.ask("POST", "/sessions", { agent: "pretend", folder: join(folder, "mac-mini-work/acme-api"), text: "with-secret IMPORTED_TWO pnpm db:migrate" });
+  await page.locator(".session", { hasText: "IMPORTED_TWO" }).click();
+  await until("and the one for a command who asks", async () => (await count(page, id("command-card"))) === 1 && (await textOf(page, id("command-card"))).includes("Agent of mac-mini on mac-mini is asking."));
+  await shot(page, "9-command-card");
   check("the lost server keeps what it had", (await at(hetzner)).length === 4, (await at(hetzner)).map(({ name }) => name).join());
 } catch (error) {
   check("the run reached its end", false, String(error));

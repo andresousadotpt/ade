@@ -13,6 +13,8 @@ export type Shell = {
   server: (machine: string) => Promise<Endpoint | { refused: true }>;
   leaveServer: (machine: string) => Promise<void>;
   pickFolder: () => Promise<string | null>;
+  /** The name of the folder of a file, or nothing. */
+  folderOf: (file: File) => string;
   openLink: (address: string) => Promise<boolean>;
   setTextSize: (size: "small" | "normal" | "large") => void;
   notify: (notice: { sessionId: string; title: string; state: "approval" | "question" | "value" | "command" | "proposal" | "done" | "left" }) => void;

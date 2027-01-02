@@ -62,7 +62,7 @@
 .year-levels { display: flex; flex-wrap: wrap; gap: 4px 16px; margin-block: 12px 28px; padding: 0; list-style: none; font-size: 13px; line-height: 20px; color: var(--dim); }
 .year-levels li { display: flex; align-items: center; gap: 6px; }
 .year-levels i { width: 13px; height: 13px; border-radius: 2px; }
-.year-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(200px, 1fr)); gap: 16px 24px; margin-block: 0 28px; }
+.year-facts { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 16px 48px; margin-block: 0 28px; }
 .year-lists { display: grid; grid-template-columns: repeat(auto-fit, minmax(260px, 1fr)); gap: 24px 48px; margin-bottom: 24px; }
 .year-lists h3 { margin: 0 0 8px; font-size: 14px; line-height: 22px; font-weight: 600; }
 .year-lists ul { display: grid; gap: 10px; margin: 0; padding: 0; list-style: none; }

@@ -98,4 +98,4 @@ A session counts once in each sum, on however many days it was used.
 - One bar for each day, with a color for each agent. It can show cost, tokens or time. An agent keeps its color. After eight agents, the others are together.
 - Tables of projects, sessions, agents, models and days.
 - The same agent or project on several servers is one line. They are compared by their names.
-- **Year in review** is always of all servers. It has one square for each day, the busiest day, month and hour, and the agents, projects and servers. **Save as image** makes a picture on your computer. Names of projects are only in it when you turn them on, and the names of servers, too.
+- **Year in review** is always of all servers. It has one square for each day, the busiest day, month and hour, and the agents, projects and servers. **Save as image** makes a picture on your computer. Names of projects are only in it when you turn them on, and the names of servers, too. A month with many days without a session is called days off.

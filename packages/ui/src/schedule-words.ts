@@ -73,7 +73,7 @@ const PAUSED = { you: "Paused", failures: "Paused after 3 bad runs", ended: "End
 export const needsYou = ({ last, working }: Scheduled, waits: boolean | undefined): boolean => !working && last?.state === "needs_you" && waits !== false;
 export function markOf(one: Scheduled, waits: boolean | undefined): Mark {
   if (one.working) return RESULTS.working;
-  if (one.paused) return { words: PAUSED[one.paused], icon: "pause", tone: one.paused === "failures" ? "needs_you" : "" };
+  if (one.paused) return { words: PAUSED[one.paused], icon: "pause", tone: "" };
   if (one.last?.state === "needs_you" && waits === false) return { words: "You looked after it", icon: "check", tone: "" };
   return one.last ? RESULTS[one.last.state] : { words: "Not run yet", icon: "clock", tone: "" };
 }

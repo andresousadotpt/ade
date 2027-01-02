@@ -159,6 +159,11 @@ button[aria-disabled] { opacity: 0.4; }
 .question-body h2 { font-size: 14px; line-height: 22px; font-weight: 600; }
 .question-body h2 small { margin-left: 6px; font-size: 13px; font-weight: 400; color: var(--dim); }
 .question-message { color: var(--dim); }
+.value-asks { display: flex; align-items: center; gap: 12px; }
+.value-asks > div { flex: 1; min-width: 0; }
+.value-asks > .agent { flex: none; border-radius: 9px; font-size: 16px; }
+.value-places { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 14px; }
+.value-places > span { color: var(--dim); }
 .question-option { display: flex; gap: 12px; padding: 9px 12px; border: 1px solid var(--border); border-radius: 8px; overflow-wrap: anywhere; }
 .question-option:hover { background: #1f1f1f; }
 .question-option:has(input:checked) { border-color: #8e8e8e; background: var(--control); }

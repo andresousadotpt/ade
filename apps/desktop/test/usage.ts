@@ -89,7 +89,7 @@ try {
   for (const days of [7, 90, 30]) {
     const turns = inTime(both, days);
     await page.click(`${id("usage-days")}[data-days="${days}"]`);
-    const headline = `${dollars(add(turns, ({ cost }) => cost))} at list prices`;
+    const headline = `${dollars(add(turns, ({ cost }) => cost))} at API prices`;
     await until(`the cost of ${days} days adds up`, async () => (await textOf(page, id("usage-headline"))) === headline);
     check("there is a bar for each day", (await count(page, id("usage-bar"))) === days);
   }
@@ -131,7 +131,7 @@ try {
 
   // One server
   await page.click(`${id("usage-server")}[data-name="mac-mini"]`);
-  const own = `${dollars(add(inTime(there, 30), ({ cost }) => cost))} at list prices`;
+  const own = `${dollars(add(inTime(there, 30), ({ cost }) => cost))} at API prices`;
   await until("one server has its own sum", async () => (await textOf(page, id("usage-headline"))) === own);
   await page.click(id("usage-all"));
 
@@ -166,7 +166,7 @@ try {
   const days = new Set(inYear(both).map(({ day }) => day)).size;
   await until("the year adds up", async () => (await textOf(page, id("year-title"))) === `${sessions} sessions on ${days} days`, 30_000);
   check("each day with work has a square", (await count(page, id("year-day"))) === days);
-  check("the free days are noticed", (await textOf(page, id("year-about"))).includes("In August,"), await textOf(page, id("year-about")));
+  check("the free days are noticed", (await textOf(page, id("year-about"))).includes("In August you took "), await textOf(page, id("year-about")));
   await shot(page, "4-year");
 
   // The picture

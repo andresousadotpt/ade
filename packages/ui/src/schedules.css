@@ -12,10 +12,12 @@
 .schedule-week { margin: 20px 0 0; line-height: 22px; }
 .schedule-runs { margin: 20px 0 0; padding: 0; border: 1px solid var(--border); border-radius: 12px; list-style: none; background: var(--raised); }
 .schedule-runs li { display: flex; flex-wrap: wrap; align-items: center; gap: 12px; min-height: 52px; padding: 7px 12px 7px 14px; }
-.schedule-runs li > div { flex: 1 1 240px; min-width: 0; }
+.schedule-runs li > div { flex: 1 1 200px; min-width: 0; }
 .schedule-runs p { margin: 0; line-height: 18px; overflow-wrap: anywhere; }
 .schedule-runs small { display: block; font-size: 13px; line-height: 18px; color: var(--dim); overflow-wrap: anywhere; }
-.schedule-runs li > :is(button, .status) { flex: none; }
+.schedule-runs li > .schedule-actions { display: flex; flex: none; align-items: center; gap: 12px; margin-left: auto; }
+.schedule-actions > * { flex: none; }
+.schedule-actions > .status > span { color: var(--dim); }
 .schedule-sign { display: grid; flex: none; color: var(--dim); }
 .schedule-sign.needs_you { color: var(--warning); }
 .schedule-sign.error { color: var(--error); }

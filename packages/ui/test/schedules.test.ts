@@ -37,7 +37,7 @@ describe("the state of a schedule", () => {
     expect(markOf(one({}), undefined).words).toBe("Not run yet");
     expect(markOf(one({ last: run({}) }), undefined).words).toBe("Has news");
     expect(markOf(one({ last: run({}), working: true }), undefined).words).toBe("Running");
-    expect(markOf(one({ last: run({ state: "failed" }), paused: "failures" }), undefined).words).toBe("Paused after 3 bad runs");
+    expect(markOf(one({ last: run({ state: "failed" }), paused: "failures" }), undefined)).toMatchObject({ words: "Paused after 3 bad runs", tone: "" });
     expect(markOf(one({ paused: "ended" }), undefined).words).toBe("Ended");
   });
   it("should need the user until they wrote in the session", () => {

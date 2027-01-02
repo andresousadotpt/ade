@@ -2,7 +2,7 @@ import type { Environment, Server, Variable } from "@ade/client";
 import { VariablesExist } from "@ade/client";
 import { useEffect, useMemo, useRef, useState, type ClipboardEvent, type DragEvent, type FormEvent, type ReactNode } from "react";
 import { choiceOf, clientsWith, idFor, thereAlready, unsureWith, whyNot, type Choice, type Spread } from "./all-variables.ts";
-import { isMac } from "./app.ts";
+import { computer, isMac } from "./app.ts";
 import { client } from "./core.ts";
 import { nameWithKey } from "./backup-names.ts";
 import { Dialog } from "./dialog.tsx";
@@ -175,7 +175,7 @@ function VariableDialog({ book, first, variable, close, finish }: DialogProps & 
   const enter = () => form.current!.requestSubmit();
   const onlyExists = doubt?.every(({ id }) => id === "exists") === true;
   const title = doubt ? doubt[0]!.title : !variable ? "Add a variable" : variable.kind === "secret" || broken ? `Replace ${variable.name}` : `Edit ${variable.name}`;
-  const about = doubt ? (variable?.name ?? typedName()) : variable ? `${variable.kind === "secret" ? "Secret" : "Plain variable"} for ${where(variable)}` : alone ? "ADE keeps it on this computer" : "Sealed for the servers that you choose, before it leaves this app";
+  const about = doubt ? `${variable?.name ?? typedName()} is for ${(variable ? variable.environment : environment) ?? "development and staging"}` : variable ? `${variable.kind === "secret" ? "Secret" : "Plain variable"} for ${where(variable)}` : alone ? "ADE keeps it on this computer" : "Sealed for the servers that you choose, before it leaves this app";
   const others = book.servers.filter((server) => !(variable ? [...variable.on, ...variable.sealedFor].some((one) => one.server.key === server.key) : servers.some(({ key }) => key === server.key)));
   const plain = variable?.value ?? "";
   return (
@@ -347,7 +347,9 @@ function ImportDialog({ book, first, close }: DialogProps) {
   const open = (file: File | undefined) => {
     if (!file) return;
     if (file.size > LARGEST) return setProblem("This file is too large for a .env file");
-    file.text().then((text) => take(text, shown(file.name)), () => setProblem("The file could not be read"));
+    const folder = window.ade!.folderOf(file);
+    const from = `${folder && `${shown(folder)}/`}${shown(file.name)} on ${computer}`;
+    file.text().then((text) => take(text, from), () => setProblem("The file could not be read"));
   };
   const paste = (event: ClipboardEvent) => {
     event.preventDefault();

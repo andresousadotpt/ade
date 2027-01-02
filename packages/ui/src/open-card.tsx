@@ -1,13 +1,15 @@
 import type { CommandAnswer, CommandRow, Place, SecretRow } from "@ade/client";
 import { memo, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from "react";
+import { AgentIcon, useAgent } from "./agent-icon.tsx";
 import { AboutValues } from "./cautions.tsx";
-import { client, entry, useSession } from "./core.ts";
+import { client, entry, useServer, useServers, useSession } from "./core.ts";
 import { Back, Doubts } from "./doubts.tsx";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { PlaceMenu } from "./place-menu.tsx";
 import { ProposalCard } from "./proposal-card.tsx";
 import { QuestionCard } from "./question.tsx";
+import { serverName } from "./server-words.ts";
 import { useAgentName, useCard } from "./use-card.ts";
 import { useClickGuard } from "./use-click-guard.ts";
 import { useRead } from "./use-read.ts";
@@ -26,6 +28,13 @@ export const OpenCard = memo(function OpenCard({ sessionId }: { sessionId: strin
     : row.type === "proposal" ? <ProposalCard key={key} sessionId={sessionId} row={row} />
     : <CommandCard key={key} sessionId={sessionId} row={row} />;
 });
+
+/** The name of its server, when there are several. */
+function useWhere(sessionId: string): string | undefined {
+  const server = useServer(sessionId);
+  const several = useServers().length > 1;
+  return server && (several || server.key !== "") ? serverName(server) : undefined;
+}
 
 /** What a card that answers the server needs. */
 function useAnswer(sessionId: string, rowId: string) {
@@ -49,6 +58,7 @@ function SecretCard({ sessionId, row }: { sessionId: string; row: SecretRow }) {
   const field = useRef<Field>(null);
   const counts = useClickGuard(card, ".question-actions button", doubt);
   const name = words(row.name);
+  const on = useWhere(sessionId);
 
   const send = (result: "saved" | "session", sure = false) => {
     const { value } = field.current!;
@@ -78,13 +88,16 @@ function SecretCard({ sessionId, row }: { sessionId: string; row: SecretRow }) {
         {row.usedFor && <pre className="ask-detail code-order">{words(row.usedFor)}</pre>}
         <div className="value-label">Value</div>
         <ValueField field={field} secret testId="secret-value" off={sending !== undefined} changed={() => setProblem("")} enter={() => { if (!off) send("saved"); }} />
-        <div><PlaceMenu testId="secret-place" project={row.project} environment={row.environment} place={place} change={setPlace} disabled={sending !== undefined} /></div>
+        <div className="value-places">
+          <PlaceMenu testId="secret-place" project={row.project} environment={row.environment} place={place} change={setPlace} disabled={sending !== undefined} />
+          {on !== undefined && <span className="with-icon" data-testid="secret-server"><Icon name="server" />On {on}</span>}
+        </div>
         <p className="form-note">{agent} is told only that the variable exists. Commands you approve can use the value, and code they run could reveal it, so use a test value.</p>
         <p className="form-note error" role="alert" data-testid="secret-problem">{problem}</p>
       </div>
       {doubt ? (
         <>
-          <div className="question-body" role="alert"><h2>{doubt.found[0]!.title}</h2><Doubts doubts={doubt.found} /></div>
+          <div className="question-body" role="alert"><h2>{doubt.found[0]!.title}</h2><p className="question-message">{name} is for {row.environment}</p><Doubts doubts={doubt.found} /></div>
           <div className="question-actions to-end">
             <button type="button" className="refuse" data-testid="secret-anyway" disabled={off} onClick={guarded(() => send(doubt.result, true))}>{sending !== undefined ? "Sending" : doubt.result === "saved" ? "Save anyway" : "Use it anyway"}</button>
             <Back words="Use another value" testId="secret-another" back={() => { setDoubt(undefined); requestAnimationFrame(() => field.current?.focus()); }} />
@@ -111,6 +124,8 @@ function CommandCard({ sessionId, row }: { sessionId: string; row: CommandRow })
   // Changes on disk while the card is open are something new to decide on.
   const session = useSession(sessionId);
   const link = session?.link ?? undefined;
+  const logo = useAgent(session?.agent, sessionId);
+  const on = useWhere(sessionId);
   // In a session of a link, the other server asks.
   const agent = link ? words(link.name) : own;
   const changes = session?.changes ?? null;
@@ -131,7 +146,7 @@ function CommandCard({ sessionId, row }: { sessionId: string; row: CommandRow })
   return (
     <section ref={card} className="question-card value-card" data-testid="command-card" data-row-id={row.id} aria-label={link ? `${agent} wants to use this server` : `${agent} wants to run a command`}>
       <div className="question-body">
-        <div>
+        <div className={link ? undefined : "value-asks"}>
           {link ? (
             <>
               <h2>{helper ? `Let ${words(helper.name)} work here for ${agent}?` : isFile ? <>Let {agent} write <span className="code-order">{words(row.write!)}</span>?</> : `Let ${agent} run this here?`}</h2>
@@ -139,8 +154,11 @@ function CommandCard({ sessionId, row }: { sessionId: string; row: CommandRow })
             </>
           ) : (
             <>
-              <h2>Run this with <span className="code-order">{words(list(row.names))}</span>?</h2>
-              <p className="question-message">{agent} is asking. It uses the {many ? "values" : "value"} for {row.environment}</p>
+              <AgentIcon name={own} icon={logo?.icon} size={36} />
+              <div>
+                <h2>Run this with <span className="code-order">{words(list(row.names))}</span>?</h2>
+                <p className="question-message">{agent}{on !== undefined && ` on ${on}`} is asking. It uses the {many ? "values" : "value"} for {row.environment}</p>
+              </div>
             </>
           )}
         </div>

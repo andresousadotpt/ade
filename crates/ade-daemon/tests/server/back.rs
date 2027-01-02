@@ -327,6 +327,19 @@ async fn files_that_nobody_noted_should_stay() {
 }
 
 #[tokio::test]
+async fn a_project_without_a_commit_should_get_nothing_from_ade() {
+    let home = Home::new(&[]);
+    let project = home.project();
+    git(&project, &["init", "-q", "-b", "main"]);
+    let mut chat = home.start("The first one").await;
+    chat.done().await;
+    say(&mut chat, "The second one").await;
+    let shown = show(&chat, row_of(&chat, "The second one"));
+    assert!(shown["files"].is_null(), "{shown}");
+    assert!(git(&project, &["count-objects"]).starts_with("0 objects"));
+}
+
+#[tokio::test]
 async fn nothing_to_put_back_should_be_said() {
     let home = Home::new(&[]);
     repository(&home);

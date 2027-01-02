@@ -119,11 +119,19 @@ pub async fn note(agents: Arc<Agents>, folder: PathBuf) -> Option<Noted> {
     let made = async {
         tokio::join!(
             code::snapshot(&folder, search, &index),
-            note_hidden(&folder)
+            find_hidden(&folder)
         )
     };
-    let made = tokio::time::timeout(NOTE_TIME, made).await.ok()?;
-    let (snapshot, hidden) = (made.0.ok()?, made.1.ok()??);
+    let both = async {
+        let made = made.await;
+        let (snapshot, (git, hidden)) = (made.0.ok()?, made.1.ok()??);
+        // Not before, so that nothing is left in a project that can't have a snapshot.
+        let write = ["hash-object", "-w", "--stdin"];
+        let written = git.ask(write, Some(hidden.as_flattened()), 1024).await;
+        let written = String::from_utf8_lossy(&written.ok()?).trim().to_owned();
+        Some((snapshot, written))
+    };
+    let (snapshot, hidden) = tokio::time::timeout(NOTE_TIME, both).await.ok()??;
     if snapshot.left.len() > MAX_LEFT {
         return None;
     }
@@ -140,8 +148,8 @@ pub async fn note(agents: Arc<Agents>, folder: PathBuf) -> Option<Noted> {
     })
 }
 
-/// Writes down what a commit of everything doesn't have. Nothing when that is too much.
-async fn note_hidden(folder: &Path) -> Result<Option<String>, Problem> {
+/// What a commit of everything doesn't have, and Git to write it down. Nothing when that is too much.
+async fn find_hidden(folder: &Path) -> Result<Option<(Git, Vec<Sum>)>, Problem> {
     let git = Git::new(folder, TIME).await?;
     let Some(place) = git.place().await? else {
         return Ok(None);
@@ -170,9 +178,7 @@ async fn note_hidden(folder: &Path) -> Result<Option<String>, Problem> {
     if all.len() > MAX_HIDDEN {
         return Ok(None);
     }
-    let write = ["hash-object", "-w", "--stdin"];
-    let written = git.ask(write, Some(all.as_flattened()), 1024).await?;
-    Ok(Some(String::from_utf8_lossy(&written).trim().to_owned()))
+    Ok(Some((git, all)))
 }
 
 /// The files that Git was told not to look at, and that are there. People do that with settings

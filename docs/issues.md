@@ -72,6 +72,8 @@ END 5f0c…
 
 The word after BEGIN and END is new each time, so the text can't end itself. The server makes hidden characters visible once more.
 
+Only words of ADE and names of accounts are in the line of a part. The file that a comment is about, such as "About src/a.ts, line 7:", begins the text below it. The checks of a fork are called "of code from another project", because its author chooses what they say.
+
 ### What the server does in a guarded session
 
 | Rule | How |
@@ -153,16 +155,19 @@ After a pull request is made, somebody has to look again and tell the agent what
 
 | | When it is news |
 | --- | --- |
-| Comments | New ones since the start, of members of the project. Not those of the account itself: the agent could have written them with `gh`, and would answer itself |
+| Comments | New ones since the start, of members of the project. Not those of the account itself: the agent could have written them with `gh`, and would answer itself. An older one that somebody changed is not new |
 | Checks that failed | When nothing of that commit runs any more, or 15 minutes after the first failure. Each one once. Those that failed before the start count, too |
 | Conflicts | When they come. Also those from before the start |
 
 - **Comments of other people stay away from the agent.** Anybody can write one, and each message costs money. The line above the message box says how many wait, and the user can choose them on the page of the request. Before the start, the user can tick **Also comments of people outside the project**.
-- All that is new goes in **one message, and only when the session has nothing else to do:** its turn is over, no message waits, and no limit was reached. Until then it is collected. At most 10 messages in 24 hours.
+- All that is new goes in **one message, and only when the session has nothing else to do:** its turn is over, no message waits, and no limit was reached. Until then it is collected. At most 10 messages in 24 hours. The server of the session counts them, too. After you stopped a turn, the next news starts one again.
+- When the answer of another server gets lost, ADE sends exactly the same message again until the answer is clear, and nothing else before that. So each comment comes once.
+- The title, the branch and what the checks say go along, also when a stranger wrote them. They have that name. The dialog says so.
+- ADE reads up to 2,000 comments of each list at a time. When there are more, the line says that it can't read all.
 - The message is from ADE, with the same rules as any [text from outside](#text-from-outside). So **the session asks before each command from then on, for good.** The dialog says so before the start. An agent without a mode that asks can't be watched for.
 - The words of the task are fixed, and have only numbers in them. They tell the agent to propose what it wants to push or to answer. It gets no right to do that.
 - The [usage limits](settings.md#usage-limits) of the server count, because nobody is there.
-- **It ends** when the request is merged or closed, after 7 days without news, when the session is settled or deleted, when the account is disconnected, or with **Stop**. The line says why, until the user closes it.
+- **It ends** when the request is merged or closed, after 7 days without news, when the session is settled or deleted, when the account is disconnected, when another request has its name, or with **Stop**. In a copy of the data, all of them end, because the first one goes on. The line says why, until the user closes it.
 
 **Who does what.** The server on the computer with the accounts looks, and keeps what it has seen. So it looks only while that server runs: on a Mac as long as the app is open, or always when it is [installed](install.md). The token stays there. The server of the session gets the text and decides if it starts something. A server that doesn't know this yet is refused at the start.
 
@@ -173,8 +178,9 @@ type CodeWatch = {
   everyone: boolean                                     // also comments of people outside the project
   since: number; lookedAt: number | null; toldAt: number | null
   others: number                                        // comments that the agent didn't get
-  problem: string | null                                // why it waits, in words of ADE
-  ended: "merged" | "closed" | "quiet" | "settled" | "gone" | "account" | null
+  problem: string | null                                // why it waits. Words of another server have its name
+  ended: "merged" | "closed" | "quiet" | "settled" | "gone" | "account"
+       | "replaced" | "copied" | null
 }
 ```
 
@@ -183,7 +189,7 @@ type CodeWatch = {
 | `GET /code/watches` | `{watches: CodeWatch[]}` |
 | `POST /code/watches` | `{session, machine, account, project, number, everyone}`. Looks at the request first. `{watch}`. At most 10 that have not ended, and one for each session: a second one takes its place |
 | `POST /code/watches/:id/stop` | `{ok: true}`. Also takes an ended one out of the list |
-| `POST /sessions/:id/news` | For the server that looks. `{outside: Outside \| null, comments, checks: number, conflicts: boolean}`. Without `outside`, it only says if it would take it. `{ok: true}`. `409`: later, with the reason. `410`: the session is settled. The same news twice start one turn |
+| `POST /sessions/:id/news` | For the server that looks. `{outside: Outside \| null, comments, checks: number, conflicts: boolean}`. Without `outside`, it only says if it would take it. `{ok: true}`. `409`: later, with the reason. `410`: the session is settled. `503`: not clear. The same news twice start one turn |
 
 The first three are on the same port as the accounts, with the same rules. Desktop apps get `{type: "code"}` after a change. The last one is not for a phone.
 
@@ -222,6 +228,8 @@ After that, the builder found one more of the same kind as 2: objects that are n
 It held: the guard of a session through a restart, a second try and "Send now". The tool token of an agent at seven of the new requests. The line with the end of a text. No second send after an unclear answer, and no way in for phones, both from reading only.
 
 Not checked: real accounts and code hosts, a Mac, and other versions of Git than 2.43.
+
+**Watching a request** had its own review, on 2 January 2027. It found no way for a stranger's comment into a session that doesn't ask, or for the token out. Of its 18 findings, 5 were medium: a lost answer could send comments again and pass the limit of 10 messages, a title or check of a stranger had no name, a file name could look like words of ADE, a copy of the data watched too, and news set back the counts that stop endless turns. All are fixed, and its 28 tests stay. Not checked: a real code host, a pretend GitLab with these attacks, and accounts of `gh` and `glab` that watch.
 
 ## Checks
 

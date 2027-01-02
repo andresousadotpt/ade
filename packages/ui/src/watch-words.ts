@@ -37,9 +37,11 @@ export function watchWords({ item, problem, ended }: Pick<CodeWatch, "item" | "p
     case null: return problem === null ? `Watching ${name}` : `Watching ${name}. ${showHidden(problem).text}`;
     case "merged": return `${name} is merged`;
     case "closed": return `${name} is closed`;
-    case "quiet": return `ADE stopped watching ${name}, because nothing was new for 7 days`;
+    case "quiet": return `ADE stopped watching ${name}, because there was no news for 7 days`;
     case "settled": return `ADE stopped watching ${name} when this session was settled`;
     case "account": return `ADE stopped watching ${name}, because its account is not connected any more`;
+    case "replaced": return `ADE stopped watching ${name}, because another request has its name now`;
+    case "copied": return `ADE doesn't watch ${name} here, because its data is a copy from another place`;
     case "gone": return `ADE stopped watching ${name}, because its server doesn't know this session`;
   }
 }

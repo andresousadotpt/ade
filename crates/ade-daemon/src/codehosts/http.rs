@@ -450,7 +450,7 @@ async fn comments(
     let page = ask(&app, &id, async |host, _| {
         let place = asked.place(host.target.kind)?;
         match host.target.kind {
-            Kind::Github => github::comments(host, &place, &asked.page).await,
+            Kind::Github => github::comments(host, &place, &asked.page, None).await,
             Kind::Gitlab => gitlab::comments(host, &place, &asked.page).await,
         }
     });

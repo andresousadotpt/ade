@@ -1933,6 +1933,12 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions, path: &Path) 
     // The agents in a copy belong to the server of the first one.
     let left = if last_end.is_none() {
         tx.execute("UPDATE live SET process = NULL, cleans = 0", [])?;
+        // The first one looks at these requests.
+        tx.execute(
+            "UPDATE code_watches SET json = json_set(json, '$.watch.ended', 'copied')
+              WHERE json ->> '$.watch.ended' IS NULL",
+            [],
+        )?;
         Vec::new()
     } else {
         tx.prepare("SELECT process FROM live WHERE process IS NOT NULL")?

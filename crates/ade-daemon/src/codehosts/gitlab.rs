@@ -78,6 +78,7 @@ pub async fn projects(host: &Host<'_>, at: &str) -> Result<Page<Project>, Proble
     Ok(Page {
         all: all.collect::<Result<_, _>>()?,
         next: next(&answer.headers, at),
+        cut: false,
     })
 }
 
@@ -204,6 +205,7 @@ async fn items_at(
     Ok(Page {
         all: all.collect::<Result<_, _>>()?,
         next: next(&answer.headers, at),
+        cut: false,
     })
 }
 
@@ -218,6 +220,7 @@ fn item(host: &Host<'_>, one: &Value, kind: ItemKind) -> Result<Item, Problem> {
         url: format!("{}/{path}/-/{what}/{number}", host.target.address),
         project: path,
         number,
+        id: one["id"].as_u64(),
         title: need(line(&one["title"]))?,
         state: match need(one["state"].as_str())? {
             "opened" | "reopened" => "open",
@@ -377,13 +380,15 @@ pub async fn comments(
     let mut notes = Vec::new();
     for thread in list(&answer.body, PER_PAGE)? {
         let id = need(line(&thread["id"]))?;
-        for note in list(&thread["notes"], MAX_NOTES)? {
+        for note in need(thread["notes"].as_array())? {
             // "changed the title", and such.
-            if !flag(&note["system"]) && notes.len() < MAX_NOTES {
+            if !flag(&note["system"]) {
                 notes.push((id.clone(), note));
             }
         }
     }
+    let cut = notes.len() > MAX_NOTES;
+    notes.truncate(MAX_NOTES);
     let users = notes
         .iter()
         .filter_map(|(_, note)| note["author"]["id"].as_u64())
@@ -404,6 +409,7 @@ pub async fn comments(
     Ok(Page {
         all: all.collect::<Result<_, _>>()?,
         next: next(&answer.headers, at),
+        cut,
     })
 }
 

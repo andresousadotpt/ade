@@ -20,14 +20,18 @@ use crate::App;
 use crate::agents::Command;
 use crate::codehosts::Kind;
 use crate::http::{Failure, not_found, read_private};
-use crate::model::{Author, Said, Status, When};
+use crate::model::{Author, Said, Session, Status};
 use crate::outside::Outside;
 use crate::restart;
+use crate::store::{Store, now_ms};
 
 /// So many of the last messages of ADE are compared with a new one.
-const COMPARED: i64 = 5;
+const COMPARED: i64 = 20;
+pub const MOST_A_DAY: usize = 10;
+const DAY: i64 = 24 * 60 * 60 * 1000;
+pub const LATER: &str = "The agent hears of it when its turn is over";
 
-#[derive(Debug, Default, Serialize, Deserialize)]
+#[derive(Debug, Default, Clone, Serialize, Deserialize)]
 pub struct News {
     /// Nothing: would this session take some?
     pub outside: Option<Outside>,
@@ -69,68 +73,84 @@ pub async fn take(app: &App, id: &str, news: News) -> Result<(), Failure> {
     };
     outside.check().map_err(bad)?;
     let text = words(outside.item.app, news.comments, news.checks, news.conflicts);
-    if has(app, id, &outside).await? {
+    let said = Said {
+        text,
+        from: Some(Author::Ade),
+        outside: Some(outside),
+        ..Said::default()
+    };
+    if has(&app.store, id, &said)
+        .await
+        .map_err(|why| later(&why))?
+    {
         return Ok(());
     }
-    let waits = {
-        let sessions = app.store.sessions();
-        let sessions = sessions.borrow();
-        let entry = sessions.get(id);
-        entry.is_none_or(|entry| !entry.queue.messages.is_empty())
-    };
-    if session.status != Status::Done || waits || session.alone().is_some() {
-        return Err(later("The agent hears of it when its turn is over"));
-    }
-    if session.limit.is_some() {
-        return Err(later("The agent has reached a limit"));
+    if let Some(why) = why_not_now(&session) {
+        return Err(later(why));
     }
     if let Some(full) = restart::limit(&app.agents).await {
         return Err(later(&full.why));
     }
     let (reply, taken) = oneshot::channel();
-    let prompt = Command::Prompt {
-        said: Said {
-            text,
-            from: Some(Author::Ade),
-            outside: Some(outside),
-            ..Said::default()
-        },
-        when: When::AfterTurn,
+    let news = Command::FromOutside {
+        said,
         received: Instant::now(),
         reply,
     };
-    app.agents.send(id, prompt)?;
-    let taken = taken.await.map_err(|_| later("ADE is stopping"))?;
+    app.agents.send(id, news)?;
+    // It can be in there already.
+    let stopping = |_| {
+        let words = "ADE is stopping".to_owned();
+        Failure(StatusCode::SERVICE_UNAVAILABLE, words)
+    };
+    let taken = taken.await.map_err(stopping)?;
     taken.map_err(|words| later(&words))
 }
 
-/// An answer can get lost, and then the same comes again.
-async fn has(app: &App, id: &str, outside: &Outside) -> Result<bool, Failure> {
-    let num = app.store.session_num(id);
-    let num = num.ok_or_else(|| not_found("session"))?;
-    let waits = {
-        let sessions = app.store.sessions();
-        let sessions = sessions.borrow();
-        let queue = sessions.get(id).map(|entry| Arc::clone(&entry.queue));
-        let mut messages = queue.iter().flat_map(|queue| &queue.messages);
-        messages.any(|one| one.outside.as_ref() == Some(outside))
-    };
+/// Something else goes on in the session. Messages that wait are not seen here.
+pub fn why_not_now(session: &Session) -> Option<&'static str> {
+    if session.settled {
+        Some("This session is settled")
+    } else if session.limit.is_some() {
+        Some("The agent has reached a limit")
+    } else if session.status != Status::Done || session.alone().is_some() {
+        Some(LATER)
+    } else {
+        None
+    }
+}
+
+/// An answer can get lost, and then the same comes again. An error is for the user to read.
+pub async fn has(store: &Arc<Store>, id: &str, said: &Said) -> Result<bool, String> {
+    let num = store.session_num(id);
+    let num = num.ok_or("ADE cannot read this session")?;
     let read = move |conn: &Connection| {
         let mut query = conn.prepare_cached(
-            "SELECT body ->> 'outside' FROM rows
+            "SELECT ts, body ->> 'outside' FROM rows
               WHERE session = ?1 AND body ->> 'type' = 'user' AND body ->> 'from' = 'ade'
                 AND body ->> 'outside' IS NOT NULL
               ORDER BY idx DESC LIMIT ?2",
         )?;
-        let all = query.query_map([num, COMPARED], |row| row.get::<_, String>(0))?;
-        Ok(all.collect::<rusqlite::Result<Vec<_>>>()?)
+        let all = query.query_map([num, COMPARED], |row| Ok((row.get(0)?, row.get(1)?)))?;
+        Ok(all.collect::<rusqlite::Result<Vec<(i64, String)>>>()?)
     };
-    let last = app.store.read(read).await?;
-    let is_same = |json: &String| {
+    let last = store.read(read).await;
+    let last = last.map_err(|_| "ADE cannot read this session")?;
+    let is_same = |(_, json): &(i64, String)| {
         let one: Option<Outside> = serde_json::from_str(json).ok();
-        one.as_ref() == Some(outside)
+        one == said.outside
     };
-    Ok(waits || last.iter().any(is_same))
+    if last.iter().any(is_same) {
+        return Ok(true);
+    }
+    // Whoever looks should count, too. But this is what costs money here.
+    let recent = |(at, _): &&(i64, String)| *at > now_ms() - DAY;
+    if last.iter().filter(recent).count() >= MOST_A_DAY {
+        return Err(format!(
+            "The agent got {MOST_A_DAY} messages in 24 hours. ADE waits"
+        ));
+    }
+    Ok(false)
 }
 
 /// Nothing in here comes from other people, and the numbers are all that changes.

@@ -153,6 +153,10 @@ impl Inner {
             }
         }
         let mut path = head.split(' ').nth(1).unwrap().to_owned();
+        // Only less comes with it, and nobody needs that here.
+        if let Some(since) = path.find("&since=") {
+            path.truncate(since);
+        }
         let header = |name: &str| {
             let mut lines = head.lines().filter_map(|line| line.split_once(": "));
             let found = lines.find(|(one, _)| one.eq_ignore_ascii_case(name));

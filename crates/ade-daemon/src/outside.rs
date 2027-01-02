@@ -71,15 +71,15 @@ pub fn clean(text: &str) -> String {
     let text = text.replace("\r\n", "\n").replace('\r', "\n");
     // First these, because one of them can stand in the middle of a comment's start.
     let hides = |c: char| is_hidden(c) && c != '\n' && c != '\t';
-    let mut rest = text.replace(hides, "");
-    let mut clean = String::new();
-    while let Some(start) = rest.find("<!--") {
-        clean.push_str(&rest[..start]);
+    let text = text.replace(hides, "");
+    let mut rest = &text[..];
+    let mut clean = String::with_capacity(text.len());
+    while let Some((before, after)) = rest.split_once("<!--") {
+        clean.push_str(before);
         // One without an end hides everything after it.
-        let end = rest[start + 4..].find("-->");
-        rest = end.map_or_else(String::new, |end| rest[start + 4 + end + 3..].to_owned());
+        rest = after.split_once("-->").map_or("", |(_, after)| after);
     }
-    clean.push_str(&rest);
+    clean.push_str(rest);
     // What was left on both sides of one made another. Nobody writes that by accident.
     if let Some(again) = clean.find("<!--") {
         clean.truncate(again);

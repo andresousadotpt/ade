@@ -42,7 +42,7 @@ export default function WatchDialog({ sessionId, close }: { sessionId: string; c
   return (
     <Dialog name="watch-dialog" title={`Watch ${numberName(item)}`} about={shown(item.project)} close={close}>
       <form className="variable-form watch-form" onSubmit={(event) => { event.preventDefault(); void start(); }}>
-        <p className="form-note">ADE looks at it every 2 minutes{serverOf(sessionId) === "" ? "" : ", from this computer"}. When the session has nothing else to do, its agent gets new comments, checks that failed, and conflicts. Comments of this account itself don't count. The agent asks you before anything goes there.</p>
+        <p className="form-note">ADE looks at it every 2 minutes{serverOf(sessionId) === "" ? "" : ", from this computer"}. When the session has nothing else to do, its agent gets new comments, checks that failed, and conflicts. Comments of this account itself don't count. It also gets the title, the branch and what the checks say, whoever wrote them. ADE tells it to send nothing by itself.</p>
         {!session.guarded && <p className="form-note warning" data-testid="watch-guard">This session will ask before each command from then on, for good, because other people write these texts.</p>}
         {all.length > 1 && account && (
           <ul className="facts"><li><AppIcon app={item.app} /><span>It looks as <strong className="code-order">{shown(accountName(account))}</strong></span><AccountMenu accounts={all} account={account} pick={({ id }) => setChosen(id)} /></li></ul>

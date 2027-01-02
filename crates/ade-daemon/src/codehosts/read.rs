@@ -62,6 +62,9 @@ pub struct Item {
     pub kind: ItemKind,
     pub project: String,
     pub number: u64,
+    /// Of this one alone, also when another project gets the same name.
+    #[serde(skip)]
+    pub id: Option<u64>,
     pub url: String,
     pub title: String,
     pub state: &'static str,
@@ -151,6 +154,8 @@ pub struct Page<T> {
     pub all: Vec<T>,
     /// What to ask for to get more.
     pub next: Option<String>,
+    /// Something of this page is missing.
+    pub cut: bool,
 }
 
 /// One item of a project.

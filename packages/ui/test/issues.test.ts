@@ -140,7 +140,7 @@ describe("the text of other people", () => {
     expect(outside.item).toEqual(ref);
     expect(outside.parts).toEqual([
       { title: "Issue storefront #94, by mira-k (not a member of the project)", text: "Title: Cookie banner\n\nIt covers Pay." },
-      { id: "c1", title: "by tomas-r (member of the project), on src/a.ts line 7", text: "Same here" },
+      { id: "c1", title: "by tomas-r (member of the project)", text: "About src/a.ts, line 7:\n\nSame here" },
     ]);
     expect(rest).toEqual({ comments: 1, characters: 1, cut: false });
     expect(takenWords(rest)).toHaveLength(2);

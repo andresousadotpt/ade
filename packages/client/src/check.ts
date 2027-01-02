@@ -210,7 +210,7 @@ export const readCodeProgram = checked<CodeProgram>("its programs", shape({ stat
 
 const codeWatch = shape({
   id: text, session: text, machine: nullOr(text), item: codeRef, account: text, everyone: flag, since: number, lookedAt: nullOr(number), toldAt: nullOr(number), others: number, problem: nullOr(text),
-  ended: nullOr(oneOf("merged", "closed", "quiet", "settled", "gone", "account")),
+  ended: nullOr(oneOf("merged", "closed", "quiet", "settled", "gone", "account", "replaced", "copied")),
 });
 export const readCodeWatches = checked<CodeWatch[]>("the requests that it watches", distinct(codeWatch));
 

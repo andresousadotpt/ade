@@ -85,6 +85,12 @@ pub enum Command {
         received: Instant,
         reply: Reply,
     },
+    /// What is new at a request that somebody watches. Only while there is nothing else to do.
+    FromOutside {
+        said: Said,
+        received: Instant,
+        reply: Reply,
+    },
     /// Takes back a message that waits.
     WaitingRemove {
         id: String,

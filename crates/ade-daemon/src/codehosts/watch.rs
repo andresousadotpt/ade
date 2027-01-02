@@ -12,14 +12,14 @@ use axum::http::StatusCode;
 use axum::routing::{get, post};
 use axum::{Json, Router};
 use futures_util::future::join_all;
-use rusqlite::{Connection, OptionalExtension, params};
+use rusqlite::{Connection, params};
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use super::http::{Wrong, ask, bad, unknown};
 use super::read::{Check, Comment, Detail, ItemKind, Person, Place, Trust};
 use super::send::{Host, Problem};
-use super::{Account, Kind, github, gitlab};
+use super::{Kind, github, gitlab};
 use crate::describe::visible_line;
 use crate::http::{Failure, read_private};
 use crate::news::{self, News};
@@ -28,16 +28,19 @@ use crate::store::now_ms;
 use crate::{App, far, log};
 
 const MAX_WATCHES: usize = 10;
-/// Pages of comments. The newest ones are at the end.
+/// Pages of each list of comments. The newest ones are at the end.
 const MOST_PAGES: usize = 40;
+/// A time at a code host has whole seconds, and not each of its computers knows the same at once.
+/// So the comments of this long are read again.
+const AGAIN: i64 = 5 * 60 * 1000;
 /// Something can wait for a click forever.
 const LONGEST_CHECKS: i64 = 15 * 60 * 1000;
 const DAY: i64 = 24 * 60 * 60 * 1000;
 const QUIET: i64 = 7 * DAY;
-const MOST_A_DAY: usize = 10;
 /// The longest wait until the next look, because a computer that slept has another time.
 const LOOK: Duration = Duration::from_secs(30);
 const CUT: &str = "\n[ADE left out the rest]";
+const UNREAD: &str = "It has more comments than ADE can read. Look at its page, too";
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "snake_case")]
@@ -51,6 +54,10 @@ enum Ended {
     Gone,
     /// The user disconnected it.
     Account,
+    /// Something else has its name now.
+    Replaced,
+    /// This is a copy of the data, and the first one goes on.
+    Copied,
 }
 
 /// What the app shows.
@@ -76,12 +83,21 @@ struct Watch {
 
 /// What was there before, or went to the agent.
 #[derive(Debug, Clone, Default, Serialize, Deserialize)]
+#[serde(default)]
 struct Seen {
+    /// The id of the request at its code host.
+    request: Option<u64>,
+    /// When the request had changed for the last time before the start.
+    from: i64,
     comments: BTreeSet<String>,
     /// Those that only the user hears of.
     others: BTreeSet<String>,
     /// The comments were read when the request looked like this.
     updated_at: i64,
+    /// When ADE saw that.
+    changed_at: i64,
+    /// There were more comments than ADE reads.
+    unread: bool,
     commit: String,
     checks: BTreeSet<String>,
     failing_since: Option<i64>,
@@ -94,6 +110,15 @@ struct Seen {
 struct Saved {
     watch: Watch,
     seen: Seen,
+    /// It went out, and nobody knows if it arrived. So exactly this goes again.
+    #[serde(default)]
+    going: Option<Going>,
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+struct Going {
+    news: News,
+    after: Seen,
 }
 
 pub fn routes() -> Router<Arc<App>> {
@@ -113,25 +138,14 @@ async fn all(app: &App) -> Result<Vec<Saved>> {
     app.store.read(read).await
 }
 
-/// Only while it is still there. The user can have stopped it meanwhile.
-async fn save(app: &App, saved: &Saved) -> Result<()> {
+/// False when it is not there any more. The user can have stopped it meanwhile.
+async fn save(app: &App, saved: &Saved) -> Result<bool> {
     let (id, json) = (saved.watch.id.clone(), serde_json::to_string(saved)?);
     let write = move |conn: &Connection| {
         let sql = "UPDATE code_watches SET json = ?2 WHERE id = ?1";
-        Ok(conn.execute(sql, params![id, json])?)
+        Ok(conn.execute(sql, params![id, json])? > 0)
     };
-    app.store.write(write)?.await.context("not saved")??;
-    Ok(())
-}
-
-async fn is_there(app: &App, id: &str) -> Result<bool> {
-    let id = id.to_owned();
-    let find = move |conn: &Connection| {
-        let sql = "SELECT 1 FROM code_watches WHERE id = ?1";
-        let found = conn.query_row(sql, [id], |_| Ok(())).optional()?;
-        Ok(found.is_some())
-    };
-    app.store.read(find).await
+    app.store.write(write)?.await.context("not saved")?
 }
 
 // ---- What the app asks ----
@@ -187,15 +201,18 @@ async fn start(State(app): State<Arc<App>>, body: Body) -> Result<Json<Value>, W
     })?;
     let seen = Seen::default();
     let found = ask(&app, &watch.account, async |host, _| {
-        read(host, &watch.item, &seen).await
+        read(host, &watch.item, &seen, now_ms()).await
     });
     let found = found.await?;
     if found.detail.item.state != "open" {
         return Err(bad("This request is not open any more"));
     }
     let seen = Seen {
+        request: found.detail.item.id,
+        from: found.detail.item.updated_at,
         comments: found.comments.into_iter().map(|one| one.id).collect(),
         updated_at: found.detail.item.updated_at,
+        changed_at: now_ms(),
         ..seen
     };
     let shown = json!({ "watch": watch });
@@ -210,7 +227,15 @@ async fn start(State(app): State<Arc<App>>, body: Body) -> Result<Json<Value>, W
     }
     let old: Vec<_> = others.iter().filter(|one| same(&one.watch)).collect();
     let old: Vec<_> = old.into_iter().map(|one| one.watch.id.clone()).collect();
-    let (id, json) = (watch.id.clone(), json!(Saved { watch, seen }).to_string());
+    let (id, json) = (
+        watch.id.clone(),
+        json!(Saved {
+            watch,
+            seen,
+            going: None,
+        })
+        .to_string(),
+    );
     let write = move |conn: &Connection| {
         for old in old {
             conn.execute("DELETE FROM code_watches WHERE id = ?1", [old])?;
@@ -268,7 +293,9 @@ async fn look_at_all(app: &App, every: Duration) -> Result<Option<Duration>> {
     let mut all = all(app).await?;
     all.retain(|one| one.watch.ended.is_none());
     let now = now_ms();
-    let left = |one: &Saved| one.watch.looked_at.map_or(0, |at| at + every - now);
+    // One in the future is from a clock that was wrong.
+    let looked = |one: &Saved| one.watch.looked_at.filter(|at| *at <= now);
+    let left = |one: &Saved| looked(one).map_or(0, |at| at + every - now);
     let (due, later): (Vec<_>, Vec<_>) = all.into_iter().partition(|one| left(one) <= 0);
     let mut next = later.iter().map(left).min();
     for result in join_all(due.into_iter().map(|one| look(app, one))).await {
@@ -284,13 +311,21 @@ async fn look_at_all(app: &App, every: Duration) -> Result<Option<Duration>> {
 async fn look(app: &App, mut saved: Saved) -> Result<bool> {
     let before = json!(saved.watch);
     let now = now_ms();
-    let problem = match step(app, &mut saved, now).await {
-        Ok(()) => None,
-        Err(Stop::Wait(words)) => Some(words),
+    let mut has_news = false;
+    let result = step(app, &mut saved, now, &mut has_news).await;
+    let last = saved.watch.told_at.unwrap_or(saved.watch.since).min(now);
+    let problem = match result {
         Err(Stop::End(ended)) => {
             saved.watch.ended = Some(ended);
             None
         }
+        // Also when nobody can look any more.
+        _ if !has_news && now - last > QUIET => {
+            saved.watch.ended = Some(Ended::Quiet);
+            None
+        }
+        Ok(()) => saved.seen.unread.then(|| UNREAD.to_owned()),
+        Err(Stop::Wait(words)) => Some(words),
     };
     saved.watch.problem = problem;
     saved.watch.others = saved.seen.others.len();
@@ -333,51 +368,76 @@ impl From<Failure> for Stop {
     }
 }
 
-async fn step(app: &App, saved: &mut Saved, now: i64) -> Result<(), Stop> {
-    let Saved { watch, seen } = saved;
+async fn step(app: &App, saved: &mut Saved, now: i64, has_news: &mut bool) -> Result<(), Stop> {
+    if saved.going.is_some() {
+        return send(app, saved, now).await;
+    }
+    let Saved { watch, seen, going } = saved;
     tell(app, watch, None).await?;
     let account = app.code_hosts.account(&watch.account).await?;
-    let account = account.ok_or(Stop::End(Ended::Account))?;
+    account.ok_or(Stop::End(Ended::Account))?;
     let found = ask(app, &watch.account, async |host, _| {
-        read(host, &watch.item, seen).await
+        read(host, &watch.item, seen, now).await
     });
     let found = found.await?;
+    let is_other = |id| seen.request.is_some_and(|before| before != id);
+    if found.detail.item.id.is_some_and(is_other) {
+        return Err(Stop::End(Ended::Replaced));
+    }
     match found.detail.item.state {
         "open" => {}
         "merged" => return Err(Stop::End(Ended::Merged)),
         _ => return Err(Stop::End(Ended::Closed)),
     }
-    let (fresh, after) = compare(watch, seen, &found, &account, now);
-    let Some(fresh) = fresh else {
+    let (fresh, mut after) = compare(watch, seen, &found, now);
+    let Some(news) = fresh else {
         *seen = after;
-        let last = watch.told_at.unwrap_or(watch.since);
-        let is_quiet = now - last > QUIET;
-        return if is_quiet {
-            Err(Stop::End(Ended::Quiet))
-        } else {
-            Ok(())
-        };
+        return Ok(());
     };
+    *has_news = true;
     seen.others.clone_from(&after.others);
-    if seen.sent.len() >= MOST_A_DAY && seen.sent[seen.sent.len() - MOST_A_DAY] > now - DAY {
-        let words = format!("The agent got {MOST_A_DAY} messages in 24 hours. ADE waits");
+    after.sent.retain(|at| (now - DAY..=now).contains(at));
+    if after.sent.len() >= news::MOST_A_DAY {
+        let most = news::MOST_A_DAY;
+        let words = format!("The agent got {most} messages in 24 hours. ADE waits");
         return Err(Stop::Wait(words));
     }
-    // The user can have stopped it during the questions.
-    if !is_there(app, &watch.id).await? {
+    after.sent.push(now);
+    *going = Some(Going { news, after });
+    send(app, saved, now).await
+}
+
+/// Sends what is noted as on its way, until the answer is clear.
+async fn send(app: &App, saved: &mut Saved, now: i64) -> Result<(), Stop> {
+    // The user can have stopped it or disconnected the account during the questions.
+    if !save(app, saved).await? {
         return Ok(());
     }
-    tell(app, watch, Some(fresh)).await?;
-    *seen = after;
-    seen.sent.retain(|at| *at > now - DAY);
-    seen.sent.push(now);
-    watch.told_at = Some(now);
-    Ok(())
+    let account = app.code_hosts.account(&saved.watch.account).await?;
+    account.ok_or(Stop::End(Ended::Account))?;
+    let Some(Going { news, after }) = &saved.going else {
+        return Ok(());
+    };
+    match tell(app, &saved.watch, Some(news)).await {
+        Ok(()) => {
+            saved.seen = after.clone();
+            saved.watch.told_at = Some(now);
+            saved.going = None;
+            Ok(())
+        }
+        Err(failure) => {
+            if failure.0.is_client_error() {
+                // It did not arrive. The next message can have more in it.
+                saved.going = None;
+            }
+            Err(failure.into())
+        }
+    }
 }
 
 /// Gives the news to the server of the session. Without any, it only says if it would take some.
-async fn tell(app: &App, watch: &Watch, news: Option<News>) -> Result<(), Failure> {
-    let news = news.unwrap_or_default();
+async fn tell(app: &App, watch: &Watch, news: Option<&News>) -> Result<(), Failure> {
+    let news = news.cloned().unwrap_or_default();
     let Some(machine) = &watch.machine else {
         return news::take(app, &watch.session, news).await;
     };
@@ -387,18 +447,30 @@ async fn tell(app: &App, watch: &Watch, news: Option<News>) -> Result<(), Failur
     }
     let target = format!("/sessions/{}/news", watch.session);
     let body = serde_json::to_vec(&news).context("news as JSON")?;
-    let _: Value = far::small_post(app, machine, target, body.into()).await?;
-    Ok(())
+    let told = far::small_post(app, machine, target, body.into()).await;
+    let Err(Failure(status, words)) = told.map(|_: Value| ()) else {
+        return Ok(());
+    };
+    if matches!(status, StatusCode::CONFLICT | StatusCode::BAD_REQUEST) {
+        let name = app.shared.name_of(machine).await.ok().flatten();
+        let name = name.unwrap_or_else(|| "The other server".to_owned());
+        return Err(Failure(status, format!("{name} says: {words}")));
+    }
+    Err(Failure(status, words))
 }
 
 struct Found {
     detail: Detail,
     /// Nothing when none can be new.
     comments: Vec<Comment>,
+    /// How the account is called now.
+    login: String,
+    /// Some comments could not be read.
+    unread: bool,
     checks: Vec<Check>,
 }
 
-async fn read(host: &Host<'_>, item: &CodeRef, seen: &Seen) -> Result<Found, Problem> {
+async fn read(host: &Host<'_>, item: &CodeRef, seen: &Seen, now: i64) -> Result<Found, Problem> {
     super::http::good_project(host.target.kind, &item.project)?;
     let place = Place {
         project: &item.project,
@@ -412,6 +484,8 @@ async fn read(host: &Host<'_>, item: &CodeRef, seen: &Seen) -> Result<Found, Pro
     }?;
     let mut found = Found {
         comments: Vec::new(),
+        login: String::new(),
+        unread: seen.unread,
         checks: Vec::new(),
         detail,
     };
@@ -424,31 +498,59 @@ async fn read(host: &Host<'_>, item: &CodeRef, seen: &Seen) -> Result<Found, Pro
         false => gitlab::checks(host, &item.project, item.number).await,
     }?
     .0;
-    if found.detail.item.updated_at != seen.updated_at {
-        let mut at = Some("1".to_owned());
-        for _ in 0..MOST_PAGES {
-            let Some(page) = at else {
-                break;
+    let updated_at = found.detail.item.updated_at;
+    let is_recent = (0..AGAIN).contains(&(now - seen.changed_at));
+    if updated_at == seen.updated_at && !is_recent {
+        return Ok(found);
+    }
+    // Those from before the start are not new, whatever they are.
+    let last = if seen.from == 0 {
+        updated_at
+    } else {
+        seen.updated_at
+    };
+    let since = Some(last - AGAIN).filter(|since| *since > 0);
+    found.unread = false;
+    let (mut at, mut pages) = (Some("1".to_owned()), 0);
+    while let Some(page) = at {
+        let read = match is_github {
+            true => github::comments(host, &place, &page, since).await,
+            false => gitlab::comments(host, &place, &page).await,
+        }?;
+        found.comments.extend(read.all);
+        found.unread |= read.cut;
+        // GitHub has three lists.
+        let list = |page: &str| page.chars().next().filter(char::is_ascii_alphabetic);
+        let is_next = |next: &String| list(next) != list(&page);
+        pages = if read.next.as_ref().is_some_and(is_next) {
+            0
+        } else {
+            pages + 1
+        };
+        at = read.next;
+        if pages >= MOST_PAGES && at.is_some() {
+            found.unread = true;
+            at = match list(&page) {
+                _ if !is_github => None,
+                None => Some("b1".to_owned()),
+                Some('b') => Some("c1".to_owned()),
+                Some(_) => None,
             };
-            let page = match is_github {
-                true => github::comments(host, &place, &page).await,
-                false => gitlab::comments(host, &place, &page).await,
-            }?;
-            found.comments.extend(page.all);
-            at = page.next;
+            pages = 0;
         }
+    }
+    if !found.comments.is_empty() {
+        found.login = match is_github {
+            true => github::about(host).await,
+            false => gitlab::about(host).await,
+        }?
+        .login;
     }
     Ok(found)
 }
 
 /// What the agent should hear, if anything, and what was seen when it has.
-fn compare(
-    watch: &Watch,
-    seen: &Seen,
-    found: &Found,
-    account: &Account,
-    now: i64,
-) -> (Option<News>, Seen) {
+fn compare(watch: &Watch, seen: &Seen, found: &Found, now: i64) -> (Option<News>, Seen) {
     let mut after = seen.clone();
     let mut parts = Parts::new(&found.detail, &watch.item);
     let Some(change) = &found.detail.change else {
@@ -474,7 +576,9 @@ fn compare(
     let runs = |one: &Check| matches!(one.state, "running" | "waiting");
     after.failing_since = match failed.is_empty() {
         true => None,
-        false => after.failing_since.or(Some(now)),
+        false => after
+            .failing_since
+            .map_or(Some(now), |at| Some(at.min(now))),
     };
     let is_late = after
         .failing_since
@@ -483,7 +587,12 @@ fn compare(
     if is_late || !found.checks.iter().any(runs) {
         let fresh = failed.iter().filter(|one| !after.checks.contains(&one.id));
         let fresh: Vec<_> = fresh.copied().collect();
-        if !fresh.is_empty() && parts.add(None, "Checks that failed", &check_lines(&fresh)) {
+        // Whoever wrote that code chooses what they say.
+        let title = match change.fork {
+            true => "Checks that failed, of code from another project",
+            false => "Checks that failed",
+        };
+        if !fresh.is_empty() && parts.add(None, title, &check_lines(&fresh)) {
             checks = fresh.len();
             after.checks.extend(fresh.iter().map(|one| one.id.clone()));
         }
@@ -495,14 +604,18 @@ fn compare(
         if seen.comments.contains(&one.id) || seen.others.contains(&one.id) {
             continue;
         }
-        let is_own = one.author.login.eq_ignore_ascii_case(&account.login);
-        let is_over = one.resolved == Some(true) || one.text.trim().is_empty();
+        if (1..seen.from - AGAIN).contains(&one.at) {
+            // It was there before the start, and somebody changed it.
+            continue;
+        }
+        let is_own = one.author.login.eq_ignore_ascii_case(&found.login);
+        let is_over = one.resolved == Some(true) || clean(&one.text).is_empty();
         if is_own || is_over {
             after.comments.insert(one.id.clone());
         } else if one.author.trust != Trust::Inside && !watch.everyone {
             after.others.insert(one.id.clone());
         } else if !is_full {
-            if parts.add(Some(&one.id), &heading(one), &one.text) {
+            if parts.add(Some(&one.id), &who(&one.author), &with_place(one)) {
                 comments += 1;
                 after.comments.insert(one.id.clone());
             } else {
@@ -511,8 +624,10 @@ fn compare(
             }
         }
     }
-    if !is_full {
+    after.unread = found.unread;
+    if !is_full && after.updated_at != found.detail.item.updated_at {
         after.updated_at = found.detail.item.updated_at;
+        after.changed_at = now;
     }
     if comments == 0 && checks == 0 && !conflicts {
         return (None, after);
@@ -535,21 +650,23 @@ fn who(person: &Person) -> String {
     format!("by {} ({trust})", person.login)
 }
 
-fn heading(comment: &Comment) -> String {
-    let place = match (&comment.path, comment.line) {
-        (Some(path), Some(line)) => format!(", on {path} line {line}"),
-        (Some(path), None) => format!(", on {path}"),
-        _ => String::new(),
+/// What it is about stands in the text, because others choose the names of files. ADE alone says what
+/// is in a title.
+fn with_place(comment: &Comment) -> String {
+    let Some(path) = &comment.path else {
+        return comment.text.clone();
     };
-    format!("{}{place}", who(&comment.author))
+    let line = comment.line.map(|line| format!(", line {line}"));
+    let line = line.unwrap_or_default();
+    format!("About {}{line}:\n\n{}", one_line(path), comment.text)
 }
 
 fn check_lines(checks: &[&Check]) -> String {
     let line = |check: &&Check| {
         let says = [check.says.as_deref(), check.file.as_deref()];
-        let says: Vec<_> = says.into_iter().flatten().collect();
-        let mut words = vec![check.name.clone()];
-        words.splice(0..0, check.group.clone());
+        let says: Vec<_> = says.into_iter().flatten().map(one_line).collect();
+        let mut words = vec![one_line(&check.name)];
+        words.splice(0..0, check.group.as_deref().map(one_line));
         if !says.is_empty() {
             words.push(says.join(", "));
         }
@@ -578,12 +695,18 @@ impl Parts {
             Kind::Github => '#',
             Kind::Gitlab => '!',
         };
-        let title = format!("{name} {}{sign}{}", item.project, item.number);
+        let author = who(&detail.item.author);
+        let title = format!("{name} {}{sign}{}, {author}", item.project, item.number);
         let mut first = format!("Title: {}", one_line(&detail.item.title));
         if let Some(change) = &detail.change {
             first.push_str(&format!(
-                "\nBranch: {}, into {}\nLast commit: {}",
+                "\nBranch: {}{}, into {}\nLast commit: {}",
                 one_line(&change.from),
+                if change.fork {
+                    " in another project"
+                } else {
+                    ""
+                },
                 one_line(&change.to),
                 change.commit
             ));

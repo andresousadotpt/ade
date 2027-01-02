@@ -28,7 +28,7 @@ test("says what it does, and why it ended", () => {
   expect(say({})).toBe("Watching PR #12");
   expect(say({ problem: "The agent\u202e waits" })).not.toContain("\u202e");
   expect(say({ ended: "merged" })).toBe("PR #12 is merged");
-  expect(say({ item: item(5, { app: "gitlab" }), ended: "quiet" })).toBe("ADE stopped watching MR !5, because nothing was new for 7 days");
+  expect(say({ item: item(5, { app: "gitlab" }), ended: "quiet" })).toBe("ADE stopped watching MR !5, because there was no news for 7 days");
   expect([1, 2].map(othersWords)).toEqual(["1 comment of other people", "2 comments of other people"]);
 });
 

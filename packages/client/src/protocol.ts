@@ -697,7 +697,7 @@ export type CodeWatch = {
   others: number;
   /** Why it waits, in words of ADE. */
   problem: string | null;
-  ended: "merged" | "closed" | "quiet" | "settled" | "gone" | "account" | null;
+  ended: "merged" | "closed" | "quiet" | "settled" | "gone" | "account" | "replaced" | "copied" | null;
 };
 export type NewWatch = { session: string; machine: string | null; account: string; project: string; number: number; everyone: boolean };
 

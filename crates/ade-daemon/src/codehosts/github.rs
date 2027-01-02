@@ -2,6 +2,7 @@
 
 use axum::http::{HeaderMap, HeaderName};
 use futures_util::future::join_all;
+use jiff::Timestamp;
 use serde_json::{Value, json};
 
 use super::About;
@@ -50,6 +51,7 @@ pub async fn projects(host: &Host<'_>, at: &str) -> Result<Page<Project>, Proble
     Ok(Page {
         all: all.collect::<Result<_, _>>()?,
         next: next(&answer.headers, at),
+        cut: false,
     })
 }
 
@@ -119,6 +121,7 @@ pub async fn mine(host: &Host<'_>, mine: Mine, at: &str) -> Result<Page<Item>, P
     Ok(Page {
         all: all.collect::<Result<_, _>>()?,
         next: next(&answer.headers, at),
+        cut: false,
     })
 }
 
@@ -144,6 +147,7 @@ pub async fn items(
     Ok(Page {
         all: all.collect::<Result<_, _>>()?,
         next: next(&answer.headers, at),
+        cut: false,
     })
 }
 
@@ -178,6 +182,7 @@ fn item(one: &Value, project: &str) -> Result<Item, Problem> {
         ),
         project: project.to_owned(),
         number,
+        id: one["id"].as_u64(),
         title: need(line(&one["title"]))?,
         state: match need(one["state"].as_str())? {
             "open" => "open",
@@ -274,10 +279,12 @@ fn approvals(reviews: &[Value]) -> Approvals {
 }
 
 /// A pull request has three lists of them. So `at` has a letter for the list before its number.
+/// With `since`, only what was written or changed after that. The reviews always come all.
 pub async fn comments(
     host: &Host<'_>,
     place: &Place<'_>,
     at: &str,
+    since: Option<i64>,
 ) -> Result<Page<Comment>, Problem> {
     let Place {
         project, number, ..
@@ -292,7 +299,12 @@ pub async fn comments(
         b'c' => (format!("pulls/{number}/comments"), None),
         _ => (format!("issues/{number}/comments"), Some("b")),
     };
-    let path = format!("/repos/{project}/{what}?per_page={PER_PAGE}&page={at}");
+    let since = since.filter(|_| which != b'b').and_then(written);
+    let since = since.map(|since| format!("&since={since}"));
+    let path = format!(
+        "/repos/{project}/{what}?per_page={PER_PAGE}&page={at}{}",
+        since.unwrap_or_default()
+    );
     let answer = host.get(&path).await?;
     let mut all = Vec::new();
     for one in list(&answer.body, PER_PAGE)? {
@@ -316,7 +328,14 @@ pub async fn comments(
         next: more
             .map(|at| format!("{letter}{at}"))
             .or(after.map(|letter| format!("{letter}1"))),
+        cut: false,
     })
+}
+
+/// A time as GitHub reads it.
+fn written(ms: i64) -> Option<String> {
+    let time = Timestamp::from_millisecond(ms).ok()?;
+    Some(format!("{time:.0}"))
 }
 
 /// `which` is the letter of its list.
@@ -489,5 +508,16 @@ fn run_state(one: &Value) -> &'static str {
         (_, Some(_)) => "failed",
         (Some("in_progress"), None) => "running",
         _ => "waiting",
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_time_should_have_whole_seconds() {
+        let written = written(1_767_348_000_500).unwrap();
+        assert_eq!(written, "2026-01-02T10:00:00Z");
     }
 }

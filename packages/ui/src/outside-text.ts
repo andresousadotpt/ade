@@ -36,6 +36,7 @@ function cutTo(text: string, most: number): string {
 }
 
 export const trustWords = ({ trust }: CodePerson): string => (trust === "inside" ? "member of the project" : trust === "outside" ? "not a member of the project" : "ADE can't tell whether this is a member");
+const oneLine = (text: string): string => text.replace(/\s+/g, " ").trim();
 const who = (person: CodePerson): string => `by ${person.login} (${trustWords(person)})`;
 
 export type Ready = { outside: Outside; /** What was taken out. */ comments: number; characters: number; /** Not all of it had room. */ cut: boolean };
@@ -46,7 +47,7 @@ export function makeOutside(ref: CodeRef, detail: CodeDetail, comments: readonly
   let room = MOST.bytes - SPARE;
   const add = (title: string, text: string, id?: string) => {
     if (ready.outside.parts.length >= MOST.parts) return void (ready.cut = true);
-    const head = cleanText(title.replace(/\s+/g, " ")).text;
+    const head = cleanText(oneLine(title)).text;
     const short = [...head].slice(0, MOST.title - 1).join("");
     const clean = cleanText(text);
     const left = room - bytes(short);
@@ -65,8 +66,10 @@ export function makeOutside(ref: CodeRef, detail: CodeDetail, comments: readonly
     `${name} ${lastPart(ref.project)} ${ref.kind === "change" && ref.app === "gitlab" ? "!" : "#"}${ref.number}, ${who(detail.author)}`,
     [`Title: ${detail.title}`, change && `Branch: ${change.from}${change.fork ? " in another project" : ""}, into ${change.to}`, "", detail.text].filter((line) => line !== null).join("\n"),
   );
-  if (checks.length > 0) add("Checks that failed", checks.map(({ name, group, url, says, file }) => `- ${[group, name, [says, file].filter(Boolean).join(", ")].filter(Boolean).join(": ")}${url ? ` (${url})` : ""}`).join("\n"));
-  for (const { id, author, text, path, line } of comments) add(`${who(author)}${path === null ? "" : `, on ${path}${line === null ? "" : ` line ${line}`}`}`, text, id);
+  // Whoever wrote that code chooses what they say.
+  if (checks.length > 0) add(change?.fork ? "Checks that failed, of code from another project" : "Checks that failed", checks.map(({ name, group, url, says, file }) => `- ${[group, name, [says, file].filter(Boolean).join(", ")].filter(Boolean).map((part) => oneLine(part!)).join(": ")}${url ? ` (${url})` : ""}`).join("\n"));
+  // What it is about stands in the text, because others choose the names of files. ADE alone says what is in a title.
+  for (const { id, author, text, path, line } of comments) add(who(author), path === null ? text : `About ${oneLine(path)}${line === null ? "" : `, line ${line}`}:\n\n${text}`, id);
   return ready;
 }
 

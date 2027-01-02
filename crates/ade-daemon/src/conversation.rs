@@ -48,7 +48,7 @@ use crate::store::{self, Abilities, Cut, Got, Options, Reached, Saved, Stage, Wo
 use crate::transcript::{Closed, Thinking, TooMuch, Transcript, no_answer, no_reply};
 use crate::usage::Meter;
 use crate::variables::Kind;
-use crate::{log, named, project, schedules, setups, side};
+use crate::{log, named, news, project, schedules, setups, side};
 use requests::{FromLink, Requests};
 
 /// How long an agent may take to start, and to answer everything except a prompt.
@@ -364,6 +364,21 @@ impl Conversation {
                         Ok(())
                     }
                 }
+                Ok(Next::Command(Command::FromOutside {
+                    said,
+                    received,
+                    reply,
+                })) => {
+                    let accepted = self.accept_news(&said).await;
+                    let start = accepted == Ok(true);
+                    let _ = reply.send(accepted.map(|_| ()));
+                    if start {
+                        *lock(&self.idle) = None;
+                        self.turn(&said, received).await
+                    } else {
+                        Ok(())
+                    }
+                }
                 Ok(Next::Command(Command::Begin {
                     transcript,
                     said,
@@ -600,10 +615,29 @@ impl Conversation {
     async fn accept(&mut self, said: &Said) -> Result<(), String> {
         self.check(said)?;
         self.resume();
-        self.tries = Some(0);
+        if said.from.is_none() {
+            self.tries = Some(0);
+        }
         self.note_outside(said);
         self.transcript.user(said);
         self.save_now().await
+    }
+
+    /// Something new at a request that somebody watches. It never waits here, and each one comes once.
+    /// False when it was there before.
+    async fn accept_news(&mut self, said: &Said) -> Result<bool, String> {
+        let session = self.agents.session(&self.id);
+        let session = session.ok_or("ADE cannot read this session")?;
+        if let Some(why) = news::why_not_now(&session) {
+            return Err(why.to_owned());
+        }
+        if !self.queue.messages.is_empty() || self.transcript.has_open_asks() {
+            return Err(news::LATER.to_owned());
+        }
+        if news::has(&self.agents.store, &self.id, said).await? {
+            return Ok(false);
+        }
+        self.accept(said).await.map(|()| true)
     }
 
     /// Finds the message that waits for a sign-in, and saves that it goes to the agent again.
@@ -2279,6 +2313,9 @@ impl Conversation {
                 said, when, reply, ..
             } => {
                 let _ = reply.send(self.wait(said, when).await);
+            }
+            Command::FromOutside { reply, .. } => {
+                let _ = reply.send(Err(news::LATER.to_owned()));
             }
             Command::Retry { reply, .. }
             | Command::End { reply }

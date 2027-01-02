@@ -4,6 +4,9 @@ use super::*;
 use crate::agents::Chat;
 use crate::helpers::wait;
 
+#[path = "watching_attacks.rs"]
+mod watching_attacks;
+
 const PULL: &str = "/repos/acme/api/pulls/12";
 
 /// A pull request at a pretend GitHub, as it is now.

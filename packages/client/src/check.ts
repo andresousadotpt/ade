@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { AllSaid, AllWritten, Used, Cleaned, Cleanup, Processes, Tailnet, Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, CodeWatch, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectCommands, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, AskedTool, BroughtBack, MadeAccount, MarketAgents, MarketApps, NamedAgent, NamedServer, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables, WayBack } from "./protocol.ts";
+import type { AllSaid, AllWritten, Used, Cleaned, Cleanup, Processes, Tailnet, Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, CodeWatch, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectCommands, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, AskedTool, BroughtBack, MadeAccount, MarketAgents, MarketApps, NamedAgent, NamedServer, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables, WayBack, SessionResult } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -67,6 +67,7 @@ const session = shape({
   schedule: maybe(shape({ id: text, name: text, over: flag, waits: flag })),
   limit: maybe(shape({ until: nullOr(number), waits: flag })),
   snoozed: maybe(shape({ until: number, since: number })),
+  several: maybe(shape({ id: text, title: text, base: text, at: number })),
 });
 const part = shape({ used: number, total: number });
 
@@ -129,6 +130,11 @@ const turn: Check = (value) => {
   return end === null || (end >= start - 1 && index(end + 1));
 };
 export const readTurn = checked<Turn>("a turn", turn);
+export const readResult = checked<SessionResult>("what a session has done", shape({
+  task: nullOr(text), text: nullOr(text), cut: flag, problem: nullOr(text), turn: nullOr(turn), ms: number, cost: nullOr(shape({ amount: number, currency: text })),
+  files: nullOr(listOf(shape({ path: text, status: oneOf("added", "changed", "deleted", "renamed"), added: number, removed: number }))), more: number,
+}));
+export const readLeft = checked<{ id: string; why: string }[]>("what could not be settled", listOf(shape({ id: text, why: text })));
 export const readTurns = checked<Turn[]>("a list of turns", listOf(turn));
 
 const method = shape({ id: text, name: text, description: text, type: oneOf("agent", "terminal"), command: listOf(text), env: (value) => shape({})(value) && Object.values(value as object).every(text), refused: nullOr(text) });
@@ -152,7 +158,7 @@ export const readCommands = checked<AgentCommand[]>("a list of commands", listOf
 export const readOffered = checked<{ agents: NamedAgent[]; servers?: NamedServer[] }>("a list of agents", shape({
   agents: listOf(shape({ id: text, name: text, models: listOf(shape({ value: text, name: text })) })), servers: optional(listOf(shape({ machine: text, name: text, agents: flag }))),
 }));
-export const readFolder = checked<FolderInfo>("a folder", shape({ git: flag, branch: nullOr(text), dirty: flag, project: text, origin: maybe(text) }));
+export const readFolder = checked<FolderInfo>("a folder", shape({ git: flag, branch: nullOr(text), dirty: flag, project: text, origin: maybe(text), commits: optional(flag) }));
 
 const project = shape({ key: text, name: text });
 const environment = oneOf("development", "staging");

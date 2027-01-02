@@ -1,11 +1,11 @@
 import type { Cache } from "./cache.ts";
-import { readUsed, readCleaned, readCleanup, readProcesses, readTailnet, knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readCodeWatches, readMore, readPushable, readBackupFiles, readCommands, readOffered, readFolder, readOptions, readGroup, readLinks, readPage, readProjectCommands, readAllSaid, readAllWritten, readWayBack, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readAsked, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
+import { readUsed, readCleaned, readCleanup, readProcesses, readTailnet, knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readCodeWatches, readMore, readPushable, readBackupFiles, readCommands, readOffered, readFolder, readOptions, readGroup, readLinks, readPage, readProjectCommands, readAllSaid, readAllWritten, readWayBack, readResult, readLeft, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readAsked, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { NamesOf } from "./names.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { AllSaid, AllWritten, WayBack, AfterLimit, Used, Cleaned, Cleanup, Processes, CopiesSpace, Problem, Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, CodeWatch, NewWatch, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Named, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectCommand, ProjectCommands, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, AskedTool, ToolPlace, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { AllSaid, AllWritten, WayBack, SessionResult, NewSeveral, AfterLimit, Used, Cleaned, Cleanup, Processes, CopiesSpace, Problem, Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, CodeWatch, NewWatch, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Named, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectCommand, ProjectCommands, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, AskedTool, ToolPlace, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type AskRow, type CardRow, type QuestionRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -84,6 +84,7 @@ export type PromptOptions = { images?: string[]; /** Paths that the user chose, 
 export type WaitingList = { paused: boolean; messages: Waiting[] };
 const NOTHING_WAITS: WaitingList = { paused: false, messages: [] };
 const TOO_OLD = "ADE there is too old for text of other people. Update it first";
+const OLD = "ADE there is too old for this. Update it first";
 const TAKE_TIMEOUT = 10_000;
 
 const sameMessage = (a: { text: string; images: string[] }, text: string, images: Image[] | undefined): boolean =>
@@ -297,7 +298,7 @@ export class AdeClient {
   }
   #own(session: Session): Session {
     if (!this.#prefix) return session;
-    return { ...session, id: this.#in(session.id), ...(session.asker ? { asker: this.#in(session.asker) } : {}) };
+    return { ...session, id: this.#in(session.id), ...(session.asker ? { asker: this.#in(session.asker) } : {}), ...(session.several ? { several: { ...session.several, id: this.#in(session.several.id) } } : {}) };
   }
   #out(id: string): string {
     return id.startsWith(this.#prefix) ? id.slice(this.#prefix.length) : id;
@@ -996,6 +997,19 @@ export class AdeClient {
   createGuarded = (wanted: NewGuarded): Promise<Session> => this.#createSession("/sessions/outside", wanted);
   /** The same with the choices of a setup. An older server says no, and doesn't start without a part of them. */
   createChosen = (wanted: NewChosen): Promise<Session> => this.#createSession("/sessions/setup", wanted);
+  /** The same task for several models, each in its own copy. All of them start, or none. */
+  createSeveral = async (wanted: NewSeveral): Promise<Session[]> => {
+    const { sessions } = await this.#start<{ sessions: unknown }>("/sessions/several", wanted);
+    const all = readSessions(sessions).map((session) => this.#own(session));
+    for (const session of all) if (!this.#sessions.some((s) => s.id === session.id)) this.#putSession(session);
+    this.requestFrame();
+    return all;
+  };
+  /** What a session has done, to compare it with others. */
+  result = async (sessionId: string): Promise<SessionResult> => readResult(await this.#look(`/sessions/${encodeURIComponent(sessionId)}/result`));
+  /** Stops and settles the others that got the same task. Gives those that could not be settled, and why. */
+  keep = async (sessionId: string): Promise<{ id: string; why: string }[]> =>
+    readLeft((await this.#post<{ left: unknown }>(`/sessions/${encodeURIComponent(sessionId)}/keep`)).left).map(({ id, why }) => ({ id: this.#in(id), why }));
   /** From now on, the agent asks for each step again. */
   askAgain = (sessionId: string): Promise<unknown> => this.#post(`/sessions/${encodeURIComponent(sessionId)}/ask-again`);
 
@@ -1040,16 +1054,21 @@ export class AdeClient {
   };
   usageOfYear = async (zone: string, year: number): Promise<Year> => readYear(await this.#look(`/usage/year?zone=${encodeURIComponent(zone)}&year=${year}`));
 
-  async #createSession(path: string, wanted: NewSession): Promise<Session> {
+  async #start<T>(path: string, wanted: object): Promise<T> {
     let response: Response;
     try {
       response = await this.#request(path, { method: "POST", body: JSON.stringify(wanted) });
     } catch {
       throw new Error(MAYBE_STARTED);
     }
-    if (path !== "/sessions" && (response.status === 404 || response.status === 405)) throw new Error(TOO_OLD);
-    const body = (await response.json().catch(() => ({}))) as { session?: Session; error?: string };
-    if (!response.ok || !body.session) throw new Error(body.error || `The server answered with an error (${response.status})`);
+    if (path !== "/sessions" && (response.status === 404 || response.status === 405)) throw new Error(path === "/sessions/outside" ? TOO_OLD : OLD);
+    const body = (await response.json().catch(() => undefined)) as T & { error?: string } | undefined;
+    if (!response.ok || !body) throw new Error(body?.error || `The server answered with an error (${response.status})`);
+    return body;
+  }
+
+  async #createSession(path: string, wanted: NewSession): Promise<Session> {
+    const body = await this.#start<{ session: unknown }>(path, wanted);
     const session = this.#own(readSession(body.session));
     // The socket may have told us about it already, and later than this answer.
     if (!this.#sessions.some((s) => s.id === session.id)) this.#putSession(session);

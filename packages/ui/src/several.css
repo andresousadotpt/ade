@@ -1,0 +1,25 @@
+/* The page that compares what several models did with the same task. */
+.compare-page { flex: 1; min-height: 0; overflow: auto; padding: 16px 24px 24px; }
+.compare-page > .row.user { max-width: none; padding-inline: 0; padding-bottom: 12px; }
+.compare-page .bubble { max-height: 180px; overflow-y: auto; }
+/* The parts of all columns have the same height, so that they can be read across. */
+.compare-columns { display: grid; grid-template-rows: auto auto auto auto 1fr; gap: 0 12px; }
+.compare-one { display: grid; grid-row: span 5; grid-template-rows: subgrid; row-gap: 12px; min-width: 0; padding: 12px 16px; border: 1px solid var(--line); border-radius: 12px; background: var(--raised); }
+.compare-one header { display: flex; align-items: center; gap: 8px; min-width: 0; }
+.compare-one h2 { flex: 1; min-width: 0; margin: 0; font-size: 15px; line-height: 22px; font-weight: 600; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.compare-actions { display: flex; align-items: center; gap: 4px; padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.compare-actions .since { margin-left: auto; font-size: 13px; color: var(--dim); }
+.compare-one ul { display: grid; align-content: start; gap: 4px; margin: 0; padding: 0; list-style: none; }
+.compare-one li { display: flex; align-items: center; gap: 8px; min-width: 0; font-size: 13px; }
+.compare-one li .i { flex: none; color: var(--dim); }
+.compare-one code { flex: 1; font: 12.5px/20px var(--mono); }
+.compare-one .note { margin: 0; padding: 0; font-size: 13px; color: var(--dim); }
+.compare-changes { display: flex; align-items: center; justify-content: space-between; width: 100%; margin-bottom: 4px; border-radius: 6px; }
+.compare-changes:hover strong { text-decoration: underline; }
+.compare-changes strong { font-weight: 500; }
+.compare-one .compare-checks { padding-bottom: 12px; border-bottom: 1px solid var(--line); }
+.compare-checks [data-state] .i { color: var(--warning); }
+.compare-checks [data-state="passed"]:not([data-since]) .i { color: var(--ok); }
+.compare-checks [data-state="failed"] .i { color: var(--error); }
+.compare-answer { min-width: 0; overflow-wrap: anywhere; }
+.compare-answer .warning { color: var(--warning); }

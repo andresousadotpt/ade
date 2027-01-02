@@ -308,12 +308,11 @@ async fn make(
     let title = title_of(wanted);
     let project = project::name(key);
     let copy = worktrees::make(
-        &agents.worktrees,
+        agents,
         &project,
         Path::new(key),
         &format!("{name} {title}"),
         worktrees::From::Elsewhere(start.code.commit.clone()),
-        &agents.stop,
     )
     .await?;
     let id = format!("live-{}", crate::random_id());
@@ -344,6 +343,7 @@ async fn make(
         asker: None,
         side: false,
         schedule: None,
+        several: None,
         begun: Begun::default(),
         prepare: false,
     };

@@ -32,7 +32,7 @@ export function Badge({ project }: { project: string }) {
 
 /** `name` is the one of its server. */
 export const sessionItem = (session: Session, name: string): Item => ({
-  id: `session ${session.id}`, group: "sessions", name: session.title, about: `${session.project}, ${name}`, words: session.branch ?? "",
+  id: `session ${session.id}`, group: "sessions", name: session.title, about: [session.project, name, ...(session.several && session.model ? [session.model] : [])].join(", "), words: session.branch ?? "",
   icon: <Badge project={session.project} />, session, to: "chat", click: () => openSession(session.id),
 });
 

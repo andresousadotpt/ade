@@ -10,7 +10,7 @@ use anyhow::{Context, Result, anyhow};
 use rusqlite::{Connection, params};
 use tokio::sync::oneshot;
 
-use crate::agents::{Agents, Command};
+use crate::agents::{Agents, Command, First};
 use crate::describe::{visible_line, visible_text};
 use crate::helpers;
 use crate::log;
@@ -43,7 +43,7 @@ pub async fn ask(
     text: String,
 ) -> Result<Result<Session, String>> {
     // One at a time, so that a session never gets two.
-    let lock = agents.side_lock(main);
+    let lock = agents.lock_of(main);
     let _turn = lock.lock().await;
     let received = Instant::now();
     let Some(main) = agents.session(main) else {
@@ -128,6 +128,7 @@ async fn begin(
         asker: Some(main.id),
         side: true,
         schedule: None,
+        several: None,
         begun: Begun::default(),
         prepare: false,
     };
@@ -142,7 +143,13 @@ async fn begin(
     let saved = agents.store.save(&id, work)?.await?;
     saved.map_err(|error| anyhow!(error))?;
     let session = agents.session(&id).context("the side chat is missing")?;
-    agents.contact(&id, Some((transcript, said, received)));
+    let first = First {
+        transcript,
+        said,
+        received,
+        room: None,
+    };
+    agents.contact(&id, Some(first));
     Ok(session)
 }
 
@@ -157,7 +164,7 @@ pub async fn stop(agents: &Arc<Agents>, main: &str) {
 
 /// Deletes the side chat of a session, so that the next question begins an empty one.
 pub async fn forget(agents: &Arc<Agents>, main: &str) -> Result<Result<(), String>> {
-    let lock = agents.side_lock(main);
+    let lock = agents.lock_of(main);
     let _turn = lock.lock().await;
     stop(agents, main).await;
     let Some(side) = of(agents, main) else {

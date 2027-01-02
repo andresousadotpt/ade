@@ -31,12 +31,15 @@ type Props = {
   pick: (optionId: string, value: string) => void;
   /** Before the Marketplace opens. */
   leave?: () => void;
+  /** It adds one more model and keeps the chosen ones. This is the agent that it shows first. */
+  adds?: string;
   signIn?: { disabled: boolean; open: (agent: string) => void };
 };
 
 /** The agent, its model, and how hard it thinks. All names are the agent's own. */
 export function ModelPicker(props: Props) {
-  const { testId, disabled, agent, name, options, agents, end } = props;
+  const { testId, disabled, agent, name, options, agents, end, adds } = props;
+  if (adds !== undefined) return <Menu testId={testId} panel end={end} className="icon-button" disabled={disabled} label={name} button={<Icon name="plus" />}>{(close) => <Picker {...props} close={close} />}</Menu>;
   const [model, ...others] = [...options].sort((a, b) => Number(isModel(b)) - Number(isModel(a)));
   // "Default" says nothing beside the name of a model.
   const chosen = model ? [current(model), ...others.map(current).filter((other) => other.toLowerCase() !== "default")] : [words(name)];
@@ -64,10 +67,10 @@ function useOffers(server: string, agents: Agent[] | undefined): Map<string, Age
   return offers;
 }
 
-function Picker({ agent, options, agents, server, pickAgent, pick, signIn, leave, close }: Props & { close: () => void }) {
+function Picker({ agent, options, agents, server, pickAgent, pick, signIn, leave, adds, close }: Props & { close: () => void }) {
   useSyncExternalStore(favourites.subscribe, favourites.get);
   const offers = useOffers(server, agents);
-  const [tab, setTab] = useState(agent?.id);
+  const [tab, setTab] = useState(agent?.id ?? adds);
   const [query, setQuery] = useState("");
   const [all, setAll] = useState(false);
   const rail: Pick<Agent, "id" | "name" | "icon">[] = agents ?? (agent ? [agent] : []);
@@ -93,7 +96,7 @@ function Picker({ agent, options, agents, server, pickAgent, pick, signIn, leave
     setQuery("");
     setAll(false);
     setTab(id);
-    if (id === STARS || id === agent?.id) return;
+    if (id === STARS || id === agent?.id || (adds !== undefined && (!offers || of(id).length > 0))) return;
     pickAgent?.(id, {});
     // Nobody knows its models before it ran once, so nothing is left to choose.
     if (offers && of(id).length === 0) close();

@@ -32,8 +32,8 @@ use crate::log;
 use crate::model::{
     AgentCommand, AskState, Begun, ChangeCounts, CommandState, Compaction, Environment, Event,
     EventBody, Exposed, Helper, Image, Level, Limit, Linked, OfSchedule, Permission, ProposalState,
-    QuestionState, Queue, Reply, Row, RowBody, Said, SecretState, SentCode, Session, Snoozed,
-    Status, Step, ToolState, Turn, Waiting,
+    QuestionState, Queue, Reply, Row, RowBody, Said, SecretState, SentCode, Session, Several,
+    Snoozed, Status, Step, ToolState, Turn, Waiting,
 };
 use crate::options::{self, Chosen, Offer};
 use crate::outside::{CodeRef, MAX_ITEMS};
@@ -100,7 +100,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     items      TEXT,
     limited    TEXT,
     snoozed    TEXT,
-    back       INTEGER NOT NULL DEFAULT 0
+    back       INTEGER NOT NULL DEFAULT 0,
+    several    TEXT
 );
 -- json is the complete event, exactly as it is sent.
 CREATE TABLE IF NOT EXISTS events (
@@ -216,6 +217,13 @@ CREATE TABLE IF NOT EXISTS copies (
     path    TEXT PRIMARY KEY,
     project TEXT NOT NULL,
     session TEXT
+);
+-- Copies that are being made. What is in here when a server starts has no session, and is removed.
+CREATE TABLE IF NOT EXISTS half_copies (
+    path       TEXT PRIMARY KEY,
+    repository TEXT NOT NULL,
+    branch     TEXT NOT NULL,
+    base       TEXT NOT NULL
 );
 -- The highest number that a deleted session had, so that no other one gets it again.
 CREATE TABLE IF NOT EXISTS gone_sessions (
@@ -398,6 +406,7 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "limited", "TEXT"),
     ("sessions", "snoozed", "TEXT"),
     ("sessions", "back", "INTEGER NOT NULL DEFAULT 0"),
+    ("sessions", "several", "TEXT"),
     ("live", "back", "TEXT"),
     ("live", "going_back", "TEXT"),
     ("sessions", "settled", "INTEGER NOT NULL DEFAULT 0"),
@@ -724,6 +733,7 @@ pub struct NewSession {
     pub asker: Option<String>,
     pub side: bool,
     pub schedule: Option<OfSchedule>,
+    pub several: Option<Several>,
     pub begun: Begun,
     /// The commands for a new copy run before its first message.
     pub prepare: bool,
@@ -764,12 +774,28 @@ struct Append {
     gone: bool,
 }
 
+impl Append {
+    fn new(session: &str, work: Work, join: bool) -> (Self, Saved) {
+        let (reply, answer) = oneshot::channel();
+        let job = Self {
+            session: session.to_owned(),
+            work,
+            join,
+            replies: vec![reply],
+            gone: false,
+        };
+        (job, answer)
+    }
+}
+
 #[expect(
     clippy::large_enum_variant,
     reason = "nearly every job is the large one, and a box would cost time for each event"
 )]
 enum Job {
     Append(Append),
+    /// All of them are saved, or none.
+    Together(Vec<Append>),
     /// A session and its helpers, which the user has settled. First nothing of them may change any
     /// more, and then they are deleted.
     Leave(Vec<String>, oneshot::Sender<bool>),
@@ -960,16 +986,27 @@ impl Store {
         self.queue(session, work, true)
     }
 
-    fn queue(&self, session: &str, work: Work, join: bool) -> Result<Saved> {
-        let (reply, answer) = oneshot::channel();
+    /// Makes new sessions. All of them are saved, or none.
+    pub async fn create(&self, all: Vec<(String, Work)>) -> Result<(), String> {
+        let (mut jobs, mut answers) = (Vec::new(), Vec::new());
+        for (session, work) in all {
+            let (job, answer) = Append::new(&session, work, false);
+            jobs.push(job);
+            answers.push(answer);
+        }
         self.writer
-            .try_send(Job::Append(Append {
-                session: session.to_owned(),
-                work,
-                join,
-                replies: vec![reply],
-                gone: false,
-            }))
+            .try_send(Job::Together(jobs))
+            .map_err(|_| "the server is too busy to save this")?;
+        for answer in answers {
+            answer.await.map_err(|_| "the server is stopping")??;
+        }
+        Ok(())
+    }
+
+    fn queue(&self, session: &str, work: Work, join: bool) -> Result<Saved> {
+        let (job, answer) = Append::new(session, work, join);
+        self.writer
+            .try_send(Job::Append(job))
             .map_err(|_| anyhow!("the server is too busy to save this"))?;
         Ok(answer)
     }
@@ -1087,6 +1124,7 @@ fn write_loop(
     while let Ok(first) = jobs.recv() {
         let mut batch = match first {
             Job::Append(job) => vec![job],
+            Job::Together(jobs) => jobs,
             Job::Other(work) => {
                 work(&conn);
                 continue;
@@ -1109,6 +1147,7 @@ fn write_loop(
             });
             match jobs.recv_timeout(wait) {
                 Ok(Job::Append(job)) => add_to_batch(&mut batch, job),
+                Ok(Job::Together(jobs)) => batch.extend(jobs),
                 Ok(Job::Other(work)) => others.push(work),
                 Ok(Job::Leave(family, reply)) => leaves.push((family, reply)),
                 Ok(Job::Remove(family, reply)) => removes.push((family, reply)),
@@ -1694,6 +1733,7 @@ fn create_session(
             side: new.side,
             limit: None,
             snoozed: None,
+            several: new.several.clone(),
             schedule: new.schedule.clone(),
             begun: new.begun.clone(),
         },
@@ -1773,6 +1813,9 @@ pub fn save_copy(conn: &Connection, path: &str, project: &str, session: &str) ->
         session,
         git::is_foreign(Path::new(path))
     ])?;
+    // It is whole, and somebody uses it.
+    conn.prepare_cached("DELETE FROM half_copies WHERE path = ?1")?
+        .execute([path])?;
     Ok(())
 }
 
@@ -2627,9 +2670,9 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
              (num, id, title, project, agent, worktree, status, last_seq, row_count, updated_at,
               status_at, waiting, settled, branch, changes, model, steers, sees_images, exposed,
               guarded, items, link, asker, begun, schedule, side, limited,
-              snoozed, back)
+              snoozed, back, several)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29, ?30)
          ON CONFLICT (num) DO UPDATE SET status = ?7, last_seq = ?8, row_count = ?9,
              updated_at = ?10, status_at = ?11, waiting = ?12, settled = ?13, branch = ?14,
              changes = ?15, model = ?16, steers = ?17, sees_images = ?18,
@@ -2685,6 +2728,7 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
             .map(|snoozed| serde_json::to_string(&snoozed))
             .transpose()?,
         entry.back,
+        s.several.as_ref().map(serde_json::to_string).transpose()?,
     ])?;
     Ok(())
 }
@@ -2722,7 +2766,8 @@ const SESSION_COLUMNS: &str =
      (SELECT project_key FROM live WHERE live.session = sessions.num) AS project_key,
      (SELECT tool_server FROM live WHERE live.session = sessions.num) AS tool_server,
      status_at, waiting, settled, branch, worktree, changes, model, steers, sees_images, exposed,
-     guarded, items, link, asker, begun, schedule, side, limited, snoozed, back";
+     guarded, items, link, asker, begun, schedule, side, limited, snoozed, back,
+     several";
 
 fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let status: String = row.get("status")?;
@@ -2738,6 +2783,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let side: Option<i64> = row.get("side")?;
     let limited: Option<String> = row.get("limited")?;
     let snoozed: Option<String> = row.get("snoozed")?;
+    let several: Option<String> = row.get("several")?;
     let mut queue: Queue = queue
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
@@ -2791,6 +2837,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
                 side: side.is_some(),
                 limit: limited.and_then(|json| serde_json::from_str(&json).ok()),
                 snoozed: snoozed.and_then(|json| serde_json::from_str(&json).ok()),
+                several: several.and_then(|json| serde_json::from_str(&json).ok()),
                 schedule: schedule.and_then(|json| serde_json::from_str(&json).ok()),
                 begun: begun.map_or_else(Begun::default, |json| {
                     // One that can't be read gives less, and not all.

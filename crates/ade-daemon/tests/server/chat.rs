@@ -63,7 +63,7 @@ impl Chat<'_> {
     }
 }
 
-fn messages(waiting: &Value) -> Vec<&str> {
+pub fn messages(waiting: &Value) -> Vec<&str> {
     let messages = waiting["messages"].as_array().unwrap().iter();
     messages.map(|m| m["text"].as_str().unwrap()).collect()
 }

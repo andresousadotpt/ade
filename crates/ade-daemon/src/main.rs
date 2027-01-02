@@ -65,6 +65,7 @@ mod search;
 mod secret;
 mod seed;
 mod setups;
+mod several;
 mod shared;
 mod shell;
 mod side;
@@ -473,6 +474,16 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
     })?;
     copies::add_older(&agents).await?;
     let agents = Arc::new(agents);
+    {
+        let agents = Arc::clone(&agents);
+        let removing = tasks.spawn(async move {
+            if let Err(error) = worktrees::remove_halves(&agents).await {
+                log(format_args!("cannot remove half a copy: {error:#}"));
+            }
+        });
+        // A large one should not keep the user from the sessions.
+        let _ = tokio::time::timeout(Duration::from_secs(3), removing).await;
+    }
     let market = Market::open(market::Parts {
         data: &args.data,
         agents: Arc::clone(&agents),

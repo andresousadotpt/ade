@@ -1,13 +1,14 @@
-import type { Session } from "@ade/client";
+import { serverOf, type Session } from "@ade/client";
 import { memo, useSyncExternalStore } from "react";
 import { AgentIcon, useAgent } from "./agent-icon.tsx";
 import { getNow, subscribeNow } from "./clock.ts";
-import { useServer } from "./core.ts";
+import { agentName, client, useServer } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { colourOf, subscribeColours } from "./project-colours.ts";
 import { badge, counts, isSnoozed, needsUser, statusOf } from "./session-list.ts";
 import { awayStatus, serverName } from "./server-words.ts";
+import { modelNames, type Group } from "./several.ts";
 
 /** An icon and words, so that colour is never the only sign. Only this is drawn again when a minute is over. */
 export const Status = memo(function Status({ session }: { session: Session }) {
@@ -23,7 +24,7 @@ export const Status = memo(function Status({ session }: { session: Session }) {
 }, (a, b) => same(a.session, b.session));
 
 /** Drawn again when the user gives the project another colour. */
-function useBadge(project: string): ReturnType<typeof badge> {
+export function useBadge(project: string): ReturnType<typeof badge> {
   useSyncExternalStore(subscribeColours, () => colourOf(project));
   return badge(project);
 }
@@ -53,6 +54,46 @@ export const SessionRow = memo(function SessionRow({ session, open, pick, helper
     </button>
   );
 }, (a, b) => a.open === b.open && a.helpers === b.helpers && same(a.session, b.session));
+
+/** The name of a model, as the list and the page say it. */
+export const useModelNames = (members: readonly Session[]): string[] => {
+  const all = useSyncExternalStore(client.subscribeAgents, () => JSON.stringify(modelNames(members, ({ agent, id }) => agentName(agent, serverOf(id)))));
+  return (JSON.parse(all) as string[]).map((name) => showHidden(name).text);
+};
+
+const tone = (session: Session): string => (session.settled ? "settled" : isSnoozed(session) ? "snoozed" : needsUser(session) ? "needs_you" : session.status);
+
+/** One task that several models got: one entry, with a line for each model. */
+export function SeveralRow({ group: { id, title, first, members }, open, openId, pick, compare }: { group: Group; open: boolean; openId: string | undefined; pick: (id: string) => void; compare: (group: string) => void }) {
+  const { letters, colour } = useBadge(first.project);
+  const names = useModelNames(members);
+  return (
+    <div className="session several" data-testid="several" data-value={id} data-open={open || undefined}>
+      <button type="button" className="several-task" aria-current={open || undefined} aria-label={`Compare ${members.length} models: ${showHidden(title).text}`} onClick={() => compare(id)}>
+        <span className="session-line">
+          <span className={`badge colour-${colour}`} aria-hidden>{letters}</span>
+          <span className="project">{showHidden(first.project).text}</span>
+          <Status session={first} />
+        </span>
+        <span className="title">{showHidden(title).text}</span>
+      </button>
+      {members.map((member, i) => <SeveralLine key={member.id} session={member} name={names[i]!} open={member.id === openId} pick={pick} />)}
+    </div>
+  );
+}
+
+function SeveralLine({ session, name, open, pick }: { session: Session; name: string; open: boolean; pick: (id: string) => void }) {
+  const agent = useAgent(session.agent, session.id);
+  const { words, icon } = statusOf(session, 0);
+  return (
+    <button type="button" className={`several-one ${tone(session)}`} data-testid="several-one" data-value={session.id} aria-current={open || undefined} onClick={() => pick(session.id)}>
+      <AgentIcon name={agent?.name ?? session.agent} icon={agent?.icon} />
+      <span className="cut">{name}</span>
+      {session.changes && counts(session.changes) !== "" && <span className="counts">{counts(session.changes)}</span>}
+      <span className="several-sign" role="img" aria-label={words} title={words}><Icon name={icon} size={14} /></span>
+    </button>
+  );
+}
 
 /** The number of rows changes up to four times a second and is not shown. */
 const same = (a: Session, b: Session) =>

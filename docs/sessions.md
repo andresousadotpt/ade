@@ -109,10 +109,10 @@ An agent can change the settings of a repository, and some of them make Git run 
 - It starts from the commit that is current in the chosen folder. Changes there that are not committed stay there, and are not in the copy.
 - If the chosen folder is inside the repository, the agent works in the same folder of the copy.
 - It can take a while for a large project, at most 120 seconds.
-- If Git fails, no session is made, and the answer is `400` with the reason in plain words. Half a copy is cleaned up, but only when this request made it.
+- If Git fails, no session is made, and the answer is `400` with the reason in plain words. Half a copy is cleaned up, but only when this request made it. ADE notes each copy while it is made, so when the server comes to a sudden end, the next one removes what was left.
 - ADE never deletes a copy or a branch in this round.
 
-`GET /folder?path=...` answers `{git: boolean, branch: string | null, dirty: boolean}`, or `400` with `{error}`. The rules for folders in real-agent.md apply. The form uses it for "New worktree from main", and to say when changes that are not committed will be left behind.
+`GET /folder?path=...` answers `{git: boolean, branch: string | null, dirty: boolean, commits: boolean}`, or `400` with `{error}`. The rules for folders in real-agent.md apply. The form uses it for "New worktree from main", and to say when changes that are not committed will be left behind.
 
 ## Questions
 
@@ -180,7 +180,7 @@ Match the mockups in colour, size and spacing.
 - **Search** filters by title and project.
 - **Header:** icon, title, "This Mac, <branch>", and a menu with Snooze, Settle and Copy folder path.
 - **Changes:** the mockup's list of files and the diff, in the existing fast view. It asks again when `rev` changes, and keeps its place. Say so when there are no changes, no Git, or something was cut.
-- **New session:** mockup 06, with one row of choices under the text: agent, model, folder, and "New worktree from <branch>" or "Work in this folder". The separate copy is the default when the folder has Git.
+- **New session:** mockup 06, with one row of choices under the text: agent, model, folder, and "New worktree from <branch>" or "Work in this folder". The separate copy is the default when the folder has Git. One task can go to [several models](several-models.md).
 - **Question card:** mockup 16, above the composer. One field at a time with tabs when there are several. "Let the agent decide" declines. The user's own answer is typed in the card. A card never takes the focus, and the click guard of approvals applies. Under a text field: "Don't type passwords or keys here. The answer is saved in the chat."
 - **Model:** one button for the agent, its model and the effort, at the right in the composer and in the forms. It opens the picker: the agents at the left (in a session only its own one), the models with a search, the keys ⌘1 to ⌘9 and a star, and the efforts at the right. Models with a star stand in the first tab. They are saved in this app only. An agent says which models it has when it runs for the first time.
 - **Composer:** from mockup 10 and pictures of the owner: a paperclip at the left, the picker and a round button at the right. Stop is red. What Send does at this moment is in its tip and its name for screen readers.

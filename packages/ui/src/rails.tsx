@@ -58,8 +58,8 @@ const option = (letter: string): [string, string] => [isMac ? `⌥${letter}` : `
 /** Tools for the session that is open. */
 export function RightRail() {
   const screen = useSyncExternalStore(subscribeScreen, getScreen);
-  const { tool, sessionId, creating, settings, servers, market, issues, schedules, usage } = screen;
-  if (creating || settings || servers || market || issues || schedules || usage || sessionId === undefined) return null;
+  const { tool, sessionId, creating, compare, settings, servers, market, issues, schedules, usage } = screen;
+  if (creating || compare !== undefined || settings || servers || market || issues || schedules || usage || sessionId === undefined) return null;
   return <Tools sessionId={sessionId} tool={tool} screen={screen} />;
 }
 

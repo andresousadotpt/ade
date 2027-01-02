@@ -135,6 +135,14 @@ describe("several servers", () => {
     expect(fleet.ledger).toEqual({ gaps: 0, duplicates: 0 });
   });
 
+  it("keeps tasks for several models with the same id apart", async () => {
+    const several = { id: "g1", title: "Fix the login", base: "4f2c1ab", at: 0 };
+    for (const server of [home, other]) server.about.set("s1", { several });
+    const fleet = connect();
+    await until(() => fleet.sessions().length === 2);
+    expect(fleet.sessions().map((session) => session.several)).toEqual([several, { ...several, id: far("g1") }]);
+  });
+
   it("shows what is there while another server never answers", async () => {
     const fleet = connect({ other: () => new Promise(() => {}) });
     await until(() => fleet.isConnected() && fleet.sessions().length === 1);

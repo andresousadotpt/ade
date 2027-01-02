@@ -380,11 +380,13 @@ fn the_form_should_learn_about_a_folder() {
     };
     let none = json!({
         "git": false, "branch": null, "dirty": false, "project": "project", "origin": null,
+        "commits": false,
     });
     assert_eq!(state(), none);
     let project = repository(&home);
     let mut clean = json!({
         "git": true, "branch": "main", "dirty": false, "project": "project", "origin": null,
+        "commits": true,
     });
     assert_eq!(state(), clean);
     let url = "git@github.com:acme/api.git";

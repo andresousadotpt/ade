@@ -3,6 +3,7 @@
 //!
 //! Options of any other category are never offered, because they can turn approvals off.
 
+use std::borrow::Cow;
 use std::collections::BTreeMap;
 
 use serde::{Deserialize, Serialize};
@@ -47,9 +48,12 @@ impl Offer {
         self.choices.iter().find(|choice| choice.value == value)
     }
 
-    /// The name of a value, for people.
-    pub fn name_of<'a>(&'a self, value: &'a str) -> &'a str {
-        self.choice(value).map_or(value, |choice| &choice.name)
+    /// The name of a value, for people. An agent can use one that it does not offer.
+    pub fn name_of<'a>(&'a self, value: &'a str) -> Cow<'a, str> {
+        match self.choice(value) {
+            Some(choice) => Cow::Borrowed(&choice.name),
+            None => visible_line(value),
+        }
     }
 }
 
@@ -138,10 +142,18 @@ pub fn with_choices(mut offers: Vec<Offer>, chosen: &Chosen) -> Vec<Offer> {
     offers
 }
 
+/// Each value that will count: the user's choice, or else what the agent uses without one.
+pub fn in_use(offers: &[Offer], chosen: &Chosen) -> Chosen {
+    let usual = offers.iter().filter(|offer| !offer.value.is_empty());
+    let mut all: Chosen = usual.map(|o| (o.id.clone(), o.value.clone())).collect();
+    all.extend(chosen.clone());
+    all
+}
+
 /// The name of the model that will work, for people.
 pub fn model_name(offers: &[Offer]) -> Option<String> {
     let model = offers.iter().find(|o| o.category == Category::Model)?;
-    (!model.value.is_empty()).then(|| model.name_of(&model.value).to_owned())
+    (!model.value.is_empty()).then(|| model.name_of(&model.value).into_owned())
 }
 
 /// Checks that everything in `chosen` is offered. An error is for the user to read.

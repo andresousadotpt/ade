@@ -59,7 +59,10 @@ export type Session = {
   limit?: { until: number | null; waits: boolean } | null;
   /** Out of the way until this time, in ms, and since when. An older server doesn't say it, and can't do it. */
   snoozed?: { until: number; since: number } | null;
+  /** Others got the same task at the same time. `base`: the commit that all began with. `at`: its place among them. */
+  several?: Several | null;
 };
+export type Several = { id: string; title: string; base: string; at: number };
 /** After a limit: go on when it ends, go on at once, or not by itself. */
 export type AfterLimit = "wait" | "now" | "rest";
 /** What may happen without asking: nothing, or also changes of files in the separate copy. */
@@ -301,6 +304,14 @@ export type Row = { id: string; index: number; firstSeq: number; lastSeq: number
 
 /** `plan` is the plan of the running turn. `open` has every secret and command that waits, also when it is older than the page. */
 export type RowsPage = { session: Session; rows: Row[]; seq: number; plan?: PlanEntry[] | null; open?: Row[]; /** The last event of the kind `back`, or 0. Missing: this server can't go back. */ back?: number };
+/** The same task for several models. docs/several-models.md is the contract. */
+export type NewSeveral = Omit<NewChosen, "agent" | "options" | "worktree"> & { runs: ModelRun[] };
+export type ModelRun = { agent: string; options: Record<string, string> };
+/** What one of them has done. `ms` and `cost` are those of all turns that are over. */
+export type SessionResult = {
+  task: string | null; text: string | null; cut: boolean; problem: string | null; turn: Turn | null; ms: number; cost: { amount: number; currency: string } | null;
+  files: { path: string; status: "added" | "changed" | "deleted" | "renamed"; added: number; removed: number }[] | null; /** So many more files. */ more: number;
+};
 /** What going back to a message would do. `agent`: it begins anew, knows what it knew, or gets the text of the chat. `now` is what the list is about. See docs/going-back.md. */
 export type WayBack = { agent: "new" | "same" | "text"; /** The id of the last row. */ last: string; files: { now: string; changed: { path: string; how: "changed" | "back" | "gone" }[]; /** So many more change. */ more: number; /** These stay as they are. */ stay: string[]; stayMore: number } | null; /** Why the files can't go back. */ why?: string };
 /** How the last use of an agent went, and when. `signed_out`: it asked for a sign-in, or said that it has none. */
@@ -412,7 +423,7 @@ export type ProjectCommands = { project: string; path: string; commands: Project
 /** The public key for notifications, and whether this phone gets them. */
 export type PushState = { key: string; on: boolean };
 /** What Git knows about a folder. */
-export type FolderInfo = { git: boolean; branch: string | null; dirty: boolean; /** The name of its project. */ project: string; /** Where its branches are pushed, such as `github.com/acme/api`. */ origin?: string | null };
+export type FolderInfo = { git: boolean; branch: string | null; dirty: boolean; /** The name of its project. */ project: string; /** Where its branches are pushed, such as `github.com/acme/api`. */ origin?: string | null; /** Without a commit, there is nothing to copy. An older server doesn't say it. */ commits?: boolean };
 export type DiffFile = { path: string; patch: string };
 export type ChangedFile = DiffFile & {
   oldPath: string | null;

@@ -55,6 +55,8 @@ mod servers;
 mod servers_attacks;
 mod settle;
 mod setups;
+mod several;
+mod several_attacks;
 mod shared;
 mod shell;
 mod side;

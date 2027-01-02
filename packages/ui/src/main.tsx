@@ -21,25 +21,26 @@ import { TerminalRuns } from "./terminal-run.tsx";
 import { Transcript } from "./transcript.tsx";
 
 function App() {
-  const { sessionId, creating, signIn, list, tool, find, findFor, settings, setting, servers, market, issues, schedules, usage, request, watch, back, snooze, everything, commands, adding, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
-  const { SignIn, Settings, Servers, Market, Issues, Schedules, Usage, Request, Watch, Back, Commands, FindBar, Everything, FirstRun, AddServer } = panels;
+  const { sessionId, creating, signIn, list, tool, find, findFor, settings, setting, servers, market, issues, schedules, usage, request, watch, back, compare, snooze, everything, commands, adding, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
+  const { SignIn, Settings, Servers, Market, Issues, Schedules, Usage, Request, Watch, Back, Compare, Commands, FindBar, Everything, FirstRun, AddServer } = panels;
   useSetup();
   useServers();
   const first = firstScreen();
   const at = typeof servers === "object" && "server" in servers ? ownerOf(servers.server) : undefined;
-  const covered = creating || settings !== undefined || servers !== undefined || market !== undefined || issues !== undefined || schedules !== undefined || usage !== undefined;
+  const covered = creating || compare !== undefined || settings !== undefined || servers !== undefined || market !== undefined || issues !== undefined || schedules !== undefined || usage !== undefined;
   return (
     <>
       {first ? <main className="app first-run"><div className="window">{FirstRun && <Guard><FirstRun screen={first} /></Guard>}</div></main> : <main className="app">
         <LeftRail />
         <div className="window">
-          {list && !settings && !servers && !market && !issues && !schedules && !usage && <Guard key="list"><Sessions openId={sessionId} creating={creating} /></Guard>}
-          <Guard key="page" shows={JSON.stringify([settings, servers, market, issues?.view, issues?.open?.url, schedules, usage, creating, sessionId])}>{settings && Settings ? <Settings key="settings" page={settings} setting={setting} />
+          {list && !settings && !servers && !market && !issues && !schedules && !usage && <Guard key="list"><Sessions openId={sessionId} creating={creating} compare={compare} /></Guard>}
+          <Guard key="page" shows={JSON.stringify([settings, servers, market, issues?.view, issues?.open?.url, schedules, usage, creating, compare, sessionId])}>{settings && Settings ? <Settings key="settings" page={settings} setting={setting} />
             : servers && Servers ? <Servers key="servers" page={servers} />
             : market && Market ? <Market key="market" page={market} />
             : issues && Issues ? <Issues key="issues" page={issues} />
             : schedules && Schedules ? <Schedules key="schedules" page={schedules} />
             : usage && Usage ? <Usage key="usage" page={usage} />
+            : compare !== undefined && Compare ? <Compare key={`compare ${compare}`} group={compare} />
             : creating ? <NewSession key="new" canClose={sessionId !== undefined} />
             : (
               <section key="chat" className="chat">

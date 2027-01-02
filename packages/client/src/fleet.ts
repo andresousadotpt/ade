@@ -2,7 +2,7 @@ import type { Cache } from "./cache.ts";
 import { AdeClient, serverOf, type ClientOptions, type Link, type PromptOptions, type PromptResult, type SessionView, type WaitingList } from "./client.ts";
 import { FrameLoop, tell } from "./frame.ts";
 import type { Names } from "./names.ts";
-import type { AfterLimit, AllWritten, WayBack, CodeRef, Push, SeenPush, Agent, AgentCommand, AgentOption, Changes, CommandAnswer, Content, Endpoint, FileContent, Finds, Folder, FoundFiles, Image, Machine, PlacedImage, PlanEntry, SecretAnswer, Session, Shared, Waiting, Problem } from "./protocol.ts";
+import type { AfterLimit, AllWritten, WayBack, SessionResult, CodeRef, Push, SeenPush, Agent, AgentCommand, AgentOption, Changes, CommandAnswer, Content, Endpoint, FileContent, Finds, Folder, FoundFiles, Image, Machine, PlacedImage, PlanEntry, SecretAnswer, Session, Shared, Waiting, Problem } from "./protocol.ts";
 import type { AskRow, CardRow, QuestionRow, Runs } from "./session-state.ts";
 
 // Several servers in one app. `docs/servers.md` is the contract. Each server has a client of its own, and this looks
@@ -479,6 +479,8 @@ export class Fleet {
   files = (id: string, path?: string, signal?: AbortSignal): Promise<Folder> => this.of(id).files(id, path, signal);
   file = (id: string, path: string, signal?: AbortSignal): Promise<FileContent> => this.of(id).file(id, path, signal);
   find = (id: string, query: string, signal?: AbortSignal): Promise<FoundFiles> => this.of(id).find(id, query, signal);
+  result = (id: string): Promise<SessionResult> => this.of(id).result(id);
+  keep = (id: string): Promise<{ id: string; why: string }[]> => this.of(id).keep(id);
   wayBack = (id: string, row: number): Promise<WayBack> => this.of(id).wayBack(id, row);
   goBack = (id: string, row: { index: number; id: string }, last: string, now: string | null): Promise<void> => this.of(id).goBack(id, row, last, now);
   written = (id: string, before?: number): Promise<AllWritten> => this.of(id).written(id, before);

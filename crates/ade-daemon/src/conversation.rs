@@ -26,7 +26,7 @@ use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc};
 use tokio::time::Instant;
 
 use crate::acp::{self, Broken, Message, Settings, Steered, ToolContent, Update};
-use crate::agents::{Agents, BUSY, Command, FULL, Then, lock, short_title};
+use crate::agents::{Agents, BUSY, Command, FULL, First, Then, lock, short_title};
 use crate::back::{self, Back, Point};
 use crate::comments;
 use crate::connected::{Entry, Who};
@@ -303,7 +303,7 @@ impl Conversation {
         }
     }
 
-    pub async fn run(mut self, first: Option<(Transcript, Said, std::time::Instant)>) {
+    pub async fn run(mut self, first: Option<First>) {
         match self.live().await {
             Some(live) => {
                 self.main_chosen.clone_from(&live.chosen);
@@ -321,12 +321,10 @@ impl Conversation {
             self.pause();
             self.save();
         }
-        if let Some((transcript, said, received)) = first {
-            self.transcript = transcript;
-            self.transcript.set_thinking(self.thinking.clone());
-            if self.turn(&said, received).await.is_err() {
-                return;
-            }
+        if let Some(first) = first
+            && self.begin(first).await.is_err()
+        {
+            return;
         }
         loop {
             let resting = self.agent.is_some()
@@ -391,17 +389,11 @@ impl Conversation {
                         Ok(())
                     }
                 }
-                Ok(Next::Command(Command::Begin {
-                    transcript,
-                    said,
-                    received,
-                })) => {
+                Ok(Next::Command(Command::Begin(first))) => {
                     *lock(&self.idle) = None;
                     // Nothing should be here before the first turn.
                     self.end_agent().await;
-                    self.transcript = *transcript;
-                    self.transcript.set_thinking(self.thinking.clone());
-                    self.turn(&said, received).await
+                    self.begin(*first).await
                 }
                 Ok(Next::Command(Command::WaitingNow { id, reply })) => {
                     *lock(&self.idle) = None;
@@ -1148,6 +1140,17 @@ impl Conversation {
     }
 
     /// Runs one turn, whose message is already saved. An error means that the server stops.
+    /// The first turn.
+    async fn begin(&mut self, first: First) -> Result<(), End> {
+        self.transcript = first.transcript;
+        self.transcript.set_thinking(self.thinking.clone());
+        self.room = first.room;
+        let over = self.turn(&first.said, first.received).await;
+        // It can end before there is an agent, such as in the commands for a new copy.
+        self.room = None;
+        over
+    }
+
     async fn turn(&mut self, said: &Said, received: std::time::Instant) -> Result<(), End> {
         self.user_stops = false;
         self.hurried = false;
@@ -2029,7 +2032,7 @@ impl Conversation {
                 }
             }
             if self.offer(&id)?.is_none_or(|offer| offer.value != value) {
-                return Err(self.give_up(&id, &offer.name, offer.name_of(&value))?);
+                return Err(self.give_up(&id, &offer.name, &offer.name_of(&value))?);
             }
         }
         Ok(())
@@ -2525,7 +2528,7 @@ impl Conversation {
     /// Handles a command that does not start or stop a turn.
     async fn obey(&mut self, command: Command) -> Result<(), End> {
         match command {
-            command @ Command::Begin { .. } => self.later.push_back(command),
+            command @ Command::Begin(_) => self.later.push_back(command),
             Command::Prompt {
                 said, when, reply, ..
             } => {

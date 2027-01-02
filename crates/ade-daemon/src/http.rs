@@ -49,7 +49,7 @@ use crate::variables::{self, Kind, New, Refusal};
 use crate::ws::Visitor;
 use crate::{
     App, back, branch, changes, content, files, find, images, log, mcp, memory, named,
-    project_commands, side, store, terminal, turns, written, ws,
+    project_commands, several, side, store, terminal, turns, written, ws,
 };
 
 const ORIGINS: [&str; 2] = ["app://ade", "http://localhost:5173"];
@@ -75,6 +75,9 @@ fn routes() -> Router<Arc<App>> {
         .route("/sessions", get(sessions).post(create_session))
         .route("/sessions/outside", post(create_guarded))
         .route("/sessions/setup", post(create_chosen))
+        .route("/sessions/several", post(several::create))
+        .route("/sessions/{id}/result", get(several::result))
+        .route("/sessions/{id}/keep", post(several::keep))
         .route("/sessions/{id}/ask-again", post(ask_again))
         .route("/sessions/{id}/items", post(add_item))
         .route("/sessions/{id}/push", get(branch::show).post(branch::push))
@@ -522,6 +525,7 @@ pub async fn folder(Query(folder): Query<Folder>) -> Result<Json<Value>, Failure
         "dirty": state.dirty,
         "project": state.project,
         "origin": state.origin,
+        "commits": state.commits,
     })))
 }
 
@@ -582,7 +586,7 @@ pub async fn session_commands(
 #[derive(Serialize, Deserialize)]
 #[serde(rename_all = "camelCase")]
 pub struct Settle {
-    settled: bool,
+    pub settled: bool,
     /// For a phone: not while a value, a command or a text to send waits for the user.
     #[serde(default)]
     pub only_done: bool,

@@ -68,6 +68,8 @@ pub struct Session {
     pub limit: Option<Limit>,
     /// The user wants to see it later. `docs/sessions.md` is the contract.
     pub snoozed: Option<Snoozed>,
+    /// Others got the same task.
+    pub several: Option<Several>,
     #[serde(flatten)]
     pub begun: Begun,
 }
@@ -92,6 +94,17 @@ pub struct Limit {
 pub struct Snoozed {
     pub until: i64,
     pub since: i64,
+}
+
+/// The sessions that got the same task at the same time. `docs/several-models.md` is the contract.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Several {
+    pub id: String,
+    pub title: String,
+    /// The short id of the commit that all of them began with.
+    pub base: String,
+    /// Its place among them, from 0.
+    pub at: usize,
 }
 
 impl Session {

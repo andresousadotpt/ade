@@ -179,6 +179,10 @@ impl Git {
         self.until = Instant::now() + time;
     }
 
+    pub fn folder(&self) -> &Path {
+        &self.folder
+    }
+
     pub fn until(&self) -> Instant {
         self.until
     }

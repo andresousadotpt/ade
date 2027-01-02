@@ -23,7 +23,7 @@ export function restoreChoices(): void {
 /** Another server gets what was used there the last time. The text stays, and the setup, which that server then looks at. */
 export function changeServer(server: string): void {
   const { setup } = newSession;
-  Object.assign(newSession, { server, agent: "", folder: "", options: { ...setup?.options }, apps: null, missing: [] });
+  Object.assign(newSession, { server, agent: "", folder: "", options: { ...setup?.options }, apps: null, missing: [], others: [] });
   if (setup) return;
   delete newSession.worktree;
   restoreChoices();

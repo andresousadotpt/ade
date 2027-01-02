@@ -1,18 +1,19 @@
 import type { Session } from "@ade/client";
 import { memo, useEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
-import { isMac, newSessionForm, openSession } from "./app.ts";
+import { isMac, newSessionForm, openCompare, openSession } from "./app.ts";
 import { client, useServers } from "./core.ts";
 import { foldHelpers } from "./helper-words.ts";
 import { Icon } from "./icons.tsx";
 import { FilterLine, FilterMenu, isFiltered } from "./session-filter.tsx";
 import { groupSessions, isSnoozed, needsUser, type Filter } from "./session-list.ts";
-import { SessionRow } from "./session-row.tsx";
+import { SessionRow, SeveralRow } from "./session-row.tsx";
+import { foldSeveral } from "./several.ts";
 
 /** The list can go away and come back, and then it is the same one. */
 let kept: Filter = {};
 
 /** The list on the left. It is drawn apart from the chat and the composer. */
-export const Sessions = memo(function Sessions({ openId, creating }: { openId: string | undefined; creating: boolean }) {
+export const Sessions = memo(function Sessions({ openId, creating, compare }: { openId: string | undefined; creating: boolean; /** The group that is on its page. */ compare: string | undefined }) {
   const sessions = useSyncExternalStore(client.subscribeSessions, client.sessions);
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState(kept);
@@ -25,10 +26,17 @@ export const Sessions = memo(function Sessions({ openId, creating }: { openId: s
   // Helpers are in the one that they work for, until the user looks for something.
   const folded = foldHelpers(sessions, servers);
   const looks = query.trim() !== "" || filtered;
-  const groups = groupSessions(looks ? sessions : folded.sessions, query, filter);
+  const several = foldSeveral(folded.sessions);
+  const groups = groupSessions(looks ? sessions : several.sessions, query, filter);
   const shownId = openId === undefined || looks ? openId : folded.top(openId);
   const waiting = folded.sessions.filter((s) => needsUser(s) && !s.settled && !isSnoozed(s)).length;
-  const row = (session: Session) => <SessionRow key={session.id} session={session} open={session.id === shownId && !creating} pick={openSession} helpers={folded.working.get(session.id)} />;
+  const onScreen = creating || compare !== undefined ? undefined : shownId;
+  const row = (session: Session) => {
+    const group = looks ? undefined : several.groups.get(session.id);
+    return group
+      ? <SeveralRow key={group.id} group={group} open={group.id === compare && !creating} openId={onScreen} pick={openSession} compare={openCompare} />
+      : <SessionRow key={session.id} session={session} open={session.id === onScreen} pick={openSession} helpers={folded.working.get(session.id)} />;
+  };
   const found = Object.values(groups).some((group) => group.length > 0);
   const keyDown = (event: KeyboardEvent) => {
     if (event.key !== "Escape" || event.nativeEvent.isComposing) return;

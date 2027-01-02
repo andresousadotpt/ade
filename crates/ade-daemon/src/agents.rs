@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use futures_util::future::join_all;
 use serde::Deserialize;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
@@ -28,7 +29,7 @@ use crate::links::Links;
 use crate::mcp::{self, Told, ToolCall, Tools};
 use crate::model::{
     AgentCommand, Author, Begun, Content, Image, OfSchedule, Permission, ProposalState, Said,
-    Session, Status, When,
+    Session, Several, Status, When,
 };
 use crate::options::{self, Chosen, Offer};
 use crate::outside::Outside;
@@ -43,7 +44,7 @@ use crate::{
 };
 
 /// How many agents may run at the same time.
-const MAX_PROCESSES: usize = 4;
+pub const MAX_PROCESSES: usize = 4;
 /// How long to wait for an idle agent to make room.
 const ROOM_TIME: Duration = Duration::from_secs(5);
 /// How long an idle agent may take to end.
@@ -72,14 +73,18 @@ pub enum Then {
     },
 }
 
+/// The first turn of a session, whose text is already saved.
+pub struct First {
+    pub transcript: Transcript,
+    pub said: Said,
+    pub received: Instant,
+    /// The place for its agent, when somebody has made sure that there is one.
+    pub room: Option<OwnedSemaphorePermit>,
+}
+
 /// What an app asks of a session.
 pub enum Command {
-    /// The first turn, whose text is already saved.
-    Begin {
-        transcript: Box<Transcript>,
-        said: Said,
-        received: Instant,
-    },
+    Begin(Box<First>),
     Prompt {
         said: Said,
         /// Counts only while the agent works.
@@ -242,6 +247,25 @@ pub struct Task {
     pub schedule: Option<OfSchedule>,
 }
 
+/// A session that can begin.
+struct Ready {
+    new: NewSession,
+    copy: Option<worktrees::Copy>,
+    said: Said,
+    /// The task can repeat what other people wrote.
+    guarded: bool,
+    received: Instant,
+    room: Option<OwnedSemaphorePermit>,
+}
+
+impl Ready {
+    async fn give_up(self) {
+        if let Some(copy) = self.copy {
+            copy.remove().await;
+        }
+    }
+}
+
 /// How a helper begins. `docs/helpers.md` is the contract.
 pub struct Begin {
     /// The session whose agent asked.
@@ -304,9 +328,11 @@ pub struct Agents {
     pub last_uses: Arc<LastUses>,
     /// The process of each agent that runs.
     pub running: Arc<Running>,
-    /// Held while a side chat begins, is asked or ends.
-    sides: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
+    /// Held while a side chat begins, is asked or ends, and while one of several is kept.
+    held: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     room: Arc<Semaphore>,
+    /// Held while somebody takes several places, so that two don't get half of them each.
+    taking: tokio::sync::Mutex<()>,
     contacts: Mutex<HashMap<String, Contact>>,
     /// The last sign-in for each agent.
     claims: Mutex<HashMap<String, Claimed>>,
@@ -414,7 +440,7 @@ impl Agents {
             looks: Looks::default(),
             last_uses: Arc::new(LastUses::new(Arc::clone(&parts.store), parts.tasks.clone())),
             running: Arc::default(),
-            sides: Mutex::default(),
+            held: Mutex::default(),
             store: parts.store,
             tasks: parts.tasks,
             stop: parts.stop,
@@ -426,6 +452,7 @@ impl Agents {
             helping: Arc::default(),
             rules: rules::Current::default(),
             room: Arc::new(Semaphore::new(MAX_PROCESSES)),
+            taking: tokio::sync::Mutex::default(),
             contacts: Mutex::default(),
             claims: Mutex::default(),
             sign_in_time: parts.sign_in_time,
@@ -558,6 +585,62 @@ impl Agents {
     /// Makes a session and starts its first turn. An outer error is for the log, and an inner one
     /// for the user to read.
     pub async fn create(self: &Arc<Self>, task: Task) -> Result<Result<Session, String>> {
+        match self.prepare(task, None).await? {
+            Ok(ready) => {
+                let mut begun = self.begin(vec![ready]).await?;
+                Ok(Ok(begun.pop().context("no session began")?))
+            }
+            Err(problem) => Ok(Err(problem)),
+        }
+    }
+
+    /// The same task for several agents: all of them start, or none. Each works in a copy of its
+    /// own, and all copies begin with the same commit. `rooms` has a place for each.
+    pub async fn create_several(
+        self: &Arc<Self>,
+        tasks: Vec<Task>,
+        rooms: Vec<OwnedSemaphorePermit>,
+    ) -> Result<Result<Vec<Session>, String>> {
+        let id = crate::random_id();
+        let mut all: Vec<Ready> = Vec::with_capacity(tasks.len());
+        for (task, room) in tasks.into_iter().zip(rooms) {
+            let base = all.first().and_then(|first| first.new.base.clone());
+            let name = self
+                .known(&task.agent)
+                .map(|agent| agent.program.name.clone());
+            let problem = match self.prepare(task, base).await {
+                Ok(Ok(mut ready)) => {
+                    let base = ready.new.base.as_deref().unwrap_or_default();
+                    ready.new.several = Some(Several {
+                        id: id.clone(),
+                        title: ready.new.title.clone(),
+                        base: base.get(..7).unwrap_or(base).to_owned(),
+                        at: all.len(),
+                    });
+                    ready.room = Some(room);
+                    all.push(ready);
+                    continue;
+                }
+                Ok(Err(problem)) => Ok(Err(match name {
+                    Some(name) => format!("{name}: {problem}"),
+                    None => problem,
+                })),
+                Err(error) => Err(error),
+            };
+            for ready in all {
+                ready.give_up().await;
+            }
+            return problem;
+        }
+        self.begin(all).await.map(Ok)
+    }
+
+    /// Checks a task, and makes the copy for it. Nobody sees anything of it yet.
+    async fn prepare(
+        self: &Arc<Self>,
+        task: Task,
+        base: Option<String>,
+    ) -> Result<Result<Ready, String>> {
         let received = Instant::now();
         let agent = task.agent;
         let (named, outside) = task.outside.unzip();
@@ -641,6 +724,7 @@ impl Agents {
             asker: task.begin.as_ref().map(|begin| begin.asker.clone()),
             side: false,
             schedule: task.schedule,
+            several: None,
             begun,
             folder,
             worktree: task.worktree,
@@ -666,15 +750,14 @@ impl Agents {
         let copy = if task.worktree {
             let folder = Path::new(&new.folder);
             let made = worktrees::make(
-                &self.worktrees,
+                self,
                 &new.project,
                 folder,
                 &new.title,
-                match task.begin {
-                    Some(begin) => worktrees::From::Commit(begin.commit),
+                match task.begin.map(|begin| begin.commit).or(base) {
+                    Some(commit) => worktrees::From::Commit(commit),
                     None => worktrees::From::Head,
                 },
-                &self.stop,
             );
             let copy = match made.await {
                 Ok(copy) => copy,
@@ -695,28 +778,53 @@ impl Agents {
             None
         };
 
-        let id = format!("live-{}", crate::random_id());
-        let mut transcript = Transcript::default();
-        transcript.user(&said);
-        let work = Work {
-            create: Some(new),
-            guard: said.outside.is_some() || guarded,
-            item: said.outside.as_ref().map(|outside| outside.item.clone()),
-            ..transcript.take()
-        };
-        let saved = match self.store.save(&id, work) {
-            Ok(saved) => saved.await?,
-            Err(error) => Err(error.to_string()),
-        };
-        if let Err(error) = saved {
-            if let Some(copy) = copy {
+        Ok(Ok(Ready {
+            new,
+            copy,
+            said,
+            guarded,
+            received,
+            room: None,
+        }))
+    }
+
+    /// Saves the sessions, all or none, and starts them.
+    async fn begin(self: &Arc<Self>, all: Vec<Ready>) -> Result<Vec<Session>> {
+        let (mut works, mut firsts, mut copies) = (Vec::new(), Vec::new(), Vec::new());
+        for ready in all {
+            let id = format!("live-{}", crate::random_id());
+            let said = ready.said;
+            let mut transcript = Transcript::default();
+            transcript.user(&said);
+            let work = Work {
+                create: Some(ready.new),
+                guard: said.outside.is_some() || ready.guarded,
+                item: said.outside.as_ref().map(|outside| outside.item.clone()),
+                ..transcript.take()
+            };
+            works.push((id.clone(), work));
+            let first = First {
+                transcript,
+                said,
+                received: ready.received,
+                room: ready.room,
+            };
+            firsts.push((id, first));
+            copies.extend(ready.copy);
+        }
+        if let Err(problem) = self.store.create(works).await {
+            for copy in copies {
                 copy.remove().await;
             }
-            return Err(anyhow!(error));
+            return Err(anyhow!(problem));
         }
-        let session = self.session(&id).context("the new session is missing")?;
-        self.contact(&id, Some((transcript, said, received)));
-        Ok(Ok(session))
+        let mut sessions = Vec::with_capacity(firsts.len());
+        for (id, first) in firsts {
+            let session = self.session(&id).context("the new session is missing")?;
+            self.contact(&id, Some(first));
+            sessions.push(session);
+        }
+        Ok(sessions)
     }
 
     /// What this agent offered for its last new session.
@@ -813,29 +921,25 @@ impl Agents {
         Ok(())
     }
 
-    /// Lets one request at a time make or delete the side chat of a session.
-    pub fn side_lock(&self, main: &str) -> Arc<tokio::sync::Mutex<()>> {
-        let mut sides = lock(&self.sides);
-        sides.retain(|_, held| Arc::strong_count(held) > 1);
-        Arc::clone(sides.entry(main.to_owned()).or_default())
+    /// Lets one request at a time make or delete the side chat of a session, or keep one of the
+    /// sessions that got the same task.
+    pub fn lock_of(&self, id: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut all = lock(&self.held);
+        all.retain(|_, held| Arc::strong_count(held) > 1);
+        Arc::clone(all.entry(id.to_owned()).or_default())
     }
 
-    /// `first` is a turn whose text is already saved.
     pub fn contact(
         self: &Arc<Self>,
         id: &str,
-        first: Option<(Transcript, Said, Instant)>,
+        first: Option<First>,
     ) -> (mpsc::Sender<Command>, mpsc::Sender<Command>) {
         let mut contacts = lock(&self.contacts);
         if let Some(contact) = contacts.get(id) {
             let (commands, calls) = (contact.commands.clone(), contact.calls.clone());
             // Somebody was faster, such as a stop in the moment after the text was saved.
-            if let Some((transcript, said, received)) = first {
-                let begin = Command::Begin {
-                    transcript: Box::new(transcript),
-                    said,
-                    received,
-                };
+            if let Some(first) = first {
+                let begin = Command::Begin(Box::new(first));
                 let commands = commands.clone();
                 self.tasks.spawn(async move { commands.send(begin).await });
             }
@@ -950,14 +1054,41 @@ impl Agents {
         }
         let longest = {
             let contacts = lock(&self.contacts);
-            contacts
+            let longest = contacts
                 .values()
-                .filter_map(|contact| Some(((*lock(&contact.idle))?, &contact.commands)))
-                .min_by_key(|(since, _)| *since)
-                .map(|(_, commands)| commands.clone())
+                .filter_map(|contact| Some(((*lock(&contact.idle))?, contact)))
+                .min_by_key(|(since, _)| *since);
+            longest.map(|(_, contact)| {
+                // So that the next one who looks for room takes another one.
+                *lock(&contact.idle) = None;
+                contact.commands.clone()
+            })
         };
         longest?.try_send(Command::Release).ok()?;
         self.next_room().await
+    }
+
+    /// Finds room for so many processes, or for none. Otherwise says how many have room.
+    pub async fn rooms(&self, count: usize) -> Result<Vec<OwnedSemaphorePermit>, usize> {
+        let _alone = self.taking.lock().await;
+        let free = self.free();
+        if free < count {
+            return Err(free);
+        }
+        let rooms = join_all((0..count).map(|_| self.room())).await;
+        // Somebody else can have taken one in the meantime.
+        let rooms: Vec<_> = rooms.into_iter().flatten().collect();
+        match rooms.len() {
+            found if found < count => Err(found),
+            _ => Ok(rooms),
+        }
+    }
+
+    /// How many agents can begin to work now.
+    fn free(&self) -> usize {
+        let contacts = lock(&self.contacts);
+        let idle = contacts.values().filter(|one| lock(&one.idle).is_some());
+        self.room.available_permits() + idle.count()
     }
 
     /// Like `room`, for a message that waited for a sign-in. The user is done with that sign-in,
@@ -1027,6 +1158,8 @@ pub struct FolderState {
     pub project: String,
     /// Where it is on the web, such as `github.com/acme/api`.
     pub origin: Option<String>,
+    /// There is a commit, so a copy can be made.
+    pub commits: bool,
 }
 
 /// An error is for the user to read.
@@ -1047,17 +1180,18 @@ pub async fn folder_state(folder: &str) -> Result<FolderState, String> {
         ];
         let dirty = git.says_anything(args).await?;
         let origin = branch::origin(&git).await;
-        Ok::<_, git::Problem>(Some((place.branch, dirty, origin)))
+        Ok::<_, git::Problem>(Some((place, dirty, origin)))
     };
-    let (git, branch, dirty, origin) = match work.await {
-        Ok(Some((branch, dirty, origin))) => (true, branch, dirty, origin),
-        Ok(None) | Err(git::Problem::Missing) => (false, None, false, None),
+    let (place, dirty, origin) = match work.await {
+        Ok(Some((place, dirty, origin))) => (Some(place), dirty, origin),
+        Ok(None) | Err(git::Problem::Missing) => (None, false, None),
         Err(problem) => return Err(format!("ADE cannot look at this folder: {problem}")),
     };
     let project = project::key(Path::new(&folder)).unwrap_or(folder);
     Ok(FolderState {
-        git,
-        branch,
+        git: place.is_some(),
+        commits: place.as_ref().is_some_and(|place| place.head.is_some()),
+        branch: place.and_then(|place| place.branch),
         dirty,
         project: project::name(&project),
         origin,

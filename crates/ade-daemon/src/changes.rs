@@ -16,6 +16,7 @@ use std::time::Duration;
 
 use anyhow::{Result, anyhow};
 use serde::Serialize;
+use serde_json::{Value, json};
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncBufReadExt;
 use tokio::sync::{Notify, Semaphore};
@@ -79,7 +80,29 @@ pub struct Changes {
     more: usize,
 }
 
+/// The names of the files, and how much changed in them.
+pub struct Brief {
+    pub files: Vec<Value>,
+    pub more: usize,
+}
+
 impl Changes {
+    pub fn brief(self, most: usize) -> Brief {
+        let more = self.more + self.files.len().saturating_sub(most);
+        let files = self.files.iter().take(most).map(|file| {
+            json!({
+                "path": file.path,
+                "status": file.status,
+                "added": file.added,
+                "removed": file.removed,
+            })
+        });
+        Brief {
+            files: files.collect(),
+            more,
+        }
+    }
+
     pub fn rev(&self) -> i64 {
         self.rev
     }

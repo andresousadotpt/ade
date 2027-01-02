@@ -1,10 +1,10 @@
-import type { SavedSetup, Server } from "@ade/client";
+import type { Agent, AgentOption, ModelRun, SavedSetup, Server } from "@ade/client";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
 import { pickOption } from "./agent-choices.ts";
-import { closeNewSession, getScreen, isMac, openAdd, openCommands, openMarket, openSession, openSignIn, subscribeScreen } from "./app.ts";
+import { closeNewSession, getScreen, isMac, openAdd, openCommands, openCompare, openMarket, openSession, openSignIn, subscribeScreen } from "./app.ts";
 import { AttachButtons, Attached, useAttachments } from "./attach.tsx";
 import { attach, detach, readyToSend, uploadAgain } from "./attachments.ts";
-import { useBegin } from "./begin.ts";
+import { beginOf, useBegin, wholeOf } from "./begin.ts";
 import { client, useServers } from "./core.ts";
 import { changeServer, newSession, rememberChoices, restoreChoices } from "./drafts.ts";
 import { useFolderInfo } from "./folder-info.ts";
@@ -16,6 +16,7 @@ import { Menu } from "./menu.tsx";
 import { ModelPicker } from "./model-picker.tsx";
 import { firstWords } from "./project-commands.ts";
 import { readEdits } from "./shared-values.ts";
+import { MOST_MODELS, sameRun, withRun } from "./several.ts";
 import { useSetting } from "./synced.ts";
 import { ServerMenu } from "./server-menu.tsx";
 import { awayWords, serverName } from "./server-words.ts";
@@ -106,6 +107,14 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
       ...(ready.images.length > 0 ? { images: ready.images } : {}),
     };
     const more = moreOf(own, canEdit);
+    if (several) {
+      const runs = await Promise.all([{ agent: fields.agent, options: chosen }, ...others].map((run) => beginOf(server.key, run)));
+      const { agent: _, worktree: __, options: ___, ...task } = { options: {}, worktree: true, ...wanted };
+      const [one] = await host.createSeveral({ ...task, setup: null, permission: "ask", apps: null, variables: [], ...more, runs });
+      rememberChoices(wanted);
+      detach(DRAFT, ready.keys);
+      return openCompare(one!.several!.id);
+    }
     const session = await (more ? host.createChosen({ ...wanted, ...more }) : host.createSession(wanted));
     rememberChoices(wanted);
     detach(DRAFT, ready.keys);
@@ -129,7 +138,17 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
   const info = checked?.info;
   const copy = fields.worktree ?? true;
   const from = info?.branch == null ? "the current commit" : words(info.branch);
-  const mayEdit = info?.git === true && copy && agent?.asks === true;
+  const isThere = ({ agent }: ModelRun) => agents?.some(({ id }) => id === agent) === true;
+  const canAdd = !first && info?.git === true && info.commits !== false && copy && agent !== undefined;
+  const others = canAdd ? fields.others.filter(isThere) : [];
+  const several = others.length > 0;
+  const add = async (run: ModelRun) => {
+    const runs = [{ agent: fields.agent, options: chosen }, ...others];
+    const [wanted, ...whole] = await Promise.all([run, ...runs].map((one) => wholeOf(server.key, one)));
+    if (!whole.some((one) => sameRun(one, wanted!))) change({ others: withRun(runs, run).slice(1) });
+  };
+  const all = [fields.agent, ...others.map(({ agent }) => agent)];
+  const mayEdit = info?.git === true && copy && all.every((id) => agents?.find((agent) => agent.id === id)?.asks === true);
   const canEdit = mayEdit && !always;
   const choices = useChoices(server.key, info ? folder : undefined);
   /** The chosen agent is there, and was signed out the last time. */
@@ -137,11 +156,11 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
     const there = state === "ready" && client.server(key)?.agents()?.find(({ id }) => id === fields.agent);
     return there && there.last?.how === "signed_out" ? `${words(there.name)} needs a sign-in there` : undefined;
   };
-  const isForAgent = ({ agents }: { agents?: string[] | null }) => !agents || agents.includes(fields.agent);
+  const isForAgent = ({ agents }: { agents?: string[] | null }) => !agents || all.every((id) => agents.includes(id));
   const apps = choices?.apps.filter(isForAgent) ?? [];
-  const others = choices?.apps.filter((app) => !isForAgent(app)).map(({ id }) => id) ?? [];
+  const otherApps = choices?.apps.filter((app) => !isForAgent(app)).map(({ id }) => id) ?? [];
   /** What goes to the server has no app that this agent may not use. */
-  const own = { ...fields, options: chosen, apps: fields.apps?.filter((id) => !others.includes(id)) ?? null };
+  const own = { ...fields, options: chosen, apps: fields.apps?.filter((id) => !otherApps.includes(id)) ?? null };
   const model = options.find(({ category }) => category === "model");
   const form = (
       <form className="new-session" aria-label={first && "First task"} onSubmit={submit}>
@@ -166,20 +185,25 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
           <div className="choices">
             <AttachButtons draft={DRAFT} disabled={starting} />
             {canEdit && <PermissionMenu chosen={fields.permission} disabled={starting} pick={(permission) => change({ permission })} />}
-            {apps.length > 0 && <AppsMenu apps={apps} others={others} chosen={fields.apps} disabled={starting} pick={(apps) => change({ apps })} />}
+            {apps.length > 0 && <AppsMenu apps={apps} others={otherApps} chosen={fields.apps} disabled={starting} pick={(apps) => change({ apps })} />}
             <span className="space" />
-            <ModelPicker
+            {several && <span className="models" role="group" aria-label="Models">
+              <Model {...{ agents, options, server: server.key, disabled: starting }} agent={agent!} pick={(run) => change(run)} chosen={chosen} remove={() => { const [next, ...rest] = others; change({ ...next!, others: rest }); }} />
+              {others.map((run, i) => <OtherModel key={i} {...{ agents, run, connected, server: server.key, disabled: starting }} pick={(run) => change({ others: others.with(i, run) })} remove={() => change({ others: others.toSpliced(i, 1) })} />)}
+            </span>}
+            {!several && <ModelPicker
               testId="new-session-agent" end leave={first} agents={agents} agent={agent} name={agent?.name ?? noAgent(agents)} options={options} disabled={starting} server={server.key} signIn={{ disabled: !connected, open: (agent) => openSignIn(agent, { server: server.key }) }}
               pickAgent={(agent, options) => change({ agent, options })} pick={(id, value) => change({ options: pickOption(options, chosen, id, value) })}
-            />
-            <button type="submit" className="primary" data-testid="new-session-start" disabled={!ready}><Icon name="up" />{starting ? "Starting" : "Start"}</button>
+            />}
+            {canAdd && all.length < MOST_MODELS && <ModelPicker testId="add-model" end adds={fields.agent} agents={agents} agent={undefined} name="Add a model, which gets the same task" options={[]} disabled={starting} server={server.key} pick={() => {}} pickAgent={(agent, options) => void add({ agent, options })} />}
+            <button type="submit" className="primary" data-testid="new-session-start" disabled={!ready}><Icon name="up" />{starting ? "Starting" : several ? `Start ${all.length} agents` : "Start"}</button>
           </div>
         </div>
         <div className="choices where">
           {(servers.length > 1 || !first) && <ServerMenu runs note={outThere} servers={servers} chosen={server} disabled={starting} pick={pickServer} add={first ? undefined : () => openAdd("choose")} />}
           <FolderMenu key={server.key} here={server.key === ""} folder={fields.folder} disabled={starting} change={(folder) => { change({ folder }); setError(""); }} failed={setError} />
           {info?.git && (
-            <Menu testId="worktree" disabled={starting} button={<><Icon name={copy ? "branch" : "folder"} /><span className="cut">{copy ? `New worktree from ${from}` : "Work in this folder"}</span></>}>
+            <Menu testId="worktree" disabled={starting} button={<><Icon name={copy ? "branch" : "folder"} /><span className="cut">{copy ? `New worktree${several ? "s" : ""} from ${from}` : "Work in this folder"}</span></>}>
               {(close) => (
                 <div role="menu" aria-label="Where the agent works" className="menu-items">
                   {([[true, `New worktree from ${from}`, "A separate copy of the project, on its own branch"], [false, "Work in this folder", "The agent changes the files that you see"]] as const).map(([worktree, title, about]) => (
@@ -194,6 +218,7 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
           )}
         </div>
         {fields.setup && <Gaps gaps={fields.missing} again={{ title: fields.looked.endsWith(" no") ? "Try again" : `Use ${serverName(server)}`, act: () => change(lookAgain) }} />}
+        {several && <SeveralNote count={all.length} server={server.key} connected={connected} />}
         {always && fields.permission === "edits" && <p className="form-note" data-testid="always-asks">This agent asks before each edit. You chose that for all servers in Settings.</p>}
         {signedIn !== undefined && signedIn.agent === fields.agent && signedIn.server === server.key && <p className="status with-icon allowed" data-testid="signed-in"><Icon name="check" size={14} />Signed in</p>}
         {info?.git && info.dirty && copy && <p className="form-note warning" data-testid="left-behind">This folder has changes that are not committed. They stay there, and the separate copy doesn't have them.</p>}
@@ -219,6 +244,40 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
         />
       )}
     </section>
+  );
+}
+
+type ModelProps = { agents: Agent[] | undefined; server: string; disabled: boolean; remove: () => void; pick: (run: ModelRun) => void };
+/** One of several models that get the same task. */
+function Model({ agents, agent, options, chosen, server, disabled, pick, remove }: ModelProps & { agent: Agent; options: AgentOption[]; chosen: Record<string, string> }) {
+  const name = options.find(({ category }) => category === "model");
+  const called = words(name?.choices.find(({ value }) => value === name.value)?.name ?? agent.name);
+  return (
+    <span className="model-entry">
+      <ModelPicker testId="new-session-agent" end agents={agents} agent={agent} name={agent.name} options={options} disabled={disabled} server={server} pickAgent={(agent, options) => pick({ agent, options })} pick={(id, value) => pick({ agent: agent.id, options: pickOption(options, chosen, id, value) })} />
+      <button type="button" className="icon-button" data-testid="remove-model" data-value={called} aria-label={`Without ${called}`} title={`Without ${called}`} disabled={disabled} onClick={remove}><Icon name="close" size={14} /></button>
+    </span>
+  );
+}
+function OtherModel({ run, connected, ...props }: ModelProps & { run: ModelRun; connected: boolean }) {
+  const { options, chosen } = useBegin(props.server, run.agent, connected, run.options);
+  const agent = props.agents?.find(({ id }) => id === run.agent);
+  return agent && <Model {...props} agent={agent} options={options} chosen={chosen} />;
+}
+
+/** How many agents will run, before the user starts them. */
+function SeveralNote({ count, server, connected }: { count: number; server: string; connected: boolean }) {
+  const [reached, setReached] = useState<string | null>(null);
+  useEffect(() => {
+    let on = true;
+    // An older server has no limits to tell about.
+    if (connected) void client.at(server).used().then(({ reached }) => on && setReached(reached), () => {});
+    return () => void (on = false);
+  }, [server, connected]);
+  return (
+    <p className={reached ? "form-note warning" : "form-note"} data-testid="several-note">
+      {count} agents get this task at the same time, each in its own copy of the project. All of their work counts for your usage limits.{reached && ` ${words(reached)} is reached already. They start anyway, because you start them.`}
+    </p>
   );
 }
 

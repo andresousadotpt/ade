@@ -256,6 +256,8 @@ impl Tool {
     pub fn verb(&self) -> &'static str {
         match self.kind.as_str() {
             "read" => "Read",
+            // Some agents say of an old file, too, that nothing was there before.
+            "edit" if self.writes_whole_files() => "Write",
             "edit" => "Edit",
             "delete" => "Delete",
             "move" => "Move",
@@ -397,6 +399,14 @@ impl Tool {
             _ => None,
         });
         images.collect()
+    }
+
+    fn writes_whole_files(&self) -> bool {
+        let mut before = self.content.iter().filter_map(|content| match content {
+            ToolContent::Diff { old, .. } => Some(old.is_some()),
+            _ => None,
+        });
+        before.next() == Some(false) && !before.any(|old| old)
     }
 
     fn diffs(&self) -> impl Iterator<Item = (&str, &str, &str)> {
@@ -575,6 +585,21 @@ mod tests {
             old: old.map(str::to_owned),
             new: new.into(),
         }
+    }
+
+    #[test]
+    fn whole_files_should_be_written_and_not_edited() {
+        let verb = |content| tool("edit", serde_json::json!({}), content).verb();
+        assert_eq!(
+            verb(vec![diff("/p/a", None, "x"), diff("/p/b", None, "y")]),
+            "Write"
+        );
+        assert_eq!(
+            verb(vec![diff("/p/a", None, "x"), diff("/p/b", Some("y"), "z")]),
+            "Edit"
+        );
+        assert_eq!(verb(vec![diff("/p/a", Some(""), "x")]), "Edit");
+        assert_eq!(verb(vec![]), "Edit");
     }
 
     #[test]

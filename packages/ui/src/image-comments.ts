@@ -67,10 +67,10 @@ export function onStage(place: Place, { scale, x, y }: View, image: Size): Point
   return { x: x + place.x * across, y: y + place.y * down, width: place.width * across, height: place.height * down };
 }
 
-/** Puts a box beside a place, on the side with more room, and keeps it on the stage. */
+/** Puts a box at the right of a place, or at the left when only that side has room, and keeps it on the stage. */
 export function beside(place: Point & Size, box: Size, stage: Size): Point {
   const right = stage.width - place.x - place.width;
-  const x = right >= place.x ? place.x + place.width + GAP : place.x - GAP - box.width;
+  const x = right >= Math.min(place.x, box.width + 2 * GAP) ? place.x + place.width + GAP : place.x - GAP - box.width;
   const fit = (at: number, size: number, room: number) => Math.max(GAP, Math.min(room - size - GAP, at));
   return { x: fit(x, box.width, stage.width), y: fit(place.y + place.height / 2 - box.height / 2, box.height, stage.height) };
 }

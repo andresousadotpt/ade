@@ -36,6 +36,7 @@ test("a drag in any direction gives an area, and a click gives a point", () => {
 test("the field stands on the side with more room, and never outside of the stage", () => {
   const [box, stage] = [{ width: 320, height: 120 }, { width: 1000, height: 600 }];
   expect(beside({ x: 200, y: 300, width: 100, height: 40 }, box, stage)).toEqual({ x: 316, y: 260 });
+  expect(beside({ x: 500, y: 300, width: 100, height: 40 }, box, stage)).toEqual({ x: 616, y: 260 });
   expect(beside({ x: 700, y: 0, width: 100, height: 40 }, box, stage)).toEqual({ x: 364, y: 16 });
   expect(beside({ x: 0, y: 590, width: 1000, height: 10 }, box, stage)).toEqual({ x: 664, y: 464 });
 });

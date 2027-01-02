@@ -1,5 +1,5 @@
 import type { CommandRow, Environment, Project, SecretRow, Variable } from "@ade/client";
-import { duration } from "./folds.ts";
+import { seconds } from "./folds.ts";
 import { showHidden } from "./hidden-characters.ts";
 
 // What the app knows about variables without drawing them. Nothing here keeps a value.
@@ -96,8 +96,6 @@ export function whenWords(at: number, now: number): string {
 
 /** "A, B and C" */
 export const list = (names: string[]): string => (names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`);
-
-const seconds = (ms: number) => (ms < 9_950 ? `${(ms / 1_000).toFixed(1)} s` : duration(ms));
 
 /** What the chat says about a request for a value. */
 export function secretWords({ state, name, project, savedFor }: SecretRow): string {

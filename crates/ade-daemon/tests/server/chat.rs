@@ -570,6 +570,40 @@ async fn a_plan_should_have_one_row_for_each_turn() {
 }
 
 #[tokio::test]
+async fn small_steps_should_fold_while_the_agent_works() {
+    let home = Home::new(&[]);
+    let mut chat = home.start("work 5 slow").await;
+    // The message, the first text, five tools, and the text that goes on.
+    let small = loop {
+        let message = chat.socket.next_of("turn").await;
+        let turn = &message["turn"];
+        assert!(turn["end"].is_null(), "{turn}");
+        if let Some(small) = turn.get("small")
+            && small[0]["end"] == 6
+        {
+            break small.clone();
+        }
+    };
+    assert_eq!(small.as_array().unwrap().len(), 1);
+    assert_eq!(small[0]["start"], 2);
+    assert!(small[0]["ms"].as_i64().unwrap() >= 0);
+    assert_eq!(chat.turns()[0]["small"], small);
+    chat.stop().await;
+    chat.turns_end(1).await;
+    assert_eq!(chat.turns()[0]["small"], small);
+
+    // Two are too few, and a command or a change is no small step.
+    for (say, turns) in [("work 2", 2), ("runs\n0 ls\n0 ls\nedit x\n0 ls", 3)] {
+        chat.send(say).await;
+        chat.turns_end(turns).await;
+        assert!(chat.turns()[turns - 1].get("small").is_none(), "{say}");
+    }
+    let rows = chat.closed_rows();
+    let tools: Vec<_> = rows.iter().filter(|row| row["type"] == "tool").collect();
+    assert!(tools.iter().all(|row| row["ms"].is_i64()), "{tools:?}");
+}
+
+#[tokio::test]
 async fn a_turn_should_know_what_stays_visible() {
     let home = Home::new(&[]);
     repository(&home);

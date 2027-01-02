@@ -117,7 +117,7 @@ export const readSaved = checked<CachedRows>("a saved chat", (value) => page(val
 
 
 const check = shape({ row: index, kinds: listOf(text), command: text, state: oneOf("passed", "failed", "unknown"), exitCode: nullOr(number), changedSince: flag });
-const parts = shape({ start: index, end: nullOr(number), startedAt: number, endedAt: nullOr(number), steps: number, images: number, keep: listOf(index), changed: optional(flag), checks: optional(listOf(check)) });
+const parts = shape({ start: index, end: nullOr(number), startedAt: number, endedAt: nullOr(number), steps: number, images: number, keep: listOf(index), changed: optional(flag), checks: optional(listOf(check)), small: optional(listOf(shape({ start: index, end: index, ms: number }))) });
 /** A turn without any row ends one before its start, which can be before the first row. */
 const turn: Check = (value) => {
   if (!parts(value)) return false;

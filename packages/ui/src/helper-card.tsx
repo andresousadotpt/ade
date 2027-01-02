@@ -1,6 +1,8 @@
-import type { CommandRow, Helper } from "@ade/client";
-import { useState } from "react";
+import type { CommandRow, Helper, SessionView } from "@ade/client";
+import { useMemo, useRef, useState, useSyncExternalStore } from "react";
 import { AgentIcon, useAgent } from "./agent-icon.tsx";
+import type { AskRow } from "./approval.ts";
+import { Ask } from "./ask.tsx";
 import { Clock } from "./away-card.tsx";
 import { client, entry, useConnected, useServer, useServers, useSession } from "./core.ts";
 import { helperLines, helperStatus, idOn } from "./helper-words.ts";
@@ -52,6 +54,7 @@ export function HelperCard({ sessionId, row, helper }: { sessionId: string; row:
       {session && entry.openSession
         ? <button type="button" className="helper-head" data-testid="helper-open" title="Open its chat" onClick={() => entry.openSession!(session.id)}>{head}<Icon name="right" /></button>
         : <div className="helper-head">{head}</div>}
+      {session?.status === "needs_you" && session.waiting === "approval" && <HelperAsks sessionId={session.id} />}
       {lines.length > 0 && <ul>{lines.map(({ icon, tone, words, side }) => <li key={words} className={tone}><Icon name={icon} /><span>{words}</span>{side && <small>{side}</small>}</li>)}</ul>}
       {!runs && (canBring || row.state === "done") && (
         <footer>
@@ -64,4 +67,27 @@ export function HelperCard({ sessionId, row, helper }: { sessionId: string; row:
       {open && !runs && <div className="helper-answer" data-testid="helper-text"><Markdown text={text} /></div>}
     </section>
   );
+}
+
+/** The helper's approvals, so that the user can answer them here. It is the same card as in its own chat. */
+function HelperAsks({ sessionId }: { sessionId: string }) {
+  const view = useMemo(() => client.follow(sessionId), [sessionId]);
+  const known = useRef<AskRow[]>([]);
+  const asks = useSyncExternalStore(client.onFrame, () => {
+    const now = openAsks(view);
+    if (now.length !== known.current.length || now.some((row, i) => row !== known.current[i])) known.current = now;
+    return known.current;
+  });
+  return <>{asks.map((row) => <Ask key={row.id} sessionId={sessionId} row={row} />)}</>;
+}
+
+/** An approval that waits stands at the end of the chat. */
+const LATEST = 60;
+function openAsks({ state }: SessionView): AskRow[] {
+  const asks: AskRow[] = [];
+  for (let i = Math.max(0, state.rowCount - LATEST); i < state.rowCount; i++) {
+    const row = state.row(i);
+    if (row?.type === "ask" && row.state === "open") asks.push(row);
+  }
+  return asks;
 }

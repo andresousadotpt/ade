@@ -192,6 +192,10 @@ async fn an_agent_should_use_an_app_as_its_rules_say() {
             .find(|e| e["kind"] == "tool_start")
             .unwrap();
         assert_eq!(row["target"], "list_issues of Pretend Issues");
+        assert_eq!(
+            row["app"],
+            json!({ "account": account(&home)["id"], "name": "Pretend Issues", "tool": "list_issues" })
+        );
 
         // One card, and it is the one of ADE.
         chat.call("create_issue", json!({ "title": "One\u{202e}" }))

@@ -450,20 +450,38 @@ export class AdeClient {
       this.#views.delete(sessionId);
       this.#views.set(sessionId, view);
     } else {
-      view = new SessionView(new SessionState(sessionId, this.#options.maxRows ?? 1_500, this.ledger));
-      this.#views.set(sessionId, view);
-      view.cacheRead = this.#readCache(view);
-      void this.#sync(view, false);
+      view = this.#newView(sessionId);
     }
     this.#active = view;
     if (previous && previous !== view) this.#rest(previous);
+    this.#closeOld(view);
+    this.requestFrame();
+    return view;
+  }
+
+  /** The end of another session, next to the one that is open. Something in the open one shows a part of it. */
+  follow(sessionId: string): SessionView {
+    const known = this.#views.get(sessionId);
+    if (known) return known;
+    const view = this.#newView(sessionId);
+    this.#closeOld(view);
+    return view;
+  }
+
+  #newView(sessionId: string): SessionView {
+    const view = new SessionView(new SessionState(sessionId, this.#options.maxRows ?? 1_500, this.ledger));
+    this.#views.set(sessionId, view);
+    view.cacheRead = this.#readCache(view);
+    void this.#sync(view, false);
+    return view;
+  }
+
+  #closeOld(view: SessionView): void {
     const limit = this.#options.maxWarmSessions ?? 8;
     for (const old of this.#views.values()) {
       if (this.#views.size <= limit) break;
-      if (old !== view && !old.sending && !old.taking) this.#close(old);
+      if (old !== view && old !== this.#active && !old.sending && !old.taking) this.#close(old);
     }
-    this.requestFrame();
-    return view;
   }
 
   /** Another server has the session on screen now. This one keeps its own warm. */

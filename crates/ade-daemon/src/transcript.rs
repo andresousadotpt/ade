@@ -15,7 +15,7 @@ use crate::describe::{Tool, shorten, start_of, visible_line};
 use crate::mcp::{self, Call};
 use crate::model::{
     Action, Choice, Content, EventBody, Field, Image, Level, OptionKind, Reply, Said, Status, Step,
-    Waiting,
+    ToolOf, Waiting,
 };
 use crate::questions::{self, Question};
 use crate::store::Work;
@@ -62,10 +62,22 @@ struct OpenTool {
     hidden: bool,
     /// The agent asked the user for it.
     asked: bool,
+    /// When it began, or when the user allowed it.
+    since: Instant,
+}
+
+/// What the row of a tool call says.
+#[derive(PartialEq)]
+struct Label {
+    verb: &'static str,
+    target: String,
+    app: Option<ToolOf>,
 }
 
 struct Ask {
     row_id: String,
+    /// The id of the call that it is about.
+    call: String,
     request: Box<RawValue>,
     options: Vec<(String, OptionKind)>,
 }
@@ -167,13 +179,23 @@ impl Transcript {
     }
 
     /// What the row of a tool call says.
-    fn label(&self, tool: &Tool) -> (&'static str, String) {
-        match mcp::app_tool(&self.apps, &[tool.call()]) {
-            Some((app, tool)) => {
-                let text = format!("{tool} of {}", app.label);
-                ("Use", visible_line(&text).into_owned())
-            }
-            None => (tool.verb(), tool.target(&self.folder)),
+    fn label(&self, tool: &Tool) -> Label {
+        let Some((app, tool)) = mcp::app_tool(&self.apps, &[tool.call()]) else {
+            return Label {
+                verb: tool.verb(),
+                target: tool.target(&self.folder),
+                app: None,
+            };
+        };
+        let line = |text: &str| visible_line(text).into_owned();
+        Label {
+            verb: "Use",
+            target: line(&format!("{tool} of {}", app.label)),
+            app: Some(ToolOf {
+                account: app.account.clone(),
+                name: line(&app.label),
+                tool: line(&tool),
+            }),
         }
     }
 
@@ -470,6 +492,7 @@ impl Transcript {
                     || patch.kind.is_some()
                     || patch.paths.is_some()
                     || patch.input.is_some()
+                    || patch.content.is_some()
                     || open.hidden;
                 let before = described.then(|| self.label(&open.tool));
                 open.tool.change(patch);
@@ -481,13 +504,14 @@ impl Transcript {
                         self.start_tool(&open);
                     }
                 } else if let Some(before) = before
-                    && let (verb, target) = self.label(&open.tool)
-                    && before != (verb, target.clone())
+                    && let label = self.label(&open.tool)
+                    && before != label
                 {
                     self.add(EventBody::ToolUpdate {
                         row_id: open.row_id.clone(),
-                        verb: verb.to_owned(),
-                        target,
+                        verb: label.verb.to_owned(),
+                        target: label.target,
+                        app: label.app,
                     });
                 }
                 open
@@ -502,6 +526,7 @@ impl Transcript {
                     bytes,
                     hidden: false,
                     asked: false,
+                    since: Instant::now(),
                 };
                 open.asked = self.asked.remove(&short(&open.id));
                 open.tool.change(patch);
@@ -527,11 +552,12 @@ impl Transcript {
     }
 
     fn start_tool(&mut self, open: &OpenTool) {
-        let (verb, target) = self.label(&open.tool);
+        let label = self.label(&open.tool);
         self.add(EventBody::ToolStart {
             row_id: open.row_id.clone(),
-            verb: verb.to_owned(),
-            target,
+            verb: label.verb.to_owned(),
+            target: label.target,
+            app: label.app,
         });
     }
 
@@ -550,6 +576,7 @@ impl Transcript {
             ok,
             result,
             exit_code: open.tool.exit_code(),
+            ms: i64::try_from(open.since.elapsed().as_millis()).ok(),
             preview: preview(&output),
             output_bytes: output.len() as i64,
             images: open.tool.images(),
@@ -648,12 +675,18 @@ impl Transcript {
             detail: start_of(&full, MAX_DETAIL).to_owned(),
             detail_bytes: full.len() as i64,
             options: choices,
+            tool: self
+                .tools
+                .iter()
+                .find(|open| open.id == id && !open.hidden)
+                .map(|open| open.row_id.clone()),
         };
         self.change(|this| {
             this.add(event);
             this.work.outputs.push((row_id.clone(), full));
             this.asks.push(Ask {
                 row_id,
+                call: id,
                 request,
                 options,
             });
@@ -775,6 +808,10 @@ impl Transcript {
     fn end_ask(&mut self, position: usize, answer: Option<String>) -> Box<RawValue> {
         self.change(|this| {
             let ask = this.asks.remove(position);
+            // The time that it waited for the user is not the time that it took.
+            for open in this.tools.iter_mut().filter(|open| open.id == ask.call) {
+                open.since = Instant::now();
+            }
             this.add(EventBody::AskEnd {
                 row_id: ask.row_id,
                 answer,

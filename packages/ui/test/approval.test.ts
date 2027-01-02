@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { askHeight, changeParts, effect, isPlain, LONGEST_DETAIL, outcome, shownDetail, type AskRow } from "../src/approval.ts";
+import { askHeight, askTitle, changeParts, effect, isPlain, LONGEST_DETAIL, outcome, shownDetail, type AskRow } from "../src/approval.ts";
 import { ClickGuard, SETTLE } from "../src/click-guard.ts";
 import { withoutSent } from "../src/drafts.ts";
 import { showHidden } from "../src/hidden-characters.ts";
@@ -57,6 +57,15 @@ describe("answers", () => {
     expect(outcome(ask({ options, state: "answered", answer: "2" }))).toMatchObject({ words: "Refused", tone: "refused" });
     expect(outcome(ask({ state: "cancelled" }))).toMatchObject({ words: "Cancelled", tone: "refused" });
     expect(outcome(ask({ state: "answered", answer: "gone" }))).toMatchObject({ words: "Answered", tone: "refused" });
+  });
+});
+
+describe("askTitle", () => {
+  it("names the server, and asks only while it is open", () => {
+    expect(askTitle("Run a command", "hetzner-1", true)).toBe("Run this command on hetzner-1?");
+    expect(askTitle("Run a command", "hetzner-1", false)).toBe("Run this command on hetzner-1");
+    expect(askTitle("Edit src/main.rs", "This Mac", true)).toBe("Edit src/main.rs on This Mac?");
+    expect(askTitle("Go on?", undefined, true)).toBe("Go on?");
   });
 });
 

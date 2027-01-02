@@ -125,6 +125,17 @@ describe("folding events into rows", () => {
     expect([1, 2, 3, 4].map((i) => state.row(i) !== undefined)).toEqual([true, true, true, false]);
   });
 
+  it("knows the app of a tool, how long it took, and what waits for an answer", () => {
+    const { state } = empty();
+    const app = { account: "a-1", name: "Linear", tool: "get_issue" };
+    state.apply({ seq: 1, ts: 0, kind: "tool_start", rowId: "t", verb: "Use", target: "get_issue of Linear", app });
+    state.apply({ seq: 2, ts: 0, kind: "ask", rowId: "a", title: "Use", detail: "", detailBytes: 0, options: [], tool: "t" });
+    state.apply({ seq: 3, ts: 0, kind: "tool_end", rowId: "t", ok: true, result: "", ms: 600, preview: "", outputBytes: 0 });
+    expect([state.row(0), state.row(1)]).toMatchObject([{ app, ms: 600 }, { tool: "t" }]);
+    state.apply({ seq: 4, ts: 0, kind: "tool_update", rowId: "t", verb: "Run", target: "ls" });
+    expect(state.row(0)).not.toHaveProperty("app");
+  });
+
   it("builds images and plans, and never counts a row twice", () => {
     const image = (id: string) => ({ id, type: "image/png" as const, width: 1, height: 1, bytes: 1, name: id });
     const state = new SessionState("s", 1_000);

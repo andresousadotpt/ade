@@ -403,6 +403,28 @@ pub struct Turn {
     pub keep: Vec<i64>,
     /// The changes of the session grew during it.
     pub changed: bool,
+    /// Small steps that one line can stand for, while the turn is not folded.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub small: Vec<SmallSteps>,
+}
+
+/// Steps that only looked at something, with nothing between them. `start` and `end` are row indexes.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct SmallSteps {
+    pub start: i64,
+    /// The last row.
+    pub end: i64,
+    pub ms: i64,
+}
+
+/// The app that a tool is from.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct ToolOf {
+    /// The id of the account.
+    pub account: String,
+    /// How the user calls it.
+    pub name: String,
+    pub tool: String,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -649,6 +671,8 @@ pub enum EventBody {
         row_id: String,
         verb: String,
         target: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        app: Option<ToolOf>,
     },
     ToolEnd {
         row_id: String,
@@ -656,6 +680,9 @@ pub enum EventBody {
         result: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         exit_code: Option<i64>,
+        /// How long it took, without the time that it waited for the user.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        ms: Option<i64>,
         preview: String,
         output_bytes: i64,
         #[serde(skip_serializing_if = "Vec::is_empty")]
@@ -665,6 +692,8 @@ pub enum EventBody {
         row_id: String,
         verb: String,
         target: String,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        app: Option<ToolOf>,
     },
     Ask {
         row_id: String,
@@ -672,6 +701,9 @@ pub enum EventBody {
         detail: String,
         detail_bytes: i64,
         options: Vec<Choice>,
+        /// The row of the tool that waits for the answer.
+        #[serde(skip_serializing_if = "Option::is_none")]
+        tool: Option<String>,
     },
     AskEnd {
         row_id: String,
@@ -815,11 +847,15 @@ pub enum RowBody {
     Tool {
         verb: String,
         target: String,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        app: Option<ToolOf>,
         state: ToolState,
         result: String,
         /// The one of the command, when the program of the agent said it.
         #[serde(default, skip_serializing_if = "Option::is_none")]
         exit_code: Option<i64>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        ms: Option<i64>,
         preview: String,
         output_bytes: i64,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
@@ -832,6 +868,8 @@ pub enum RowBody {
         options: Vec<Choice>,
         state: AskState,
         answer: Option<String>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        tool: Option<String>,
     },
     Question {
         message: String,

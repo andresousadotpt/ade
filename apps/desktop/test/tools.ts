@@ -236,6 +236,8 @@ try {
   await say('app pretend_issues create_issue {"title":"Second"}');
   await until("it does not ask again in this session", async () => (await textOf(page, ".rows")).split("Second").length > 2 || (await count(page, '[data-testid="stop"]')) === 0);
   check("there is one card", (await count(page, ".card")) === 1);
+  const line = page.locator(".tool-line", { has: page.locator(".app-icon") }).last();
+  check("the line has the app, and what it did", (await line.locator(".verb").textContent()) === "Pretend Issues" && (await line.locator(".target").textContent()) === "create_issue", (await line.textContent()) ?? "");
   await shot(page, "14-session");
 
   // Two accounts for which the app says something else about the same tool

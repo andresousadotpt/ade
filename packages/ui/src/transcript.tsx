@@ -7,7 +7,7 @@ import { getNow, subscribeNow } from "./clock.ts";
 import { client, entry, list, useConnected } from "./core.ts";
 import { filePath } from "./file-path.ts";
 import { splitPath } from "./file-tree.ts";
-import type { Fold } from "./folds.ts";
+import { seconds, type Fold } from "./folds.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { outputs } from "./kept.ts";
@@ -213,10 +213,26 @@ function SignInButton({ view, row }: { view: SessionView; row: NoticeRow }) {
 }
 
 /** By the server's own words for what a tool does. */
-const TOOLS: Record<string, IconName> = { Read: "file", Edit: "edit", Delete: "remove", Move: "move", Search: "search", Run: "terminal", Think: "think", Fetch: "web" };
+const TOOLS: Record<string, IconName> = { Read: "file", Edit: "edit", Write: "edit", Delete: "remove", Move: "move", Search: "search", Run: "terminal", Think: "think", Fetch: "web" };
 
 /** What these work on is one file. */
-const FILES = new Set(["Read", "Edit"]);
+const FILES = new Set(["Read", "Edit", "Write"]);
+/** What a step did, when it is over. */
+const DID: Record<string, string> = { Edit: "Edited", Write: "Wrote", Delete: "Deleted", Move: "Moved", Search: "Searched", Run: "Ran", Think: "Thought", Fetch: "Fetched", Use: "Used" };
+/** How long these took is worth a word. */
+const TIMED = new Set(["Run", "Fetch", "Use"]);
+/** An approval stands close below the tool that waits for it. */
+const NEAR = 20;
+
+/** Whether the user has to answer before this tool goes on. */
+function waitsForYes({ id, index }: ToolRow): boolean {
+  const { view } = list.getRange();
+  for (let i = index + 1; i <= index + NEAR; i++) {
+    const row = view?.state.row(i);
+    if (row?.type === "ask" && row.tool === id) return row.state === "open";
+  }
+  return false;
+}
 
 type ToolRow = Extract<Row, { type: "tool" }>;
 
@@ -241,7 +257,10 @@ function Tool({ sessionId, row }: { sessionId: string; row: ToolRow }) {
       setOutput(shown);
     }, () => setOutput(`${row.preview}\n[The full output could not be loaded]`));
   };
-  const result = row.state === "running" ? "Running" : row.result;
+  const runs = row.state === "running";
+  const waits = useSyncExternalStore(client.onFrame, () => runs && waitsForYes(row));
+  const result = runs ? (waits ? "Waiting for you" : "Running") : [row.result, TIMED.has(row.verb) && row.ms !== undefined && row.ms >= 100 && seconds(row.ms)].filter(Boolean).join(", ");
+  const did = row.state === "ok" || row.verb === "Run" ? DID[row.verb] : undefined;
   const { openFile } = entry;
   const folder = useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === sessionId)?.folder);
   const file = openFile && FILES.has(row.verb) ? filePath(folder, row.target) : undefined;
@@ -250,10 +269,10 @@ function Tool({ sessionId, row }: { sessionId: string; row: ToolRow }) {
   return (
     <>
       <button type="button" className="tool-line" aria-expanded={open} onClick={click}>
-        <Icon name={TOOLS[row.verb] ?? "tool"} />
-        <span className="verb">{row.verb}</span>
-        <span className="target code-order">{file ? <span className="path">{showHidden(row.target).text}</span> : showHidden(row.target).text}</span>
-        <span className={`result ${row.state}`}>{result}</span>
+        {(row.app && entry.toolLogo?.(sessionId, row.app.account, row.app.name)) ?? <Icon name={TOOLS[row.verb] ?? "tool"} />}
+        <span className="verb code-order">{row.app ? showHidden(row.app.name).text : (!runs && did) || row.verb}</span>
+        <span className="target code-order">{row.app ? showHidden(row.app.tool).text : file ? <span className="path">{showHidden(row.target).text}</span> : showHidden(row.target).text}</span>
+        <span className={`result ${waits ? "waits" : row.state}`}>{result}</span>
       </button>
       {row.images && <SmallImages sessionId={sessionId} row={row.index} images={row.images} />}
       {open && <pre className="output">{output ?? row.preview}</pre>}

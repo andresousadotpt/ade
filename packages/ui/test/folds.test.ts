@@ -1,6 +1,6 @@
 import type { Turn } from "@ade/client";
 import { describe, expect, it } from "vitest";
-import { duration, Folds, hiddenRuns, workWords } from "../src/folds.ts";
+import { duration, Folds, hiddenRuns, keyOf, seconds, workWords } from "../src/folds.ts";
 
 const turn = (start: number, end: number | null, keep: number[], part: Partial<Turn> = {}): Turn => ({ start, end, keep, startedAt: 0, endedAt: 1, steps: 2, images: 0, ...part });
 
@@ -39,6 +39,19 @@ describe("folding", () => {
     expect(new Folds([turn(0, 9, [0, 9])], 10, () => "whole").lines.size).toBe(0);
   });
 
+  it("makes one line of small steps, in a running turn and in one that is not folded", () => {
+    const small = [{ start: 2, end: 5, ms: 14_000 }, { start: 8, end: 10, ms: 40 }];
+    const folds = new Folds([turn(0, null, [], { small })], 12);
+    expect([folds.runs, [...folds.lines.keys()], [...folds.bare]]).toEqual([[[3, 6], [9, 11]], [2, 8], [2, 8]]);
+    expect([folds.lineOf(4), folds.lineOf(6), folds.isKept(2)]).toEqual([2, 6, false]);
+    // The second one waits for its last row.
+    expect([...new Folds([turn(0, null, [], { small })], 10).lines.keys()]).toEqual([2]);
+    const open = new Folds([turn(0, null, [], { small })], 12, undefined, (key) => key === keyOf(folds.lines.get(2)!));
+    expect([open.runs, open.lines.get(2)?.open]).toEqual([[[9, 11]], true]);
+    const ended = (state: "folded" | "open" | "whole") => new Folds([turn(0, 11, [0, 11], { small })], 12, () => state);
+    expect([ended("whole").runs.length, ended("folded").runs, ended("open").runs]).toEqual([2, [[2, 11]], []]);
+  });
+
   it("agrees with counting", () => {
     const turns: Turn[] = [];
     let seed = 5;
@@ -69,6 +82,7 @@ describe("folding", () => {
 
   it("says how long and how much", () => {
     expect([400, 40_000, 21 * 60_000, 3_599_999, 3_600_000, 3_900_000].map(duration)).toEqual(["1 s", "40 s", "21 min", "1 h", "1 h", "1 h 5 min"]);
+    expect([100, 4_120, 9_949, 9_950, 14_200].map(seconds)).toEqual(["0.1 s", "4.1 s", "9.9 s", "10 s", "14 s"]);
     expect(workWords(turn(0, 1, [], { steps: 64, images: 8 }))).toBe("64 steps, 8 images");
     expect(workWords(turn(0, 1, [], { steps: 1, images: 0 }))).toBe("1 step");
   });

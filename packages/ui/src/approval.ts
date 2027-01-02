@@ -63,6 +63,14 @@ export function outcome(row: AskRow): { words: string; tone: "allowed" | "refuse
   return { words: OUTCOME[option.kind] ?? "Answered", tone: isAllow(option.kind) ? "allowed" : "refused", option };
 }
 
+/** "Run this command on hetzner-1?" The server says what it is about, and this adds where. */
+export function askTitle(title: string, server: string | undefined, open: boolean): string {
+  const command = "Run a command";
+  const where = server ? ` on ${server}` : "";
+  const words = title.startsWith(command) ? `Run this command${where}${title.slice(command.length)}` : `${title}${where}`;
+  return open && !words.endsWith("?") ? `${words}?` : words;
+}
+
 export type Part = { sign: "add" | "del" | "same"; text: string };
 
 /** Splits a change into runs of added, removed and other lines. Together they are the whole text. */

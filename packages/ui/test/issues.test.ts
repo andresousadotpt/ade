@@ -1,6 +1,7 @@
 import type { CodeAccount, CodeCheck, CodeComment, CodeDetail, CodeProject, Session } from "@ade/client";
 import { describe, expect, it } from "vitest";
 import { agoWords, branchName, checksMark, firstFollowed, firstTask, isProject, mergeItems, numberName, projectAt, readFollowed, searchItems, sessionsOf, sourcesOf, type Item } from "../src/issue-lists.ts";
+import { requestWords } from "../src/proposal-words.ts";
 import { cleanText, makeOutside, outsideWords, takenWords } from "../src/outside-text.ts";
 
 const item = (part: Partial<Item> = {}): Item => ({
@@ -24,6 +25,10 @@ describe("the lists", () => {
     const same = item({ account: "b", project: "Acme/API", updatedAt: 11 });
     const other = item({ account: "b", address: "https://git.acme.dev", app: "gitlab", updatedAt: 12 });
     expect(mergeItems([[mine], [same, other]])).toEqual([other, mine]);
+  });
+  it("should say what the work of a session becomes", () => {
+    const words = (items?: Item[]) => requestWords(session("1", items ? { items } : {}));
+    expect([words(), words([item()]), words([item({ app: "gitlab" })]), words([item({ app: "gitlab" }), item({ kind: "change" })])]).toEqual(["Create pull request", "Create pull request", "Create merge request", "Push"]);
   });
   it("should find words in all that a row shows", () => {
     const all = [item(), item({ number: 57, app: "gitlab", kind: "change", title: "Página de produto", labels: [] })];

@@ -1152,6 +1152,7 @@ impl Conversation {
             detail: start_of(&detail, MAX_DETAIL).to_owned(),
             detail_bytes: detail.len() as i64,
             options,
+            tool: None,
         };
         self.transcript
             .open_own(row_id.clone(), body, Some(Waiting::Approval));

@@ -46,6 +46,7 @@
 //! | `slow MS` | The same, and ends well after that many milliseconds |
 //! | `background FILE ask\|helper\|alive REST` | Does REST as its turn. Something in the background goes on, and acts when `FILE.go` is there |
 //! | `work N` | Text, then N tool calls that read files, then text. For folding |
+//! | `work N slow` | The same, and then like `slow` instead of the last text |
 //! | `plan` | A plan of five steps, which it completes one after the other, and then text |
 //! | `plan-slow` | The same plan, at the third step, and then like `slow` |
 //! | `image` `image N` | Shows one or N images in a row, and then text. They are real PNG files in several shapes |
@@ -1657,7 +1658,11 @@ impl Agent {
                     let call = self.start_tool("read", &title, json!({ "locations": place }));
                     self.finish_tool(&call);
                 }
-                self.text("That is everything.");
+                if text.ends_with("slow") {
+                    self.slow(false, MAX_PIECES);
+                } else {
+                    self.text("That is everything.");
+                }
             }
             "name" => {
                 self.update(

@@ -3,7 +3,7 @@ import { taskWords } from "./task-words.ts";
 import type { Row, Runs, SessionView } from "@ade/client";
 import { answerWords } from "./answers.ts";
 import { askHeight, wrappedLines } from "./approval.ts";
-import { Folds, type Fold } from "./folds.ts";
+import { Folds, keyOf, type Fold } from "./folds.ts";
 import { HeightIndex } from "./height-index.ts";
 import { groupHeight, smallHeight } from "./image-layout.ts";
 import { openTurns } from "./kept.ts";
@@ -26,8 +26,9 @@ type Anchor =
   /**
    * Row `index` starts `-delta` pixels below the top edge. With `follow`, it becomes the end when the list stands still.
    * With `hold`, the chat is too short for that place, so there is empty space below until new rows fill it.
+   * With `wasEnd`, it was the end before somebody opened a fold there.
    */
-  | { kind: "row"; index: number; delta: number; jump: boolean; follow?: boolean; hold?: boolean };
+  | { kind: "row"; index: number; delta: number; jump: boolean; follow?: boolean; hold?: boolean; wasEnd?: boolean };
 
 /** Heights are measured for one width. */
 type Place = {
@@ -201,22 +202,29 @@ export class ChatList {
     this.#requestFrame();
   }
 
-  /** Opens or closes a turn. Its line stays where it is. */
-  toggleTurn(start: number): void {
+  /** Opens or closes a turn or small steps. Their line stays where it is. */
+  toggleFold(key: number): void {
     const place = this.#place();
-    const fold = [...(place?.folds.lines.values() ?? [])].find(({ turn }) => turn.start === start);
+    const fold = [...(place?.folds.lines.values() ?? [])].find((one) => keyOf(one) === key);
     if (place && fold) this.#toggle(place, fold);
   }
 
-  #toggle(place: Place, { turn: { start }, line }: Fold): void {
+  #toggle(place: Place, fold: Fold): void {
+    const { line } = fold;
+    const key = keyOf(fold);
     const { id } = this.#view!;
     const open = openTurns.get(id) ?? new Set();
     openTurns.set(id, open);
-    if (!open.delete(start)) open.add(start);
+    const opens = !open.delete(key);
+    if (opens) open.add(key);
     place.change++;
+    const before = place.anchor;
     const delta = this.#top - this.#shift - this.#above - place.heights.offset(line);
     this.#fold(place, this.#view!);
-    const anchor: Anchor = { kind: "row", index: line, delta, jump: false };
+    // Somebody who only had a look follows the end again.
+    const wasEnd = before.kind === "row" && before.wasEnd === true;
+    if (!opens && wasEnd) return this.scrollToEnd();
+    const anchor: Anchor = { kind: "row", index: line, delta, jump: false, wasEnd: opens && (wasEnd || before.kind === "end") };
     place.anchor = anchor;
     if (this.#desired(place, anchor) > this.#realEnd(place)) anchor.hold = true;
     this.#speed = 0;
@@ -401,8 +409,8 @@ export class ChatList {
     }
     const size = Math.min(state.rowCount, place.heights.size);
     const open = openTurns.get(view.id);
-    const folds = new Folds(turns.all, size, ({ start }) => (place.watched.has(start) ? "whole" : open?.has(start) ? "open" : "folded"));
-    place.made = { turns: turns.version, change: place.change, size: state.rowCount, complete: turns.all.every(({ end }) => end === null || end < size) };
+    const folds = new Folds(turns.all, size, ({ start }) => (place.watched.has(start) ? "whole" : open?.has(start) ? "open" : "folded"), (key) => open?.has(key) === true);
+    place.made = { turns: turns.version, change: place.change, size: state.rowCount, complete: turns.all.every(({ end, small }) => (end ?? small?.at(-1)?.end ?? -1) < size) };
     const old = place.folds;
     if (folds.lines.size === 0 && old.lines.size === 0) return;
     place.folds = folds;

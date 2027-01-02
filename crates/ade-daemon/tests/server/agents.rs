@@ -456,6 +456,12 @@ async fn an_approval_should_wait_for_an_offered_answer() {
     let count = page["rows"].as_array().unwrap().len();
     assert_eq!(page["rows"][count - 1]["state"], "open");
     assert_eq!(page["rows"][0]["text"], "ask");
+    // The chat can say at the tool that it waits.
+    assert_eq!(
+        page["rows"][count - 1]["tool"],
+        page["rows"][count - 2]["id"]
+    );
+    assert_eq!(page["rows"][count - 2]["state"], "running");
 
     chat.answer(&ask, "allow-once").await;
     chat.answer(&ask, "reject").await;

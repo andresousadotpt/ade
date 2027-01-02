@@ -322,6 +322,27 @@ const ask = (rowId: string, detail = "ls") =>
   server.add("s1", { kind: "ask", rowId, title: "Run a command", detail, detailBytes: detail.length, options });
 const answers = () => server.received.filter((m) => m.type === "answer");
 
+describe("a session next to the open one", () => {
+  it("can be answered, and never closes the open one", async () => {
+    server.add("s2", { kind: "user", rowId: "u2", text: "Hello" });
+    const client = connect({ maxWarmSessions: 1 });
+    const open = client.open("s2");
+    await until(() => client.canAnswer("s2"));
+    ask("a1");
+    const view = client.follow("s1");
+    await until(() => client.canAnswer("s1") && client.canAnswer("s2"));
+    expect(client.follow("s1")).toBe(view);
+    const at = view.state.rowCount - 1;
+    expect(view.state.row(at)).toMatchObject({ id: "a1", state: "open" });
+    expect(client.answer("s1", "a1", "yes")).toBe(true);
+    await until(() => answers().length === 1);
+    expect(answers()[0]).toMatchObject({ sessionId: "s1", rowId: "a1", optionId: "yes" });
+    server.add("s1", { kind: "ask_end", rowId: "a1", answer: "yes" });
+    await until(() => view.state.row(at)?.type === "ask" && (view.state.row(at) as { state: string }).state === "answered");
+    expect(client.open("s2")).toBe(open);
+  });
+});
+
 describe("sending a message", () => {
   it("ends when the message is in the session", async () => {
     const client = connect();

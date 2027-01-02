@@ -283,7 +283,7 @@ try {
   await until("the images of the agent are shown", async () => (await page.locator('[data-testid="image"] img[src^="blob:"]').count()) === 2);
   await idle(page);
   await say(page, "work 12");
-  await until("the work is done", async () => (await status(page)) === "Done" && (await page.locator(".row.tool").count()) > 5);
+  await until("the work is done", async () => (await status(page)) === "Done" && (await page.locator('[data-testid="small-steps"]').last().textContent().catch(() => ""))?.startsWith("12 tool calls") === true);
   await say(page, "hello again");
   await until("the turn before folds", async () => (await page.locator('[data-testid="fold"]').count()) > 0);
   await idle(page);

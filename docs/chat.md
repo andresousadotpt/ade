@@ -107,7 +107,8 @@ type Turn = { start: number; end: number | null     // indexes of the first and 
               startedAt: number; endedAt: number | null
               steps: number; images: number           // tool rows, and images from the agent
               changed: boolean                        // files changed since it started
-              keep: number[] }                       // rows that stay visible when it is folded
+              keep: number[]                         // rows that stay visible when it is folded
+              small?: { start: number; end: number; ms: number }[] }   // small steps, by their first and last row
 // GET /sessions/:id/turns answers {turns: Turn[]}. To subscribed apps, when one starts, ends or changes, and the last one after `subscribe`:
 | { type: "turn"; sessionId: string; turn: Turn }
 ```
@@ -116,8 +117,24 @@ type Turn = { start: number; end: number | null     // indexes of the first and 
 - `start` tells turns apart, so a turn that comes again replaces the one before. That happens when the look at the files after its end finds changes. A turn without any row has `end` one before `start`.
 - A finished turn with more than 3 hidden rows is folded into one line: "Worked for 21 min", and at the right "64 steps, 8 images". A click opens it, and each session remembers what is open.
 - A turn that the user watches folds only when they come back to the session or send the next message, so that nothing moves while they read.
+- **Small steps** are one line, also while the agent works: "7 tool calls", and at the right "14 s". They are 3 or more steps in a row that only read, searched, fetched or thought, that ended well and have no images. The newest row is never part of them, so one sees what goes on. A click opens them. They are shown while a turn runs, and in a finished one that isn't folded. The server sends the turn again when they change.
+- Somebody who opens a fold at the end of the chat and closes it again follows the end as before.
 - The virtual list gives hidden rows no height and never draws them. Opening or closing a fold keeps the clicked line in its place. Made-up sessions have no turns, so the speed test doesn't change.
-- After the last text of the latest turn, when it changed files or ran checks: a card with "4 files changed +31 −58", **See changes**, and the checks.
+- After the last text of the latest turn, when it changed files or ran checks: a card with "4 files changed +31 −58", **See changes**, **Create pull request**, and the checks. With GitLab it is **Create merge request**, and **Push** when the session has a request already.
+
+### Lines of tools
+
+```ts
+// `tool_start`, `tool_update` and the `tool` row get `app?: { account: string; name: string; tool: string }`
+// `tool_end` and the `tool` row get `ms?: number`. `ask` and its row get `tool?: string`, the row of the tool that waits
+```
+
+- A step that is over says what it did: "Edited", "Ran", "Searched". One that runs or failed says "Edit" or "Search". A command says "Ran" in both cases, and its exit code.
+- "Wrote" is for a whole file. Agents say the same of a new file and of one that they replace, so ADE doesn't say "Created".
+- A command, a page from the web and the tool of an app say how long they took, from 0.1 s on. The wait for your answer doesn't count.
+- The tool of a connected app has the logo and the name of the app. On the phone it has a sign for tools.
+- While a tool waits for your answer, its line says "Waiting for you". The question names the server, and stands in the chat where it was asked. The mockups 05 and 11 have it above the field.
+- ACP has no field for a recommended answer. Agents write "(Recommended)" at its end, and the app shows that at the right.
 
 ### Checks
 
@@ -131,6 +148,7 @@ type Check = { row: number                          // the row of the command
 
 - The server knows checks by their command: the usual test, type, lint and build programs, scripts of a package, targets of `make` and the like, and files such as `scripts/check.sh`. It looks at no output and at no words of the agent. A command that it doesn't know isn't in the list.
 - **Only an exit code counts, and only when it is certainly the one of the check.** `pnpm test | tail`, `pnpm test; echo done` and `pnpm test || true` end with the code of another command, so their result is unknown. `cd web && pnpm test` is fine. After `pnpm install && pnpm test`, only 0 says something. Without an exit code from the agent, the result is unknown, also when the agent calls the command failed.
+- "after the last edit" stands beside a check that passed, when the turn changed files and no tool did so later.
 - The same command again replaces the one before, also when its result is then unknown. Commands with other words are other checks.
 - `changedSince`: the agent edited, moved or deleted a file with a tool after the check. A command that changes files isn't noticed.
 - **App.** What failed comes first, then what is unknown. Five lines, and a button for more. A click opens the turn and goes to the command. Without any check: "ADE saw no tests or other checks".

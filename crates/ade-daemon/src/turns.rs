@@ -9,12 +9,17 @@ use serde::{Deserialize, Serialize};
 
 use crate::checks::Checks;
 use crate::describe::MAX_TARGET;
-use crate::model::{AskState, CommandState, Level, OptionKind, RowBody, ToolState, Turn};
+use crate::model::{
+    AskState, CommandState, Level, OptionKind, RowBody, SmallSteps, ToolState, Turn,
+};
 use crate::store::Entry;
 
 /// The look at the files that belongs to a turn is over by this long after its end. Later changes
 /// are not from the turn.
 const LAST_LOOK_MS: i64 = 15_000;
+
+/// One line for fewer small steps than this would save nothing.
+const LEAST_SMALL: i64 = 3;
 
 /// The newest turn, with what only the server needs to know about it.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
@@ -42,6 +47,7 @@ pub fn start(entry: &mut Entry, now: i64) {
             checks: Vec::new(),
             keep: Vec::new(),
             changed: false,
+            small: Vec::new(),
         },
         base_rev: entry.session.changes.map(|changes| changes.rev),
         plan: None,
@@ -122,7 +128,7 @@ fn write(conn: &Connection, session: i64, last: &LastTurn) -> Result<()> {
 /// Finds out from its rows what a turn did, and which rows stay visible.
 fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
     let mut statement = conn.prepare_cached(
-        "SELECT idx, body FROM rows WHERE session = ?1 AND idx >= ?2 ORDER BY idx",
+        "SELECT idx, body, ts FROM rows WHERE session = ?1 AND idx >= ?2 ORDER BY idx",
     )?;
     let mut rows = statement.query([session, turn.start])?;
     (turn.steps, turn.images) = (0, 0);
@@ -130,6 +136,7 @@ fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
     let mut checks = Checks::default();
     let mut last_text = None;
     let mut last_row = None;
+    let mut small = Small::default();
     while let Some(row) = rows.next()? {
         let index: i64 = row.get(0)?;
         if turn.end.is_some_and(|end| index > end) {
@@ -185,7 +192,9 @@ fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
                         let whole = target.chars().count() <= MAX_TARGET;
                         checks.ran(index, target, exit_code.filter(|_| whole));
                     }
-                    "Edit" | "Delete" | "Move" if *state == ToolState::Ok => checks.file_changed(),
+                    "Edit" | "Write" | "Delete" | "Move" if *state == ToolState::Ok => {
+                        checks.file_changed()
+                    }
                     _ => {}
                 }
             }
@@ -204,8 +213,14 @@ fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
         if keep {
             turn.keep.push(index);
         }
+        small.row(NearStep {
+            index,
+            at: row.get(2)?,
+            took: took(&body),
+        });
         last_row = Some((index, body));
     }
+    turn.small = small.into_list();
     turn.checks = checks.into_list();
     turn.keep.extend(last_text);
     // The last row can say how the turn ended, such as "Stopped".
@@ -217,6 +232,137 @@ fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
     turn.keep.sort_unstable();
     turn.keep.dedup();
     Ok(())
+}
+
+/// Looks again for small steps around these rows of the running turn. It reads only those and the
+/// small steps beside them, because this happens with each new row.
+pub fn note_small(conn: &Connection, entry: &mut Entry, around: &[i64]) -> Result<()> {
+    let Some(last) = entry.turn.as_mut().filter(|last| last.turn.end.is_none()) else {
+        return Ok(());
+    };
+    let mut before = conn.prepare_cached(
+        "SELECT idx, body, ts FROM rows WHERE session = ?1 AND idx BETWEEN ?2 AND ?3 ORDER BY idx DESC",
+    )?;
+    let mut after = conn.prepare_cached(
+        "SELECT idx, body, ts FROM rows WHERE session = ?1 AND idx > ?2 ORDER BY idx",
+    )?;
+    let mut list = last.turn.small.clone();
+    let mut looked = -1;
+    for &at in around {
+        if at <= looked || at < last.turn.start {
+            continue;
+        }
+        let mut near = Vec::new();
+        let mut rows = before.query([entry.num, last.turn.start, at])?;
+        while let Some(row) = rows.next()? {
+            let step = small_step(row)?;
+            let go_on = step.took.is_some();
+            near.push(step);
+            if !go_on {
+                break;
+            }
+        }
+        near.reverse();
+        let mut rows = after.query([entry.num, at])?;
+        while near.last().is_some_and(|step| step.took.is_some())
+            && let Some(row) = rows.next()?
+        {
+            near.push(small_step(row)?);
+        }
+        let (Some(first), Some(end)) = (near.first(), near.last()) else {
+            continue;
+        };
+        let (first, end) = (first.index, end.index);
+        looked = end;
+        let mut small = Small::default();
+        for step in near {
+            small.row(step);
+        }
+        list.retain(|steps| steps.end < first || steps.start > end);
+        list.extend(small.into_list());
+    }
+    list.sort_unstable_by_key(|steps| steps.start);
+    if list != last.turn.small {
+        let last = Arc::make_mut(last);
+        last.turn.small = list;
+        write(conn, entry.num, last)?;
+    }
+    Ok(())
+}
+
+/// A row, as far as small steps go.
+struct NearStep {
+    index: i64,
+    at: i64,
+    /// How long it took, if it is a small step that is over.
+    took: Option<i64>,
+}
+
+fn small_step(row: &rusqlite::Row) -> Result<NearStep> {
+    let body: RowBody = serde_json::from_str(row.get_ref(1)?.as_str()?)?;
+    Ok(NearStep {
+        index: row.get(0)?,
+        at: row.get(2)?,
+        took: took(&body),
+    })
+}
+
+/// How long a small step took. Nothing for other rows, and for one that is not over.
+fn took(body: &RowBody) -> Option<i64> {
+    match body {
+        RowBody::Tool {
+            verb,
+            state: ToolState::Ok,
+            ms,
+            images,
+            ..
+        } if images.is_empty() && ["Read", "Search", "Fetch", "Think"].contains(&verb.as_str()) => {
+            Some(ms.unwrap_or(0))
+        }
+        _ => None,
+    }
+}
+
+/// Finds the small steps that one line can stand for.
+#[derive(Default)]
+struct Small {
+    found: Vec<SmallSteps>,
+    /// The steps since the last other row, with the moment when they began.
+    now: Option<(SmallSteps, i64)>,
+}
+
+impl Small {
+    fn row(&mut self, NearStep { index, at, took }: NearStep) {
+        // The newest row always stays, so that one sees what goes on. Hence this row can only
+        // close what came before it.
+        if let Some((steps, _)) = self.now
+            && steps.end - steps.start + 1 >= LEAST_SMALL
+        {
+            let last = self.found.last_mut();
+            match last.filter(|last| last.start == steps.start) {
+                Some(last) => *last = steps,
+                None => self.found.push(steps),
+            }
+        }
+        let Some(took) = took else {
+            self.now = None;
+            return;
+        };
+        let (steps, since) = self.now.get_or_insert((
+            SmallSteps {
+                start: index,
+                end: index,
+                ms: 0,
+            },
+            at,
+        ));
+        steps.end = index;
+        steps.ms = steps.ms.max(at + took - *since);
+    }
+
+    fn into_list(self) -> Vec<SmallSteps> {
+        self.found
+    }
 }
 
 pub fn read_last(conn: &Connection, session: i64) -> Result<Option<LastTurn>> {

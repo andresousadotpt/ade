@@ -1,4 +1,4 @@
-import type { ComponentType } from "react";
+import { createElement, type ComponentType } from "react";
 import { installBench } from "./bench.ts";
 import { NotLetIn, serverOf } from "@ade/client";
 import { client, entry, forgetSession, list, showSession, updateList } from "./core.ts";
@@ -15,6 +15,7 @@ import type { PageId } from "./settings-pages.ts";
 import { getSetup, runsHere, saveStep } from "./role.ts";
 import { openFormOf } from "./setups.ts";
 import { showTextSize } from "./text-size.ts";
+import { ToolLogo } from "./tool-logo.tsx";
 import { forgetTools, rememberTool, toolOf, type Tool } from "./tools.ts";
 
 // The desktop app: its screens, and when they open.
@@ -32,6 +33,7 @@ entry.saveSetup = (sessionId) => void saveSetup(sessionId);
 entry.openRequest = (request) => openRequest(request);
 entry.openSchedule = (server, id) => showSchedules({ view: "all", open: { server, id } });
 entry.addAgent = () => openMarket("agents");
+entry.toolLogo = (sessionId, account, name) => createElement(ToolLogo, { server: serverOf(sessionId), account, name });
 entry.seeChanges = () => withPanels(() => showTool("changes"));
 
 /** A sign-in dialog. The session is the one that waits for it, if there is one. */

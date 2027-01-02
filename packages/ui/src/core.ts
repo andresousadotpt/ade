@@ -1,5 +1,5 @@
 import { Fleet, IndexedDbCache, serverOf, type Endpoint, type KnownServer, type PromptOptions, type PromptResult, type Server } from "@ade/client";
-import { useSyncExternalStore } from "react";
+import { useSyncExternalStore, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { markPainted } from "./bench.ts";
 import { ChatList } from "./chat-list.ts";
@@ -28,6 +28,8 @@ export type Entry = {
   openRequest?: (request: { sessionId: string; proposal?: string }) => void;
   /** Shows a file of the session. The path is relative to its folder. */
   openFile?: (sessionId: string, path: string, line?: number) => void;
+  /** The logo of a connected app, by the account on the server of the session. A phone shows none. */
+  toolLogo?: (sessionId: string, account: string, name: string) => ReactNode;
   /** The layout for a thumb, and a list that waits with its corrections while a finger scrolls. */
   phone: boolean;
 };

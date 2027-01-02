@@ -371,9 +371,9 @@ export class FakeServer {
       else if (e.kind === "image" && !find(e.rowId)) rows.push({ ...base, type: "images", images: [e.image] });
       else if (e.kind === "text_start") rows.push({ ...base, type: "text", text: "", done: false });
       else if (e.kind === "tool_start")
-        rows.push({ ...base, type: "tool", verb: e.verb, target: e.target, state: "running", result: "", preview: "", outputBytes: 0 });
+        rows.push({ ...base, type: "tool", verb: e.verb, target: e.target, state: "running", result: "", preview: "", outputBytes: 0, ...(e.app ? { app: e.app } : {}) });
       else if (e.kind === "ask")
-        rows.push({ ...base, type: "ask", title: e.title, detail: e.detail, detailBytes: e.detailBytes, options: e.options, state: "open", answer: null });
+        rows.push({ ...base, type: "ask", title: e.title, detail: e.detail, detailBytes: e.detailBytes, options: e.options, state: "open", answer: null, ...(e.tool === undefined ? {} : { tool: e.tool }) });
       else if (e.kind === "question") rows.push({ ...base, type: "question", message: e.message, fields: e.fields, state: "open", content: null });
       else if (e.kind === "secret") rows.push({ ...base, type: "secret", name: e.name, reason: e.reason, usedFor: e.usedFor, environment: e.environment, project: e.project, state: "waiting", savedFor: null });
       else if (e.kind === "command") rows.push({ ...base, type: "command", command: e.command, names: e.names, environment: e.environment, folder: e.folder, state: e.state, exitCode: null, ms: null, hidden: 0, ...(({ write, server, code, again }) => ({ write, server, code, again }))(e), ...(e.helper ? { helper: e.helper } : {}) });
@@ -385,7 +385,7 @@ export class FakeServer {
         if (e.kind === "text_delta" && row.type === "text") row.text += e.text;
         if (e.kind === "text_end" && row.type === "text") row.done = true;
         if (e.kind === "helper" && row.type === "command") row.helper = e.helper;
-        if (e.kind === "tool_update" && row.type === "tool") Object.assign(row, { verb: e.verb, target: e.target });
+        if (e.kind === "tool_update" && row.type === "tool") Object.assign(row, { verb: e.verb, target: e.target, ...(e.app ? { app: e.app } : {}) });
         if (e.kind === "ask_end" && row.type === "ask") Object.assign(row, { state: e.answer === null ? "cancelled" : "answered", answer: e.answer });
         if (e.kind === "question_end" && row.type === "question") Object.assign(row, { state: e.result, content: e.content });
         if (e.kind === "secret_end" && row.type === "secret") Object.assign(row, { state: e.state, savedFor: e.savedFor });
@@ -394,7 +394,7 @@ export class FakeServer {
         if (e.kind === "command_away" && row.type === "command" && row.server) Object.assign(row, { server: { ...row.server, stage: e.stage, session: e.session ?? row.server.session }, ...(e.code ? { code: e.code } : {}) });
         if (e.kind === "command_end" && row.type === "command") Object.assign(row, { state: e.state, exitCode: e.exitCode, ms: e.ms, hidden: e.hidden, ...(e.problem ? { problem: e.problem } : {}) });
         if (e.kind === "tool_end" && row.type === "tool")
-          Object.assign(row, { state: e.ok ? "ok" : "failed", result: e.result, preview: e.preview, outputBytes: e.outputBytes, ...(e.images ? { images: e.images } : {}) });
+          Object.assign(row, { state: e.ok ? "ok" : "failed", result: e.result, preview: e.preview, outputBytes: e.outputBytes, ...(e.ms === undefined ? {} : { ms: e.ms }), ...(e.images ? { images: e.images } : {}) });
         if (e.kind === "plan" && row.type === "plan") row.entries = e.entries;
         if (e.kind === "image" && row.type === "images") row.images = [...row.images, e.image];
       }

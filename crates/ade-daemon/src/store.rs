@@ -881,8 +881,20 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
             for (row_id, text) in &job.work.outputs {
                 save_output(&tx, entry.num, row_id, text)?;
             }
+            // Small steps are over when another row follows, or when the last one of them ends.
+            let mut steps = Vec::new();
             for body in &job.work.bodies {
+                let before = entry.session.row_count;
                 apply(&tx, entry, now, body.clone())?;
+                if let EventBody::ToolEnd { row_id, .. } = body {
+                    steps.extend(index_of(&tx, entry.num, row_id)?);
+                } else if entry.session.row_count > before && before > 0 {
+                    steps.push(before - 1);
+                }
+            }
+            if !steps.is_empty() && !job.work.turn_ends {
+                steps.sort_unstable();
+                turns::note_small(&tx, entry, &steps)?;
             }
             if job.work.turn_starts || job.work.turn_ends {
                 turns::save(&tx, entry, job.work.turn_ends.then_some(now))?;
@@ -1186,6 +1198,7 @@ fn end_interrupted(
                     ok: false,
                     result: "failed".to_owned(),
                     exit_code: None,
+                    ms: None,
                     preview: String::new(),
                     output_bytes: 0,
                     images: Vec::new(),
@@ -1314,13 +1327,16 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             row_id,
             verb,
             target,
+            app,
         } => {
             let row = RowBody::Tool {
                 verb: verb.clone(),
                 target: target.clone(),
+                app: app.clone(),
                 state: ToolState::Running,
                 result: String::new(),
                 exit_code: None,
+                ms: None,
                 preview: String::new(),
                 output_bytes: 0,
                 images: Vec::new(),
@@ -1332,6 +1348,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             ok,
             result,
             exit_code,
+            ms,
             preview,
             output_bytes,
             images,
@@ -1341,12 +1358,16 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             {
                 save_uses(conn, num, index, images)?;
             }
-            let RowBody::Tool { verb, target, .. } = read_body(conn, num, row_id)? else {
+            let RowBody::Tool {
+                verb, target, app, ..
+            } = read_body(conn, num, row_id)?
+            else {
                 bail!("a tool ended in a row that is not a tool");
             };
             let row = RowBody::Tool {
                 verb,
                 target,
+                app,
                 state: if *ok {
                     ToolState::Ok
                 } else {
@@ -1354,6 +1375,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
                 },
                 result: result.clone(),
                 exit_code: *exit_code,
+                ms: *ms,
                 preview: preview.clone(),
                 output_bytes: *output_bytes,
                 images: images.clone(),
@@ -1364,11 +1386,13 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             row_id,
             verb,
             target,
+            app,
         } => {
             let mut row = read_body(conn, num, row_id)?;
             let RowBody::Tool {
                 verb: old_verb,
                 target: old_target,
+                app: old_app,
                 ..
             } = &mut row
             else {
@@ -1376,6 +1400,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             };
             old_verb.clone_from(verb);
             old_target.clone_from(target);
+            old_app.clone_from(app);
             finish_row(conn, num, row_id, seq, &row)?;
         }
         EventBody::Ask {
@@ -1384,6 +1409,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             detail,
             detail_bytes,
             options,
+            tool,
         } => {
             let row = RowBody::Ask {
                 title: title.clone(),
@@ -1392,6 +1418,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
                 options: options.clone(),
                 state: AskState::Open,
                 answer: None,
+                tool: tool.clone(),
             };
             insert_row(conn, num, session, row_id, seq, ts, &row)?;
         }

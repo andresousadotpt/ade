@@ -11,7 +11,7 @@ export const outputs = new Map<string, string | undefined>();
 export const drafts = new Map<string, string>();
 /** Files that the user chose from the list, for the text of each session. */
 export const chosenFiles = new Map<string, Set<string>>();
-/** Turns that the user opened, by session and then by their first row. */
+/** Turns and small steps that the user opened, by session and then by their key. */
 export const openTurns = new Map<string, Set<number>>();
 /** Answers that were not sent, by question. */
 export const questionDrafts = new Map<string, Draft>();

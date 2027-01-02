@@ -118,7 +118,7 @@ export class SessionState {
     if (event.kind === "tool_start") {
       this.#append({
         id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts,
-        type: "tool", verb: event.verb, target: event.target, state: "running", result: "", preview: "", outputBytes: 0,
+        type: "tool", verb: event.verb, target: event.target, state: "running", result: "", preview: "", outputBytes: 0, ...(event.app ? { app: event.app } : {}),
       });
       return;
     }
@@ -127,7 +127,7 @@ export class SessionState {
       const { title, detail, detailBytes, options } = event;
       this.#append({
         id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts,
-        type: "ask", title, detail, detailBytes, options, state: "open", answer: null,
+        type: "ask", title, detail, detailBytes, options, state: "open", answer: null, ...(event.tool === undefined ? {} : { tool: event.tool }),
       });
       return;
     }
@@ -171,14 +171,16 @@ export class SessionState {
     let next: Row | undefined;
     if (event.kind === "text_delta" && row.type === "text") next = { ...row, text: row.text + event.text, lastSeq: seq };
     else if (event.kind === "text_end" && row.type === "text") next = { ...row, done: true, lastSeq: seq };
-    else if (event.kind === "tool_update" && row.type === "tool") next = { ...row, verb: event.verb, target: event.target, lastSeq: seq };
-    else if (event.kind === "ask_end" && row.type === "ask") {
+    else if (event.kind === "tool_update" && row.type === "tool") {
+      const { app: _, ...rest } = row;
+      next = { ...rest, verb: event.verb, target: event.target, lastSeq: seq, ...(event.app ? { app: event.app } : {}) };
+    } else if (event.kind === "ask_end" && row.type === "ask") {
       next = { ...row, state: event.answer === null ? "cancelled" : "answered", answer: event.answer, lastSeq: seq };
     } else if (event.kind === "question_end" && row.type === "question") next = { ...row, state: event.result, content: event.content, lastSeq: seq };
     else if (event.kind === "tool_end" && row.type === "tool") {
       next = {
         ...row, state: event.ok ? "ok" : "failed", result: event.result,
-        preview: event.preview, outputBytes: event.outputBytes, lastSeq: seq, ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }), ...(event.images?.length ? { images: event.images } : {}),
+        preview: event.preview, outputBytes: event.outputBytes, lastSeq: seq, ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }), ...(event.ms === undefined ? {} : { ms: event.ms }), ...(event.images?.length ? { images: event.images } : {}),
       };
     } else if (event.kind === "plan" && row.type === "plan") next = { ...row, entries: event.entries, lastSeq: seq };
     else if (event.kind === "image" && row.type === "images") next = { ...row, images: [...row.images, event.image], lastSeq: seq };

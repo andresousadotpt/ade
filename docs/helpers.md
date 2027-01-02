@@ -107,6 +107,7 @@ type Helper = {
 ## In the app
 
 - **The card in the chat:** the title, the agent, its model and its server, how it goes, and a click opens the chat of the helper. At the end it has the size of the change, **Bring in**, and the answer.
+- **When the helper asks for an approval,** the card has the same question with the same buttons as the chat of the helper, also for one on another server. The answer goes to the session of the helper and counts only there. Other questions, such as a command with a secret or the first yes for another server, are answered in its chat.
 - **The list of sessions** shows a helper under its asker only when you look for it. The asker shows how many work for it, and says **Approve** when one of them needs you.
 - **Above the field for messages:** the helpers that work or wait, each with **Open**, and **Stop all**.
 - **The chat of a helper** says whose it is, and has a way back. You can write to it. What it does then counts for the same card only while its task runs.

@@ -96,6 +96,7 @@ impl Filler<'_> {
             row_id: row_id.clone(),
             verb: tool.verb.to_owned(),
             target: tool.target,
+            app: None,
         })?;
         store::save_output(self.conn, self.entry.num, &row_id, &tool.output)?;
         self.add(EventBody::ToolEnd {
@@ -103,6 +104,7 @@ impl Filler<'_> {
             ok: tool.ok,
             result: tool.result,
             exit_code: None,
+            ms: None,
             preview: content::preview(&tool.output),
             output_bytes: tool.output.len() as i64,
             images: Vec::new(),

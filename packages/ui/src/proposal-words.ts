@@ -1,5 +1,11 @@
-import type { ProposalRow } from "@ade/client";
+import type { ProposalRow, Session } from "@ade/client";
 import { itemName, requestName } from "./issue-lists.ts";
+
+/** What the button says that sends the work of a session. ADE knows the app only from what belongs to the session. */
+export function requestWords({ items = [] }: Session): string {
+  if (items.some(({ kind }) => kind === "change")) return "Push";
+  return items.at(-1)?.app === "gitlab" ? "Create merge request" : "Create pull request";
+}
 
 /** What the chat says about it, on one line. */
 export function proposalWords({ what, title, item, state }: ProposalRow): string {

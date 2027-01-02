@@ -67,6 +67,9 @@ try {
   const row = (await inList("Make the orders report faster").textContent()) ?? "";
   check("it says that a helper needs you, and how many work", row.includes("Approve") && (await inList("Make the orders report faster").locator(id("helper-count")).textContent()) === "2", row);
   check("the strip has both", (await count(page, id("helper-row"))) === 2 && (await textOf(page, id("helpers"))).includes("2 helpers work for this session"), await textOf(page, id("helpers")));
+  const ask = card("Write a benchmark").locator('.card[data-state="open"]');
+  await ask.waitFor();
+  check("its question is there, too", ((await ask.textContent()) ?? "").includes("Run this command on this computer?") && ((await ask.locator(id("ask-detail")).textContent()) === "cargo test --workspace"), (await ask.textContent()) ?? "");
   await shot(page, "1-two-helpers");
   await page.fill(id("search-sessions"), "benchmark");
   await until("a search finds a helper", async () => (await count(page, ".session")) === 1 && (await textOf(page, ".session .title")) === "Write a benchmark");
@@ -87,6 +90,17 @@ try {
   await card("Write a benchmark").locator(id("helper-answer")).click();
   await until("the answer is there", async () => (await textOf(page, id("helper-text"))).includes("Answer: allow-once"));
   await shot(page, "3-answer");
+
+  // An answer without leaving the chat of the asker
+  await say(hand("Time the report", "ask"));
+  const yes = card("Time the report").locator('[data-option-id="allow-once"]:not([disabled])');
+  await yes.waitFor({ timeout: 30_000 });
+  await until("a click there counts", async () => { if ((await yes.count()) > 0) await yes.click({ timeout: 1_000 }).catch(() => {}); return (await sessions()).find(({ title }) => title === "Time the report")?.status === "done"; });
+  await state("Time the report", "done");
+  check("the chat is still the one of the asker", (await textOf(page, ".chat h1")) === "Make the orders report faster");
+  check("and nothing waits in the card", (await card("Time the report").locator(".card").count()) === 0);
+  await card("Time the report").locator(id("helper-answer")).click();
+  await until("the helper got this answer", async () => (await words("Time the report")).includes("Answer: allow-once"));
 
   // Stop all
   await page.click(id("stop-helpers"));

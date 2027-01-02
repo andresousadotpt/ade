@@ -146,7 +146,7 @@ try {
   const checks = page.locator(id("check"));
   const said = await checks.evaluateAll((all) => all.map((e) => [".check-title", "code", ".since"].map((part) => e.querySelector(part)!.textContent).join("|")));
   check("the checks say what their exit codes say, and what failed comes first", said.join("\n") === [
-    "Type check failed|pnpm typecheck|exit 2", "Build: result unknown|pnpm build | tail -5|", "Tests passed|pnpm test checkout|", "Lint passed|pnpm lint|files changed since",
+    "Type check failed|pnpm typecheck|exit 2", "Build: result unknown|pnpm build | tail -5|", "Tests passed|pnpm test checkout|after the last edit", "Lint passed|pnpm lint|files changed since",
   ].join("\n"), said);
   await checks.first().click();
   await until("a click goes to the command", () => page.evaluate((row) => document.activeElement?.closest<HTMLElement>(".row")?.dataset.index === String(row), work[6]!));
@@ -369,6 +369,34 @@ try {
   await page.click(id("plan"));
   check("the chat has one plan", (await page.locator(".row.plan").count()) === 1 && (await page.locator('.row.plan [data-status="completed"]').count()) === 2);
   check("only Stop is here without text", (await page.locator(id("stop")).count()) === 1 && (await page.locator(id("send")).count()) === 0);
+
+  // Small steps are one line, and the newest step is not one of them
+  const from = server.rows("limits").length;
+  for (let i = 0; i < 5; i++) server.add("limits", { kind: "tool_start", rowId: `l-s${i}`, verb: i % 2 ? "Search" : "Read", target: `src/keys/part-${i}.ts` }, { kind: "tool_end", rowId: `l-s${i}`, ok: true, result: "40 lines", ms: 900, preview: "", outputBytes: 0 });
+  const running = { start: 0, end: null, startedAt: Date.now() - MINUTE, endedAt: null, steps: 0, images: 0, keep: [], changed: false };
+  server.turn("limits", { ...running, small: [{ start: from, end: from + 3, ms: 14_200 }] });
+  const small = page.locator(id("small-steps"));
+  await until("small steps are one line", async () => (await small.textContent()) === "4 tool calls14 s");
+  check("the newest one is still there", (await page.locator('.tool-line:has-text("src/keys/")').count()) === 1 && (await page.locator('.tool-line:has-text("part-4.ts")').count()) === 1);
+  await small.click();
+  await until("a click shows them", async () => (await page.locator('.tool-line:has-text("src/keys/")').count()) === 5);
+  check("with what they did", ((await page.locator('.tool-line:has-text("part-1.ts")').textContent()) ?? "").startsWith("Searched"));
+  await small.click();
+  const atEnd = () => page.evaluate(() => { const box = document.querySelector(".transcript")!; return box.scrollHeight - box.scrollTop - box.clientHeight < 2; });
+  await until("and another one hides them", async () => (await page.locator('.tool-line:has-text("src/keys/")').count()) === 1);
+
+  // A command that waits for a yes, and how long it took
+  const options = [{ id: "yes", name: "Allow once", kind: "allow_once" as const }, { id: "no", name: "Refuse", kind: "reject_once" as const }];
+  const run = page.locator('.tool-line:has-text("pnpm test limits")');
+  check("a command says that it runs", (await run.textContent())?.includes("Running") === true);
+  server.add("limits", { kind: "ask", rowId: "l-a", title: "Run a command", detail: "pnpm test limits", detailBytes: 16, options, tool: "l-2" });
+  await until("the chat follows its end again", atEnd);
+  await until("or that it waits for you", async () => (await run.textContent())?.includes("Waiting for you") === true);
+  check("the question names the server", ((await page.locator('.card[data-state="open"] .ask-title').textContent()) ?? "").startsWith("Run this command on "), (await page.locator('.card[data-state="open"] .ask-title').textContent()) ?? "");
+  await shot(page, "12b-small-steps");
+  server.add("limits", { kind: "ask_end", rowId: "l-a", answer: "yes" }, { kind: "tool_end", rowId: "l-2", ok: true, result: "exit 0", exitCode: 0, ms: 4_120, preview: "", outputBytes: 0 });
+  await until("the end has the code and the time", async () => (await run.textContent())?.endsWith("exit 0, 4.1 s") === true);
+  check("and the past tense", (await run.textContent())?.startsWith("Ran") === true && (await page.locator('.tool-line:has-text("src/limits.ts")').textContent())?.startsWith("Edited") === true);
 
   const waiting = page.locator(id("waiting"));
   await page.fill(composer, "Use 200 a minute for paid keys");

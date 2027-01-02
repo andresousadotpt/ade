@@ -118,7 +118,12 @@ export type Turn = {
   /** The changes of the session grew while it ran. */
   changed?: boolean;
   checks?: Check[];
+  /** Small steps that one line can stand for, while the turn is not folded. `end` is the last row. */
+  small?: SmallSteps[];
 };
+export type SmallSteps = { start: number; end: number; ms: number };
+/** The app that a tool is from: the id of the account, and how the user calls it. */
+export type ToolOf = { account: string; name: string; tool: string };
 
 export type Environment = "development" | "staging";
 /** Where a variable was saved. Without an environment, it is for both. */
@@ -199,13 +204,13 @@ export type AdeEvent = { seq: number; ts: number } & (
   | { kind: "text_start"; rowId: string }
   | { kind: "text_delta"; rowId: string; text: string }
   | { kind: "text_end"; rowId: string }
-  | { kind: "tool_start"; rowId: string; verb: string; target: string }
-  | { kind: "tool_update"; rowId: string; verb: string; target: string }
-  | { kind: "tool_end"; rowId: string; ok: boolean; result: string; /** When the agent said it. */ exitCode?: number; preview: string; outputBytes: number; images?: Image[] }
+  | { kind: "tool_start"; rowId: string; verb: string; target: string; app?: ToolOf }
+  | { kind: "tool_update"; rowId: string; verb: string; target: string; app?: ToolOf }
+  | { kind: "tool_end"; rowId: string; ok: boolean; result: string; /** When the agent said it. */ exitCode?: number; /** How long it took, without the time that it waited for the user. */ ms?: number; preview: string; outputBytes: number; images?: Image[] }
   /** These two make a row or change one. Without `index`, nobody could tell which while the row is not in memory. */
   | { kind: "image"; rowId: string; index?: number; image: Image }
   | { kind: "plan"; rowId: string; index?: number; entries: PlanEntry[] }
-  | { kind: "ask"; rowId: string; title: string; detail: string; detailBytes: number; options: Option[] }
+  | { kind: "ask"; rowId: string; title: string; detail: string; detailBytes: number; options: Option[]; tool?: string }
   | { kind: "ask_end"; rowId: string; answer: string | null }
   | { kind: "question"; rowId: string; message: string; fields: Field[] }
   | { kind: "question_end"; rowId: string; result: "answered" | "declined" | "cancelled"; content: Content | null }
@@ -228,7 +233,9 @@ export type Row = { id: string; index: number; firstSeq: number; lastSeq: number
   | {
       type: "tool";
       verb: string;
+      app?: ToolOf;
       exitCode?: number;
+      ms?: number;
       target: string;
       state: "running" | "ok" | "failed";
       result: string;
@@ -247,6 +254,8 @@ export type Row = { id: string; index: number; firstSeq: number; lastSeq: number
       options: Option[];
       state: "open" | "answered" | "cancelled";
       answer: string | null;
+      /** The id of the row of the tool that waits for the answer. */
+      tool?: string;
     }
   | { type: "question"; message: string; fields: Field[]; state: "open" | "answered" | "declined" | "cancelled"; content: Content | null }
   | { type: "notice"; level: NoticeLevel; text: string; action?: NoticeAction }

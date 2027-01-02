@@ -1,12 +1,16 @@
 import type { Option } from "@ade/client";
 import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
-import { changeParts, effect, hasAll, isAllow, isLong, isPlain, outcome, shownDetail, size, type AskRow, type Loading, type Shown } from "./approval.ts";
+import { askTitle, changeParts, effect, hasAll, isAllow, isLong, isPlain, outcome, shownDetail, size, type AskRow, type Loading, type Shown } from "./approval.ts";
 import { chunks } from "./blocks.ts";
-import { client, entry } from "./core.ts";
+import { getNow, subscribeNow } from "./clock.ts";
+import { client, entry, useServer } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
+import { Icon } from "./icons.tsx";
 import { fullTexts } from "./kept.ts";
 import { shortPath } from "./links.ts";
 import { metrics, subscribeMetrics } from "./metrics.ts";
+import { age } from "./session-list.ts";
+import { whereText } from "./tool-words.ts";
 import { useClickGuard } from "./use-click-guard.ts";
 
 const MAX_FULL_TEXTS = 8;
@@ -41,13 +45,15 @@ export function Ask({ sessionId, row }: { sessionId: string; row: AskRow }) {
 
   const shown = shownDetail(row, full, loading);
   const visible = useMemo(() => showHidden(shown.text), [shown.text]);
-  const title = showHidden(row.title).text;
+  const server = useServer(sessionId);
+  const title = askTitle(showHidden(row.title).text, server && whereText(server), open);
+  const since = useSyncExternalStore(subscribeNow, () => (open ? age(row.ts, getNow()) : ""));
   const end = open ? undefined : outcome(row);
   return (
     <div className="card" role="group" aria-label={title} data-state={row.state}>
       <div className="ask-head">
         <span className="ask-title code-order">{title}</span>
-        <span className={`status ${end ? end.tone : "needs_you"}`}>{end ? end.words : "Needs approval"}</span>
+        {end ? <span className={`status ${end.tone}`}>{end.words}</span> : <span className="status with-icon needs_you"><Icon name="alert" size={14} />{`Waiting for you ${since}`.trim()}</span>}
       </div>
       {open && <Folder sessionId={sessionId} />}
       <Detail text={visible.text} open={open} />

@@ -1403,7 +1403,7 @@ async function server(): Promise<void> {
     await page.fill(id("composer"), "question-one");
     await tap(page, id("send"));
     await page.locator(id("question")).waitFor();
-    check("the field takes an own answer", (await page.locator(id("composer")).getAttribute("placeholder")) === "Or type your own answer");
+    await until("the field takes an own answer", async () => (await page.locator(id("composer")).getAttribute("placeholder")) === "Or type your own answer");
     await page.fill(id("composer"), "Ask the team first");
     await tap(page, id("send"));
     await until("an own answer reaches the agent", async () => ((await page.locator(".row.text").last().textContent()) ?? "").includes('"question_0_custom":"Ask the team first"'));

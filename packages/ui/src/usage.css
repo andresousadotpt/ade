@@ -8,7 +8,7 @@
 .usage-choices { display: flex; flex-wrap: wrap; gap: 4px; }
 .usage-choices .secondary { padding: 2px 10px; color: var(--dim); background: none; }
 .usage-choices .secondary:hover { color: var(--text); }
-.usage-choices .secondary:is([aria-pressed="true"], [aria-selected="true"]) { color: var(--text); background: var(--control); }
+.usage-choices .secondary:is([aria-pressed="true"], [aria-selected="true"]) { background: var(--control); }
 .usage-sum { display: flex; flex-wrap: wrap; align-items: end; justify-content: space-between; gap: 16px 40px; }
 .usage-sum h2 { margin: 0; font-size: 24px; line-height: 32px; font-weight: 600; }
 .usage-sum p { margin: 0; line-height: 22px; color: var(--dim); }

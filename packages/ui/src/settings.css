@@ -16,8 +16,8 @@
 
 /* A scroll bar must not move the page to the side. */
 .settings-page { flex: 1; min-width: 0; padding: 0 24px; overflow-y: auto; scrollbar-gutter: stable both-edges; }
-.settings-page > div { max-width: 960px; margin: 0 auto; padding: 41px 0 48px; }
-.settings-page header { margin-bottom: 21px; }
+.settings-page > div { max-width: 960px; margin: 0 auto; padding: 40px 0 48px; }
+.settings-page header { margin-bottom: 22px; }
 .settings-page h1 { margin: 0 0 3px; font-size: 22px; line-height: 28px; font-weight: 600; overflow-wrap: anywhere; }
 .settings-page header p { margin: 0; color: var(--dim); }
 .settings-page section { margin-bottom: 24px; }
@@ -84,13 +84,14 @@
 .settings-page header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
 .settings-page header > div { flex: 1; min-width: 0; }
 .settings-page header > button { flex: none; }
+.settings-page header > .primary { min-height: 32px; }
 .with-icon:is(button) { display: flex; flex: none; align-items: center; gap: 8px; }
 .setting .icon-button { margin-left: -4px; }
 .filters { display: flex; align-items: start; justify-content: space-between; gap: 16px; margin-bottom: 20px; }
 .filters > div { display: flex; flex-wrap: wrap; gap: 4px; min-width: 0; }
 .filters > div button { max-width: 240px; padding: 2px 10px; border-radius: 8px; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .filters > div button:hover { color: var(--text); }
-.filters > div button[aria-pressed="true"] { color: var(--text); background: var(--control); }
+.filters > div button[aria-pressed="true"] { background: var(--control); }
 dialog .value-label { display: flex; align-items: center; justify-content: space-between; min-height: 28px; margin-bottom: 4px; }
 .variable-form { display: grid; gap: 14px; }
 .variable-form label:not(.segments label, .server-ticks label) { display: grid; gap: 4px; }

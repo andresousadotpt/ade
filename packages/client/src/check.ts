@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { AllSaid, Used, Cleaned, Cleanup, Processes, Tailnet, Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, CodeWatch, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectCommands, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, AskedTool, BroughtBack, MadeAccount, MarketAgents, MarketApps, NamedAgent, NamedServer, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
+import type { AllSaid, AllWritten, Used, Cleaned, Cleanup, Processes, Tailnet, Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, CodeWatch, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectCommands, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, AskedTool, BroughtBack, MadeAccount, MarketAgents, MarketApps, NamedAgent, NamedServer, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -182,6 +182,9 @@ export const readProcesses = checked<Processes>("its programs", shape({
 }));
 export const readTailnet = checked<Tailnet>("the computers of Tailscale", shape({ state: text, machines: listOf(shape({ name: text, address: text, system: text, online: flag, ssh: optional(flag), direct: maybe(flag) })) }));
 export const readAllSaid = checked<AllSaid>("what it found", shape({ finds: listOf(shape({ session: text, row: index, text })), more: flag }));
+export const readAllWritten = checked<AllWritten>("your messages", shape({
+  messages: listOf(shape({ row: index, text, files: optional(listOf(text)), named: optional(listOf(shape({ text, agent: optional(text), model: optional(text), server: optional(text) }))) })), more: flag,
+}));
 export const readProjects = checked<ProjectFolder[]>("its projects", listOf(shape({ path: text, name: text })));
 export const readProjectCommands = checked<ProjectCommands>("the commands of a project", shape({
   project: text, path: text, problem: nullOr(text),

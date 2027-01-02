@@ -7,14 +7,18 @@ import type { NameItem } from "./names.ts";
 // The text field of the open session belongs to the browser. This is how the rest of the app adds to it.
 
 type Field = { sessionId: string; element: HTMLTextAreaElement; changed: () => void };
-let field: Field | undefined;
+/** The open fields for messages: that of the chat by the id of its session, and that of the side chat by `sideOf`. */
+const fields = new Map<string, Field>();
 export function composerIs(next: Field): () => void {
-  field = next;
-  return () => { if (field === next) field = undefined; };
+  fields.set(next.sessionId, next);
+  return () => { if (fields.get(next.sessionId) === next) fields.delete(next.sessionId); };
 }
+/** What stands for the side chat of a session here and in `drafts`. */
+export const sideOf = (sessionId: string): string => `side:${sessionId}`;
+export const hasField = (sessionId: string): boolean => fields.has(sessionId);
 
 export function focusComposer(sessionId: string): void {
-  if (field?.sessionId === sessionId) field.element.focus();
+  fields.get(sessionId)?.element.focus();
 }
 
 /** Puts a message back to change it. What is there already stays, below it. */
@@ -22,6 +26,11 @@ export function putBack(sessionId: string, { images, comments = [], ...message }
   attachKept(sessionId, images, comments);
   const { text, chosen: all } = toField(message, chosenIn(sessionId));
   chosen.set(sessionId, all);
+  putBefore(sessionId, text);
+}
+
+/** What is there already stays, below it. The cursor is between them. */
+export function putBefore(sessionId: string, text: string): void {
   const there = textOf(sessionId);
   fill(sessionId, there.trim() === "" ? text : text === "" ? there : `${text}\n\n${there}`, text.length);
 }
@@ -40,9 +49,9 @@ export function askFor(sessionId: string, { name, words: short, more, target }: 
   addText(sessionId, `Ask @${words} to `);
 }
 
-const textOf = (sessionId: string): string => (field?.sessionId === sessionId ? field.element.value : (drafts.get(sessionId) ?? ""));
-function fill(sessionId: string, text: string, cursor: number): void {
-  const here = field?.sessionId === sessionId ? field : undefined;
+export const textOf = (sessionId: string): string => fields.get(sessionId)?.element.value ?? drafts.get(sessionId) ?? "";
+export function fill(sessionId: string, text: string, cursor: number): void {
+  const here = fields.get(sessionId);
   if (!here) return void drafts.set(sessionId, text);
   here.element.value = text;
   here.changed();

@@ -11,6 +11,7 @@ import { Guard } from "./guard.tsx";
 import { KeyWarning } from "./key-warning.tsx";
 import { NewSession } from "./new-session.tsx";
 import { OpenCard } from "./open-card.tsx";
+import { ReplyToThis } from "./reply.tsx";
 import { useSetup } from "./role.ts";
 import { LeftRail, RightRail } from "./rails.tsx";
 import { Sessions } from "./sessions.tsx";
@@ -62,6 +63,7 @@ function App() {
       {everything && Everything && <Guard instead={null}><Everything /></Guard>}
       {signIn && SignIn && <Guard key={`${signIn.server} ${signIn.agent}`}><SignIn {...signIn} /></Guard>}
       <Guard instead={null}><TerminalRuns /></Guard>
+      <Guard instead={null}><ReplyToThis /></Guard>
       <KeyWarning />
     </>
   );

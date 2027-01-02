@@ -2,13 +2,15 @@ import { serverOf, type Session } from "@ade/client";
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 import { useAgent } from "./agent-icon.tsx";
 import { AttachButtons, Attached, useAttachments } from "./attach.tsx";
+import { bringBack, putAside } from "./aside.ts";
 import { attach, detach, readyToSend, sayAbout, type Ready } from "./attachments.ts";
 import { Chips, chipStore } from "./chips.tsx";
-import { chipsIn, GAP, toField, toSend } from "./chosen.ts";
+import { chipsIn, GAP, NOTHING, toField, toSend } from "./chosen.ts";
 import { composerIs } from "./composer-text.ts";
 import { awayWords } from "./server-words.ts";
 import { client, entry, sendPrompt, serverByKey, useConnected, useServer } from "./core.ts";
 import { withoutSent } from "./drafts.ts";
+import { Earlier } from "./earlier.ts";
 import { grow } from "./grow.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
@@ -102,6 +104,9 @@ function Field({ sessionId }: { sessionId: string }) {
   const field = useRef<HTMLTextAreaElement>(null);
   const chips = useMemo(() => chipStore(), [sessionId]);
   const suggestions = useMemo(() => suggestionsOf(sessionId), [sessionId]);
+  const earlier = useMemo(() => new Earlier((before) => client.written(sessionId, before)), [sessionId]);
+  /** The text that the up key brought last. */
+  const brought = useRef<string>(undefined);
   const connected = useConnected(sessionId);
   const server = useServer(sessionId);
   const problem = useSyncExternalStore(client.subscribeRequests, () => client.problem(sessionId));
@@ -137,6 +142,7 @@ function Field({ sessionId }: { sessionId: string }) {
     element.value = drafts.get(sessionId) ?? "";
     element.dataset.session = sessionId;
     meant.current = element.value.trim() === "" ? undefined : "";
+    brought.current = undefined;
     changed();
     const stop = composerIs({ sessionId, element, changed });
     return () => {
@@ -235,6 +241,26 @@ function Field({ sessionId }: { sessionId: string }) {
       } else drafts.set(sessionId, left);
     });
   };
+  /** Up in an empty box, and both keys as long as what came then is as it was. Anything else moves the cursor. */
+  const isWalk = ({ key, altKey, metaKey, ctrlKey, shiftKey }: KeyboardEvent): boolean => {
+    if ((key !== "ArrowUp" && key !== "ArrowDown") || altKey || metaKey || ctrlKey || shiftKey) return false;
+    const { text, start, end } = textIn(field.current!);
+    return text === "" ? key === "ArrowUp" : text === brought.current && start === end && end === text.length;
+  };
+  const walk = (way: "back" | "forward") => {
+    const was = field.current!.value;
+    if (was === "" && !earlier.asks) earlier.begin();
+    void earlier.go(way).then((message) => {
+      const element = field.current;
+      // The user can have typed on, or can be somewhere else.
+      if (!message || element?.dataset.session !== sessionId || element.value !== was || document.activeElement !== element) return;
+      const { text, chosen: all } = message === "empty" ? { text: "", chosen: NOTHING } : toField(message, NOTHING);
+      chosen.set(sessionId, all);
+      typeOver(element, 0, was.length, text);
+      brought.current = element.value;
+      suggestions.close();
+    });
+  };
   /** False when the list has nothing to do with this key. */
   const keyInList = (key: string): boolean => {
     const { trigger, items, active } = suggestions.get()!;
@@ -255,8 +281,20 @@ function Field({ sessionId }: { sessionId: string }) {
       event.stopPropagation();
       return;
     }
-    // A phone's keyboard has no Shift+Enter.
-    if (entry.phone || event.key !== "Enter" || event.shiftKey) return;
+    // A phone's keyboard has none of these, and no Shift+Enter.
+    if (entry.phone) return;
+    const main = mac ? event.metaKey && !event.ctrlKey : event.ctrlKey && !event.metaKey;
+    if (main && !event.altKey && !event.shiftKey && event.code === "KeyS") {
+      event.preventDefault();
+      // The server may have it in a moment, and then it goes out of the box.
+      if (!client.isSending(sessionId) && !putAside(sessionId)) bringBack(sessionId);
+      return;
+    }
+    if (isWalk(event)) {
+      event.preventDefault();
+      return walk(event.key === "ArrowUp" ? "back" : "forward");
+    }
+    if (event.key !== "Enter" || event.shiftKey) return;
     event.preventDefault();
     send(mac ? event.metaKey : event.ctrlKey);
   };

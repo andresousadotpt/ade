@@ -39,7 +39,7 @@ export const Transcript = memo(function Transcript() {
   }
   return (
     <>
-      <div ref={scroller} className="transcript" data-testid="transcript" role="log" aria-live="off" aria-label="Conversation" tabIndex={0}>
+      <div ref={scroller} className="transcript" data-testid="transcript" data-replies={view?.id} role="log" aria-live="off" aria-label="Conversation" tabIndex={0}>
         <div ref={sizer} className="sizer">
           <div ref={block} className="rows">{rows}</div>
         </div>

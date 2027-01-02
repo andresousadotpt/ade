@@ -114,6 +114,8 @@ export type Found = { row: number; count: number; /** Its output has it, too. */
 export type Finds = { finds: Found[]; more: boolean };
 /** The last place in a session where the user or the agent said it. `text`: that place, on one line. */
 export type Said = { session: string; row: number; text: string };
+/** What the user wrote in a session, the newest first. With `more`, there is something older. */
+export type AllWritten = { messages: { row: number; text: string; files?: string[]; named?: Named[] }[]; more: boolean };
 /** With `more`, the search ended before the oldest session. */
 export type AllSaid = { finds: Said[]; more: boolean };
 

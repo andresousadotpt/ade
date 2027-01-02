@@ -30,6 +30,7 @@ Tried once with each real agent on 1 January 2027, with small tasks in a tempora
 5. A panel with the files of a session.
 6. Settings with search, the list of separate copies, and notifications.
 7. `@` for files and `/` for commands in the composer.
+8. A quote of an answer, a text that is put aside, and earlier messages, in [the message box](#the-message-box).
 
 **Later:** pull requests. Since then, [finding text](find.md), and [comments on images and comparing two](image-comments.md) were added.
 
@@ -91,6 +92,36 @@ type Waiting = { id: string; text: string; images: Image[]; when: "next_step" | 
 **App.** Rows of 36 px between the chat and the composer, with the time in words: "Reads this at the next step" or "Reads this when the turn ends", and Edit, Remove and **Send now**. Edit removes it and puts it back in the composer, and never overwrites text that is there. Two rows, then "3 more". Paused: "Paused because you stopped", with **Send** and Remove.
 
 Enter sends with `next_step` when the agent can, and otherwise with `after_turn`. The button says which. Cmd+Enter does the other one: `after_turn`, or stop and send.
+
+## The message box
+
+Three small things on a computer. The phone has none of them yet: its keyboard has no such keys, and the system shows its own menu over a selection.
+
+**Reply to this.** Select a part of an answer with the mouse, and a button with these words stands beside it. It puts the part into the message box as a quote, below what is there, and the cursor behind it. You write the rest and send it.
+
+- Only inside one answer, in the chat or in the side chat. There, it goes into the field of the side chat. Not for tools, notices and your own messages.
+- The quote is the text that you see: without the signs of Markdown, and with hidden characters made visible. Each line begins with `> `.
+- The button goes along when the chat moves, and it goes away with the selection. A session without a message box has no button.
+
+**Put aside.** **Cmd+S** on a Mac and **Ctrl+S** elsewhere, in the message box, put away all that is in it: the text with what was chosen with `@`, and the images with their comments. The same key in an empty box brings it back.
+
+- A line above the box shows what is put aside, with **Bring back** and **Remove**. So nobody forgets it. **Bring back** also works when something is in the box. That stays, below it.
+- The key in a box with something in it puts that on top of what is aside already. The last one comes back first. The line shows that one, and how many there are.
+- Each session has its own. Like all text that is not sent, it is only in the open app: it is gone when the app closes.
+- While a message is on its way to the server, the key does nothing.
+
+**Earlier messages.** The **up** key in an empty box brings back what you wrote before in this session, the last one first. Up again goes further back, and **down** comes forward again. After the last message, the box is empty again.
+
+- As soon as you change the text or move the cursor in it, the keys do what they always do. Undo takes the message out again.
+- The same message twice in a row comes once. Images and comments don't come back, only the text with what was chosen with `@`. Messages that still [wait](#waiting-messages) are not in it, they have **Edit**. Neither are those of ADE or of another agent.
+
+`GET /sessions/:id/written?before=12` answers with what the user wrote in the rows before that one, the newest first. Without `before` it begins at the end.
+
+```ts
+{ messages: { row: number; text: string; files?: string[]; named?: Named[] }[]; more: boolean }
+```
+
+- At most 20 messages, and no further one after 256 KB of text. In a session with 20,997 rows it takes 21 ms in the middle and 39 ms at worst, 30 runs on a virtual Linux computer. Not for the phone yet: its door refuses the request.
 
 ## Plan
 
@@ -380,7 +411,7 @@ A phone also gets `POST /images`, `GET /images/:id`, `GET /sessions/:id/images`,
 
 ## New test ids
 
-`attach`, `suggest`, `suggestion`, `chip`, `image`, `viewer`, `waiting`, `waiting-remove`, `waiting-edit`, `waiting-now`, `plan`, `fold`, `result`, `compacting`, `compaction`, `summary`, `summary-toggle`, `open-files`, `files-search`, `file`, `rail-settings`, `settings-search`, `settings-<page>`, `copy-remove`. `rail-phones` goes away, and `open-phones` opens Settings at Phones.
+`attach`, `suggest`, `suggestion`, `chip`, `image`, `viewer`, `waiting`, `waiting-remove`, `waiting-edit`, `waiting-now`, `reply-to`, `aside`, `aside-back`, `aside-remove`, `plan`, `fold`, `result`, `compacting`, `compaction`, `summary`, `summary-toggle`, `open-files`, `files-search`, `file`, `rail-settings`, `settings-search`, `settings-<page>`, `copy-remove`. `rail-phones` goes away, and `open-phones` opens Settings at Phones.
 
 ## Checks
 

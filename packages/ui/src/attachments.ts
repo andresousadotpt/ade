@@ -41,8 +41,13 @@ function set(draft: string, part: Partial<List>): void {
   store.changed();
 }
 function change(draft: string, key: number, part: Partial<Kept>): boolean {
-  const all = lists.get(draft)?.all ?? [];
-  if (!all.some((one) => one.key === key)) return false;
+  let all = lists.get(draft)?.all ?? [];
+  if (!all.some((one) => one.key === key)) {
+    // It can have moved while it was on its way.
+    const now = [...lists].find(([, list]) => list.all.some((one) => one.key === key));
+    if (!now) return false;
+    [draft, { all }] = now;
+  }
   set(draft, { all: all.map((one) => (one.key === key ? { ...one, ...part } : one)) });
   return true;
 }
@@ -72,6 +77,13 @@ export function attachKept(draft: string, images: readonly Image[], comments: re
   if (images.length === 0) return;
   const kept = images.map((image): Kept => ({ key: ++keys, name: image.name, part: 1, image, problem: undefined, preview: undefined, comments: withKeys(comments.filter((one) => one.image === image.id)), file: undefined, upload: undefined }));
   set(draft, { all: [...kept, ...(lists.get(draft)?.all ?? [])] });
+}
+
+/** They go with a text that the user puts aside, and come back with it, before those that are there. Also while they are on their way. */
+export function moveAttachments(from: string, to: string): void {
+  const all = lists.get(from)?.all ?? [];
+  set(from, { all: [], note: "" });
+  if (all.length > 0) set(to, { all: [...all, ...(lists.get(to)?.all ?? [])] });
 }
 
 /** Comments go with their image, which comes along when it is not there yet. Says why when they can't. */

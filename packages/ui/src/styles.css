@@ -44,6 +44,8 @@
 .chat > .panel-header { padding-left: 24px; }
 .chat > .transcript { flex: 1; min-height: 0; }
 .chat > .composer { flex: none; }
+.reply-to { position: fixed; z-index: 6; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px 0 10px; border: 1px solid var(--border); border-radius: 10px; font-size: 13px; white-space: nowrap; background: var(--raised); box-shadow: 0 8px 24px rgb(0 0 0 / 40%); }
+.reply-to:hover { background: var(--control); }
 /* In front of the chat, so that nothing there moves when it opens. */
 .chat { position: relative; }
 .find-bar { position: absolute; z-index: 2; top: 56px; right: 20px; display: flex; align-items: center; gap: 2px; width: min(400px, calc(100% - 40px)); height: 40px; padding: 0 6px 0 12px; border: 1px solid var(--border); border-radius: 12px; color: var(--dim); background: var(--raised); box-shadow: 0 8px 24px rgb(0 0 0 / 40%); }

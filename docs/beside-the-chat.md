@@ -49,6 +49,7 @@ More questions go the same way. `409` with words for the user when the agent can
 - It counts as an agent that runs, for the limits and in Usage. It takes one of the four places for agents that work at the same time.
 - It is in no list of sessions, gives no notification and is in no count of helpers. It is settled and deleted together with its session. Settling the session, and **Stop** there, don't wait for it: they stop it.
 - **Add to main chat** puts the last question and its answer into the field for messages, as a quote, with hidden characters made visible. You send it.
+- **Reply to this** on a selected part of its answer puts that part into its own field, [as in the main chat](chat.md#the-message-box).
 - There is one for each session. **Start over** deletes it, and the next question begins an empty one.
 - No message waits in a side chat. One that comes while it answers, which the app doesn't send, is dropped with **Stop** or **Start over**.
 - When the agent refuses a question, the next one tells it again what was said before.

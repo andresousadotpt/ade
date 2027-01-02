@@ -49,7 +49,7 @@ use crate::variables::{self, Kind, New, Refusal};
 use crate::ws::Visitor;
 use crate::{
     App, branch, changes, content, files, find, images, log, mcp, memory, named, project_commands,
-    side, store, terminal, turns, ws,
+    side, store, terminal, turns, written, ws,
 };
 
 const ORIGINS: [&str; 2] = ["app://ade", "http://localhost:5173"];
@@ -100,6 +100,7 @@ fn routes() -> Router<Arc<App>> {
         .route("/sessions/{id}/file", get(read_file))
         .route("/sessions/{id}/find", get(find_files))
         .route("/sessions/{id}/search", get(search_text))
+        .route("/sessions/{id}/written", get(written))
         .route("/search", get(search_all))
         .route("/images", post(add_image))
         .route("/images/{id}", get(image))
@@ -1020,6 +1021,21 @@ async fn search_text(
     Ok(Json(
         search::search(&app.store, num, question(&wanted)?).await?,
     ))
+}
+
+#[derive(Deserialize)]
+struct Before {
+    before: Option<i64>,
+}
+
+async fn written(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    Query(Before { before }): Query<Before>,
+) -> Result<Json<written::AllWritten>, Failure> {
+    let num = app.store.session_num(&id);
+    let num = num.ok_or_else(|| not_found("session"))?;
+    Ok(Json(written::written(&app.store, num, before).await?))
 }
 
 // ---- Variables and secrets ----

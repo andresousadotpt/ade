@@ -1,5 +1,7 @@
 import type { Waiting } from "@ade/client";
 import { memo, useState, useSyncExternalStore } from "react";
+import { asidesOf, bringBack, dropAside, subscribeAsides } from "./aside.ts";
+import { useAttachments } from "./attach.tsx";
 import { putBack } from "./composer-text.ts";
 import { client, entry, list, useConnected } from "./core.ts";
 import { Exposed } from "./exposed.tsx";
@@ -30,6 +32,7 @@ export const AboveComposer = memo(function AboveComposer({ sessionId }: { sessio
       {entry.watchStrip?.(sessionId)}
       <PlanLine key={`plan-${sessionId}`} sessionId={sessionId} />
       <WaitingMessages key={`waiting-${sessionId}`} sessionId={sessionId} />
+      <PutAside key={`aside-${sessionId}`} sessionId={sessionId} />
     </div>
   );
 });
@@ -77,7 +80,32 @@ function WaitingMessages({ sessionId }: { sessionId: string }) {
   );
 }
 
+const back = navigator.userAgent.includes("Mac") ? "⌘S" : "Ctrl+S";
+/** What the user put away from the message box: the one that comes back first. */
+function PutAside({ sessionId }: { sessionId: string }) {
+  const all = useSyncExternalStore(subscribeAsides, () => asidesOf(sessionId));
+  const last = all.at(-1);
+  const images = useAttachments(last?.place ?? "aside").all.length;
+  if (!last) return null;
+  return (
+    <section className="waiting-messages" data-testid="aside" aria-label="Put aside">
+      <ol>
+        <li>
+          <Icon name="bookmark" />
+          <span className="waiting-text cut">{showHidden([last.message.text.replace(/\s+/g, " ").trim(), picturesOf(images)].filter(Boolean).join(", ")).text}</span>
+          <span className="since">{all.length === 1 ? "Put aside" : `The last of ${all.length} put aside`}</span>
+          <span className="waiting-buttons">
+            <button type="button" className="icon-button" data-testid="aside-remove" aria-label="Remove" title="Remove" onClick={() => dropAside(sessionId, last)}><Icon name="close" size={14} /></button>
+            <button type="button" className="secondary" data-testid="aside-back" title={`Puts it back into the message box. In an empty one, ${back} does it, too`} onClick={() => bringBack(sessionId)}>Bring back</button>
+          </span>
+        </li>
+      </ol>
+    </section>
+  );
+}
+
+const picturesOf = (count: number): string => (count === 0 ? "" : count === 1 ? "1 image" : `${count} images`);
 function textOf({ text, images, comments = [], outside }: Waiting): string {
-  const pictures = images.length === 0 ? "" : images.length === 1 ? "1 image" : `${images.length} images`;
+  const pictures = picturesOf(images.length);
   return showHidden([text.replace(/\s+/g, " ").trim(), pictures, comments.length > 0 && countOf(comments.length), outside && `with ${outsideWords(outside)}`].filter(Boolean).join(", ")).text;
 }

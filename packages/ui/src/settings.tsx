@@ -265,6 +265,8 @@ const SHORTCUTS: Record<string, Shortcut[]> = {
     ["send", "Send", "While the agent works, the button says when the agent reads it", "↩", "Enter"],
     ["send-other", "Send the other way", "While the agent works: after this turn, or stop the agent and send", "⌘↩", "Ctrl+Enter"],
     ["line", "New line", "", "⇧↩", "Shift+Enter"],
+    ["aside", "Put aside", "Puts away what is in the message box. In an empty one, it brings that back", "⌘S", "Ctrl+S"],
+    ["earlier", "Earlier messages", "In an empty message box: what you wrote before in this session", "↑ ↓", "↑ ↓"],
   ],
   "In an open image": [
     ["image-next", "Next or previous image", "", "← →", "← →"],

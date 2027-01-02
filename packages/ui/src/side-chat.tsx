@@ -2,16 +2,14 @@ import type { SessionView } from "@ade/client";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent } from "react";
 import { useAgent } from "./agent-icon.tsx";
 import { noSideChat, quoteOf } from "./beside.ts";
-import { addText } from "./composer-text.ts";
+import { addText, composerIs, sideOf } from "./composer-text.ts";
 import { client, useConnected, useSession } from "./core.ts";
 import { grow } from "./grow.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
+import { drafts } from "./kept.ts";
 import { checkKeys } from "./key-check.ts";
 import { RowContent } from "./transcript.tsx";
-
-/** What was typed and not sent, by session. */
-const drafts = new Map<string, string>();
 
 /** A question about a session, without disturbing its agent. From the mockup 12. */
 export default function SideChat({ sessionId }: { sessionId: string }) {
@@ -40,7 +38,7 @@ export default function SideChat({ sessionId }: { sessionId: string }) {
         {side && <button type="button" className="icon-button" data-testid="side-over" aria-label="Start over" title="Start over with an empty side chat" disabled={busy || !connected} onClick={startOver}><Icon name="sync" /></button>}
         {side && <AddToMain sessionId={sessionId} sideId={side.id} works={works} />}
       </header>
-      {side ? <Said key={side.id} sideId={side.id} works={works} />
+      {side ? <Said key={side.id} sessionId={sessionId} sideId={side.id} works={works} />
         : <div className="side-rows"><p className="note">{cannot ?? "Ask something about this session. The agent goes on with its work, and a second one answers here. It knows what was said in the chat. It can read the files, and ADE refuses everything that needs an approval."}</p></div>}
       {problem && <p className="form-note error" role="alert" data-testid="side-problem">{showHidden(problem).text}</p>}
       {cannot === undefined && <Field sessionId={sessionId} project={main.project} sideId={side?.id} works={works} connected={connected && !busy} say={setProblem} />}
@@ -52,7 +50,7 @@ export default function SideChat({ sessionId }: { sessionId: string }) {
 const MOST = 200;
 const rowsOf = ({ state }: SessionView) => Array.from({ length: Math.min(MOST, state.rowCount) }, (_, i) => state.row(Math.max(0, state.rowCount - MOST) + i));
 
-function Said({ sideId, works }: { sideId: string; works: boolean }) {
+function Said({ sessionId, sideId, works }: { sessionId: string; sideId: string; works: boolean }) {
   useLayoutEffect(() => client.hold(sideId), [sideId]);
   const view = client.follow(sideId);
   const count = useSyncExternalStore(client.onFrame, () => {
@@ -63,7 +61,7 @@ function Said({ sideId, works }: { sideId: string; works: boolean }) {
   const problem = useSyncExternalStore(client.onFrame, () => client.problem(sideId));
   const first = Math.max(0, count - MOST);
   return (
-    <div className="side-rows" data-testid="side-rows" role="log" aria-label="Side chat" aria-busy={works} tabIndex={0}>
+    <div className="side-rows" data-testid="side-rows" data-replies={sideOf(sessionId)} role="log" aria-label="Side chat" aria-busy={works} tabIndex={0}>
       <div>
         {first > 0 && <p className="note">Only the last {MOST} steps are here.</p>}
         {Array.from({ length: count - first }, (_, i) => <One key={first + i} view={view} index={first + i} />)}
@@ -87,15 +85,19 @@ function AddToMain({ sessionId, sideId, works }: { sessionId: string; sideId: st
 
 function Field({ sessionId, project, sideId, works, connected, say }: { sessionId: string; project: string; sideId: string | undefined; works: boolean; connected: boolean; say: (problem: string) => void }) {
   const field = useRef<HTMLTextAreaElement>(null);
-  const [hasText, setHasText] = useState((drafts.get(sessionId) ?? "") !== "");
+  /** What was typed and not sent stays here. */
+  const draft = sideOf(sessionId);
+  const [hasText, setHasText] = useState((drafts.get(draft) ?? "") !== "");
   const [sending, setSending] = useState(false);
   useLayoutEffect(() => {
     grow(field.current!);
     field.current!.focus();
+    return composerIs({ sessionId: draft, element: field.current!, changed });
   }, []);
   const changed = () => {
     const { value } = field.current!;
-    drafts.set(sessionId, value);
+    if (value === "") drafts.delete(draft);
+    else drafts.set(draft, value);
     setHasText(value.trim() !== "");
     grow(field.current!);
   };
@@ -109,8 +111,8 @@ function Field({ sessionId, project, sideId, works, connected, say }: { sessionI
       void client.askSide(sessionId, clean(text)).then((result) => {
         setSending(false);
         if (!result.ok) return say(result.message);
-        if ((drafts.get(sessionId) ?? "").trim() !== text) return;
-        drafts.delete(sessionId);
+        if ((drafts.get(draft) ?? "").trim() !== text) return;
+        drafts.delete(draft);
         if (!field.current) return;
         field.current.value = "";
         changed();
@@ -124,7 +126,7 @@ function Field({ sessionId, project, sideId, works, connected, say }: { sessionI
   };
   return (
     <div className="side-field">
-      <textarea ref={field} data-testid="side-text" aria-label="Ask about this session" placeholder="Ask about this session" rows={1} defaultValue={drafts.get(sessionId)} onChange={changed} onKeyDown={keyDown} />
+      <textarea ref={field} data-testid="side-text" aria-label="Ask about this session" placeholder="Ask about this session" rows={1} defaultValue={drafts.get(draft)} onChange={changed} onKeyDown={keyDown} />
       {works && sideId !== undefined ? <button type="button" className="round stop" data-testid="side-stop" aria-label="Stop" title="Stop" disabled={!connected} onClick={() => client.stopTurn(sideId)}><Icon name="stop" size={18} /></button>
         : hasText && <button type="button" className="round primary" data-testid="side-send" aria-label="Ask" title="Ask" disabled={!connected || sending} onClick={send}><Icon name="up" size={18} /></button>}
     </div>

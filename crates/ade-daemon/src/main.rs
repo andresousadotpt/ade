@@ -78,6 +78,7 @@ mod turns;
 mod usage;
 mod variables;
 mod worktrees;
+mod written;
 mod ws;
 
 use std::fs::File;

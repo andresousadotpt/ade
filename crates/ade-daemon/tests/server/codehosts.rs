@@ -1212,7 +1212,7 @@ async fn glab_should_answer_in_the_place_of_a_request() {
          case \"$8\" in\n\
          user) printf 'HTTP/2.0 200 OK\\nX-A: b\\r\\n\\r\\n{{\"username\":\"octo-dev\"}}';;\n\
          projects\\?*) printf 'HTTP/2.0 200 OK\\nLink: <x>; rel=\"next\"\\r\\n\\r\\n[]';;\n\
-         merge_requests\\?*) [ -e {home}/slow ] && read -t 9 line < {home}/slow; echo end >> {home}/ended;;\n\
+         merge_requests\\?*) [ -e {home}/slow ] && read line < {home}/slow; echo end >> {home}/ended;;\n\
          *) printf 'HTTP/2.0 401 Unauthorized\\nX-A: b\\r\\n\\r\\n{{}}'; exit 1;;\n\
          esac\n"
     );

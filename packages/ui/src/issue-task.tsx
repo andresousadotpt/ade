@@ -11,7 +11,8 @@ import { rememberFolder, useFolderFor } from "./issue-folders.ts";
 import { checkKeys } from "./key-check.ts";
 import { Menu } from "./menu.tsx";
 import { ModelPicker } from "./model-picker.tsx";
-import { FolderMenu, noAgent, ServerMenu } from "./new-session.tsx";
+import { FolderMenu, noAgent } from "./new-session.tsx";
+import { ServerMenu } from "./server-menu.tsx";
 import { makeOutside, takenWords, type Ready } from "./outside-text.ts";
 import { shown } from "./page.tsx";
 import { serverName } from "./server-words.ts";
@@ -119,7 +120,7 @@ export function IssueTask({ item, view, detail, comments, left, checks, open }: 
                 testId="new-session-agent" agents={agents} agent={agents?.find(({ id }) => id === agent)} name={agents?.find(({ id }) => id === agent)?.name ?? noAgent(agents)} options={options} disabled={busy} server={server.key}
                 pickAgent={(agent, options) => setPlace({ ...place, agent, options })} pick={(id, value) => setPlace({ ...place, options: pickOption(options, place.options, id, value) })}
               />
-              {servers.length > 1 && <ServerMenu servers={servers} chosen={server} disabled={busy} pick={(server) => setPlace({ server, agent: undefined, folder: undefined, options: {} })} />}
+              {servers.length > 1 && <ServerMenu runs servers={servers} chosen={server} disabled={busy} pick={(server) => setPlace({ server, agent: undefined, folder: undefined, options: {} })} />}
               <FolderMenu key={server.key} here={server.key === ""} folder={folder} disabled={busy} change={(folder) => { setPlace({ ...place, folder }); setProblem(""); }} failed={setProblem} />
             </>
           )}

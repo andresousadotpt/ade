@@ -113,6 +113,11 @@
 .task textarea { display: block; width: 100%; min-height: 70px; max-height: 40vh; padding: 0; border: 0; outline: 0; resize: none; field-sizing: content; font: inherit; color: inherit; background: none; }
 .choices { display: flex; flex-wrap: wrap; align-items: center; gap: 4px; }
 .choices .pill { max-width: 210px; }
+/* All of it and Start in one row, and long names get shorter. */
+.new-session .task > .choices { flex-wrap: nowrap; }
+.new-session .task > .choices > * { min-width: 0; }
+.new-session .task > .choices > :is(.attach, .primary) { flex: none; }
+@media (max-width: 760px) { .new-session .task > .choices { flex-wrap: wrap; } }
 .choices .model-button { max-width: 260px; }
 .choices > .attach { margin-left: -8px; }
 .choices .space { flex: 1; }

@@ -14,7 +14,10 @@ export const Status = memo(function Status({ session }: { session: Session }) {
   // While its server is away, nobody knows if it still runs or waits.
   const away = session.settled || session.status === "done" ? undefined : awayStatus(server, 0);
   const words = useSyncExternalStore(subscribeNow, () => (away === undefined ? statusOf(session, getNow()).words : awayStatus(server, getNow())!));
-  if (away !== undefined) return <span className="status with-icon away"><Icon name="away" size={14} />{words}</span>;
+  if (away !== undefined) {
+    const isBack = server?.state === "reconnecting";
+    return <span className={`status with-icon ${isBack ? "needs_you" : "away"}`}><Icon name={isBack ? "sync" : "alert"} size={14} />{words}</span>;
+  }
   return <span className={`status with-icon ${needsUser(session) ? "needs_you" : session.status}`}><Icon name={statusOf(session, 0).icon} size={14} />{words}</span>;
 }, (a, b) => same(a.session, b.session));
 
@@ -34,7 +37,7 @@ export const SessionRow = memo(function SessionRow({ session, open, pick, helper
       <span className="title">{session.title}</span>
       <span className="session-line">
         <Icon name={server?.key ? "server" : "laptop"} size={14} />
-        <span className="computer">{serverName(server)}</span>
+        <span className="computer">{serverName(server)}{server?.state === "offline" && ", offline"}</span>
         {session.schedule && <span className="counts with-icon" data-testid="of-schedule" role="img" aria-label="A schedule started it" title={`The schedule ${showHidden(session.schedule.name).text} started it`}><Icon name="clock" size={14} /></span>}
         {helpers > 0 && <span className="counts with-icon" data-testid="helper-count" role="img" aria-label={helpers === 1 ? "1 helper works" : `${helpers} helpers work`} title={helpers === 1 ? "1 helper works" : `${helpers} helpers work`}><Icon name="bot" size={14} />{helpers}</span>}
         {changes && counts(changes) !== "" && <span className="counts">{counts(changes)}</span>}

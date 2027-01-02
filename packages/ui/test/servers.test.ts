@@ -1,6 +1,6 @@
 import type { About, Server, Session } from "@ade/client";
 import { describe, expect, it } from "vitest";
-import { addressProblem, addressWords, awayStatus, awayWords, countSessions, countWords, facts, seenWords, span, timeLeft } from "../src/server-words.ts";
+import { addressProblem, addressWords, awayStatus, awayWords, countSessions, countWords, facts, menuWords, seenWords, span, timeLeft } from "../src/server-words.ts";
 
 const MINUTE = 60_000;
 const NOW = 100 * 1_440 * MINUTE;
@@ -35,6 +35,9 @@ describe("the words about a server", () => {
     const gib = 1_073_741_824;
     const about: About = { system: "Ubuntu 24.04, x64", version: "0.1.0", upSince: NOW - 2_880 * MINUTE, cpu: { used: 0.41, cores: 8 }, memory: { used: 9.2 * gib, total: 16 * gib }, disk: { free: 61e9, total: 80e9 }, tookMs: 1 };
     expect(facts(about, 38.2, NOW).map(([, value]) => value)).toEqual(["38 ms", "Ubuntu 24.04, x64", "41% of 8 cores", "9.2 of 16 GB", "61 GB free", "0.1.0, up 2 days"]);
+    const words = (part: Partial<Server>, look?: About) => menuWords(server(part), [session("running"), session("done"), session("done", true)], look, NOW);
+    expect([words({}, about), words({}), menuWords(server(), [], undefined, NOW), words({ state: "connecting" })]).toEqual(["2 sessions, 6.8 GB memory free", "2 sessions", "No open sessions", ""]);
+    expect([words({ state: "offline", lastSeen: NOW - 120 * MINUTE }), words({ state: "reconnecting", lastSeen: NOW - 2 * MINUTE }), words({ state: "reconnecting" }), words({ state: "refused" })]).toEqual(["Last seen 2 hours ago", "Link lost 2 min ago", "Link lost", "It doesn't let this app in"]);
     expect(facts(undefined, undefined, NOW).every(([, value]) => value === "…")).toBe(true);
   });
 });

@@ -8,7 +8,7 @@ import { Icon } from "./icons.tsx";
 import { OpenThere } from "./issue-detail.tsx";
 import { ListNote } from "./market-apps.tsx";
 import { agentNeedsUser, agentState, agentWarnings, hashText, hasAgent, openedAgent, searchMarket, sourceText, wayCommand } from "./market-words.ts";
-import { ServerMenu } from "./new-session.tsx";
+import { ServerMenu } from "./server-menu.tsx";
 import { PageView, shown, words } from "./page.tsx";
 import { isClient, serverName } from "./server-words.ts";
 import { whereText } from "./tool-words.ts";

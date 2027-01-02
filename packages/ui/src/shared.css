@@ -57,6 +57,10 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .colour-3 { color: #6fd0a5; background: #18322a; }
 .colour-4 { color: #e8b768; background: #3a2c17; }
 .colour-5 { color: #7fcbd4; background: #17323a; }
+.colour-6 { color: #f0957f; background: #3b231d; }
+.colour-7 { color: #b9d06a; background: #2b3318; }
+.colour-8 { color: #96a4f5; background: #222948; }
+.colour-9 { color: #da90e6; background: #36203c; }
 /* These go on by themselves, so they stand back. */
 .session:is(.running, .settled):not([aria-current]) :is(.title, .badge, .agent) { opacity: 0.65; }
 .agent { display: grid; flex: none; place-items: center; border-radius: 4px; }
@@ -291,6 +295,13 @@ textarea.value-field[data-secret] { -webkit-text-security: disc; }
 .menu-items button:disabled { opacity: 0.4; }
 .menu-items small { display: block; font-size: 13px; line-height: 18px; color: var(--dim); }
 .menu-items .apart { margin-top: 6px; }
+.server-choices { min-width: 340px; }
+.server-choices button:has(.status) { min-height: 52px; }
+.server-choices [aria-checked="true"] { background: var(--control); }
+.menu-items.server-choices button > .status:not(.agent) { flex: none; }
+.server-choices button .status > span { color: var(--dim); }
+/* It is away now, and can still be chosen. */
+.server-choices button:is([data-state="offline"], [data-state="refused"], [data-state="reconnecting"]) > * { opacity: 0.6; }
 .menu-title, .menu-group { margin: 0; padding: 6px 10px 2px; font-size: 13px; color: var(--dim); }
 .menu-group { color: #7c7c7c; }
 .menu-search { width: 100%; padding: 5px 10px; border: 1px solid var(--border); border-radius: 8px; outline: 0; font: inherit; color: inherit; background: var(--surface); }

@@ -1,6 +1,7 @@
 import type { Session } from "@ade/client";
 import { describe, expect, it } from "vitest";
 import { age, badge, groupSessions, nextWaiting, statusOf, type Filter } from "../src/session-list.ts";
+import { COLOURS, pickColour, readColours } from "../src/project-colours.ts";
 import { commandFor, type Key } from "../src/keys.ts";
 
 const MINUTE = 60_000;
@@ -50,6 +51,14 @@ describe("the list of sessions", () => {
     expect(nextWaiting(all, "new")).toBe("old");
     expect(nextWaiting(all, "old")).toBe("new");
     expect(nextWaiting([session("x")], "x")).toBeUndefined();
+  });
+  it("gives each project its own colour, as long as there are enough", () => {
+    const known = new Map<string, number>();
+    for (let i = 0; i < COLOURS * 2; i++) known.set(`project-${i}`, pickColour(`project-${i}`, known));
+    for (let colour = 0; colour < COLOURS; colour++) expect([...known.values()].filter((one) => one === colour)).toHaveLength(2);
+    expect(badge("acme-api").colour).not.toBe(badge("storefront").colour);
+    expect(readColours(JSON.stringify([["a", 3], ["b", COLOURS], ["c", "1"], 7]))).toEqual(new Map([["a", 3]]));
+    for (const broken of [null, "{", "{}", "7"]) expect(readColours(broken).size).toBe(0);
   });
   it("gives a project the same badge every time", () => {
     expect(badge("shop-web")).toEqual(badge("shop-web"));

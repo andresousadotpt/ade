@@ -1,5 +1,6 @@
 import { serverOf, type Session } from "@ade/client";
 import type { IconName } from "./icons.tsx";
+import { colourOf } from "./project-colours.ts";
 
 // What the lists of sessions show, for the desktop and the phone.
 
@@ -62,9 +63,6 @@ export function nextWaiting(sessions: Session[], openId: string | undefined): st
 export const counts = ({ added, removed }: { added: number; removed: number }): string =>
   [added > 0 && `+${added}`, removed > 0 && `−${removed}`].filter(Boolean).join(" ");
 
-/** Two letters and one of six colours for a project. The same name always looks the same. */
-export function badge(project: string): { letters: string; colour: number } {
-  let sum = 0;
-  for (const letter of project) sum = (sum * 31 + letter.codePointAt(0)!) % 65_521;
-  return { letters: [...project.replace(/[^\p{L}\p{N}]/gu, "")].slice(0, 2).join("").toUpperCase() || "?", colour: sum % 6 };
-}
+/** Two letters and a colour for a project. */
+export const badge = (project: string): { letters: string; colour: number } =>
+  ({ letters: [...project.replace(/[^\p{L}\p{N}]/gu, "")].slice(0, 2).join("").toUpperCase() || "?", colour: colourOf(project) });

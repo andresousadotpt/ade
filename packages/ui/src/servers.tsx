@@ -1,4 +1,4 @@
-import type { About, Machine, Server, Session, Shared } from "@ade/client";
+import type { Machine, Server, Session, Shared } from "@ade/client";
 import { serverOf } from "@ade/client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { AgentIcon, useAgent } from "./agent-icon.tsx";
@@ -17,6 +17,7 @@ import { CarryHelp } from "./carry-help.tsx";
 import { InstallServer, type Wanted } from "./install.tsx";
 import { isOlder } from "./install-words.ts";
 import { runsHere } from "./role.ts";
+import { useLooks, type Look } from "./server-looks.ts";
 import { addressProblem, addressWords, awayWords, behindWords, clientsOf, countSessions, countWords, cpuWords, facts, isClient, keyWords, memoryWords, seenWords, serverName, span, STATES } from "./server-words.ts";
 import { Yes } from "./link-panel.tsx";
 import { countLinks, linkKey, linksOf, linkWords, projectWords, type LinkLook } from "./server-links.ts";
@@ -31,43 +32,11 @@ import "./servers.css";
 
 // The section Servers, from the mockups 07 and 08: all of them, the variables of each, and a page for one.
 
-const LOOK_EVERY = 5_000;
 /** The list on the left has all of them. */
 const MOST_SESSIONS = 12;
 
 const useNow = () => useSyncExternalStore(subscribeNow, getNow);
 const useSessions = () => useSyncExternalStore(client.subscribeSessions, client.sessions);
-
-type Look = { about: About; /** There and back, without the work on the server. */ ms: number };
-/** What these servers say about themselves, again and again while the page is open. None waits for another. */
-function useLooks(servers: Server[]): ReadonlyMap<string, Look> {
-  const [looks, setLooks] = useState<ReadonlyMap<string, Look>>(new Map());
-  const ready = servers.filter(({ state }) => state === "ready").map(({ key }) => key);
-  useEffect(() => {
-    let on = true;
-    const timers = new Map<string, ReturnType<typeof setTimeout>>();
-    const look = async (key: string) => {
-      const from = client.server(key);
-      if (!from?.isConnected()) return;
-      const began = performance.now();
-      try {
-        // Nobody reads it while the window is hidden.
-        const about = document.visibilityState === "visible" ? await from.about() : undefined;
-        const ms = performance.now() - began - (about?.tookMs ?? 0);
-        if (on && about) setLooks((old) => new Map(old).set(key, { about, ms: Math.max(0, ms) }));
-      } catch (error) {
-        console.warn("about", error instanceof Error ? error.message : "");
-      }
-      if (on) timers.set(key, setTimeout(() => void look(key), LOOK_EVERY));
-    };
-    for (const key of ready) void look(key);
-    return () => {
-      on = false;
-      for (const timer of timers.values()) clearTimeout(timer);
-    };
-  }, [ready.join()]);
-  return looks;
-}
 
 /** The version of the server of this app, which the others can get. It only changes with the app. */
 let ownVersion = "";

@@ -1,7 +1,7 @@
-import type { SavedSetup, Server } from "@ade/client";
+import type { SavedSetup } from "@ade/client";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
 import { pickOption, useAgentOptions } from "./agent-options.ts";
-import { closeNewSession, getScreen, isMac, openMarket, openSession, openSignIn, subscribeScreen } from "./app.ts";
+import { closeNewSession, getScreen, isMac, openAdd, openMarket, openSession, openSignIn, subscribeScreen } from "./app.ts";
 import { AttachButtons, Attached, useAttachments } from "./attach.tsx";
 import { attach, detach, readyToSend, uploadAgain } from "./attachments.ts";
 import { client, useServers } from "./core.ts";
@@ -13,7 +13,8 @@ import { imagesIn } from "./image-files.ts";
 import { checkKeys } from "./key-check.ts";
 import { Menu } from "./menu.tsx";
 import { ModelPicker } from "./model-picker.tsx";
-import { awayWords, serverName, STATES } from "./server-words.ts";
+import { ServerMenu } from "./server-menu.tsx";
+import { awayWords, serverName } from "./server-words.ts";
 import { AppsMenu, Gaps, PermissionMenu, SetupDialog, SetupMenu } from "./setup-menus.tsx";
 import { gapsAfter, justSaved, lookAgain, moreOf, pickSetup, takeOpening, useChoices, useSetup, useSetups } from "./setups.ts";
 
@@ -158,7 +159,7 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
           </div>
         </div>
         <div className="choices where">
-          {servers.length > 1 && <ServerMenu servers={servers} chosen={server} disabled={starting} pick={pickServer} />}
+          {(servers.length > 1 || !first) && <ServerMenu runs servers={servers} chosen={server} disabled={starting} pick={pickServer} add={first ? undefined : () => openAdd("choose")} />}
           <FolderMenu key={server.key} here={server.key === ""} folder={fields.folder} disabled={starting} change={(folder) => { change({ folder }); setError(""); }} failed={setError} />
           {info?.git && (
             <Menu testId="worktree" disabled={starting} button={<><Icon name={copy ? "branch" : "folder"} /><span className="cut">{copy ? `New worktree from ${from}` : "Work in this folder"}</span></>}>
@@ -206,24 +207,6 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
 function typed(text: string, drawn: string, change: (part: { text: string }) => void): void {
   newSession.text = text;
   if ((text.trim() === "") !== (drawn.trim() === "")) change({ text });
-}
-
-export function ServerMenu({ testId = "new-session-server", servers, chosen, disabled, pick }: { testId?: string; servers: Server[]; chosen: Server; disabled: boolean; pick: (key: string) => void }) {
-  return (
-    <Menu testId={testId} className="pill strong" disabled={disabled} button={<><Icon name={chosen.key === "" ? "laptop" : "server"} /><span className="cut">{serverName(chosen)}</span></>}>
-      {(close) => (
-        <div role="menu" aria-label="Server" className="menu-items">
-          {servers.map((server) => (
-            <button key={server.key} type="button" role="menuitemradio" aria-checked={server === chosen} data-testid="server-choice" data-value={server.name} onClick={() => { pick(server.key); close(); }}>
-              <Icon name={server.key === "" ? "laptop" : "server"} />
-              <span>{serverName(server)}{server.state !== "ready" && <small>{STATES[server.state].words}</small>}</span>
-              {server === chosen && <Icon name="check" />}
-            </button>
-          ))}
-        </div>
-      )}
-    </Menu>
-  );
 }
 
 /** The button that chooses an agent, when there is none yet. */

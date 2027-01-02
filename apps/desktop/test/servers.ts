@@ -59,7 +59,12 @@ try {
   const here = await page.evaluate(() => (navigator.userAgent.includes("Mac") ? "This Mac" : "This computer"));
 
   // Alone
-  await until("the form has no choice of a server yet", async () => (await page.locator(id("new-session-start")).count()) === 1 && (await page.locator(id("new-session-server")).count()) === 0);
+  await until("the form says where it runs", async () => (await textOf(page, id("new-session-server"))) === `Runs on ${here.replace("This c", "this c")}`);
+  await page.click(id("new-session-server"));
+  check("the menu has this computer, and can add another one", (await page.locator(id("server-choice")).count()) === 1 && (await page.locator(id("server-choice-add")).count()) === 1);
+  await page.click(id("server-choice-add"));
+  await page.locator(id("add-server")).waitFor();
+  await page.keyboard.press("Escape");
   await chooseAgent(page, "pretend");
   await typeFolder(page, project("storefront"));
   await page.fill(id("new-session-text"), "Say hello at home");
@@ -232,6 +237,7 @@ try {
   await openRow(page, "ask");
   await mini.stop();
   await until("only its session says that it is away", async () => (await statusOf(page, "ask")) === "Reconnecting" && (await statusOf(page, "Say hello at home")) === "Done");
+  check("in orange, with two arrows", (await page.locator(".session", { hasText: "ask" }).locator(".status.needs_you").count()) === 1);
   check("the composer says why nothing can be sent", (await textOf(page, '.composer-bar [role="status"]')) === "Reconnecting");
   check("the chat can still be read", (await page.locator('.card[data-state="open"]').count()) === 1);
   await openServers(page);
@@ -263,7 +269,10 @@ try {
   await page.setInputFiles('.new-session input[type="file"]', { name: "one.png", mimeType: "image/png", buffer: PICTURE });
   await page.locator('.attached li[data-state="ready"]').waitFor();
   await page.click(id("new-session-server"));
-  const other = (await textOf(page, `${id("new-session-server")} .cut`)) === "mac-mini" ? "hetzner-1" : "mac-mini";
+  const other = (await textOf(page, `${id("new-session-server")} .cut`)) === "Runs on mac-mini" ? "hetzner-1" : "mac-mini";
+  const choice = (name: string) => page.locator(`${id("server-choice")}[data-value="${name}"]`).textContent();
+  await until("the menu says how each server is", async () => /^hetzner-11 session, \d+(\.\d)? GB memory freeReady$/.test((await choice("hetzner-1")) ?? ""));
+  await shot(page, "7a-server-menu");
   await page.click(`${id("server-choice")}[data-value="${other}"]`);
   await page.locator('.attached li[data-state="ready"]').waitFor();
   check("another server brings its own last folder", (await textOf(page, id("folder"))) === (other === "mac-mini" ? "homelab" : "acme-api"), await textOf(page, id("folder")));

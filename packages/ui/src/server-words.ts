@@ -78,6 +78,17 @@ const gib = (bytes: number) => (bytes / GIB < 9.95 ? (bytes / GIB).toFixed(1) : 
 export const memoryWords = ({ memory: { used, total } }: About): string => `${gib(used)} of ${gib(total)} GB`;
 export const cpuWords = ({ cpu }: About): string => percent(cpu.used);
 
+/** The second line of a server in a menu. */
+export function menuWords({ state, lastSeen }: Server, sessions: readonly Session[], about: About | undefined, now: number): string {
+  if (state === "offline") return seenWords(lastSeen, now);
+  if (state === "reconnecting") return lastSeen === null ? "Link lost" : `Link lost ${span(lastSeen, now)} ago`;
+  if (state === "refused") return "It doesn't let this app in";
+  if (state === "connecting") return "";
+  const open = sessions.filter(({ settled }) => !settled).length;
+  const count = open === 0 ? "No open sessions" : open === 1 ? "1 session" : `${open} sessions`;
+  return about ? `${count}, ${gib(Math.max(0, about.memory.total - about.memory.used))} GB memory free` : count;
+}
+
 /** The row of facts on the page of a server. */
 export function facts(about: About | undefined, ms: number | undefined, now: number): [name: string, value: string][] {
   const later = "…";

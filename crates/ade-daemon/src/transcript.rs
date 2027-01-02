@@ -347,6 +347,17 @@ impl Transcript {
         Some(paths)
     }
 
+    /// Whether a call edits files, or could. A command that the agent calls one is none.
+    pub fn may_edit(&self, patch: &ToolPatch) -> bool {
+        let known = self.tools.iter().find(|open| open.id == patch.id);
+        known.is_none_or(|known| {
+            let mut tool = known.tool.clone();
+            let before = tool.may_edit();
+            tool.change(patch.clone());
+            before || tool.may_edit()
+        })
+    }
+
     /// The command that a call runs, when it is nothing else.
     pub fn command(&self, patch: &ToolPatch, folder: &str) -> Option<String> {
         // Without a call before, the chat would have no row for it.

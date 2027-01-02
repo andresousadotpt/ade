@@ -59,8 +59,8 @@ struct Set {
 
 async fn set(State(app): State<Arc<App>>, body: Body) -> Result<Json<Value>, Failure> {
     let Set { item, content } = read_private(body).await?;
-    app.shared.set(&item, content).await?;
-    Ok(done())
+    let at = app.shared.set(&item, content).await?;
+    Ok(Json(json!({ "ok": true, "at": at })))
 }
 
 async fn invite(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {

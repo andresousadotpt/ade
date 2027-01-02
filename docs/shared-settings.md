@@ -177,7 +177,7 @@ Only on the desktop's port. Not for phones.
 | Request | Answer |
 | --- | --- |
 | `GET /shared` | `Shared` |
-| `POST /shared/items` | `{item, content}`. `400` with `{error}` for a wrong one. `machine/…` only takes the name and addresses of machines that are in the group. For another machine, the addresses stay on this computer |
+| `POST /shared/items` | `{item, content}`, and the answer is `{ok: true, at}`, with the time of the version that counts now. `400` with `{error}` for a wrong one. `machine/…` only takes the name and addresses of machines that are in the group. For another machine, the addresses stay on this computer |
 | `POST /shared/invite` | `{invitation: string, expiresAt: number}`. `409` without a door |
 | `POST /shared/join` | `{invitation, name}`. `400` with `{error}` |
 | `POST /shared/remove` | `{machine}` |

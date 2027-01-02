@@ -23,6 +23,7 @@ Not tried: two real computers, Tailscale, a Mac, real agents, and the real Git L
 | Write a file in this copy | No | Asks | Yes | Yes | Yes |
 | Run a command in this copy | No | Asks | Asks | Asks once for each command | Yes |
 
+- **When the group says that [no agent edits without asking](settings.md#approvals)**, each file asks here, too, whatever the link says.
 - **A link counts for all projects, or for the ones that you choose.** For any other project, the answer is the same as for one that doesn't exist.
 - **Automatic:** when you allow a command, the same command in the same folder of the same project runs again without asking, also in later sessions. The link shows these commands, and you can take each one back.
 - **An agent that got text of other people**, such as an issue, always asks before it writes or runs something, whatever the link says. It can't look at another server, because nobody would be asked. `run_on_server` with a yes still works.

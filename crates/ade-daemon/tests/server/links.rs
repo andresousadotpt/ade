@@ -548,6 +548,26 @@ async fn a_stop_on_either_side_should_end_the_command() {
     }
 }
 
+/// "Editing files without asking: Never" counts for each link, too.
+#[tokio::test]
+async fn each_file_should_ask_when_the_group_says_so() {
+    let [_, hetzner, mini] = &three().await;
+    mini.set("setting/edits", json!("never"));
+    let mut chat = hetzner.home.start("hello").await;
+    chat.done().await;
+    for level in ["edit", "auto", "full"] {
+        mini.allow(hetzner, level, Value::Null).await;
+        chat.send(&write("made.txt", level)).await;
+        assert!(!mini.says("no").await["write"].is_null());
+        chat.done().await;
+        let text = heard(&chat);
+        assert!(text.contains("did not allow"), "{level}: {text}");
+    }
+    // A command is no edit of a file.
+    let text = chat.does(&run("echo ran")).await;
+    assert!(text.contains("ran"), "{text}");
+}
+
 #[tokio::test]
 async fn nobody_should_write_to_a_session_that_another_server_uses() {
     let [_, hetzner, mini] = &three().await;

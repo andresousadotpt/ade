@@ -3,14 +3,16 @@ import type { Personal } from "./personal.ts";
 
 // Keeps chosen settings of this computer the same as those of the group. docs/settings.md is the contract.
 
-/** `seen`: the last version that this computer took or wrote over. `waits`: a change from here is not in the group yet. */
-type State = { seen?: string; waits?: true };
+/** `seen`: the last version that this computer took or wrote over. `waits`: a change from here is not in the group yet. `wrote`:
+ * when this computer wrote it, because the app can still have an older version in its memory. */
+type State = { seen?: string; waits?: true; wrote?: number };
 export type Group = {
   /** Undefined when nobody has written it. */
   item: (name: string) => Version | undefined;
   /** The group is known, so that a missing item really is missing. */
   known: () => boolean;
-  save: (name: string, content: unknown) => Promise<unknown>;
+  /** Says when the version is from that counts then. */
+  save: (name: string, content: unknown) => Promise<number | undefined>;
 };
 export type Store = Pick<Storage, "getItem" | "setItem">;
 
@@ -75,7 +77,7 @@ export class Sync {
 
   #take(one: Personal, state: State): void {
     const item = this.#group.item(one.name);
-    if (!item || versionOf(item) === state.seen) return;
+    if (!item || versionOf(item) === state.seen || item.at < (state.wrote ?? 0)) return;
     const found = this.there(one);
     if (found && JSON.stringify(found.content) !== JSON.stringify(one.get())) {
       this.#taking = true;
@@ -110,7 +112,9 @@ export class Sync {
           this.#keep();
           break;
         }
-        await this.#group.save(one.name, content);
+        const wrote = await this.#group.save(one.name, content);
+        const state = this.#states.get(one.name);
+        if (state && wrote !== undefined) state.wrote = wrote;
         sent = text;
       }
     } catch (error) {

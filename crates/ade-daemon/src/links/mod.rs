@@ -745,7 +745,9 @@ async fn work(
     let guarded = app.agents.session(&session).is_some_and(|s| s.guarded);
     let level = if guarded { Level::Ask } else { level };
     let folder = start.folder.clone();
+    let asks = start.write.is_some() && app.agents.rules.get().always_ask;
     let allowed = match level {
+        _ if asks => false,
         Level::Full => true,
         Level::Edit | Level::Auto if start.write.is_some() => true,
         Level::Auto => links

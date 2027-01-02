@@ -10,6 +10,7 @@ mod backup_attacks_third;
 mod changes;
 mod chat;
 mod clean;
+mod clean_attacks;
 mod codehosts;
 mod events;
 mod files;

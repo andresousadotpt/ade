@@ -2,9 +2,12 @@
 //!
 //! Deleting can lose the user's work, so a copy goes only when all of this is true: ADE made it and
 //! has it in its list, its folder is still that copy and not a link, nothing works in it, and it has
-//! no changes that only it holds, unless the user gives them up. Branches and commits always stay.
+//! no changes that only it holds, unless the user gives them up. Branches and commits of the project
+//! always stay.
 
-use std::collections::{HashMap, HashSet};
+use std::collections::{BTreeSet, HashMap, HashSet};
+use std::ffi::OsStr;
+use std::os::unix::ffi::OsStrExt;
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -19,18 +22,22 @@ use tokio::io::AsyncBufReadExt;
 use tokio::sync::{Semaphore, watch};
 
 use crate::agents::{Agents, lock};
+use crate::describe::visible_line;
 use crate::git::{self, Git, Problem};
+use crate::links::code;
 use crate::model::Status;
 use crate::term::{Ended, Screen};
 use crate::{log, store};
 
 /// How long Git may take to delete the files of a copy.
 const REMOVE_TIME: Duration = Duration::from_secs(120);
-/// How long counting the sizes may take.
+/// How long counting the sizes may take, and looking through all folders of a copy.
 const SIZE_TIME: Duration = Duration::from_secs(10);
 /// How many copies Git looks at at the same time.
 const MAX_LOOKS: usize = 3;
 const MAX_NAMES: usize = 20;
+/// How many bytes with the names of commits Git may answer.
+const MAX_COMMITS: usize = 16 * 1024 * 1024;
 
 /// The answer to `GET /computer`.
 #[derive(Serialize)]
@@ -62,6 +69,18 @@ pub struct Lost {
     files: usize,
     /// The first of them.
     names: Vec<String>,
+    /// How many of them are whole repositories, or copies of one.
+    #[serde(skip)]
+    repositories: usize,
+}
+
+impl Lost {
+    fn add(&mut self, name: String) {
+        self.files += 1;
+        if self.names.len() < MAX_NAMES {
+            self.names.push(name);
+        }
+    }
 }
 
 /// What a user reads when a copy stays.
@@ -394,7 +413,7 @@ async fn look(top: &Path) -> Option<Look> {
     if !is_linked_copy(top) {
         return None;
     }
-    let git = Git::new(top, git::TIME).await.ok()?;
+    let mut git = Git::new(top, git::TIME).await.ok()?;
     let place = git.place().await.ok()??;
     // Otherwise this would be the state of a repository around it.
     if place.root != top {
@@ -407,35 +426,87 @@ async fn look(top: &Path) -> Option<Look> {
     };
     let repository = folder("--git-common-dir").await?;
     let own = folder("--git-dir").await?;
-    let loose_commits = match (&place.head, &place.branch) {
-        (Some(head), None) => holds(&git, head).await.ok().map(|held| !held),
-        _ => Some(false),
+    let loose_commits = match &place.head {
+        Some(_) => has_loose_commits(&git).await.ok(),
+        None => Some(false),
     };
     Some(Look {
         locked: own.join("locked").exists(),
-        lost: lost(&git, top).await.ok().flatten(),
+        lost: lost(&mut git, top, &own).await.ok().flatten(),
         repository,
         branch: place.branch,
         loose_commits,
     })
 }
 
-/// Whether anything that stays holds this commit.
-async fn holds(git: &Git, commit: &str) -> Result<bool, Problem> {
-    let args = [
-        "for-each-ref",
-        "--count=1",
-        "--contains",
-        commit,
-        "refs/heads",
-        "refs/tags",
-        "refs/remotes",
+/// Whether the copy knows commits that nothing else holds. Its own history goes with it: where it
+/// was, and the references that only it has.
+async fn has_loose_commits(git: &Git) -> Result<bool, Problem> {
+    let mut known = BTreeSet::from([git.line(["rev-parse", "HEAD"]).await?]);
+    let history = [
+        "log",
+        "--walk-reflogs",
+        "-z",
+        "--format=%H %gs",
+        "HEAD",
+        "--",
     ];
-    git.says_anything(args).await
+    each(git, history, |entry| {
+        let entry = String::from_utf8_lossy(entry);
+        let (commit, why) = entry.split_once(' ').unwrap_or((&entry, ""));
+        // Git makes these on the way, and the result is on the branch.
+        if !why.starts_with("rebase") {
+            known.insert(commit.to_owned());
+        }
+    })
+    .await?;
+    let own = ["for-each-ref", "--format=%(objectname)", "refs/worktree"];
+    known.extend(lines(git, own).await?);
+    let found = loose(git, &known, &BTreeSet::new()).await?;
+    if found.is_empty() {
+        return Ok(false);
+    }
+    // A branch remembers what it was before, such as a commit that was made better.
+    let args = ["log", "--walk-reflogs", "--format=^%H", "--branches", "--"];
+    let before = lines(git, args).await?;
+    Ok(!loose(git, &found, &before).await?.is_empty())
+}
+
+/// Those of the commits that no branch and no tag holds. `held` are others that stay, each with a
+/// `^` before it.
+async fn loose(
+    git: &Git,
+    commits: &BTreeSet<String>,
+    held: &BTreeSet<String>,
+) -> Result<BTreeSet<String>, Problem> {
+    let input: String = (commits.iter().chain(held))
+        .map(|line| format!("{line}\n"))
+        .collect();
+    let args = [
+        "rev-list",
+        // Git has deleted some already.
+        "--ignore-missing",
+        "--stdin",
+        "--not",
+        "--branches",
+        "--tags",
+        "--remotes",
+    ];
+    let found = git.ask(args, Some(input.as_bytes()), MAX_COMMITS).await?;
+    let found = String::from_utf8_lossy(&found);
+    let found: HashSet<_> = found.lines().collect();
+    let loose = commits.iter().filter(|one| found.contains(one.as_str()));
+    Ok(loose.cloned().collect())
+}
+
+async fn lines<const N: usize>(git: &Git, args: [&str; N]) -> Result<BTreeSet<String>, Problem> {
+    let answer = git.answer(args).await?;
+    let answer = String::from_utf8_lossy(&answer);
+    Ok(answer.lines().map(str::to_owned).collect())
 }
 
 /// The files that are changed or new. Nothing when this cannot be said for sure.
-async fn lost(git: &Git, top: &Path) -> Result<Option<Lost>, Problem> {
+async fn lost(git: &mut Git, top: &Path, own: &Path) -> Result<Option<Lost>, Problem> {
     let args = ["ls-files", "--stage", "-z", "--"];
     let mut has_inner = false;
     each(git, args, |entry| {
@@ -443,34 +514,133 @@ async fn lost(git: &Git, top: &Path) -> Result<Option<Lost>, Problem> {
         // settings could start programs, so nobody knows what is in there.
         if let Some(rest) = entry.strip_prefix(b"160000 ") {
             let path = rest.splitn(2, |&byte| byte == b'\t').nth(1);
-            let path = String::from_utf8_lossy(path.unwrap_or_default()).into_owned();
-            has_inner |= top.join(path).join(".git").symlink_metadata().is_ok();
+            has_inner |= top
+                .join(path_of(path.unwrap_or_default()))
+                .join(".git")
+                .symlink_metadata()
+                .is_ok();
         }
     })
     .await?;
     if has_inner {
         return Ok(None);
     }
-    let args = [
-        "status",
-        "--porcelain=v1",
-        "-z",
-        // Also against settings that hide them.
-        "--untracked-files=all",
-        "--no-renames",
-        "--ignore-submodules=dirty",
-    ];
     let mut lost = Lost::default();
-    each(git, args, |entry| {
-        lost.files += 1;
-        if lost.names.len() < MAX_NAMES {
-            // Two letters and a space come first.
-            let path = entry.get(3..).unwrap_or_default();
-            lost.names.push(String::from_utf8_lossy(path).into_owned());
+    let (folder, until) = (top.to_owned(), Instant::now() + SIZE_TIME);
+    let inside = tokio::task::spawn_blocking(move || repositories(&folder, until));
+    let Ok(Some(inside)) = inside.await else {
+        return Ok(None);
+    };
+    git.allow(git::TIME);
+    for path in &inside {
+        lost.repositories += 1;
+        lost.add(format!("{}/", path.display()));
+    }
+    let mut seen = HashSet::new();
+    each(git, STATUS, |entry| {
+        // Two letters and a space come first.
+        let path = path_of(entry.get(3..).unwrap_or_default());
+        if !inside.contains(&path) {
+            lost.add(path.to_string_lossy().into_owned());
+            seen.insert(path);
         }
     })
     .await?;
+    for path in overlooked(git, top, own).await? {
+        if !seen.contains(&path) {
+            lost.add(path.to_string_lossy().into_owned());
+        }
+    }
     Ok(Some(lost))
+}
+
+const STATUS: [&str; 6] = [
+    "status",
+    "--porcelain=v1",
+    "-z",
+    // Also against settings that hide them.
+    "--untracked-files=all",
+    "--no-renames",
+    "--ignore-submodules=dirty",
+];
+
+fn path_of(bytes: &[u8]) -> PathBuf {
+    // `inner/` and `inner` are the same.
+    PathBuf::from(OsStr::from_bytes(bytes))
+        .components()
+        .collect()
+}
+
+/// Changed files that Git leaves out because somebody told it to, with `git update-index`.
+/// `own` is the folder that Git has for this copy.
+async fn overlooked(git: &mut Git, top: &Path, own: &Path) -> Result<Vec<PathBuf>, Problem> {
+    let mut marked = HashSet::new();
+    let args = ["ls-files", "-v", "-z", "--"];
+    each(git, args, |entry| {
+        // A small letter and an `S` say so.
+        let is_marked = entry
+            .first()
+            .is_some_and(|&b| b == b'S' || b.is_ascii_lowercase());
+        let path = path_of(entry.get(2..).unwrap_or_default());
+        // One that isn't there has nothing to lose. Git can leave out a part of a large project.
+        if is_marked && top.join(&path).symlink_metadata().is_ok() {
+            marked.insert(path);
+        }
+    })
+    .await?;
+    if marked.is_empty() {
+        return Ok(Vec::new());
+    }
+    // A new list of the files has no such marks.
+    let list = own.join(format!("ade-{}", crate::random_id()));
+    let _gone = code::Remove(&list);
+    git.use_index(list.clone());
+    let args = ["read-tree", "HEAD"];
+    git.answer(args).await?;
+    let mut changed = Vec::new();
+    each(git, STATUS, |entry| {
+        let path = path_of(entry.get(3..).unwrap_or_default());
+        if marked.contains(&path) {
+            changed.push(path);
+        }
+    })
+    .await?;
+    Ok(changed)
+}
+
+/// The repositories in a folder, and the copies of one, also where Git doesn't look. Nothing when
+/// the time is over, or when a folder can't be read.
+fn repositories(top: &Path, until: Instant) -> Option<HashSet<PathBuf>> {
+    let mut found = HashSet::new();
+    let mut folders = vec![top.to_owned()];
+    while let Some(folder) = folders.pop() {
+        if Instant::now() > until {
+            return None;
+        }
+        let mut names = HashSet::new();
+        for entry in std::fs::read_dir(&folder).ok()? {
+            let entry = entry.ok()?;
+            // Does not follow links.
+            if entry.file_type().ok()?.is_dir() {
+                folders.push(entry.path());
+            }
+            let name = entry.file_name();
+            if [".git", "HEAD", "objects", "refs"]
+                .iter()
+                .any(|known| name == *known)
+            {
+                names.insert(name);
+            }
+        }
+        let has = |name: &str| names.contains(OsStr::new(name));
+        // One without files of its own has no `.git`.
+        if folder != top && (has(".git") || has("HEAD") && has("objects") && has("refs")) {
+            // What is inside goes or stays with it.
+            folders.retain(|inner| !inner.starts_with(&folder));
+            found.insert(folder.strip_prefix(top).ok()?.to_owned());
+        }
+    }
+    Some(found)
 }
 
 /// Runs Git, and passes on each entry that it prints with a zero after it.
@@ -512,7 +682,8 @@ pub async fn of_sessions(
     ids: &HashSet<String>,
 ) -> Result<HashMap<String, OfSession>> {
     let mut copies = listed(agents).await?;
-    copies.retain(|copy| is_linked_copy(&copy.top));
+    // One that Git doesn't know any more is a reason to stay, and so is a link in its place.
+    copies.retain(|copy| copy.top.symlink_metadata().is_ok());
     let places: Vec<(String, PathBuf)> = {
         let sessions = agents.store.sessions();
         let sessions = sessions.borrow();
@@ -552,6 +723,27 @@ pub async fn of_sessions(
     Ok(found.into_iter().flatten().collect())
 }
 
+/// Takes the copies of these sessions that are gone already out of the list, such as after a crash.
+pub async fn forget(agents: &Agents, sessions: &[String]) -> Result<()> {
+    let mut gone = listed(agents).await?;
+    gone.retain(|copy| {
+        let of_them = copy
+            .session
+            .as_ref()
+            .is_some_and(|id| sessions.contains(id));
+        let about = copy.top.symlink_metadata();
+        of_them && about.is_err_and(|error| error.kind() == std::io::ErrorKind::NotFound)
+    });
+    let forgotten = agents.store.write(move |conn| {
+        for copy in gone {
+            let top = copy.top.to_string_lossy();
+            conn.execute("DELETE FROM copies WHERE path = ?1", [top])?;
+        }
+        Ok(())
+    })?;
+    forgotten.await?
+}
+
 /// What the user reads before anything is tried. `remove` looks at all of this again.
 async fn why_it_stays(agents: &Agents, top: &Path) -> Option<String> {
     let why = if agents.in_use.has_terminal(top) {
@@ -562,6 +754,15 @@ async fn why_it_stays(agents: &Agents, top: &Path) -> Option<String> {
         let Some(look) = look(top).await else {
             return Some("Git gave no answer about its copy".to_owned());
         };
+        if let Some(Lost {
+            repositories: 1..,
+            names,
+            ..
+        }) = &look.lost
+        {
+            let name = visible_line(&names[0]).into_owned();
+            return Some(format!("Another repository is inside its copy: {name}"));
+        }
         match (&look.lost, look.loose_commits) {
             _ if look.locked => "Git has a lock on its copy",
             (None, _) | (_, None) => "Git gave no answer about its copy",
@@ -661,6 +862,13 @@ pub async fn remove(agents: &Arc<Agents>, path: &str, lose: bool) -> Result<Resu
         }
     }
 
+    let whole = top.clone();
+    let can = tokio::task::spawn_blocking(move || open_folders(&whole));
+    if let Err(error) = can.await? {
+        return Ok(Err(Refusal::No(format!(
+            "ADE may not delete all files of this copy: {error}"
+        ))));
+    }
     if let Some(look) = look {
         let forgotten = async {
             let mut git = Git::new(&look.repository, git::TIME).await?;
@@ -703,4 +911,44 @@ pub async fn remove(agents: &Arc<Agents>, path: &str, lose: bool) -> Result<Resu
     })?;
     forgotten.await.map_err(|error| anyhow!(error))??;
     Ok(Ok(()))
+}
+
+/// Makes sure that everything in a copy can be deleted, before anything is. Some tools make folders
+/// that nobody may write to, such as the modules of Go. Those of this user can be changed.
+fn open_folders(top: &Path) -> std::io::Result<()> {
+    use rustix::fs::{Access, access};
+    use std::os::unix::fs::PermissionsExt;
+    const ALL: u32 = 0o700;
+    let me = rustix::process::geteuid().as_raw();
+    let (mut folders, mut closed) = (vec![top.to_owned()], Vec::new());
+    while let Some(folder) = folders.pop() {
+        // Does not follow links.
+        let about = match folder.symlink_metadata() {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
+            about => about?,
+        };
+        if about.uid() == me {
+            if about.mode() & ALL != ALL {
+                // To look into it. It gets its old rights back when another folder stops this.
+                closed.push((folder.clone(), about.permissions()));
+                let open = std::fs::Permissions::from_mode(about.mode() | ALL);
+                std::fs::set_permissions(&folder, open)?;
+            }
+        } else if access(&folder, Access::WRITE_OK | Access::EXEC_OK).is_err() {
+            for (folder, rights) in closed {
+                let _ = std::fs::set_permissions(folder, rights);
+            }
+            let name = folder.strip_prefix(top).unwrap_or(&folder).display();
+            return Err(std::io::Error::other(format!(
+                "{name} belongs to somebody else"
+            )));
+        }
+        for entry in std::fs::read_dir(&folder)? {
+            let entry = entry?;
+            if entry.file_type()?.is_dir() {
+                folders.push(entry.path());
+            }
+        }
+    }
+    Ok(())
 }

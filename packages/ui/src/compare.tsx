@@ -68,8 +68,8 @@ function Compare({ item, now, close }: { item: SharedItem; now: number; close: (
         <table className="compare" data-testid="compare-table">
           <thead><tr><td /><th scope="col">{head(item, "Used now")}</th><th scope="col">{head(kept, "Kept")}</th></tr></thead>
           <tbody>
-            {lines.map(({ label, used, kept, same }) => (
-              <tr key={label} className={same ? "same" : undefined} data-same={same}>
+            {lines.map(({ key, label, used, kept, same }) => (
+              <tr key={key} className={same ? "same" : undefined} data-same={same}>
                 <th scope="row" className="code-order">{shown(label)}</th>
                 <td className="code-order">{shown(used)}</td>
                 <td className="code-order">{shown(kept)}</td>

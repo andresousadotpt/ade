@@ -450,7 +450,7 @@ async fn copy_index(from: &Path, to: &Path) -> std::io::Result<()> {
 }
 
 /// Deletes a file at the end.
-struct Remove<'a>(&'a Path);
+pub struct Remove<'a>(pub &'a Path);
 
 impl Drop for Remove<'_> {
     fn drop(&mut self) {

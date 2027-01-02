@@ -171,6 +171,12 @@ impl Tool {
         Some(paths)
     }
 
+    /// Whether this edits files, or could.
+    pub fn may_edit(&self) -> bool {
+        let known = ["execute", "fetch", "read", "search", "think"];
+        !known.contains(&self.kind.as_str()) || self.diffs().next().is_some()
+    }
+
     /// The command, when this is nothing but one that runs in this folder.
     pub fn command(&self, folder: &str) -> Option<String> {
         // A field that ADE doesn't know could change what runs, or where. Also one that is off, such

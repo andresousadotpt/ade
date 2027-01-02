@@ -590,9 +590,12 @@ async fn settle(
         ..Work::default()
     };
     let saved = app.store.save(&id, work)?.await;
-    saved
-        .map_err(|error| anyhow!(error))?
-        .map_err(|error| anyhow!(error))?;
+    match saved.map_err(|error| anyhow!(error))? {
+        Err(problem) if problem == store::LEAVING => {
+            return Err(Failure(StatusCode::CONFLICT, problem));
+        }
+        saved => saved.map_err(|error| anyhow!(error))?,
+    };
     match app.agents.session(&id) {
         Some(session) if session.settled == settled => Ok(Json(json!({ "session": session }))),
         _ => Err(Failure(

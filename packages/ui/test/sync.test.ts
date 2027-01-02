@@ -29,6 +29,7 @@ const group: Group = {
     await settle();
     if (away) throw new Error("away");
     item = { content, by: ME, at: ++clock };
+    return clock;
   }),
 };
 const others = (content: unknown) => void (item = { content, by: "other", at: ++clock });

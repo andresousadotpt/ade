@@ -19,6 +19,7 @@ use serde::Serialize;
 use sha2::{Digest, Sha256};
 use tokio::io::AsyncBufReadExt;
 use tokio::sync::{Notify, Semaphore};
+use tokio_util::sync::CancellationToken;
 
 use crate::agents::{Agents, lock};
 use crate::exposed::{self, Known};
@@ -144,7 +145,12 @@ impl Default for Looks {
 
 /// Looks each time that `wake` says so, or a variable changes, but not more often than every 2
 /// seconds. Then it searches the changes for known values.
-pub async fn watch(agents: Arc<Agents>, session: String, wake: Arc<Notify>) {
+pub async fn watch(
+    agents: Arc<Agents>,
+    session: String,
+    wake: Arc<Notify>,
+    gone: CancellationToken,
+) {
     let work = async {
         let mut variables = agents.variables.values();
         let mut seen = None;
@@ -167,6 +173,7 @@ pub async fn watch(agents: Arc<Agents>, session: String, wake: Arc<Notify>) {
     };
     tokio::select! {
         () = agents.stop.cancelled() => {}
+        () = gone.cancelled() => {}
         () = work => {}
     }
 }

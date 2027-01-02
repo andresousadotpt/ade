@@ -1145,7 +1145,11 @@ export class AdeClient {
   /** What counts for the limits of use on this server. */
   used = async (): Promise<Used> => readUsed(await this.#look("/limits"));
   /** A setting that all computers of the group share, such as `app/text-size`. Null takes it away. */
-  setShared = (name: string, content: unknown): Promise<unknown> => this.#post("/shared/items", { item: `setting/${name}`, content });
+  /** Says when the version is from that counts now. An older server doesn't say it. */
+  setShared = async (name: string, content: unknown): Promise<number | undefined> => {
+    const { at } = await this.#post<{ at?: unknown }>("/shared/items", { item: `setting/${name}`, content });
+    return typeof at === "number" ? at : undefined;
+  };
   setControl = (machine: string, allowed: boolean): Promise<unknown> => this.#post("/shared/control", { machine, allowed });
   removeMachine = (machine: string): Promise<unknown> => this.#post("/shared/remove", { machine });
   /** What agents of other servers may do here. */
@@ -1544,6 +1548,8 @@ export class AdeClient {
   isGone = (sessionId: string): boolean => this.#gone.has(sessionId);
 
   #putSession(session: Session): void {
+    // A server tells only about one that it has.
+    this.#gone.delete(session.id);
     const index = this.#sessions.findIndex((s) => s.id === session.id);
     this.#sessions = index < 0 ? [session, ...this.#sessions] : this.#sessions.with(index, session);
     this.#sessionsChanged = true;

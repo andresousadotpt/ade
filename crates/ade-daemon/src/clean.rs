@@ -194,7 +194,10 @@ async fn clean_all(app: &Arc<App>, wanted: &HashSet<String>) -> Result<Cleaned> 
         if let Err(error) = app.agents.images.clean().await {
             log(format_args!("cannot delete old images: {error:#}"));
         }
-        app.store.give_back_room().await?;
+        // The sessions are gone either way, and the app must hear that.
+        if let Err(error) = app.store.give_back_room().await {
+            log(format_args!("cannot make the database smaller: {error:#}"));
+        }
     }
     Ok(cleaned)
 }
@@ -214,9 +217,10 @@ async fn clean_one(app: &Arc<App>, ids: &[String]) -> Result<Result<(), String>>
             return Ok(Err(problem));
         }
     }
-    if !is_over(&app.store.sessions().borrow(), ids) {
+    // From here on nobody can open it again, so that a session that stays has its copy.
+    let Some(_left) = app.store.leave(ids).await? else {
         return Ok(Err(STARTED.to_owned()));
-    }
+    };
     let mut tops: Vec<_> = copies.into_values().filter(|copy| copy.goes).collect();
     tops.sort_by(|a, b| a.path.cmp(&b.path));
     tops.dedup_by(|a, b| a.path == b.path);
@@ -227,8 +231,10 @@ async fn clean_one(app: &Arc<App>, ids: &[String]) -> Result<Result<(), String>>
             Err(copies::Refusal::No(why)) => return Ok(Err(why)),
         }
     }
-    match app.store.remove(ids.to_vec()).await? {
-        true => Ok(Ok(())),
-        false => Ok(Err(STARTED.to_owned())),
+    copies::forget(&app.agents, ids).await?;
+    if !app.store.remove(ids.to_vec()).await? {
+        return Ok(Err(STARTED.to_owned()));
     }
+    app.agents.forget(ids);
+    Ok(Ok(()))
 }

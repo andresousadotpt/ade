@@ -1747,9 +1747,13 @@ impl Conversation {
         calls.any(|call| call.names.into_iter().flatten().any(of_app))
     }
 
-    /// The yes of a link that allows everything, for as long as it does.
+    /// The yes of a link that allows everything, for as long as it does. It is none for edits when the
+    /// rule says that they always ask.
     fn allowed_by_link(&self, ask: &acp::Permission) -> Option<String> {
         if !self.may_work_for_link() || !self.from_link.as_ref()?.full {
+            return None;
+        }
+        if self.agents.rules.get().always_ask && self.transcript.may_edit(&ask.tool) {
             return None;
         }
         let mut options = ask.options.iter();

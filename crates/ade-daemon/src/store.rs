@@ -12,7 +12,7 @@
 //! final text is saved in the row when it ends. This keeps the cost of each new piece small,
 //! however long the text is.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::path::Path;
 use std::path::PathBuf;
 use std::sync::mpsc::{Receiver, RecvTimeoutError, SyncSender, sync_channel};
@@ -23,6 +23,7 @@ use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::{oneshot, watch};
 
+use crate::agents::lock;
 use crate::backup;
 use crate::clean;
 use crate::git;
@@ -585,19 +586,40 @@ struct Append {
 )]
 enum Job {
     Append(Append),
-    /// A session and its helpers, which the user has settled.
+    /// A session and its helpers, which the user has settled. First nothing of them may change any
+    /// more, and then they are deleted.
+    Leave(Vec<String>, oneshot::Sender<bool>),
     Remove(Vec<String>, oneshot::Sender<Result<bool>>),
     /// Anything that is not part of a session.
     Other(Other),
 }
 
 type Other = Box<dyn FnOnce(&Connection) + Send>;
+type Leaving = Arc<Mutex<HashSet<String>>>;
+
+/// What the user reads who opens a session while it is being deleted.
+pub const LEAVING: &str = "ADE is deleting this session";
+
+/// Nothing of these sessions changes for as long as this lives.
+pub struct Left {
+    family: Vec<String>,
+    leaving: Leaving,
+}
+
+impl Drop for Left {
+    fn drop(&mut self) {
+        let mut leaving = lock(&self.leaving);
+        leaving.retain(|id| !self.family.contains(id));
+    }
+}
 
 pub struct Store {
     path: PathBuf,
     writer: SyncSender<Job>,
     readers: Mutex<Vec<Connection>>,
     sessions: watch::Receiver<Sessions>,
+    /// The sessions that are being deleted. Nothing of them is saved.
+    leaving: Leaving,
     /// Commands and helpers on other servers that were open when the last server here ended: the
     /// machine, and the row.
     lost: Mutex<Vec<(String, String)>>,
@@ -640,14 +662,17 @@ impl Store {
         let lost = end_interrupted(&mut conn, &mut sessions)?;
         let (publish, committed) = watch::channel(sessions.clone());
         let (writer, jobs) = sync_channel(1024);
+        let leaving = Leaving::default();
+        let gone = Arc::clone(&leaving);
         std::thread::Builder::new()
             .name("store-writer".into())
-            .spawn(move || write_loop(conn, &jobs, sessions, &publish))?;
+            .spawn(move || write_loop(conn, &jobs, sessions, &publish, &gone))?;
         Ok(Arc::new(Self {
             path,
             writer,
             readers: Mutex::default(),
             sessions: committed,
+            leaving,
             lost: Mutex::new(lost),
         }))
     }
@@ -712,6 +737,19 @@ impl Store {
             .try_send(Job::Other(Box::new(work)))
             .map_err(|_| anyhow!("the server is too busy to save this"))?;
         Ok(answer)
+    }
+
+    /// Keeps an agent's session and its helpers as they are, before they are deleted. Nothing when
+    /// it isn't settled, or when something of it works.
+    pub async fn leave(&self, family: &[String]) -> Result<Option<Left>> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .try_send(Job::Leave(family.to_vec(), reply))
+            .map_err(|_| anyhow!("the server is too busy to save this"))?;
+        Ok(answer.await?.then(|| Left {
+            family: family.to_vec(),
+            leaving: Arc::clone(&self.leaving),
+        }))
     }
 
     /// Deletes an agent's session and its helpers, when it is settled and nothing of it works. Says
@@ -791,6 +829,7 @@ fn write_loop(
     jobs: &Receiver<Job>,
     mut sessions: Sessions,
     publish: &watch::Sender<Sessions>,
+    leaving: &Leaving,
 ) {
     let mut last_commit: Option<Instant> = None;
     while let Ok(first) = jobs.recv() {
@@ -800,12 +839,16 @@ fn write_loop(
                 work(&conn);
                 continue;
             }
+            Job::Leave(family, reply) => {
+                let _ = reply.send(leave(&sessions, leaving, family));
+                continue;
+            }
             Job::Remove(family, reply) => {
                 let _ = reply.send(remove(&mut conn, &mut sessions, publish, &family));
                 continue;
             }
         };
-        let mut removes = Vec::new();
+        let (mut leaves, mut removes) = (Vec::new(), Vec::new());
         let mut others = Vec::new();
         let deadline = last_commit.map(|at| at + GROUP);
         loop {
@@ -815,6 +858,7 @@ fn write_loop(
             match jobs.recv_timeout(wait) {
                 Ok(Job::Append(job)) => add_to_batch(&mut batch, job),
                 Ok(Job::Other(work)) => others.push(work),
+                Ok(Job::Leave(family, reply)) => leaves.push((family, reply)),
                 Ok(Job::Remove(family, reply)) => removes.push((family, reply)),
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
             }
@@ -823,6 +867,7 @@ fn write_loop(
             }
         }
 
+        refuse(&mut batch, leaving);
         match save(&mut conn, &sessions, &batch) {
             Ok(changed) => {
                 last_commit = Some(Instant::now());
@@ -852,8 +897,35 @@ fn write_loop(
         for work in others {
             work(&conn);
         }
+        for (family, reply) in leaves {
+            let _ = reply.send(leave(&sessions, leaving, family));
+        }
         for (family, reply) in removes {
             let _ = reply.send(remove(&mut conn, &mut sessions, publish, &family));
+        }
+    }
+}
+
+/// Marks the sessions that are about to be deleted. Only this thread knows their last state.
+fn leave(sessions: &Sessions, leaving: &Leaving, family: Vec<String>) -> bool {
+    let mut leaving = lock(leaving);
+    // Another request may delete them already.
+    let may = clean::is_over(sessions, &family) && !family.iter().any(|id| leaving.contains(id));
+    if may {
+        leaving.extend(family);
+    }
+    may
+}
+
+/// Takes what is for a session that is being deleted out of the batch.
+fn refuse(batch: &mut Vec<Append>, leaving: &Leaving) {
+    let leaving = lock(leaving);
+    if leaving.is_empty() {
+        return;
+    }
+    for job in batch.extract_if(.., |job| leaving.contains(&job.session)) {
+        for reply in job.replies {
+            let _ = reply.send(Err(LEAVING.to_owned()));
         }
     }
 }

@@ -164,6 +164,8 @@ struct Contact {
     calls: mpsc::Sender<Command>,
     /// Since when its agent runs without work. Nothing if it works, or if there is no agent.
     idle: Arc<Mutex<Option<Instant>>>,
+    /// The session was deleted, so nobody looks at its folder any more.
+    gone: CancellationToken,
 }
 
 /// What the user asks for in a new session.
@@ -745,11 +747,13 @@ impl Agents {
         let (commands, queue) = mpsc::channel(64);
         let (calls, called) = mpsc::channel(MAX_CALLS);
         let idle = Arc::default();
+        let gone = CancellationToken::new();
         let contact = Contact {
             agent: self.session(id).map(|s| s.agent).unwrap_or_default(),
             commands: commands.clone(),
             calls: calls.clone(),
             idle: Arc::clone(&idle),
+            gone: gone.clone(),
         };
         contacts.insert(id.to_owned(), contact);
         // Tracked, so that the server waits for its agent to end.
@@ -759,11 +763,20 @@ impl Agents {
             Arc::clone(self),
             id.to_owned(),
             Arc::clone(&look),
+            gone,
         ));
         let conversation =
             Conversation::new(Arc::clone(self), id.to_owned(), queue, called, idle, look);
         self.tasks.spawn(conversation.run(first));
         (commands, calls)
+    }
+
+    /// Nobody looks after these sessions any more, because they are deleted.
+    pub fn forget(&self, ids: &[String]) {
+        let mut contacts = lock(&self.contacts);
+        for contact in ids.iter().filter_map(|id| contacts.remove(id)) {
+            contact.gone.cancel();
+        }
     }
 
     /// Ends the agent of a session that has no work. An error is for the user to read.

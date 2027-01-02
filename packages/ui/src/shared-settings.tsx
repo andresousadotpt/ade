@@ -61,7 +61,7 @@ export function useAgentRules(): Section[] {
       title: "Approvals",
       rows: [{
         id: "edits", name: "Editing files without asking", words: "permission setup approval ask", icon: <Icon name="shield" />,
-        about: never ? "Each agent asks before each edit, on all servers, whatever a setup says" : "Only an agent in its own copy, when its setup says so",
+        about: never ? "Each agent asks before each edit, on all servers, whatever a setup or a link says" : "Only an agent in its own copy, when its setup says so",
         state: never ? { words: "Never", tone: "info" } : { words: "As the setup says", tone: "info" },
         control: <Edits never={never} />,
       }],

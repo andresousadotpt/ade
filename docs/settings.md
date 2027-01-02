@@ -59,6 +59,8 @@ They stay on each computer. The user can choose to sync any of them: **This comp
 
 - `"setup"`: a [setup](setups.md) can say that the agent edits files in its own copy without asking.
 - `"never"`: no setup can. The agent asks before each edit, on every server, also in sessions that run already, in schedules, and for everything that begins later. Each server enforces this itself.
+- `"never"` also counts for agents that another server asks for, and for files that it writes here through a [link](links.md), also one with full access. A command that such an agent runs doesn't ask, and a command can change files, too.
+- An agent without a mode that asks decides by itself, as in every session. ADE can only answer what an agent asks.
 - Content that is something else counts as `"never"`.
 
 ### Projects
@@ -85,7 +87,7 @@ They stay on each computer. The user can choose to sync any of them: **This comp
 
 The later one counts, and the other one is kept, as [shared-settings.md](shared-settings.md#what-follows-from-the-changes) says. **Servers > Shared settings** then has a line for each such setting and each setup: "Changed in two places. Using mac-mini's version from 13:40, and This Mac's from 13:35 is kept", and **Compare**.
 
-**Compare** shows what is different, who wrote each one, and when. **Use this one** writes that content again in the name of this computer. That ends it, also when it is the one that counts already. Someone who changes it in the meantime wins, as with every other change.
+**Compare** shows what is different, who wrote each one, and when. It compares all that is written down, and not only the words on the page: when two servers, agents or accounts have the same name, it shows their ids, too. A part that this ADE doesn't know is called "Unknown". **Use this one** writes that content again in the name of this computer. That ends it, also when it is the one that counts already. Someone who changes it in the meantime wins, as with every other change.
 
 ## Clean up
 
@@ -95,21 +97,25 @@ The later one counts, and the other one is kept, as [shared-settings.md](shared-
 
 **What stays:**
 
-- every branch and every commit
+- every branch and every commit of the project
 - the numbers for the page Usage, and the history of a schedule
 - the log of the commands that used secrets
 - what the agent itself saved. ADE doesn't touch the files of an agent
 
 **A session stays, and the dialog says why,** when
 
-- its copy has changes that are not committed, commits on no branch, or Git gave no answer,
+- its copy has changes that are not committed, also in files that Git was told to overlook with `git update-index`,
+- its copy has commits that are on no branch, also ones that only its own history knows. What a branch was before, such as a commit that was made better, doesn't count, because the branch stays and remembers it,
+- another repository, or another copy, is inside its copy, also in a folder that Git ignores,
+- Git gave no answer, or doesn't know the copy any more,
+- a folder in the copy belongs to somebody else, so that ADE can't delete all of it,
 - something works in its copy, or a terminal is open there, or Git has a lock on it,
 - it belongs together with one that stays: an agent, and the helpers that it asked.
 
 | Request | Answer |
 | --- | --- |
 | `GET /cleanup?days=30` | `{settled: number, go: {id, title, copy: boolean}[], stay: {id, title, why}[]}`. `days` is 0, 7, 30 or 90. 0 means all |
-| `POST /cleanup` with `{ids: string[]}` | `{gone: string[], stay: {id, title, why}[]}`. Only what the user saw can go, and the server looks at each one again |
+| `POST /cleanup` with `{ids: string[]}` | `{gone: string[], stay: {id, title, why}[]}`. Only what the user saw can go, and the server looks at each one again. While a session goes, nobody can open it again, and a message to it gets an error |
 
 Only for the app on a computer, and for one that may control the server. Never for phones, and never for other servers.
 

@@ -51,14 +51,17 @@ test("only settings and setups that two computers changed can be compared", () =
 });
 
 test("the lines of two versions say what is different", () => {
-  const lines = (name: string, content: unknown) => linesOf(name, content, personal);
+  const lines = (name: string, content: unknown) => linesOf(name, content, personal).map(({ label, text }) => [label, text]);
   expect(lines("setting/app/text-size", "large")).toEqual([["", "Large"]]);
   expect(lines("setting/app/text-size", { a: 1 })).toEqual([["", '{"a":1}']]);
   expect(lines("setting/limits", { hours: 8, cost: null })).toEqual([["Hours of work", "8"], ["Cost", "No limit"]]);
-  expect(lines("setting/limits", { days: 8 })).toEqual([["days", "8"]]);
+  expect(lines("setting/limits", { days: 8 })).toEqual([["Unknown: days", "8"]]);
   expect(lines("setup/1", null)).toEqual([["", "Deleted"]]);
   const setup = { name: "Fix CI", server: null, project: { name: "acme-api", path: "/work/acme-api" }, agent: { id: "a", name: "Agent" }, options: { model: "b" }, permission: "edits", apps: [{ app: "github", account: "work" }], variables: [], extra: { x: 1 } };
-  expect(lines("setup/1", setup)).toEqual([["Name", "Fix CI"], ["Server", "The one in the form"], ["Project", "acme-api, /work/acme-api"], ["Agent", "Agent"], ["Choices", "model: b"], ["Edits without asking", "Yes, in its own copy"], ["Apps", "github work"], ["Variables", "None"], ["extra", '{"x":1}']]);
-  const compared = compareLines(lines("setup/1", setup), lines("setup/1", { ...setup, permission: "ask", later: true }));
-  expect(compared.filter(({ same }) => !same)).toEqual([{ label: "Edits without asking", used: "Yes, in its own copy", kept: "No", same: false }, { label: "later", used: "", kept: "Yes", same: false }]);
+  expect(lines("setup/1", setup)).toEqual([["Name", "Fix CI"], ["Server", "The one in the form"], ["Project", "acme-api, /work/acme-api"], ["Agent", "Agent"], ["Choices", "model: b"], ["Edits without asking", "Yes, in its own copy"], ["Apps", "github work"], ["Variables", "None"], ["Unknown: extra", '{"x":1}']]);
+  // All of it, when the words are the same.
+  const other = compareLines(linesOf("setup/1", setup, personal), linesOf("setup/1", { ...setup, agent: { name: "Agent", id: "b" } }, personal));
+  expect(other[0]).toMatchObject({ label: "Agent", used: 'Agent {"id":"a","name":"Agent"}', kept: 'Agent {"id":"b","name":"Agent"}', same: false });
+  const compared = compareLines(linesOf("setup/1", setup, personal), linesOf("setup/1", { ...setup, permission: "ask", later: true }, personal));
+  expect(compared.filter(({ same }) => !same)).toEqual([{ key: "permission", label: "Edits without asking", used: "Yes, in its own copy", kept: "No", same: false }, { key: "?later", label: "Unknown: later", used: "", kept: "true", same: false }]);
 });

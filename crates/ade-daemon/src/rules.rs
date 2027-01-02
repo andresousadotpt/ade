@@ -10,7 +10,8 @@ use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
 use rusqlite::{Connection, OptionalExtension};
-use serde::{Deserialize, Serialize};
+use serde::de::Error as _;
+use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
 
 use crate::agents::{Agents, lock};
@@ -42,6 +43,7 @@ pub struct Rules {
 #[derive(Debug, Clone, Default, PartialEq, Deserialize)]
 #[serde(deny_unknown_fields)]
 pub struct Limits {
+    #[serde(default, deserialize_with = "whole")]
     hours: Option<u32>,
     cost: Option<Cost>,
 }
@@ -51,6 +53,18 @@ pub struct Limits {
 struct Cost {
     amount: f64,
     currency: String,
+}
+
+/// The app writes 8, and another program may write 8.0, which is the same number.
+fn whole<'de, D: Deserializer<'de>>(from: D) -> Result<Option<u32>, D::Error> {
+    let Some(number) = Option::<f64>::deserialize(from)? else {
+        return Ok(None);
+    };
+    let is_whole = number.fract() == 0.0 && (0.0..=f64::from(u32::MAX)).contains(&number);
+    let number = is_whole.then_some(number as u32);
+    number
+        .map(Some)
+        .ok_or_else(|| D::Error::custom("not a whole number"))
 }
 
 /// The rules for the whole server.
@@ -65,6 +79,11 @@ impl Current {
 
 fn limits(content: &Value) -> Result<Limits, &'static str> {
     const WRONG: &str = "Choose 1 to 1,000 hours, and a cost of 1 to 1,000,000";
+    // Otherwise a list would count, too.
+    let is_object = |value: &Value| value.is_object() || value.is_null();
+    if !is_object(content) || !content.get("cost").is_none_or(is_object) {
+        return Err(WRONG);
+    }
     let limits = Limits::deserialize(content).map_err(|_| WRONG)?;
     let is_word = |text: &str| {
         (1..=MAX_CURRENCY).contains(&text.len()) && text.bytes().all(|b| b.is_ascii_alphanumeric())

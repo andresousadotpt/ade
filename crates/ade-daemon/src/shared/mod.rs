@@ -580,10 +580,12 @@ impl Shared {
     }
 
     /// Changes one setting. The problems are for the user.
-    pub async fn set(&self, item: &str, content: Value) -> Result<(), Failure> {
+    /// Says when the version is from that counts now, so that the app knows an older one.
+    pub async fn set(&self, item: &str, content: Value) -> Result<Option<i64>, Failure> {
         let mut state = self.state().await?;
         if let Some(machine) = item.strip_prefix(MACHINE) {
-            return self.set_card(&mut state, machine, content).await;
+            self.set_card(&mut state, machine, content).await?;
+            return Ok(None);
         }
         let (content, yes) = state.check_item(item, content).map_err(bad)?;
         self.change(&mut state, item, &content).await?;
@@ -593,7 +595,7 @@ impl Shared {
             self.save_peer(&from, peer).await?;
             self.changed();
         }
-        Ok(())
+        Ok(state.log.item(item).map(|now| now.won.change.at))
     }
 
     /// Any machine can give another one a name. Where it is, only the machine itself says to all.

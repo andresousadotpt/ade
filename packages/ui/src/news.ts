@@ -1,12 +1,11 @@
 import type { Fleet, Session } from "@ade/client";
 import type { Shell } from "./bench.ts";
 import { showHidden } from "./hidden-characters.ts";
+import { keptSetting } from "./kept-setting.ts";
 
 // Tells the shell when a session starts to need the user, or finishes. The shell decides if it shows that.
 
-const KEY = "ade:notifications";
-export const notificationsOn = (): boolean => localStorage.getItem(KEY) !== "off";
-export const setNotifications = (on: boolean): void => localStorage.setItem(KEY, on ? "on" : "off");
+export const notifications = keptSetting<boolean>("ade:notifications", (saved) => saved !== "off", (on) => (on ? "on" : "off"));
 
 type State = "approval" | "question" | "value" | "command" | "proposal" | "done" | "left";
 
@@ -32,7 +31,7 @@ export function watchForNotices(client: Pick<Fleet, "sessions" | "onSessionNews"
     for (const session of sessions) {
       const before = known.get(session.id);
       const state = before === session ? undefined : newsOf(before, session);
-      if (state && notificationsOn()) notify({ sessionId: session.id, title: showHidden(session.title).text, state });
+      if (state && notifications.get()) notify({ sessionId: session.id, title: showHidden(session.title).text, state });
     }
     known = new Map(sessions.map((session) => [session.id, session]));
   });

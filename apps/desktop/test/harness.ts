@@ -98,9 +98,11 @@ export function proxy(port: number): Promise<{ url: string; cut: () => void; lat
       from.on("close", () => { open.delete(from); to.destroy(); });
       // The order stays, because each piece waits for the one before it.
       let last = Promise.resolve();
+      let held = 0;
       from.on("data", (piece) => {
-        if (wait === 0) return void to.write(piece);
-        last = last.then(() => sleep(wait)).then(() => void (to.destroyed || to.write(piece)));
+        if (wait === 0 && held === 0) return void to.write(piece);
+        held++;
+        last = last.then(() => sleep(wait)).then(() => { held--; if (!to.destroyed) to.write(piece); });
       });
       from.on("end", () => void last.then(() => to.end()));
     }

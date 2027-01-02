@@ -1,6 +1,6 @@
-import { memo, useRef, useState, type KeyboardEvent, type PointerEvent } from "react";
+import { memo, useRef, useSyncExternalStore, type KeyboardEvent, type PointerEvent } from "react";
 import { panels } from "./app.ts";
-import { clampWidth, savedWidth, saveWidth, WIDTHS, type Tool } from "./tools.ts";
+import { clampWidth, sideWidth, WIDTHS, type Tool } from "./tools.ts";
 
 const STEP = 24;
 
@@ -10,16 +10,13 @@ const STEP = 24;
  */
 export const Side = memo(function Side({ tool, sessionId, terminals, loaded }: { tool: Tool | undefined; sessionId: string | undefined; terminals: boolean; loaded: boolean }) {
   const { Diff, Files, Terminals } = panels;
-  const [width, setWidth] = useState(savedWidth);
+  const width = useSyncExternalStore(sideWidth.subscribe, sideWidth.get);
   const side = useRef<HTMLElement>(null);
   const from = useRef<{ x: number; width: number }>(undefined);
 
   // While it is dragged, only the style changes, and React has nothing to draw.
   const show = (next: number) => side.current!.style.setProperty("width", `${clampWidth(next)}px`);
-  const keep = (next: number) => {
-    setWidth(clampWidth(next));
-    saveWidth(clampWidth(next));
-  };
+  const keep = (next: number) => sideWidth.set(clampWidth(next));
   const down = (event: PointerEvent) => {
     event.currentTarget.setPointerCapture(event.pointerId);
     from.current = { x: event.clientX, width: side.current!.offsetWidth };

@@ -339,6 +339,12 @@ export class FakeServer {
     this.add(sessionId, ...events);
   }
 
+  /** The user deletes sessions. */
+  remove(...sessionIds: string[]): void {
+    for (const id of sessionIds) this.#events.delete(id);
+    this.send({ type: "gone", sessionIds });
+  }
+
   /** Changes what the list says about a session, and sends it. */
   tell(id: string, part: Partial<Session>): void {
     this.about.set(id, { ...this.about.get(id), ...part });

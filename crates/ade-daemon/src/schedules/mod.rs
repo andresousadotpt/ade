@@ -27,6 +27,7 @@ use crate::describe::{shorten, visible_line};
 use crate::git::{self, Git};
 use crate::http::{Failure, read_private_up_to};
 use crate::model::{Allowed, OfSchedule};
+use crate::rules::Limits;
 use crate::setups::{self, Setup};
 use crate::store::{self, now_ms};
 use crate::{App, log, random_id};
@@ -343,9 +344,10 @@ async fn timer(app: Arc<App>) {
 /// Starts what is due. Gives `false` when no schedule waits for its time.
 async fn look(app: &Arc<App>) -> Result<bool> {
     let now = app.schedules.now();
+    let limits = app.agents.rules.get().limits;
     let found = write(app, move |conn| {
         let tx = conn.unchecked_transaction()?;
-        let found = tick(&tx, now)?;
+        let found = tick(&tx, now, &limits)?;
         tx.commit()?;
         Ok(found)
     });
@@ -369,7 +371,7 @@ struct Found {
 }
 
 /// Looks at all schedules, and notes what is due before anything starts.
-fn tick(conn: &Connection, now: i64) -> Result<Found> {
+fn tick(conn: &Connection, now: i64, limits: &Limits) -> Result<Found> {
     let mut found = Found::default();
     let mut all = conn.prepare_cached(
         "SELECT id, body, next_at FROM schedules WHERE paused IS NULL AND next_at IS NOT NULL",
@@ -416,7 +418,7 @@ fn tick(conn: &Connection, now: i64) -> Result<Found> {
             note_run(conn, &id, next_at, RunState::Missed, &note, missed)?;
         }
         if runs {
-            let begun = begin(conn, &id, &schedule, &times, last, now)?;
+            let begun = begin(conn, &id, &schedule, &times, last, now, limits)?;
             found.starts.extend(begun);
         }
         if is_over(now) {
@@ -435,10 +437,16 @@ fn begin(
     times: &Times,
     planned: i64,
     now: i64,
+    limits: &Limits,
 ) -> Result<Option<i64>> {
     let skip = |why: &str| note_run(conn, id, planned, RunState::Skipped, why, 0);
     if is_working(conn, id)? {
         skip("The last run was still working")?;
+        return Ok(None);
+    }
+    // Of the whole server, by its own clock, as what was used.
+    if let Some(limit) = limits.reached(conn, now_ms())? {
+        skip(&limit)?;
         return Ok(None);
     }
     let day = times.day_start(now);
@@ -1069,7 +1077,7 @@ mod tests {
         }
 
         fn tick(&self, now: i64) -> Found {
-            tick(&self.conn, MONDAY + now).unwrap()
+            tick(&self.conn, MONDAY + now, &Limits::default()).unwrap()
         }
 
         fn ends(&self, run: i64, state: RunState, ms: i64) {

@@ -122,6 +122,8 @@ fn routes() -> Router<Arc<App>> {
         .merge(crate::setups::routes())
         .merge(crate::schedules::routes())
         .merge(crate::usage::routes())
+        .merge(crate::clean::routes())
+        .merge(crate::rules::routes())
 }
 
 pub fn router(app: &Arc<App>) -> Router {
@@ -169,6 +171,7 @@ async fn only_controls(State(app): State<Arc<App>>, request: Request, next: Next
 /// What can be changed on a computer that runs no agents.
 fn may_change_on_client(path: &str) -> bool {
     path == "/copies/remove"
+        || path == "/cleanup"
         || path == "/setups"
         || path.starts_with("/setups/") && path.ends_with("/remove")
         || path == "/tools/await"

@@ -192,6 +192,12 @@ impl Conversation {
             project,
             model,
         } = started;
+        // Another server looks at its own limits.
+        if place.server.is_none()
+            && let Err(problem) = self.agents.no_helpers().await
+        {
+            return wrong(problem);
+        }
         let server = place.server.as_ref().map(|server| server.machine.clone());
         let task = Task {
             command: task,

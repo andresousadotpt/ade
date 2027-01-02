@@ -91,6 +91,8 @@ A scheduled run has no helpers, and doesn't use other servers. That stays so unt
 - **After 3 runs in a row that failed or needed you, it pauses by itself.** **Resume** counts from zero. A run in which the server ended counts as failed, with the time that it had worked.
 - **Run now** works also when it is paused, and doesn't count the runs of the day. The time of its work counts.
 
+**[Usage limits](settings.md#usage-limits) count for the whole server.** When it has reached one, each run is skipped, and the history says which limit it was. **Run now** still works.
+
 ADE doesn't know how much of your plan an agent has left.
 
 ## Results
@@ -101,7 +103,7 @@ ADE doesn't know how much of your plan an agent has left.
 | `news` | The agent says so, or it ends without saying anything about it |
 | `needs_you` | It wanted something that only you can give |
 | `failed` | It could not start, went wrong, took too long, or the server ended in the middle |
-| `skipped` | The last one still worked, or a limit of the day |
+| `skipped` | The last one still worked, or a limit of the day or of the server |
 | `missed` | The server was off or asleep |
 
 The agent gets one more tool, `finish_run`, with `nothing_new` or `news` and a line of at most 300 characters. The task says that nobody is there, and has the line of the last run with a result. **"Nothing new" is only what the agent says.** So the history shows how long it worked, and the session stays to read. The line of the last run is marked as information. That is no wall: one run that went wrong can mislead the next one with it.

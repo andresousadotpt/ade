@@ -6,6 +6,7 @@ import { openAdd, openServers } from "./app.ts";
 import { client } from "./core.ts";
 import { Icon } from "./icons.tsx";
 import { LinkPanel, NewLink } from "./link-panel.tsx";
+import { linksView } from "./links-view.ts";
 import { shown } from "./page.tsx";
 import { APP, appMiddle, CARD, countLinks, linkArcs, linkKey, linkWords, mapHeight, middle, projectWords, rowAt, wayArc, type MapLink } from "./server-links.ts";
 import { seenWords, serverName, STATES, usedAddress, viaTailscale } from "./server-words.ts";
@@ -15,7 +16,6 @@ import "./map.css";
 
 // What agents of one server may do on another one, from the mockup 18: as a map, and as a list.
 
-const VIEW = "ade:links-view";
 const ZOOMS = [0.5, 0.67, 0.8, 1, 1.25, 1.5];
 const KINDS = { ready: "ready", connecting: "off", reconnecting: "lost", refused: "lost", offline: "off" } as const;
 type New = { from: string | undefined; to: string | undefined };
@@ -24,14 +24,11 @@ type Look = { ms: number };
 export function MapPage({ servers, sessions, looks: waits, open, now }: { servers: Server[]; sessions: Session[]; looks: ReadonlyMap<string, Look>; /** The link in the panel. */ open: string | undefined; now: number }) {
   const { links, looks, loaded, reload } = useLinks(servers);
   const [adding, setAdding] = useState<New>();
-  const [asList, setAsList] = useState(() => localStorage.getItem(VIEW) === "list");
+  const asList = useSyncExternalStore(linksView.subscribe, linksView.get) === "list";
   const [find, setFind] = useState("");
   const byId = new Map(servers.map((server) => [server.id, server]));
   const link = open === undefined ? undefined : links.find((one) => linkKey(one) === open);
-  const show = (as: "map" | "list") => {
-    localStorage.setItem(VIEW, as);
-    setAsList(as === "list");
-  };
+  const show = linksView.set;
   const close = () => {
     setAdding(undefined);
     openServers("map");

@@ -107,7 +107,7 @@ export class Fleet {
   #servers: Server[] = [];
   #self: Server | undefined;
   #homeRuns: boolean;
-  #listeners = { sessions: new Listeners(), connected: new Listeners(), agents: new Listeners(), requests: new Listeners(), servers: new Listeners(), problems: new Listeners() };
+  #listeners = { sessions: new Listeners(), connected: new Listeners(), agents: new Listeners(), requests: new Listeners(), servers: new Listeners(), problems: new Listeners(), shared: new Listeners() };
   #newsListeners = new Set<Listener>();
   #runListeners = new Set<(server: string) => void>();
   #frameListeners = new Set<(changed: Changed) => void>();
@@ -236,6 +236,7 @@ export class Fleet {
   subscribeServers = this.#listeners.servers.subscribe;
   /** What home says about the group. Undefined until it has answered. */
   shared = (): Shared | undefined => this.#shared;
+  subscribeShared = this.#listeners.shared.subscribe;
 
   /** The client of one server. A server that is gone gives undefined. */
   server(key: string): AdeClient | undefined {
@@ -257,8 +258,8 @@ export class Fleet {
   }
   /** Whether this server can be used in the app. */
   has = (key: string): boolean => (key === "" ? this.#homeRuns : this.#others.has(key));
-  /** The same for the server of a session. */
-  knows = (sessionId: string): boolean => this.has(serverOf(sessionId));
+  /** The same for a session: its server, and the user has not deleted it. */
+  knows = (sessionId: string): boolean => this.has(serverOf(sessionId)) && !this.of(sessionId).isGone(sessionId);
 
   /** Asks home which servers there are. Without an answer, the last list stays. */
   async loadServers(): Promise<void> {
@@ -273,6 +274,7 @@ export class Fleet {
     }
     if (turn !== this.#asking) return;
     this.#shared = shared;
+    this.#listeners.shared.note();
     const others = shared.machines.filter(({ id, client }) => id !== shared.me && client !== true);
     const keys = new Set(others.map(({ id }) => id));
     for (const key of this.#others.keys()) if (!keys.has(key)) this.#drop(key);

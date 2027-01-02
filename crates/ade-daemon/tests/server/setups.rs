@@ -72,7 +72,7 @@ fn try_start(home: &Home, more: Value) -> Answer {
     home.server.try_post("/sessions/setup", &body)
 }
 
-async fn start(home: &Home, more: Value) -> Chat<'_> {
+pub async fn start(home: &Home, more: Value) -> Chat<'_> {
     let answer = try_start(home, more);
     assert_eq!(answer.status, 200, "{}", answer.body);
     let id = answer.json()["session"]["id"].as_str().unwrap().to_owned();
@@ -264,7 +264,7 @@ async fn a_wrong_setup_should_not_be_saved_or_shown() {
 }
 
 /// What the agent does when it changes this file, and says so as in `then`.
-fn propose(kind: &str, path: &str, then: Value) -> String {
+pub fn propose(kind: &str, path: &str, then: Value) -> String {
     let first = json!({ "locations": [{ "path": path }] });
     format!(
         "propose {}",

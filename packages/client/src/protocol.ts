@@ -510,6 +510,8 @@ export type ServerMessage =
   | { type: "events"; sessionId: string; events: AdeEvent[] }
   | { type: "reset"; sessionId: string; seq: number }
   | { type: "session"; session: Session }
+  /** The user deleted them. */
+  | { type: "gone"; sessionIds: string[] }
   | { type: "waiting"; sessionId: string; paused: boolean; messages: Waiting[] }
   /** When a turn starts or ends. */
   | { type: "turn"; sessionId: string; turn: Turn }
@@ -576,10 +578,20 @@ export type Shared = {
   /** Servers that were removed, and had variables. */
   removed?: { id: string; name: string; at: number }[];
   /** All settings of the group. */
-  items?: { item: string; content: unknown }[];
+  items?: SharedItem[];
   /** More access to this server, which waits for a yes. */
   waiting?: WaitingAccess[];
 };
+/** What a computer wrote, and when. Another computer, or a newer ADE, can have written anything. */
+export type Version = { content: unknown; by: string; at: number };
+/** `others`: what other computers wrote at the same time. The later one counts, and these are kept until the next change. */
+export type SharedItem = Version & { item: string; others: Version[] };
+/** Settled sessions that can go, and those that stay with the reason. `docs/settings.md`. */
+export type Cleanup = { settled: number; go: { id: string; title: string; copy: boolean }[]; stay: Staying[] };
+export type Staying = { id: string; title: string; why: string };
+/** What counts for the limits of use on one server. */
+export type Used = { /** Of work, in the last 24 hours. */ ms: number; /** In the last 30 days. */ costs: { currency: string; amount: number }[]; /** Which limit is reached. */ reached: string | null };
+export type Cleaned = { gone: string[]; stay: Staying[] };
 /** What agents of one server may do on another one. More is later in this list. */
 export type Level = "none" | "read" | "ask" | "edit" | "auto" | "full";
 /** Null: all projects. An id is from the server that is opened up. */

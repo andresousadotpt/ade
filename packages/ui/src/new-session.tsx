@@ -1,9 +1,10 @@
 import type { SavedSetup, Server } from "@ade/client";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
-import { pickOption, useAgentOptions } from "./agent-options.ts";
+import { pickOption } from "./agent-choices.ts";
 import { closeNewSession, getScreen, isMac, openAdd, openMarket, openSession, openSignIn, subscribeScreen } from "./app.ts";
 import { AttachButtons, Attached, useAttachments } from "./attach.tsx";
 import { attach, detach, readyToSend, uploadAgain } from "./attachments.ts";
+import { useBegin } from "./begin.ts";
 import { client, useServers } from "./core.ts";
 import { changeServer, newSession, rememberChoices, restoreChoices } from "./drafts.ts";
 import { useFolderInfo } from "./folder-info.ts";
@@ -13,6 +14,8 @@ import { imagesIn } from "./image-files.ts";
 import { checkKeys } from "./key-check.ts";
 import { Menu } from "./menu.tsx";
 import { ModelPicker } from "./model-picker.tsx";
+import { readEdits } from "./shared-values.ts";
+import { useSetting } from "./synced.ts";
 import { ServerMenu } from "./server-menu.tsx";
 import { awayWords, serverName } from "./server-words.ts";
 import { AppsMenu, Gaps, PermissionMenu, SetupDialog, SetupMenu } from "./setup-menus.tsx";
@@ -45,7 +48,8 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
   const task = useRef<HTMLTextAreaElement>(null);
   const folder = fields.folder.trim();
   const { checked, check } = useFolderInfo(server.key, folder, connected);
-  const options = useAgentOptions(server.key, fields.agent, connected, fields.options);
+  const { options, chosen } = useBegin(server.key, fields.agent, connected, fields.options, fields.setup !== null);
+  const always = readEdits(useSetting("edits")) === "never";
   const attached = useAttachments(DRAFT).all.length > 0;
   const agent = agents?.find(({ id }) => id === fields.agent);
 
@@ -96,7 +100,7 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
     const wanted = {
       agent: fields.agent, folder, text: clean(text),
       ...(info.git ? { worktree: fields.worktree ?? true } : {}),
-      ...(Object.keys(fields.options).length > 0 ? { options: fields.options } : {}),
+      ...(Object.keys(chosen).length > 0 ? { options: chosen } : {}),
       ...(ready.images.length > 0 ? { images: ready.images } : {}),
     };
     const more = moreOf(own, canEdit);
@@ -123,7 +127,8 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
   const info = checked?.info;
   const copy = fields.worktree ?? true;
   const from = info?.branch == null ? "the current commit" : words(info.branch);
-  const canEdit = info?.git === true && copy && agent?.asks === true;
+  const mayEdit = info?.git === true && copy && agent?.asks === true;
+  const canEdit = mayEdit && !always;
   const choices = useChoices(server.key, info ? folder : undefined);
   /** The chosen agent is there, and was signed out the last time. */
   const outThere = ({ key, state }: Server) => {
@@ -134,7 +139,7 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
   const apps = choices?.apps.filter(isForAgent) ?? [];
   const others = choices?.apps.filter((app) => !isForAgent(app)).map(({ id }) => id) ?? [];
   /** What goes to the server has no app that this agent may not use. */
-  const own = { ...fields, apps: fields.apps?.filter((id) => !others.includes(id)) ?? null };
+  const own = { ...fields, options: chosen, apps: fields.apps?.filter((id) => !others.includes(id)) ?? null };
   const model = options.find(({ category }) => category === "model");
   const form = (
       <form className="new-session" aria-label={first && "First task"} onSubmit={submit}>
@@ -163,7 +168,7 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
             <span className="space" />
             <ModelPicker
               testId="new-session-agent" end leave={first} agents={agents} agent={agent} name={agent?.name ?? noAgent(agents)} options={options} disabled={starting} server={server.key} signIn={{ disabled: !connected, open: (agent) => openSignIn(agent, { server: server.key }) }}
-              pickAgent={(agent, options) => change({ agent, options })} pick={(id, value) => change({ options: pickOption(options, fields.options, id, value) })}
+              pickAgent={(agent, options) => change({ agent, options })} pick={(id, value) => change({ options: pickOption(options, chosen, id, value) })}
             />
             <button type="submit" className="primary" data-testid="new-session-start" disabled={!ready}><Icon name="up" />{starting ? "Starting" : "Start"}</button>
           </div>
@@ -187,6 +192,7 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
           )}
         </div>
         {fields.setup && <Gaps gaps={fields.missing} again={{ title: fields.looked.endsWith(" no") ? "Try again" : `Use ${serverName(server)}`, act: () => change(lookAgain) }} />}
+        {always && fields.permission === "edits" && <p className="form-note" data-testid="always-asks">This agent asks before each edit. You chose that for all servers in Settings.</p>}
         {signedIn !== undefined && signedIn.agent === fields.agent && signedIn.server === server.key && <p className="status with-icon allowed" data-testid="signed-in"><Icon name="check" size={14} />Signed in</p>}
         {info?.git && info.dirty && copy && <p className="form-note warning" data-testid="left-behind">This folder has changes that are not committed. They stay there, and the separate copy doesn't have them.</p>}
         {agents?.length === 0 && <p className="form-note warning" data-testid="no-agents">{serverName(server)} has no agents yet. <button type="button" className="text-button" onClick={() => openMarket("agents")}>Get one from the Marketplace</button></p>}
@@ -200,7 +206,7 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
       {form}
       {saving && agent && info && (
         <SetupDialog
-          old={saving === "chosen" ? fields.setup : null} fields={{ ...own, text: newSession.text }} about={{ agent: agent.name, worktree: copy, permission: canEdit ? fields.permission : "ask", model: model?.choices.find(({ value }) => value === model.value)?.name ?? null }}
+          old={saving === "chosen" ? fields.setup : null} fields={{ ...own, text: newSession.text }} about={{ agent: agent.name, worktree: copy, permission: mayEdit ? fields.permission : "ask", model: model?.choices.find(({ value }) => value === model.value)?.name ?? null }}
           server={servers.length > 1 && server.id !== undefined ? server : undefined} shares={servers.length > 1} variables={choices?.variables ?? []} project={info.project} close={() => setSaving(undefined)}
           saved={async (id) => {
             const now = (await load())?.find((one) => one.id === id);

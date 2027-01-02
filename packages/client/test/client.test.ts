@@ -306,6 +306,34 @@ describe("cache", () => {
     expect(await cache.rows("s1")).toBeDefined();
   });
 
+  it("forgets a session that the user deleted, also when it was away then", async () => {
+    const cache = new IndexedDbCache("test", new IDBFactory());
+    const client = connect({ cache });
+    for (const id of ["s1", "s2"]) {
+      client.open(id);
+      await caughtUp(client, id);
+    }
+    await client.save();
+    server.remove("s1");
+    await until(() => client.sessions().length === 1);
+    expect(client.isGone("s1")).toBe(true);
+    await vi.waitFor(async () => expect([await cache.rows("s1"), (await cache.sessions())?.map(({ id }) => id)]).toEqual([undefined, ["s2"]]));
+    expect(await cache.rows("s2")).toBeDefined();
+
+    client.stop();
+    server.remove("s2");
+    reply("s3", 1);
+    client.start();
+    await until(() => client.sessions().length === 1 && client.sessions()[0]!.id === "s3");
+    expect(client.isGone("s2")).toBe(true);
+    await vi.waitFor(async () => expect(await cache.rows("s2")).toBeUndefined());
+    // Its data was brought back.
+    reply("s2", 1);
+    client.restart();
+    await until(() => client.sessions().length === 2);
+    expect(client.isGone("s2")).toBe(false);
+  });
+
   it("keeps a limited number of sessions", async () => {
     const cache = new IndexedDbCache("limit", new IDBFactory());
     for (let i = 0; i < 40; i++) await cache.saveRows({ sessionId: `s${i}`, rows: [], seq: 0, rowCount: 0, savedAt: i });

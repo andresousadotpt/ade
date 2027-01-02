@@ -5,7 +5,7 @@ import { client, frameStore, useServers } from "./core.ts";
 import { Guard } from "./guard.tsx";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
-import { notificationsOn } from "./news.ts";
+import { notifications } from "./news.ts";
 import { serverName } from "./server-words.ts";
 import { keyOf, WaitingRuns, type Asked } from "./terminal-runs.ts";
 import { useClickGuard } from "./use-click-guard.ts";
@@ -18,7 +18,7 @@ const store = frameStore();
 const waiting = new WaitingRuns(client, (news) => {
   // With a frame, like the rest of the screen.
   store.changed();
-  if (news && notificationsOn()) window.ade!.notify({ sessionId: "terminal", title: "A terminal", state: "command" });
+  if (news && notifications.get()) window.ade!.notify({ sessionId: "terminal", title: "A terminal", state: "command" });
 });
 
 function watch(): () => void {

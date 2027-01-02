@@ -1698,7 +1698,8 @@ impl Conversation {
         let may = session.begun.permission == Permission::Edits
             && session.worktree
             && !session.guarded
-            && session.link.is_none();
+            && session.link.is_none()
+            && !self.agents.rules.get().always_ask;
         if self.is_of_app(ask) {
             return None;
         }

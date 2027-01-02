@@ -32,7 +32,22 @@ export function readColours(saved: string | null | undefined): Map<string, numbe
 const storage = typeof window === "undefined" ? undefined : window.localStorage;
 let known: Map<string, number> | undefined;
 
-export function colourOf(project: string): number {
+let shared: ReadonlyMap<string, number> = new Map();
+const listeners = new Set<() => void>();
+/** Those that the user chose for all computers. */
+export function shareColours(next: ReadonlyMap<string, number>): void {
+  if (JSON.stringify([...shared]) === JSON.stringify([...next])) return;
+  shared = next;
+  for (const listener of listeners) listener();
+}
+export const subscribeColours = (listener: () => void): (() => void) => {
+  listeners.add(listener);
+  return () => void listeners.delete(listener);
+};
+
+export const colourOf = (project: string): number => shared.get(project) ?? ownColour(project);
+/** The one that this device gave it. */
+export function ownColour(project: string): number {
   known ??= readColours(storage?.getItem(KEY));
   const had = known.get(project);
   if (had !== undefined) return had;

@@ -9,7 +9,9 @@ import markedLicence from "../node_modules/marked/LICENSE?raw";
 import reactLicence from "../node_modules/react/LICENSE?raw";
 import { AgentIcon } from "./agent-icon.tsx";
 import { lastWords } from "./agent-words.ts";
+import { serverOf } from "@ade/client";
 import { closeSettings, computer as thisComputer, isMac, openServers, openSettings, openSignIn } from "./app.ts";
+import { CleanUp } from "./cleanup.tsx";
 import { getNow } from "./clock.ts";
 import { copiesSection, copiesSpace, RemoveCopy, useCopies, type Copies } from "./copies.tsx";
 import { copyText } from "./copy.ts";
@@ -17,15 +19,19 @@ import { client, useServers } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
 import { Icon, type IconName } from "./icons.tsx";
 import { shortPath } from "./links.ts";
-import { notificationsOn, setNotifications } from "./news.ts";
+import { notifications } from "./news.ts";
 import { moveFocus, PageView, SectionView, shown, type Row, type Section } from "./page.tsx";
 import Phones from "./phones.tsx";
+import { useAgentRules, useLimits, useProjects } from "./shared-settings.tsx";
 import { AGAIN, RoleSwitch } from "./role-dialog.tsx";
 import { FindAgents, ServerAgents } from "./server-agents.tsx";
 import { runsHere, useSetup, type Setup } from "./role.ts";
 import "./settings.css";
 import { foundWords, searchSettings, space, type PageId } from "./settings-pages.ts";
-import { savedTextSize, setTextSize, TEXT_SIZES, type TextSize } from "./text-size.ts";
+import { serverName, STATES } from "./server-words.ts";
+import { SyncChoice, syncWords } from "./sync-choice.tsx";
+import { useSyncedNames } from "./synced.ts";
+import { setTextSize, TEXT_SIZES, textSize, type TextSize } from "./text-size.ts";
 
 export type Page = {
   id: PageId; name: string; about: string; icon: IconName; sections: Section[];
@@ -35,12 +41,12 @@ export type Page = {
 };
 
 const GROUPS: { title: string; pages: PageId[] }[] = [
-  { title: isMac ? "On this Mac" : "On this computer", pages: ["computer", "appearance", "shortcuts", "notifications"] },
-  { title: "Agents and devices", pages: ["agents", "phones"] },
+  { title: isMac ? "On this Mac" : "On this computer", pages: ["computer", "appearance", "shortcuts", "notifications", "phones"] },
+  { title: "Shared by all servers", pages: ["agents", "projects", "limits"] },
   { title: "", pages: ["about"] },
 ];
-/** A computer that only controls others has no agents, and no port for phones. */
-const OF_A_SERVER: ReadonlySet<PageId> = new Set<PageId>(["agents", "phones"]);
+/** A computer that only controls others has no port for phones. */
+const OF_A_SERVER: ReadonlySet<PageId> = new Set<PageId>(["phones"]);
 
 export default function Settings({ page }: { page: PageId }) {
   const [query, setQuery] = useState("");
@@ -58,9 +64,15 @@ export default function Settings({ page }: { page: PageId }) {
     clear();
     openSettings(id);
   };
-  const pages: Page[] = [computerPage(copies, setup), appearancePage(useTextSize()), shortcutsPage(), notificationsPage(useNotifications()), agentsPage(useAgents()), phonesPage(go), aboutPage(setLicence)].filter(({ id }) => isShown(id));
+  const [cleaned, setCleaned] = useState("");
+  const pages: Page[] = [
+    computerPage(copies, setup, useSyncedNames(), useSettled(), cleaned, setCleaned), appearancePage(useSyncExternalStore(textSize.subscribe, textSize.get)), shortcutsPage(), notificationsPage(useSyncExternalStore(notifications.subscribe, notifications.get)), phonesPage(go),
+    agentsPage(useAgentRules(), useAgents(), runsHere(setup)), projectsPage(useProjects()), limitsPage(useLimits()),
+    aboutPage(setLicence),
+  ].filter(({ id }) => isShown(id));
   const searching = query.trim() !== "";
-  const found = searchSettings<Row, Page>(pages, query);
+  const servers = useServersFound();
+  const found = searchSettings<Row, { id: string; name: string; rows: Row[] }>([...pages, servers], query);
   const open = pages.find(({ id }) => id === page) ?? pages[0]!;
 
   useLayoutEffect(() => nav.current!.querySelector<HTMLElement>("[aria-current]")?.focus(), []);
@@ -124,40 +136,58 @@ const page = (id: PageId, name: string, about: string, icon: IconName, sections:
 
 // This computer
 
-/** It is not on this page, but this is where people look for it first. */
-const ENVIRONMENT: Row = {
-  id: "environment", name: "Environment variables", about: "In Servers, because each server has its own", words: "secret secrets key token password api .env env", icon: <Icon name="key" />, found: true,
-  control: <button type="button" className="secondary" aria-label="Open Environment" onClick={() => openServers("environment")}>Open</button>,
-};
-
 const roleSection = (setup: Setup): Section => ({
-  title: "What it does",
+  title: "What this computer does",
   rows: setup.fixed ? [] : [{
-    id: "role", name: "Run agents here", words: "server client role control other computers", icon: <Icon name="bot" />,
-    about: runsHere(setup) ? "Agents work on this computer while ADE is open" : `This computer only controls other computers. When it runs agents: ${AGAIN[0]!.toLowerCase()}${AGAIN.slice(1)}`, control: <RoleSwitch />,
+    id: "role", name: "Run agents here", words: "server client role control other computers", icon: <Icon name="bot" />, state: runsHere(setup) ? { words: "On", tone: "allowed" } : { words: "Off", tone: "info" },
+    about: runsHere(setup) ? "Server and client. Turn this off to make it a client only" : `This computer only controls other computers. When it runs agents: ${AGAIN[0]!.toLowerCase()}${AGAIN.slice(1)}`, control: <RoleSwitch />,
   }],
 });
 
-function computerPage(own: Copies, setup: Setup): Page {
+/** How many sessions of this computer are settled, without the helpers of an agent. */
+const useSettled = (): number => useSyncExternalStore(client.subscribeSessions, () => client.sessions().filter(({ id, settled, asker }) => settled && !asker && serverOf(id) === "").length);
+
+function computerPage(own: Copies, setup: Setup, synced: readonly string[], settled: number, cleaned: string, setCleaned: (said: string) => void): Page {
   const { answer, problem, tryLoad } = own;
   const about = `These settings change only ${isMac ? thisComputer : "this computer"}.`;
   const note = problem ? <p className="settings-note">{problem} <button type="button" className="quiet-button" onClick={tryLoad}>Try again</button></p>
     : !answer ? <p className="settings-note">Counting, this can take a moment</p> : undefined;
-  if (!answer) return page("computer", "This computer", about, "laptop", [roleSection(setup), { title: "What is kept here", rows: [ENVIRONMENT], note }]);
-  const { copies, data, dataBytes, worktrees } = answer;
-  const copiesBytes = copiesSpace(copies);
+  const { copies, data, dataBytes, worktrees } = answer ?? {};
+  const count = `${settled} settled ${settled === 1 ? "session" : "sessions"}`;
   return page("computer", "This computer", about, "laptop", [
     roleSection(setup),
     {
-      title: "What is kept here", note,
+      title: isMac ? "On this Mac" : "On this computer",
       rows: [
-        ENVIRONMENT,
-        { id: "data", name: "Sessions and history", about: shortPath(data), icon: <Icon name="sessions" />, state: { words: space(dataBytes), tone: "info" }, control: <CopyPath path={data} what="sessions" /> },
-        { id: "worktrees", name: "Folder for separate copies", about: shortPath(worktrees), icon: <Icon name="folder" />, state: { words: space(copiesBytes), tone: "info" }, control: <CopyPath path={worktrees} what="separate copies" /> },
+        { id: "sync", name: "Sync personal settings", about: "Appearance, notifications and others that you choose", words: "shared settings", icon: <Icon name="sync" />, state: { words: syncWords(synced), tone: "info" }, control: <SyncChoice>Choose</SyncChoice> },
+        {
+          id: "data", name: "Sessions and history", about: data === undefined ? count : `${count}, all in ${shortPath(data)}`, words: "delete clean up", icon: <Icon name="sessions" />, ...(dataBytes === undefined ? {} : { state: { words: space(dataBytes), tone: "info" as const } }),
+          control: <CleanUp server="" disabled={!answer} done={(said) => { setCleaned(said); if (said) tryLoad(); }} />,
+        },
+        ...(copies && worktrees !== undefined ? [{ id: "worktrees", name: "Folder for separate copies", about: shortPath(worktrees), icon: <Icon name="folder" />, state: { words: space(copiesSpace(copies)), tone: "info" as const }, control: <CopyPath path={worktrees} what="separate copies" /> }] : []),
       ],
+      note: <>{note}<p className="settings-note" role="status" data-testid="cleaned">{cleaned}</p></>,
     },
-    copiesSection(own),
+    ...(answer ? [copiesSection(own)] : []),
   ]);
+}
+
+// Servers. They have a place of their own, and the search finds them too.
+
+function useServersFound(): { id: string; name: string; rows: Row[] } {
+  const servers = useServers();
+  const open = (id: string, name: string, about: string, words: string, icon: IconName, to: () => void, state?: Row["state"]): Row => ({
+    id, name, about, words, icon: <Icon name={icon} />, ...(state ? { state } : {}), control: <button type="button" className="secondary" data-testid="found-open" aria-label={`Open ${shown(name)}`} onClick={to}>Open</button>,
+  });
+  return {
+    id: "servers", name: "Servers",
+    rows: [
+      ...servers.map(({ key, name, state }) => open(`server-${key}`, serverName({ name }), key === "" ? "This computer" : "Its agents, sessions, ports and settings", "server machine computer", key === "" ? "laptop" : "server", () => openServers({ server: key }), STATES[state])),
+      open("links", "Links between servers", "What agents of one server may do on another one", "map permission access", "link", () => openServers("map")),
+      open("shared", "Shared settings", "The copies on your computers, and the backup", "backup restore recovery kit sync", "sync", () => openServers("shared")),
+      open("environment", "Environment variables", "Each server has its own", "secret secrets key token password api .env env", "key", () => openServers("environment")),
+    ],
+  };
 }
 
 function CopyPath({ path, what }: { path: string; what: string }) {
@@ -167,20 +197,16 @@ function CopyPath({ path, what }: { path: string; what: string }) {
 
 // Appearance
 
-function useTextSize(): [TextSize, (size: TextSize) => void] {
-  const [size, setSize] = useState(savedTextSize);
-  return [size, (next) => { setTextSize(next); setSize(next); }];
-}
 const SIZES: Record<TextSize, string> = { small: "Small", normal: "Normal", large: "Large" };
 
-const appearancePage = ([size, set]: ReturnType<typeof useTextSize>): Page => page("appearance", "Appearance", "How ADE looks in this window.", "monitor", [{
+const appearancePage = (size: TextSize): Page => page("appearance", "Appearance", "How ADE looks in this window.", "monitor", [{
   title: "Text",
   rows: [{
     id: "text-size", name: "Text size", about: "Everything in the window gets larger or smaller with it", icon: <Icon name="monitor" />,
     control: (
       <div className="segments" role="radiogroup" aria-label="Text size">
         {TEXT_SIZES.map((one) => (
-          <label key={one}><input type="radio" name="text-size" data-testid={`text-size-${one}`} checked={one === size} onChange={() => set(one)} />{SIZES[one]}</label>
+          <label key={one}><input type="radio" name="text-size" data-testid={`text-size-${one}`} checked={one === size} onChange={() => setTextSize(one)} />{SIZES[one]}</label>
         ))}
       </div>
     ),
@@ -224,16 +250,12 @@ const shortcutsPage = (): Page => page("shortcuts", "Shortcuts", "These keys can
 
 // Notifications
 
-function useNotifications(): [boolean, (on: boolean) => void] {
-  const [on, setOn] = useState(notificationsOn);
-  return [on, (next) => { setNotifications(next); setOn(next); }];
-}
-const notificationsPage = ([on, set]: ReturnType<typeof useNotifications>): Page => page("notifications", "Notifications", "What ADE tells you while you do something else.", "bell", [{
+const notificationsPage = (on: boolean): Page => page("notifications", "Notifications", "What ADE tells you while you do something else.", "bell", [{
   title: "When you are not looking",
   rows: [{
     id: "notifications", name: "When a session needs you or is done", about: "Only when no window of ADE is in front. It shows the title and the state, never a command", icon: <Icon name="bell" />,
     state: on ? { words: "On", tone: "allowed" } : { words: "Off", tone: "info" },
-    control: <button type="button" className="secondary" data-testid="notifications-toggle" aria-label={on ? "Turn notifications off" : "Turn notifications on"} onClick={() => set(!on)}>{on ? "Turn off" : "Turn on"}</button>,
+    control: <button type="button" className="secondary" data-testid="notifications-toggle" aria-label={on ? "Turn notifications off" : "Turn notifications on"} onClick={() => notifications.set(!on)}>{on ? "Turn off" : "Turn on"}</button>,
   }],
 }]);
 
@@ -241,9 +263,9 @@ const notificationsPage = ([on, set]: ReturnType<typeof useNotifications>): Page
 
 /** The search of the settings finds them by their names. */
 const useAgents = () => useSyncExternalStore(client.subscribeAgents, client.agents);
-const agentsPage = (agents: ReturnType<typeof useAgents>): Page => page("agents", "Agents", "The agents that this server can start.", "bot", [{
-  title: "Agents",
-  rows: (agents ?? []).map((agent): Row => {
+const agentsPage = (rules: Section[], agents: ReturnType<typeof useAgents>, runs: boolean): Page => page("agents", "Agents and approvals", "These settings count for all your computers.", "bot", [...rules, {
+  title: `Agents of ${isMac ? thisComputer : "this computer"}`,
+  rows: !runs ? [] : (agents ?? []).map((agent): Row => {
     const { id, name, icon } = agent;
     const { state, about } = lastWords(agent, getNow());
     return {
@@ -251,16 +273,20 @@ const agentsPage = (agents: ReturnType<typeof useAgents>): Page => page("agents"
       control: <button type="button" className="secondary" data-testid="agent-sign-in" data-value={id} aria-label={`Sign in to ${shown(name)}`} onClick={() => openSignIn(id)}>Sign in</button>,
     };
   }),
-}], <OwnAgents />);
+}], runs && <OwnAgents />);
 function OwnAgents() {
   const server = useServers().find(({ key }) => key === "");
   return server && (
     <section>
+      <h2>Agents of {isMac ? thisComputer : "this computer"}</h2>
       <ServerAgents server={server} again testId="setting" none={<p className="settings-note">This server has no agents yet.</p>} />
       <div className="dialog-actions find-agents"><FindAgents server="" /></div>
     </section>
   );
 }
+
+const projectsPage = (sections: Section[]): Page => page("projects", "Projects", "These settings count for all your computers.", "project", sections);
+const limitsPage = (sections: Section[]): Page => page("limits", "Usage limits", "How much agents may do on each server without you.", "chart", sections);
 
 // Phones
 

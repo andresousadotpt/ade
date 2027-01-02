@@ -4,7 +4,7 @@
 //! has it in its list, its folder is still that copy and not a link, nothing works in it, and it has
 //! no changes that only it holds, unless the user gives them up. Branches and commits always stay.
 
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 use std::os::unix::fs::MetadataExt;
 use std::path::{Path, PathBuf};
 use std::process::Stdio;
@@ -492,6 +492,90 @@ async fn each<const N: usize>(
         entry.pop();
         take(&entry);
     }
+}
+
+// ---- With the sessions that go ----
+
+/// The separate copy of a session that the user wants to delete.
+#[derive(Clone)]
+pub struct OfSession {
+    pub path: String,
+    /// It goes with the session. Otherwise another session still uses it.
+    pub goes: bool,
+    /// Why it can't go, for the user.
+    pub stays: Option<String>,
+}
+
+/// The copies of these sessions, by the id of the session. One that is gone already isn't there.
+pub async fn of_sessions(
+    agents: &Agents,
+    ids: &HashSet<String>,
+) -> Result<HashMap<String, OfSession>> {
+    let mut copies = listed(agents).await?;
+    copies.retain(|copy| is_linked_copy(&copy.top));
+    let places: Vec<(String, PathBuf)> = {
+        let sessions = agents.store.sessions();
+        let sessions = sessions.borrow();
+        let places = sessions.iter().filter_map(|(id, entry)| {
+            let folder = entry.session.folder.as_ref()?;
+            Some((id.clone(), PathBuf::from(folder)))
+        });
+        places.collect()
+    };
+    let room = Semaphore::new(MAX_LOOKS);
+    let found = futures_util::future::join_all(copies.iter().map(async |copy| {
+        let inside = places
+            .iter()
+            .filter(|(_, folder)| folder.starts_with(&copy.top));
+        let (go, others): (Vec<_>, Vec<_>) = inside.partition(|(id, _)| ids.contains(id));
+        if go.is_empty() {
+            return Vec::new();
+        }
+        let goes = others.is_empty();
+        let stays = match goes {
+            true => {
+                let _room = room.acquire().await;
+                why_it_stays(agents, &copy.top).await
+            }
+            false => None,
+        };
+        let about = OfSession {
+            path: copy.top.to_string_lossy().into_owned(),
+            goes: goes && stays.is_none(),
+            stays,
+        };
+        go.into_iter()
+            .map(|(id, _)| (id.clone(), about.clone()))
+            .collect()
+    }))
+    .await;
+    Ok(found.into_iter().flatten().collect())
+}
+
+/// What the user reads before anything is tried. `remove` looks at all of this again.
+async fn why_it_stays(agents: &Agents, top: &Path) -> Option<String> {
+    let why = if agents.in_use.has_terminal(top) {
+        "A terminal is open in its copy"
+    } else if agents.in_use.has_command(top) {
+        "A command still runs in its copy"
+    } else {
+        let Some(look) = look(top).await else {
+            return Some("Git gave no answer about its copy".to_owned());
+        };
+        match (&look.lost, look.loose_commits) {
+            _ if look.locked => "Git has a lock on its copy",
+            (None, _) | (_, None) => "Git gave no answer about its copy",
+            (Some(Lost { files: 0, .. }), Some(false)) => return None,
+            (Some(Lost { files: 0, .. }), Some(true)) => {
+                "Its copy has commits that are on no branch"
+            }
+            (Some(Lost { files: 1, .. }), _) => "1 file in its copy is not committed",
+            (Some(Lost { files, .. }), _) => {
+                return Some(format!("{files} files in its copy are not committed"));
+            }
+        }
+    };
+    Some(why.to_owned())
 }
 
 // ---- Deleting ----

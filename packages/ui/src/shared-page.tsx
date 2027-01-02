@@ -1,13 +1,17 @@
 import type { BackupState, Server } from "@ade/client";
 import { useCallback, useEffect, useRef, useState, useSyncExternalStore } from "react";
+import { openAdd } from "./app.ts";
 import { FEW, few, nameWithKey } from "./backup-names.ts";
 import { getNow, subscribeNow } from "./clock.ts";
+import { useClashes } from "./compare.tsx";
 import { client, useSelf } from "./core.ts";
 import { KitDialog } from "./kit-dialog.tsx";
 import { Icon } from "./icons.tsx";
 import { PageView, SectionView, shown, words, type Row } from "./page.tsx";
 import { RepositoryDialog } from "./repository-dialog.tsx";
 import { RestoreDialog } from "./restore-dialog.tsx";
+import { SyncChoice, syncWords } from "./sync-choice.tsx";
+import { useSyncedNames } from "./synced.ts";
 import { clientsOf, copyWords, isClient, keyWords, seenWords, serverName } from "./server-words.ts";
 import { list, whenWords } from "./variables.ts";
 
@@ -89,6 +93,11 @@ export function SharedPage({ servers, remove }: { servers: Server[]; remove: (se
       ...(controllers.includes(server) ? { control: <button type="button" className="secondary" data-testid="copy-remove" aria-label={`Remove ${serverName(server)}`} onClick={() => remove(server)}>Remove</button> } : {}),
     };
   });
+  const clashes = useClashes(now);
+  const settings: Row[] = [
+    ...clashes.rows,
+    { id: "kept-here", name: "Settings kept on each computer", about: "Anything that doesn't affect other computers, such as text size and notifications", icon: <Icon name="settings" />, state: { words: syncWords(useSyncedNames()), tone: "info" }, control: <SyncChoice>Choose what to sync</SyncChoice> },
+  ];
   const { kit, repository } = state ?? {};
   const first = "Make a recovery kit first";
   const backup: Row[] = !state ? [] : [
@@ -141,11 +150,13 @@ export function SharedPage({ servers, remove }: { servers: Server[]; remove: (se
   );
   return (
     <>
-      <PageView name="Shared settings" about={several ? "Every computer has a full copy, so you can remove any of them and lose no settings." : "Every computer that you add gets a full copy of the settings."} testId="shared-page">
+      <PageView name="Shared settings" about={several ? "Every computer has a full copy, so you can remove any of them and lose no settings." : "Every computer that you add gets a full copy of the settings."} testId="shared-page"
+        action={<button type="button" className="primary with-icon" data-testid="server-add" onClick={() => openAdd("choose")}><Icon name="plus" />Add server</button>}>
         <SectionView section={{
           title: "Copies", rows: copies,
           note: <p className="settings-note">{several ? "You can change settings from any computer. Each server decides itself which apps may use it." : "This is the only copy. A second computer or a backup keeps your settings when this one is gone."}</p>,
         }} />
+        <SectionView section={{ title: "Settings", rows: settings }} />
         <SectionView section={{
           title: "Backup", rows: backup,
           note: (
@@ -161,6 +172,7 @@ export function SharedPage({ servers, remove }: { servers: Server[]; remove: (se
           ),
         }} />
       </PageView>
+      {clashes.dialog}
       {state && open === "kit" && <KitDialog state={state} close={close} finish={finish} />}
       {state && open === "repository" && <RepositoryDialog state={state} close={close} finish={finish} />}
       {state && open === "restore" && <RestoreDialog state={state} close={close} finish={finish} />}

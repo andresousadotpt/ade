@@ -83,7 +83,7 @@ export function addUp(parts: readonly Usage[]): All {
 // Numbers
 
 /** The currency with the most, which is the one that the chart can show. */
-export const mainCurrency = ({ costs }: Sum): string | undefined => costs.reduce<Sum["costs"][number] | undefined>((most, cost) => (most && most.amount >= cost.amount ? most : cost), undefined)?.currency;
+export const mainCurrency = ({ costs }: Pick<Sum, "costs">): string | undefined => costs.reduce<Sum["costs"][number] | undefined>((most, cost) => (most && most.amount >= cost.amount ? most : cost), undefined)?.currency;
 /** What a bar or a line is worth. Null: not reported. */
 export function valueOf(sum: Sum, metric: Metric, currency: string | undefined): number | null {
   if (metric === "time") return sum.ms;

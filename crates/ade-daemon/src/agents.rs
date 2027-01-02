@@ -37,7 +37,7 @@ use crate::schedules::Alone;
 use crate::store::{self, NewSession, Store, Work};
 use crate::transcript::Transcript;
 use crate::variables::Variables;
-use crate::{branch, environment, files, log, project, worktrees};
+use crate::{branch, environment, files, log, project, rules, worktrees};
 
 /// How many agents may run at the same time.
 const MAX_PROCESSES: usize = 4;
@@ -240,6 +240,8 @@ pub struct Agents {
     pub alone: Arc<Alone>,
     /// The agents that work for another one now.
     pub helping: Arc<Helping>,
+    /// What all servers of the group agreed on.
+    pub rules: rules::Current,
     /// How each agent went the last time.
     pub last_uses: Arc<LastUses>,
     /// The process of each agent that runs.
@@ -361,6 +363,7 @@ impl Agents {
             links: OnceLock::new(),
             alone: Arc::default(),
             helping: Arc::default(),
+            rules: rules::Current::default(),
             room: Arc::new(Semaphore::new(MAX_PROCESSES)),
             contacts: Mutex::default(),
             claims: Mutex::default(),
@@ -525,7 +528,12 @@ impl Agents {
         {
             return Ok(Err(problem));
         }
-        if task.begun.permission == Permission::Edits {
+        let mut begun = task.begun;
+        // The app sees it in the session.
+        if self.rules.get().always_ask {
+            begun.permission = Permission::Ask;
+        }
+        if begun.permission == Permission::Edits {
             if !task.worktree {
                 return Ok(Err(EDITS_NEED_A_COPY.to_owned()));
             }
@@ -571,7 +579,7 @@ impl Agents {
             link: None,
             asker: task.begin.as_ref().map(|begin| begin.asker.clone()),
             schedule: task.schedule,
-            begun: task.begun,
+            begun,
             folder,
             worktree: task.worktree,
             branch: None,

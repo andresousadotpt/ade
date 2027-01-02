@@ -211,8 +211,8 @@ pub fn is_for_phones(text: &str) -> bool {
     }
     serde_json::from_str::<Kind<'_>>(text).is_ok_and(|one| {
         [
-            "ready", "events", "reset", "session", "waiting", "turn", "options", "commands",
-            "error", "pong", "problems",
+            "ready", "events", "reset", "session", "gone", "waiting", "turn", "options",
+            "commands", "error", "pong", "problems",
         ]
         .contains(&&*one.kind)
     })
@@ -281,6 +281,10 @@ pub enum ToApp {
     },
     Session {
         session: Box<Session>,
+    },
+    /// The user deleted these sessions.
+    Gone {
+        session_ids: Vec<String>,
     },
     /// The options of a session are not what they were.
     Options {
@@ -1232,6 +1236,7 @@ async fn send_loop(
         next = Next::WhenWoken;
         // Terminals first: typing must not wait for chat.
         sender.send_terminals(&mut next).await?;
+        sender.send_gone(&commits).await?;
         sender.send_events(&mut commits, &mut next).await?;
         sender.send_options(&commits).await?;
         sender.send_turns(&commits, &mut next).await?;
@@ -1494,6 +1499,29 @@ impl Sender<'_> {
             send(self.sink, &waiting).await?;
         }
         Ok(())
+    }
+
+    /// Before anything else about sessions, so that nobody asks for one that is deleted.
+    async fn send_gone(
+        &mut self,
+        commits: &tokio::sync::watch::Receiver<store::Sessions>,
+    ) -> Result<()> {
+        let gone: Vec<_> = {
+            let there = commits.borrow();
+            let known = self.announced.keys();
+            known
+                .filter(|id| !there.contains_key(*id))
+                .cloned()
+                .collect()
+        };
+        if gone.is_empty() {
+            return Ok(());
+        }
+        for id in &gone {
+            self.announced.remove(id);
+            self.subscriptions.remove(id);
+        }
+        send(self.sink, &ToApp::Gone { session_ids: gone }).await
     }
 
     async fn send_sessions(

@@ -132,6 +132,7 @@ pub async fn work(
     let allowed = level == Level::Full && !start.from.guarded;
     let program = agents.program(&wanted.id).filter(|p| p.ask_mode.is_some());
     let program = program.ok_or("There is no such agent. Call list_agents")?;
+    agents.no_helpers().await?;
     let (session, begins) = match &wanted.helper {
         Some(session) => again(app, from, key, &start, &wanted, session).await?,
         None => {

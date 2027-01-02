@@ -130,15 +130,15 @@ try {
   await page.click(id("rail-settings"));
   await page.locator(id("settings")).waitFor();
   check("the tools of the session are away", (await page.locator(id("open-files")).count()) === 0);
-  for (const name of ["appearance", "shortcuts", "notifications", "agents", "phones", "about", "computer"]) {
+  for (const name of ["appearance", "shortcuts", "notifications", "phones", "agents", "projects", "limits", "about", "computer"]) {
     await page.click(id(`settings-${name}`));
-    await until(`the page ${name} has something in it`, async () => (await page.locator(id(`settings-${name}`)).getAttribute("aria-current")) !== null && (await page.locator(`${id("settings-page")} :is(${id("setting")}, ${id("phones")})`).count()) > 0);
+    await until(`the page ${name} has something in it`, async () => (await page.locator(id(`settings-${name}`)).getAttribute("aria-current")) !== null && (await page.locator(`${id("settings-page")} :is(${id("setting")}, ${id("phones")}, ${id("project")})`).count()) > 0);
   }
   await page.click(id("settings-agents"));
   await until("the agent that worked is ready", async () => (await textOf(page, `${id("setting")}[data-setting="agent-pretend"]`)).includes("Ready"));
   await shot(page, "agents");
   await page.fill(id("settings-search"), "pretend");
-  await until("the search finds it once", async () => (await page.locator(`${id("setting")}[data-setting="agent-pretend"]`).count()) === 1 && (await textOf(page, `${id("settings-page")} header`)).includes("1 setting found"));
+  await until("the search finds it, and how its sessions begin", async () => (await page.locator(`${id("setting")}:is([data-setting="agent-pretend"], [data-setting="begin-pretend"])`).count()) === 2 && (await textOf(page, `${id("settings-page")} header`)).includes("2 settings found"));
   await page.keyboard.press("Escape");
   await page.click(id("find-agents"));
   await until("more of them are in the Marketplace", async () => (await page.locator(id("market-agents-page")).count()) === 1);

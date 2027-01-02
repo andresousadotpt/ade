@@ -53,7 +53,7 @@ use crate::http::Failure;
 use crate::phones::clean_name;
 use crate::secret::Secret;
 use crate::store::{Store, now_ms};
-use crate::{hex, log as note, unhex};
+use crate::{hex, log as note, rules, unhex};
 
 const KEY_FILE: &str = "machine.key";
 /// How often machines look for news without a reason.
@@ -892,7 +892,10 @@ impl State {
             return Ok((json!(right), yes));
         }
         match item.strip_prefix(SETTING) {
-            Some(name) if !name.is_empty() => Ok((content, None)),
+            Some(name) if !name.is_empty() => {
+                rules::check(item, &content)?;
+                Ok((content, None))
+            }
             _ => Err("ADE does not know this kind of setting".to_owned()),
         }
     }

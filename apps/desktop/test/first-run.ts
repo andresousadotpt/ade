@@ -148,7 +148,12 @@ try {
   await until("a variable goes to the other server", async () => (await hetzner.ask<{ variables: { name: string }[] }>("GET", "/variables")).variables.some(({ name }) => name === "REGION"), 20_000);
   await page.click(id("rail-settings"));
   await page.waitForSelector(id("settings-computer"));
-  check("Settings has no agents and no phones of this computer", (await count(page, id("settings-agents"))) === 0 && (await count(page, id("settings-phones"))) === 0);
+  check("Settings has no phones of this computer", (await count(page, id("settings-phones"))) === 0);
+  await page.click(id("settings-agents"));
+  await page.waitForSelector(id("edits-toggle"));
+  check("and the shared rules, but no agents of this computer", (await count(page, id("find-agents"))) === 0);
+  await page.click(id("settings-computer"));
+  await page.waitForSelector(id("role-switch"));
   await shot(page, "12-settings");
 
   // The other one runs no agents any more. It has to reach this one to say so

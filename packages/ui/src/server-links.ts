@@ -1,4 +1,4 @@
-import type { Access, AllowedCommand, Level, LinkProject, Links, Server, Shared, WaitingAccess } from "@ade/client";
+import type { Access, AllowedCommand, Level, LinkProject, Links, Server, WaitingAccess } from "@ade/client";
 import { showHidden } from "./hidden-characters.ts";
 import { list } from "./variables.ts";
 
@@ -57,7 +57,7 @@ export type MapLink = {
 };
 
 /** All links between these servers. A server that answers knows best what leads to it. */
-export function linksOf(servers: readonly Pick<Server, "id">[], items: Shared["items"], looks: ReadonlyMap<string, LinkLook>): MapLink[] {
+export function linksOf(servers: readonly Pick<Server, "id">[], items: readonly { item: string; content: unknown }[] | undefined, looks: ReadonlyMap<string, LinkLook>): MapLink[] {
   const ids = new Set(servers.map(({ id }) => id));
   const links: MapLink[] = [];
   /** By both servers: what the group has written down. */

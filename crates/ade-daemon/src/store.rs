@@ -24,6 +24,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::{oneshot, watch};
 
 use crate::backup;
+use crate::clean;
 use crate::git;
 use crate::log;
 use crate::model::{
@@ -169,6 +170,11 @@ CREATE TABLE IF NOT EXISTS copies (
     path    TEXT PRIMARY KEY,
     project TEXT NOT NULL,
     session TEXT
+);
+-- The highest number that a deleted session had, so that no other one gets it again.
+CREATE TABLE IF NOT EXISTS gone_sessions (
+    one INTEGER PRIMARY KEY CHECK (one = 1),
+    num INTEGER NOT NULL
 );
 -- Connected phones. key_hash is the SHA-256 of the key, which only the phone has.
 CREATE TABLE IF NOT EXISTS phones (
@@ -579,6 +585,8 @@ struct Append {
 )]
 enum Job {
     Append(Append),
+    /// A session and its helpers, which the user has settled.
+    Remove(Vec<String>, oneshot::Sender<Result<bool>>),
     /// Anything that is not part of a session.
     Other(Other),
 }
@@ -706,6 +714,35 @@ impl Store {
         Ok(answer)
     }
 
+    /// Deletes an agent's session and its helpers, when it is settled and nothing of it works. Says
+    /// whether they are gone.
+    pub async fn remove(&self, family: Vec<String>) -> Result<bool> {
+        let (reply, answer) = oneshot::channel();
+        self.writer
+            .try_send(Job::Remove(family, reply))
+            .map_err(|_| anyhow!("the server is too busy to save this"))?;
+        answer.await?
+    }
+
+    /// Makes the database smaller when much of it is empty. It takes long when it is large, and
+    /// nothing is saved meanwhile. So it waits for another time when something works.
+    pub async fn give_back_room(&self) -> Result<()> {
+        let sessions = self.sessions();
+        let works = move || {
+            let sessions = sessions.borrow();
+            sessions.values().any(|e| e.session.status != Status::Done)
+        };
+        let given = self.write(move |conn| {
+            let count = |what| conn.pragma_query_value(None, what, |row| row.get::<_, i64>(0));
+            let (all, free) = (count("page_count")?, count("freelist_count")?);
+            if free * 4 > all && !works() {
+                conn.execute_batch("VACUUM; PRAGMA wal_checkpoint(TRUNCATE);")?;
+            }
+            Ok(())
+        })?;
+        given.await?
+    }
+
     /// Runs `work` with a read connection, away from the async threads.
     pub async fn read<T: Send + 'static>(
         self: &Arc<Self>,
@@ -763,7 +800,12 @@ fn write_loop(
                 work(&conn);
                 continue;
             }
+            Job::Remove(family, reply) => {
+                let _ = reply.send(remove(&mut conn, &mut sessions, publish, &family));
+                continue;
+            }
         };
+        let mut removes = Vec::new();
         let mut others = Vec::new();
         let deadline = last_commit.map(|at| at + GROUP);
         loop {
@@ -773,6 +815,7 @@ fn write_loop(
             match jobs.recv_timeout(wait) {
                 Ok(Job::Append(job)) => add_to_batch(&mut batch, job),
                 Ok(Job::Other(work)) => others.push(work),
+                Ok(Job::Remove(family, reply)) => removes.push((family, reply)),
                 Err(RecvTimeoutError::Timeout | RecvTimeoutError::Disconnected) => break,
             }
             if batch.len() >= 1024 {
@@ -809,7 +852,56 @@ fn write_loop(
         for work in others {
             work(&conn);
         }
+        for (family, reply) in removes {
+            let _ = reply.send(remove(&mut conn, &mut sessions, publish, &family));
+        }
     }
+}
+
+/// Everything of these sessions, in one transaction. What they used stays for the page Usage.
+fn remove(
+    conn: &mut Connection,
+    sessions: &mut Sessions,
+    publish: &watch::Sender<Sessions>,
+    family: &[String],
+) -> Result<bool> {
+    // Here and not before, because only this thread knows the last state.
+    if !clean::is_over(sessions, family) {
+        return Ok(false);
+    }
+    let tx = conn.transaction()?;
+    for id in family {
+        let num = sessions[id].num;
+        for table in [
+            "events",
+            "rows",
+            "outputs",
+            "live",
+            "turns",
+            "image_uses",
+            "usage_costs",
+        ] {
+            tx.execute(&format!("DELETE FROM {table} WHERE session = ?1"), [num])?;
+        }
+        tx.execute("DELETE FROM sessions WHERE num = ?1", [num])?;
+        tx.execute("DELETE FROM link_sessions WHERE session = ?1", [id])?;
+        tx.execute("UPDATE copies SET session = NULL WHERE session = ?1", [id])?;
+        tx.execute(
+            "INSERT INTO gone_sessions VALUES (1, ?1)
+             ON CONFLICT (one) DO UPDATE SET num = MAX(num, excluded.num)",
+            [num],
+        )?;
+    }
+    tx.commit()?;
+    for id in family {
+        sessions.remove(id);
+    }
+    publish.send_modify(|state| {
+        for id in family {
+            state.remove(id);
+        }
+    });
+    Ok(true)
 }
 
 /// Brings an older database up to date.
@@ -1001,7 +1093,11 @@ fn create_session(
     changed: &Sessions,
 ) -> Result<Entry> {
     let used = sessions.values().chain(changed.values()).map(|e| e.num);
-    let num = used.max().unwrap_or(0) + 1;
+    let gone = conn
+        .prepare_cached("SELECT num FROM gone_sessions")?
+        .query_row([], |row| row.get(0))
+        .optional()?;
+    let num = used.max().max(gone).unwrap_or(0) + 1;
     conn.execute(
         "INSERT INTO live (session, folder, base, chosen, project_key, tool_server, own_title)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",

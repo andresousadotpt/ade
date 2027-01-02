@@ -1,7 +1,8 @@
 import type { ProjectFolder } from "@ade/client";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { AgentIcon } from "../src/agent-icon.tsx";
-import { pickOption, useAgentOptions } from "../src/agent-options.ts";
+import { pickOption } from "../src/agent-choices.ts";
+import { useAgentOptions } from "../src/agent-options.ts";
 import { AttachButtons, Attached, useAttachments } from "../src/attach.tsx";
 import { attach, detach, readyToSend, uploadAgain } from "../src/attachments.ts";
 import { client, useServers } from "../src/core.ts";

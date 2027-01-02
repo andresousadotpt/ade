@@ -2,7 +2,7 @@ import type { Agent, AgentOption } from "@ade/client";
 import { useEffect, useState, useSyncExternalStore, type KeyboardEvent, type ReactNode } from "react";
 import { AgentIcon } from "./agent-icon.tsx";
 import { client, entry } from "./core.ts";
-import { fits, getFavourites, isFavourite, shownModels, subscribeFavourites, toggleFavourite, type Model } from "./favourite-models.ts";
+import { favourites, fits, isFavourite, shownModels, toggleFavourite, type Model } from "./favourite-models.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { Menu } from "./menu.tsx";
@@ -65,7 +65,7 @@ function useOffers(server: string, agents: Agent[] | undefined): Map<string, Age
 }
 
 function Picker({ agent, options, agents, server, pickAgent, pick, signIn, leave, close }: Props & { close: () => void }) {
-  useSyncExternalStore(subscribeFavourites, getFavourites);
+  useSyncExternalStore(favourites.subscribe, favourites.get);
   const offers = useOffers(server, agents);
   const [tab, setTab] = useState(agent?.id);
   const [query, setQuery] = useState("");

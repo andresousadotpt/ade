@@ -16,7 +16,7 @@ use super::{
 use crate::agents::{Task, lock};
 use crate::git::{self, Git};
 use crate::model::{Action, Allowed, Begun, Level, OfSchedule, Row, RowBody, Status};
-use crate::store::{read_live, read_rows};
+use crate::store::{now_ms, read_live, read_rows};
 use crate::{App, copies, helpers, log, setups};
 
 /// Of a session, the newest rows. The reason of its end is in them.
@@ -57,7 +57,7 @@ struct Begins {
     /// How much of its day is left.
     left: i64,
     /// Why it doesn't start any more.
-    skipped: Option<&'static str>,
+    skipped: Option<String>,
 }
 
 /// Does the run with this number, which is noted already.
@@ -169,6 +169,7 @@ async fn work(
 
 async fn read(app: &App, num: i64) -> Result<Option<Begins>> {
     let now = app.schedules.now();
+    let limits = app.agents.rules.get().limits;
     let read = app.store.read(move |conn| {
         let id: Option<String> = conn
             .query_row(
@@ -200,12 +201,18 @@ async fn read(app: &App, num: i64) -> Result<Option<Begins>> {
             |row| row.get(0),
         )?;
         let is_over = schedule.ends.is_some_and(|ends| now >= ends);
+        let reached = match by_hand {
+            true => None,
+            false => limits.reached(conn, now_ms())?,
+        };
         let skipped = match by_hand {
             true => None,
-            false if is_over => Some("The schedule ended while this waited for a place"),
-            false if paused => Some("The schedule was paused while this waited for a place"),
-            false if left <= 0 => Some("The minutes of the day were used up"),
-            false => None,
+            false if is_over => Some("The schedule ended while this waited for a place".to_owned()),
+            false if paused => {
+                Some("The schedule was paused while this waited for a place".to_owned())
+            }
+            false if left <= 0 => Some("The minutes of the day were used up".to_owned()),
+            false => reached,
         };
         let before = last_run(conn, &id)?.map(|run| run.note);
         Ok(Some(Begins {
@@ -271,7 +278,7 @@ async fn begin(
 }
 
 /// It waited for a place, and then it had no reason to start any more.
-async fn skip(app: &App, num: i64, why: &'static str) -> Result<()> {
+async fn skip(app: &App, num: i64, why: String) -> Result<()> {
     write(app, move |conn| {
         conn.execute(
             "UPDATE schedule_runs SET state = 'skipped', note = ?2, began = NULL WHERE num = ?1",

@@ -43,7 +43,8 @@ impl Images {
         Ok(images)
     }
 
-    async fn clean(&self) -> Result<()> {
+    /// Deletes the files that no session shows any more, a day after they came.
+    pub async fn clean(&self) -> Result<()> {
         let waiting: HashSet<String> = {
             let sessions = self.store.sessions();
             let sessions = sessions.borrow();

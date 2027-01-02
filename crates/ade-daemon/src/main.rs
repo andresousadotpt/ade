@@ -8,6 +8,7 @@ mod backup;
 mod branch;
 mod changes;
 mod checks;
+mod clean;
 mod codehosts;
 mod comments;
 mod connected;
@@ -50,6 +51,7 @@ mod project;
 mod projects;
 mod push;
 mod questions;
+mod rules;
 mod run;
 mod schedules;
 mod search;
@@ -484,6 +486,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
         tasks.clone(),
         stop.clone(),
     )?;
+    rules::load(&agents, &shared).await?;
     let links = Links::new(&args.data, Arc::clone(&shared), Arc::clone(&store))?;
     links.know_copies().await?;
     let links = Arc::new(links);
@@ -555,6 +558,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
     }
     app.tasks.spawn(Arc::clone(&app.shared).run());
     app.tasks.spawn(spread::run(Arc::clone(&app)));
+    app.tasks.spawn(rules::run(Arc::clone(&app)));
     branch::clear(&app.data);
     app.tasks.spawn(backup::run(Arc::clone(&app)));
     app.tasks.spawn(schedules::run(Arc::clone(&app)));

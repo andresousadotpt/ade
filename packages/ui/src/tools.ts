@@ -1,9 +1,10 @@
 // The panel beside the chat: which tool each session had open, and how wide the panel is.
 
+import { keptSetting } from "./kept-setting.ts";
+
 export type Tool = "changes" | "terminal" | "files";
 
 const OPEN = "ade:changes-open";
-const WIDTH = "ade:side-width";
 const MAX_REMEMBERED = 100;
 export const WIDTHS = { least: 280, normal: 472, most: 1_600 };
 
@@ -41,5 +42,4 @@ function saveTools(): void {
 }
 
 export const clampWidth = (width: number): number => Math.round(Math.min(WIDTHS.most, Math.max(WIDTHS.least, width)));
-export const savedWidth = (): number => clampWidth(Number(localStorage.getItem(WIDTH)) || WIDTHS.normal);
-export const saveWidth = (width: number): void => localStorage.setItem(WIDTH, String(width));
+export const sideWidth = keptSetting<number>("ade:side-width", (saved) => clampWidth(Number(saved) || WIDTHS.normal), String);

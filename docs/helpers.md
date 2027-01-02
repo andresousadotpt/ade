@@ -59,7 +59,7 @@ Arguments: `title`, `task`, `agent?`, `model?`, `server?`, `project?`, `helper?`
 | The same, with that time | 24 hours |
 | New tasks for helpers in an hour, for each session | 30, together with commands |
 
-A server runs 4 agents at a time. When there is no room, the start ends with that answer. So an asker with 3 helpers on its own server takes all places. When a server starts again, its counts for the hour begin again.
+A server runs 4 agents at a time. When there is no room, the start ends with that answer. So an asker with 3 helpers on its own server takes all places. When it has reached a [usage limit](settings.md#usage-limits), no helper starts there, and the agent hears why. When a server starts again, its counts for the hour begin again.
 
 ## Stop
 

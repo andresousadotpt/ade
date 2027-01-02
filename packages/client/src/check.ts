@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { Processes, Tailnet, Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, AskedTool, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
+import type { Used, Cleaned, Cleanup, Processes, Tailnet, Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, AskedTool, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -157,7 +157,7 @@ export const readVariables = checked<Variables>("its variables", shape({ variabl
 
 const machine = shape({ id: text, name: text, addresses: listOf(text), lastSeen: nullOr(number), lastChange: nullOr(number), missing: nullOr(number), problem: nullOr(text), control: flag, client: maybe(flag), host: maybe(text), recipient: maybe(text) });
 const linkProjects = nullOr(distinct(shape({ id: text, name: text })));
-export const readShared = checked<Shared>("its group", shape({ me: text, machines: distinct(machine), door: nullOr(number), removedBy: nullOr(text), variables: optional(listOf(shape({ id: text, machine: text, at: number }))), removed: optional(distinct(shape({ id: text, name: text, at: number }))), items: optional(listOf(shape({ item: text }))), waiting: optional(listOf(shape({ from: text, level: text, projects: linkProjects, now: shape({ level: text, projects: linkProjects }), by: text }))) }));
+export const readShared = checked<Shared>("its group", shape({ me: text, machines: distinct(machine), door: nullOr(number), removedBy: nullOr(text), variables: optional(listOf(shape({ id: text, machine: text, at: number }))), removed: optional(distinct(shape({ id: text, name: text, at: number }))), items: optional(listOf(shape({ item: text, by: text, at: number, others: listOf(shape({ by: text, at: number })) }))), waiting: optional(listOf(shape({ from: text, level: text, projects: linkProjects, now: shape({ level: text, projects: linkProjects }), by: text }))) }));
 export const readLinks = checked<Links>("its links", shape({ links: listOf(shape({ from: text, level: text, projects: linkProjects, lastUsed: nullOr(number), commands: listOf(shape({ project: text, command: text, folder: text })) })), projects: distinct(shape({ id: text, name: text })) }));
 /** What a phone hears of the group. In the place of the rest there is nothing. */
 const readNames = checked<Pick<Shared, "me"> & { machines: Pick<Shared["machines"][number], "id" | "name" | "lastSeen" | "client">[] }>("its group", shape({ me: text, machines: distinct(shape({ id: text, name: text, lastSeen: nullOr(number), client: maybe(flag) })) }));
@@ -278,6 +278,11 @@ const copies: Check = (value) => listOf(copy)(value) && new Set((value as { path
 export const readComputer = checked<Computer>("the separate copies", shape({ data: text, dataBytes: nullOr(number), worktrees: text, copies }));
 export const readSpace = checked<CopiesSpace>("the space of the copies", shape({ count: number, bytes: nullOr(number) }));
 
+const staying = listOf(shape({ id: text, title: text, why: text }));
+export const readCleanup = checked<Cleanup>("the settled sessions", shape({ settled: number, go: listOf(shape({ id: text, title: text, copy: flag })), stay: staying }));
+export const readUsed = checked<Used>("what was used", shape({ ms: number, costs: listOf(shape({ currency: text, amount: number })), reached: nullOr(text) }));
+export const readCleaned = checked<Cleaned>("what it deleted", shape({ gone: listOf(text), stay: staying }));
+
 /** A server has at most two now. */
 const MOST_PROBLEMS = 10;
 const diskProblem = shape({ id: text, kind: oneOf("disk"), level: oneOf("warning", "urgent"), since: number, free: number, total: number, holds: listOf(oneOf("data", "copies")) });
@@ -290,6 +295,7 @@ const isMessage = shape({ type: text });
 const MESSAGES = new Map<string, Check>(Object.entries({
   ready: shape({ sessions, problems: optional(Array.isArray) }),
   problems: shape({ problems: Array.isArray }),
+  gone: shape({ sessionIds: listOf(text) }),
   session: shape({ session }),
   events: shape({ sessionId: text, events: listOf(event) }),
   reset: shape({ sessionId: text }),

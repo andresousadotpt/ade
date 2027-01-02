@@ -5,6 +5,7 @@ import { getNow, subscribeNow } from "./clock.ts";
 import { useServer } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
+import { colourOf, subscribeColours } from "./project-colours.ts";
 import { badge, counts, needsUser, statusOf } from "./session-list.ts";
 import { awayStatus, serverName } from "./server-words.ts";
 
@@ -21,11 +22,17 @@ export const Status = memo(function Status({ session }: { session: Session }) {
   return <span className={`status with-icon ${needsUser(session) ? "needs_you" : session.status}`}><Icon name={statusOf(session, 0).icon} size={14} />{words}</span>;
 }, (a, b) => same(a.session, b.session));
 
+/** Drawn again when the user gives the project another colour. */
+function useBadge(project: string): ReturnType<typeof badge> {
+  useSyncExternalStore(subscribeColours, () => colourOf(project));
+  return badge(project);
+}
+
 /** One session in the list of the desktop or the phone. */
 export const SessionRow = memo(function SessionRow({ session, open, pick, helpers = 0 }: { session: Session; open: boolean; pick: (id: string) => void; /** How many agents work for it now. */ helpers?: number }) {
   const server = useServer(session.id);
   const agent = useAgent(session.agent, session.id);
-  const { letters, colour } = badge(session.project);
+  const { letters, colour } = useBadge(session.project);
   const { changes } = session;
   return (
     <button type="button" className={`session ${session.settled ? "settled" : needsUser(session) ? "needs_you" : session.status}`} data-testid={`session-${session.id}`} aria-current={open || undefined} onClick={() => pick(session.id)}>

@@ -8,7 +8,7 @@ Built on 1 January 2027, and tested with the pretend agent and with a made-up ye
 
 Different from the mockups:
 
-- **No limits of your plan.** The messages for them are still a draft in ACP.
+- **No limits of your plan.** The messages for them are still a draft in ACP. Your own limits are in [Settings](settings.md#usage-limits).
 - The chart can also show tokens and time, and the lists are a table with all numbers.
 - **The picture is shown before it is saved,** with a switch for the names of projects and one for the names of servers. Both are off at first.
 

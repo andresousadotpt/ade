@@ -1,10 +1,10 @@
 import type { Cache } from "./cache.ts";
-import { readProcesses, readTailnet, knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readAsked, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
+import { readUsed, readCleaned, readCleanup, readProcesses, readTailnet, knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readAsked, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { Processes, CopiesSpace, Problem, Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, AskedTool, ToolPlace, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { Used, Cleaned, Cleanup, Processes, CopiesSpace, Problem, Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, AskedTool, ToolPlace, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -245,6 +245,8 @@ export class AdeClient {
   #requestsChanged = false;
   #requestListeners = new Set<Listener>();
 
+  /** Sessions that the user deleted. */
+  #gone = new Set<string>();
   /** Warm sessions, oldest use first. */
   #views = new Map<string, SessionView>();
   #active: SessionView | undefined;
@@ -295,6 +297,7 @@ export class AdeClient {
     if (!this.#prefix) return message;
     if (message.type === "ready") return { ...message, sessions: message.sessions.map((session) => this.#own(session)) };
     if (message.type === "session") return { ...message, session: this.#own(message.session) };
+    if (message.type === "gone") return { ...message, sessionIds: message.sessionIds.map((id) => this.#in(id)) };
     return "sessionId" in message && message.sessionId !== undefined ? { ...message, sessionId: this.#in(message.sessionId) } : message;
   }
   #send(message: ClientMessage): boolean {
@@ -1053,6 +1056,17 @@ export class AdeClient {
     const computer = readComputer(await this.#look("/computer"));
     return { ...computer, copies: computer.copies.map((copy) => ({ ...copy, sessionId: copy.sessionId === null ? null : this.#in(copy.sessionId) })) };
   };
+  /** What a clean-up would delete now, of settled sessions that nothing happened in for so many days. 0: all of them. */
+  cleanup = async (days: 0 | 7 | 30 | 90): Promise<Cleanup> => {
+    const { settled, go, stay } = readCleanup(await this.#look(`/cleanup?days=${days}`));
+    const own = <T extends { id: string }>(all: T[]) => all.map((one) => ({ ...one, id: this.#in(one.id) }));
+    return { settled, go: own(go), stay: own(stay) };
+  };
+  /** Deletes only these, and only when they can still go. */
+  cleanUp = async (ids: string[]): Promise<Cleaned> => {
+    const { gone, stay } = readCleaned(await this.#post("/cleanup", { ids: ids.map((id) => this.#out(id)) }));
+    return { gone: gone.map((id) => this.#in(id)), stay: stay.map((one) => ({ ...one, id: this.#in(one.id) })) };
+  };
   copiesSpace = async (): Promise<CopiesSpace> => readSpace(await this.#look("/copies/space"));
   /** Deletes a separate copy. With `lose`, also when that loses changes. */
   removeCopy = (path: string, lose: boolean): Promise<unknown> => this.#post("/copies/remove", { path, lose });
@@ -1128,6 +1142,10 @@ export class AdeClient {
   join = (invitation: string, name: string, control: boolean): Promise<unknown> => this.#post("/shared/join", { invitation, name, control });
   /** The name counts for all. The addresses of another computer count only here. */
   setMachine = (machine: string, name: string, addresses: string[]): Promise<unknown> => this.#post("/shared/items", { item: `machine/${machine}`, content: { name, addresses } });
+  /** What counts for the limits of use on this server. */
+  used = async (): Promise<Used> => readUsed(await this.#look("/limits"));
+  /** A setting that all computers of the group share, such as `app/text-size`. Null takes it away. */
+  setShared = (name: string, content: unknown): Promise<unknown> => this.#post("/shared/items", { item: `setting/${name}`, content });
   setControl = (machine: string, allowed: boolean): Promise<unknown> => this.#post("/shared/control", { machine, allowed });
   removeMachine = (machine: string): Promise<unknown> => this.#post("/shared/remove", { machine });
   /** What agents of other servers may do here. */
@@ -1309,6 +1327,7 @@ export class AdeClient {
         break;
       }
       case "ready":
+        this.#forgetMissing(message.sessions);
         this.#setSessions(message.sessions);
         this.#setProblems(message.problems ?? []);
         if (this.#watching !== undefined) this.#send({ type: "watching", on: this.#watching });
@@ -1330,6 +1349,10 @@ export class AdeClient {
       }
       case "session":
         this.#putSession(message.session);
+        this.#news();
+        break;
+      case "gone":
+        this.#forgetSessions(message.sessionIds);
         this.#news();
         break;
       case "waiting": {
@@ -1489,6 +1512,36 @@ export class AdeClient {
     this.#sessionsChanged = true;
     this.requestFrame();
   }
+
+  /** This device knew them, and they were deleted while it was away. */
+  #forgetMissing(sessions: Session[]): void {
+    const there = new Set(sessions.map(({ id }) => id));
+    // A server whose data was brought back has them again.
+    for (const id of there) this.#gone.delete(id);
+    const known = new Set([...this.#sessions.map(({ id }) => id), ...this.#views.keys()]);
+    this.#forgetSessions([...known].filter((id) => !there.has(id)));
+  }
+
+  /** The user deleted them, so nothing of them stays, also not on the disk of this device. */
+  #forgetSessions(ids: string[]): void {
+    if (ids.length === 0) return;
+    const gone = new Set(ids);
+    for (const id of gone) {
+      this.#gone.add(id);
+      const view = this.#views.get(id);
+      if (view === this.#active) this.#active = undefined;
+      if (view) this.#close(view);
+      this.options.forget(id);
+      this.commands.forget(id);
+      void this.#options.cache?.removeRows(id).catch((error: unknown) => console.warn("cache", error));
+    }
+    this.#sessions = this.#sessions.filter(({ id }) => !gone.has(id));
+    void this.#options.cache?.saveSessions(this.#sessions).catch((error: unknown) => console.warn("cache", error));
+    this.#sessionsChanged = true;
+    this.requestFrame();
+  }
+  /** Whether the user deleted this session. */
+  isGone = (sessionId: string): boolean => this.#gone.has(sessionId);
 
   #putSession(session: Session): void {
     const index = this.#sessions.findIndex((s) => s.id === session.id);

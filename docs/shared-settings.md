@@ -24,7 +24,7 @@ Built on 1 January 2027, and tested on Linux with several servers on one compute
 4. Joining with an invitation, leaving, and removing a machine
 5. Access waits for a yes on the machine that would be opened up
 
-The app uses it for its [list of servers](servers.md). It shows no shared settings yet.
+The app uses it for its [list of servers](servers.md). What each shared setting is, and how the app shows two changes at the same time, is in [settings.md](settings.md).
 
 ## Not included
 

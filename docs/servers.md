@@ -116,7 +116,7 @@ type About = {
 | Projects | The folders where agents worked, the last used first, with **New session** |
 | Apps | The connected apps there, with their state |
 | Ports | Where programs listen, whose agent started them, and whether other computers could come in. For another server, **Copy command** gives `ssh -N -L …`, which opens the port on this computer. ADE doesn't run it. Without a place that ssh can go to, such as with only 127.0.0.1, there is no command |
-| Settings | Its name and address, its [separate copies](problems.md#in-the-app), when the user asks for them, "Apps that can use it", what agents of other servers may do there, **Remove** and **Uninstall** |
+| Settings | Its name and address, its [separate copies](problems.md#in-the-app), when the user asks for them, its settled sessions and [the clean-up](settings.md#clean-up), "Apps that can use it", what agents of other servers may do there, **Remove** and **Uninstall** |
 
 - The numbers are asked for every 5 seconds while the page is open, and only then.
 - "via Tailscale" is there when the address ends with `.ts.net`, or is a number of Tailscale. "Direct" and "Through a relay" come from Tailscale on this computer, and are asked for again every minute. A server writes its addresses itself, so these words are only about the one that answered.

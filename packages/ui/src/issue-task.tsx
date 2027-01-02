@@ -1,6 +1,7 @@
 import type { CodeCheck, CodeComment, CodeDetail } from "@ade/client";
 import { useEffect, useMemo, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
-import { pickOption, useAgentOptions } from "./agent-options.ts";
+import { pickOption } from "./agent-choices.ts";
+import { useBegin } from "./begin.ts";
 import { openSession } from "./app.ts";
 import { client, sendPrompt, useServers } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
@@ -49,7 +50,7 @@ export function IssueTask({ item, view, detail, comments, left, checks, open }: 
   const proposed = useFolderFor(server?.key ?? "", item, chosen === undefined && connected);
   const folder = (place.folder ?? proposed ?? "").trim();
   const { checked, check } = useFolderInfo(server?.key ?? "", folder, connected && server !== undefined);
-  const options = useAgentOptions(server?.key ?? "", agent, connected && server !== undefined, place.options);
+  const { options, chosen: begin } = useBegin(server?.key ?? "", agent, connected && server !== undefined, place.options);
   const fits = checked?.info && isProject(checked.info.origin, item);
   const said = (text ?? first).trim();
   const canStart = !busy && said !== "" && (chosen !== undefined || (connected && agent !== "" && folder !== ""));
@@ -73,7 +74,7 @@ export function IssueTask({ item, view, detail, comments, left, checks, open }: 
     if (text === undefined) return false;
     const session = await host!.createGuarded({
       agent, folder, text, title: shown(detail.title).slice(0, 200), outside: ready.outside, ...(info.git ? { worktree: true } : {}),
-      ...(Object.keys(place.options).length > 0 ? { options: place.options } : {}),
+      ...(Object.keys(begin).length > 0 ? { options: begin } : {}),
     });
     rememberFolder(server!.key, item, folder);
     localStorage.setItem(server!.key === "" ? AGENT : `${AGENT}:${server!.key}`, agent);
@@ -118,7 +119,7 @@ export function IssueTask({ item, view, detail, comments, left, checks, open }: 
             <>
               <ModelPicker
                 testId="new-session-agent" agents={agents} agent={agents?.find(({ id }) => id === agent)} name={agents?.find(({ id }) => id === agent)?.name ?? noAgent(agents)} options={options} disabled={busy} server={server.key}
-                pickAgent={(agent, options) => setPlace({ ...place, agent, options })} pick={(id, value) => setPlace({ ...place, options: pickOption(options, place.options, id, value) })}
+                pickAgent={(agent, options) => setPlace({ ...place, agent, options })} pick={(id, value) => setPlace({ ...place, options: pickOption(options, begin, id, value) })}
               />
               {servers.length > 1 && <ServerMenu runs servers={servers} chosen={server} disabled={busy} pick={(server) => setPlace({ server, agent: undefined, folder: undefined, options: {} })} />}
               <FolderMenu key={server.key} here={server.key === ""} folder={folder} disabled={busy} change={(folder) => { setPlace({ ...place, folder }); setProblem(""); }} failed={setProblem} />

@@ -4,6 +4,7 @@ import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExter
 import { AgentIcon, useAgent } from "./agent-icon.tsx";
 import { closeServers, computer, newSessionOn, openAdd, openMarket, openServers, openServerTerminal, openSession, type ServersPage } from "./app.ts";
 import { few, nameWithKey } from "./backup-names.ts";
+import { CleanUp } from "./cleanup.tsx";
 import { useNow } from "./clock.ts";
 import { copiesSection, copiesSpace, RemoveCopy, useCopies } from "./copies.tsx";
 import { client, useSelf, useServers } from "./core.ts";
@@ -311,6 +312,7 @@ function OneServer({ server, copies, servers, sessions, remove, install }: Visit
       {tab === "settings" && <>
         {server.machine && <Card key={JSON.stringify([server.machine.name, server.machine.addresses])} server={server} />}
         <SeparateCopies key={`copies ${copies}`} server={server} asked={copies !== undefined} />
+        <Settled server={server} sessions={sessions} />
         {(ready || server.state === "connecting") && <Apps server={server} />}
         {servers.length > 1 && <Visitors server={server} servers={servers} links={visits} />}
         {!home && (
@@ -341,6 +343,21 @@ function moveAcross(event: KeyboardEvent<HTMLElement>): void {
   event.preventDefault();
   next.focus();
   next.click();
+}
+
+/** The sessions of a server that the user settled, and the way to delete them. */
+function Settled({ server, sessions }: { server: Server; sessions: readonly Session[] }) {
+  const [done, setDone] = useState("");
+  const count = sessions.filter(({ id, settled, asker }) => settled && !asker && serverOf(id) === server.key).length;
+  return (
+    <section>
+      <h2>Settled sessions</h2>
+      <div className="server-box">
+        <p>{done || (count === 0 ? "No session is settled." : `${count} ${count === 1 ? "session is" : "sessions are"} settled. Cleaning up deletes old ones, with their separate copies.`)}</p>
+        <CleanUp server={server.key} name={serverName(server)} disabled={server.state !== "ready" || count === 0} done={setDone} />
+      </div>
+    </section>
+  );
 }
 
 /** Git looks at each of them, so the server is asked only when the user wants to see them. */

@@ -66,6 +66,8 @@ ADE believes what the agent program says about its own request. What a command d
 
 The chat shows the permission above the field for messages, and **Ask again** ends it. Nothing turns it on in a running session.
 
+**You can switch this off for all servers:** [Settings > Agents and approvals](settings.md#approvals). Then every agent asks before each edit, whatever its setup says.
+
 ## Apps and variables
 
 - **Apps:** the agent of this session gets only these, and its helpers, too. An app that the project or this agent may not use is missing. This is only about the apps of ADE: tool servers in the settings of the agent itself stay.

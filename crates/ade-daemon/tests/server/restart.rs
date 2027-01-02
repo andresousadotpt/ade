@@ -1,5 +1,7 @@
 //! Turns that the end of a server cut off. `docs/chat.md` is the contract.
 
+use std::collections::BTreeSet;
+
 use rusqlite::Connection;
 use serde_json::{Value, json};
 
@@ -184,10 +186,16 @@ async fn it_should_not_try_a_third_time_in_a_row() {
         }
         assert_eq!(page["session"]["status"], "running", "{count}");
         // Until the agent has it, and works on it.
-        let mut told = 0;
+        // It looks at the events from the first one again each time.
+        let mut told = BTreeSet::new();
         chat.until(|event| {
-            told += usize::from(event["kind"] == "user" && event["from"] == "ade");
-            told == count && event["kind"] == "text_delta" && event["text"] != ""
+            let at = event["seq"].as_i64();
+            if event["kind"] == "user" && event["from"] == "ade" {
+                told.insert(at);
+            }
+            let is_later = told.last().is_some_and(|last| at > *last);
+            let works = event["kind"] == "text_delta" && event["text"] != "";
+            told.len() == count && is_later && works
         })
         .await;
     }

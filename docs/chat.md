@@ -59,7 +59,7 @@ type Image = { id: string; type: "image/png" | "image/jpeg" | "image/gif" | "ima
 **App.** It fetches an image with its credentials and shows it from a `blob:` address, so the policies allow `blob:` for images. Space is reserved from `width` and `height`, so nothing jumps. Thumbnails are made small in the page, and large ones are let go when they are out of view.
 
 - In the chat: the sizes in [08-chat-experience.md](research/08-chat-experience.md#recommendation-thumbnails).
-- In the composer: paste, drop or the **Attach** button. 56 px tiles with a remove button and progress.
+- In the composer: paste, drop or the paperclip. 56 px tiles with a remove button and progress.
 - The viewer is mockup 19, and [image-comments.md](image-comments.md) says how comments and comparing work: the whole session's images, a strip at the bottom, zoom, fit, 1:1, copy, save, and the keys from the same report. Escape closes it and gives the focus back.
 - The phone shows images and can attach them, also from the camera. Its viewer has pinch zoom and swipe.
 
@@ -152,7 +152,7 @@ type Check = { row: number                          // the row of the command
 
 ## `@` and `/` in the composer
 
-Mockup 10. `@` for models, agents and servers comes with the steps about several servers. `$` for skills is not built. The marketplace has no skills.
+Mockup 10. `@` for models, agents and servers is not built yet. `$` for skills is not built. The marketplace has no skills.
 
 ```ts
 type AgentCommand = { name: string; description: string; hint: string | null }   // all three are the agent's own text

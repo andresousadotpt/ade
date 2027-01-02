@@ -38,7 +38,7 @@ function agentState(sessionId: string): AgentState {
   return session.status === "done" ? "idle" : session.steers ? "steers" : "working";
 }
 
-const PLACEHOLDER: Record<AgentState, string> = { no: "Steer the agent", idle: "Send a message", waits: "Send a message", working: "Write the next message", steers: "Steer the agent" };
+const PLACEHOLDER: Record<AgentState, string> = { no: "Steer the agent", idle: "Ask anything", waits: "Ask anything", working: "Write the next message", steers: "Steer the agent" };
 /** When the agent reads it: what Enter and the button do, and what Enter with Cmd does. */
 const SEND = {
   no: { now: "Send", other: undefined },
@@ -245,21 +245,21 @@ function Field({ sessionId }: { sessionId: string }) {
       <div className="composer-field">
         <div ref={chips} className="chips" aria-hidden />
         <textarea
-          ref={field} data-testid="composer" aria-label="Message" placeholder={PLACEHOLDER[agent]} rows={1} spellCheck={entry.phone} onKeyDown={keyDown} onPaste={paste}
+          ref={field} data-testid="composer" aria-label="Message" placeholder={`${PLACEHOLDER[agent]}. @ files, / commands`} rows={1} spellCheck={entry.phone} onKeyDown={keyDown} onPaste={paste}
           onInput={changed} onSelect={suggest} onBlur={() => suggestions.leave()} onScroll={() => (chips.current!.scrollTop = field.current!.scrollTop)} aria-autocomplete="list"
         />
       </div>
       <div className="composer-bar">
-        {!entry.phone && live && <Model sessionId={sessionId} />}
-        <span role="status">{problem || (connected || entry.phone ? "" : awayWords(server))}</span>
         {live && <AttachButtons draft={sessionId} />}
+        <span role="status">{problem || (connected || entry.phone ? "" : awayWords(server))}</span>
+        {!entry.phone && live && <Model sessionId={sessionId} />}
         {(works || agent === "waits") && <Stop key={sessionId} sessionId={sessionId} connected={connected} />}
         {(!works || full) && (
           <button
-            type="button" className={full ? "primary" : "secondary nothing"} data-testid="send" onClick={() => send()}
-            title={words.other && !entry.phone ? `${words.now}: Enter\n${words.other}: ${mac ? "⌘" : "Ctrl+"}Enter` : undefined}
+            type="button" className={`round${full ? " primary" : " secondary nothing"}`} data-testid="send" onClick={() => send()} aria-label={words.now}
+            title={words.other && !entry.phone ? `${words.now}: Enter\n${words.other}: ${mac ? "⌘" : "Ctrl+"}Enter` : words.now}
           >
-            {words.now}
+            <Icon name="up" size={18} />
           </button>
         )}
       </div>
@@ -281,8 +281,8 @@ function Stop({ sessionId, connected }: { sessionId: string; connected: boolean 
     return () => clearTimeout(timer);
   }, [stopping]);
   return (
-    <button type="button" className="secondary" data-testid="stop" disabled={!connected || stopping} onClick={() => setStopping(client.stopTurn(sessionId))}>
-      {stopping ? "Stopping" : "Stop"}
+    <button type="button" className="round stop" data-testid="stop" disabled={!connected || stopping} aria-label={stopping ? "Stopping" : "Stop"} title={stopping ? "Stopping" : "Stop"} onClick={() => setStopping(client.stopTurn(sessionId))}>
+      <Icon name="stop" size={20} />
     </button>
   );
 }

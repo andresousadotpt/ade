@@ -619,7 +619,7 @@ async function serverChecks(): Promise<void> {
   // Nobody answers in time, so the turn ends and the card stays
   await say("with-secret DATABASE_URL printf late");
   await page.locator(id("command-card")).waitFor();
-  await until("the turn ends without an answer", async () => (await count(page, id("stop"))) === 1 && (await textOf(page, id("send"))) === "Send" && /wait/i.test(await lastText()), 12_000);
+  await until("the turn ends without an answer", async () => (await count(page, id("stop"))) === 1 && (await page.locator(id("send")).getAttribute("aria-label")) === "Send" && /wait/i.test(await lastText()), 12_000);
   check("the card is still open", (await count(page, id("command-card"))) === 1 && (await status()).startsWith("Approve"));
   await page.click(id("command-once"));
   await until("ADE tells the agent later", async () => /^ADE told Pretend agent: The command .* has ended/.test(await textOf(page, ".row.from-ade")), 15_000);

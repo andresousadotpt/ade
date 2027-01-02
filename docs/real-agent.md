@@ -88,7 +88,7 @@ Start a session in a folder, send a task, read the answer as it arrives, see too
 | `GET /agents` | `{agents: {id: string; name: string}[]}`, from the file. Empty without `--agents` |
 | `POST /sessions` | Body: `{agent, folder, text}`. Makes the session, starts the agent and sends `text`. Answers `{session}` at once. Later problems arrive as `notice` events. A bad folder or unknown agent is `400` with `{error}` in plain words |
 
-The title is the first line of `text`, at most 80 characters. `project` is the name of the folder. `agent` is any id from the file, not a fixed list. `Session` gets one new field: `live: boolean`, true when it belongs to a real agent.
+The title is the first line of `text`, at most 80 characters, and a longer one ends after a whole word with "…". An agent can give a better one with `session_info_update`. That counts only when ADE made the title out of the task, and not for a name from an issue, a schedule or another agent. `project` is the name of the folder. `agent` is any id from the file, not a fixed list. `Session` gets one new field: `live: boolean`, true when it belongs to a real agent.
 
 `GET /sessions/:id/rows/:rowId/output` also gives the full text of an `ask` row.
 

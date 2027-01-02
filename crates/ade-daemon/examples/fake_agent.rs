@@ -1659,6 +1659,12 @@ impl Agent {
                 }
                 self.text("That is everything.");
             }
+            "name" => {
+                self.update(
+                    json!({ "sessionUpdate": "session_info_update", "title": "  A better\nname " }),
+                );
+                self.text("It has a name.");
+            }
             "plan" => {
                 for done in 0..=5 {
                     self.plan(done);

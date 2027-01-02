@@ -71,6 +71,8 @@ export async function launch(env: Record<string, string>, { fresh = false } = {}
 export async function chooseAgent(page: Page, id: string): Promise<void> {
   await page.click('[data-testid="new-session-agent"]');
   await page.click(`[data-testid="agent-choice"][data-value="${id}"]`);
+  // It stays open when the models of this agent are known.
+  if (await page.locator('[data-testid="model-picker"]').count()) await page.keyboard.press("Escape");
 }
 export async function typeFolder(page: Page, path: string): Promise<void> {
   await page.click('[data-testid="folder"]');
@@ -82,7 +84,7 @@ export async function signInFromForm(page: Page): Promise<void> {
   await page.click('[data-testid="new-session-sign-in"]');
 }
 /** The name of the agent in the form. */
-export const chosenAgent = async (page: Page) => (await page.locator('[data-testid="new-session-agent"] .cut').textContent()) ?? "";
+export const chosenAgent = async (page: Page) => ((await page.locator('[data-testid="new-session-agent"]').getAttribute("aria-label")) ?? "").split(", ")[0]!;
 
 /** Passes everything on to a server. It can cut every connection like a bad network, and make everything late. */
 export function proxy(port: number): Promise<{ url: string; cut: () => void; late: (ms: number) => void; close: () => void }> {

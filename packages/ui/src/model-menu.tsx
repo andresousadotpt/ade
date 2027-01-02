@@ -1,28 +1,14 @@
 import type { AgentOption } from "@ade/client";
-import { useState, type KeyboardEvent, type ReactNode } from "react";
+import { useState, type KeyboardEvent } from "react";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
-import { Menu } from "./menu.tsx";
 
 /** With more choices than this, there is a search. */
 const MANY = 10;
 
 const words = (text: string) => showHidden(text).text;
-const current = (option: AgentOption) => option.choices.find(({ value }) => value === option.value)?.name ?? option.value;
 
-/** The model, and how hard it thinks. All names are the agent's own. */
-export function ModelMenu({ options, model, icon, disabled, pick }: {
-  options: AgentOption[]; model?: string | null; icon?: ReactNode; disabled?: boolean; pick: (optionId: string, value: string) => void;
-}) {
-  const chosen = options.length > 0 ? options.map((option) => words(current(option))).join(", ") : words(model ?? "");
-  return (
-    <Menu testId="model" disabled={disabled || options.length === 0} button={<>{icon}<span className="cut">{chosen}</span></>}>
-      {(close) => <Choices options={options} pick={(optionId, value) => { pick(optionId, value); close(); }} />}
-    </Menu>
-  );
-}
-
-/** All choices of an agent, with a search when there are many. */
+/** All choices of an agent, with a search when there are many. For a phone: the desktop app has model-picker.tsx. */
 export function Choices({ options, pick }: { options: AgentOption[]; pick: (optionId: string, value: string) => void }) {
   const [query, setQuery] = useState("");
   const wanted = query.trim().toLowerCase();

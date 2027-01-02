@@ -275,7 +275,7 @@ function Ended({ wanted: { task }, job, name, close }: { wanted: Wanted; job: In
             <Fact icon="check">It answers, and showed its key</Fact>
             <Fact icon="check" side="Not needed to run agents">SSH connection closed</Fact>
             {task === "install" && <Fact icon="check" side="Who else can is on its page">The app on this computer can use it</Fact>}
-            {task === "install" && <Fact icon="bot">Its agents come from the file <span className="code-order">~/.local/share/ade/data/agents.json</span> there. Without it, there are none</Fact>}
+            {task === "install" && <Fact icon="bot">It has no agents at first. You choose them in the Marketplace</Fact>}
           </>
         )}
       </ul>

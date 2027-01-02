@@ -222,7 +222,8 @@ pub async fn titles_for_link(
         let mut filter = Filter::new(known.iter().map(|known| (&*known.name, &*known.value)));
         let all = titles.into_iter().map(|title| {
             filter.start_again();
-            filter.clean_start(&title);
+            // The dots stand where it was cut.
+            filter.clean_start(title.strip_suffix('…').unwrap_or(&title));
             (filter.hidden() == 0).then_some(title)
         });
         all.collect()

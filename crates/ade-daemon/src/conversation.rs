@@ -24,7 +24,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 use crate::acp::{self, Broken, Message, Settings, Steered, ToolContent, Update};
-use crate::agents::{Agents, Command, FULL, lock};
+use crate::agents::{Agents, Command, FULL, lock, short_title};
 use crate::comments;
 use crate::connected::Entry;
 use crate::describe::visible_line;
@@ -200,6 +200,8 @@ pub struct Conversation {
     chosen: Chosen,
     /// The commands that the agent announced last, since this started.
     announced: Option<Vec<AgentCommand>>,
+    /// The title that the agent gave last, since this started.
+    named: Option<String>,
     /// Says that it is time to look at the files again.
     look: Arc<Notify>,
 }
@@ -221,6 +223,7 @@ impl Conversation {
             idle,
             agent: None,
             announced: None,
+            named: None,
             transcript: Transcript::default(),
             unsaved: VecDeque::new(),
             remember: None,
@@ -1252,6 +1255,18 @@ impl Conversation {
         }
     }
 
+    fn take_title(&mut self, title: &str) {
+        let words: Vec<_> = title.split_whitespace().collect();
+        let title = short_title(&visible_line(&words.join(" ")));
+        if !title.is_empty() && self.named.as_ref() != Some(&title) {
+            self.named = Some(title.clone());
+            self.queue_work(Work {
+                title: Some(title),
+                ..Work::default()
+            });
+        }
+    }
+
     fn save_options(&mut self, offers: Vec<Offer>, for_new_sessions: bool) {
         self.queue_work(Work {
             options: Some(Options {
@@ -1476,6 +1491,7 @@ impl Conversation {
                 {
                     Update::Mode(mode) => self.agent()?.mode = Some(mode),
                     Update::Commands(commands) => self.take_commands(commands),
+                    Update::Title(title) => self.take_title(&title),
                     update @ (Update::Tokens { .. } | Update::Cost(_)) => self.measure(&update),
                     _ => {}
                 },
@@ -1590,6 +1606,7 @@ impl Conversation {
                     Update::Mode(mode) => self.agent()?.mode = Some(mode),
                     Update::Settings(settings) => self.take_settings(&settings, false)?,
                     Update::Commands(commands) => self.take_commands(commands),
+                    Update::Title(title) => self.take_title(&title),
                     update @ (Update::Tokens { .. } | Update::Cost(_)) => self.measure(&update),
                     Update::Other => {}
                 }

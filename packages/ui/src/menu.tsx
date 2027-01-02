@@ -14,12 +14,14 @@ type Props = {
   panel?: boolean;
   /** To the right of the button, and not above or below it. */
   beside?: boolean;
+  /** Its right side is where the right side of the button is. */
+  end?: boolean;
   tip?: string;
   children: (close: () => void) => ReactNode;
 };
 
 /** A button with a small window of choices. Escape, a click elsewhere and leaving with Tab close it. */
-export function Menu({ button, label, testId, className = "pill", disabled = false, panel = false, beside = false, tip, children }: Props) {
+export function Menu({ button, label, testId, className = "pill", disabled = false, panel = false, beside = false, end = false, tip, children }: Props) {
   const [open, setOpen] = useState(false);
   const anchor = useRef<HTMLButtonElement>(null);
   const close = useCallback(() => {
@@ -34,12 +36,12 @@ export function Menu({ button, label, testId, className = "pill", disabled = fal
       >
         {button}
       </button>
-      {open && !disabled && <Popover anchor={anchor} beside={beside} close={close} leave={() => setOpen(false)}>{children(close)}</Popover>}
+      {open && !disabled && <Popover anchor={anchor} beside={beside} end={end} close={close} leave={() => setOpen(false)}>{children(close)}</Popover>}
     </>
   );
 }
 
-function Popover({ anchor, beside, close, leave, children }: { anchor: React.RefObject<HTMLButtonElement | null>; beside: boolean; close: () => void; leave: () => void; children: ReactNode }) {
+function Popover({ anchor, beside, end, close, leave, children }: { anchor: React.RefObject<HTMLButtonElement | null>; beside: boolean; end: boolean; close: () => void; leave: () => void; children: ReactNode }) {
   const box = useRef<HTMLDivElement>(null);
   useLayoutEffect(() => {
     const element = box.current!;
@@ -51,7 +53,7 @@ function Popover({ anchor, beside, close, leave, children }: { anchor: React.Ref
       const below = from.bottom + 6;
       const top = beside ? Math.min(from.bottom, innerHeight - SPACE) - height : below + height <= innerHeight - SPACE ? below : from.top - 6 - height;
       element.style.top = `${Math.max(SPACE, top)}px`;
-      element.style.left = `${Math.max(SPACE, Math.min(beside ? from.right + SPACE : from.left, innerWidth - width - SPACE))}px`;
+      element.style.left = `${Math.max(SPACE, Math.min(beside ? from.right + SPACE : end ? from.right - width : from.left, innerWidth - width - SPACE))}px`;
     };
     place();
     (element.querySelector<HTMLElement>('input, [aria-checked="true"]') ?? element.querySelector<HTMLElement>(ITEMS) ?? element).focus();

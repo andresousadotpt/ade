@@ -2,7 +2,7 @@ import type { About, Machine, Server, Session, Shared } from "@ade/client";
 import { serverOf } from "@ade/client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { AgentIcon, useAgent } from "./agent-icon.tsx";
-import { closeServers, newSessionOn, openAdd, openServers, openSession, openSignIn, type ServersPage } from "./app.ts";
+import { closeServers, newSessionOn, openAdd, openMarket, openServers, openSession, openSignIn, type ServersPage } from "./app.ts";
 import { few, nameWithKey } from "./backup-names.ts";
 import { getNow, subscribeNow } from "./clock.ts";
 import { copiesSection, copiesSpace, RemoveCopy, useCopies } from "./copies.tsx";
@@ -300,7 +300,7 @@ function OneServer({ server, copies, servers, sessions, remove, install }: { ser
           id: `agent-${id}`, testId: "server-agent", dataName: id, name, about: "Sign in starts the agent there and asks it how", icon: <AgentIcon name={name} icon={icon} />,
           control: <button type="button" className="secondary" data-testid="agent-sign-in" data-value={id} disabled={!ready} aria-label={`Sign in to ${shown(name)}`} onClick={() => openSignIn(id, { server: server.key })}>Sign in</button>,
         })),
-        note: agents?.length ? undefined : <p className="settings-note">{agents ? "It has no agents yet. They come from the file agents.json there." : "ADE asks for them when it is connected."}</p>,
+        note: agents?.length ? undefined : <p className="settings-note">{agents ? <>It has no agents yet. <button type="button" className="text-button" onClick={() => openMarket("agents")}>Get one from the Marketplace</button></> : "ADE asks for them when it is connected."}</p>,
       }} />
       {server.machine && <Card key={JSON.stringify([server.machine.name, server.machine.addresses])} server={server} />}
       <SeparateCopies key={`copies ${copies}`} server={server} asked={copies !== undefined} />

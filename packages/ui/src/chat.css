@@ -107,10 +107,16 @@
 .commented .tile img { width: 100%; height: 100%; object-fit: cover; object-position: top; }
 .commented small { display: block; font-size: 12px; line-height: 18px; color: var(--dim); }
 .attached .form-note { margin: 0 0 8px; }
-.attach { display: flex; flex: none; align-items: center; gap: 6px; padding: 3px 8px; border-radius: 8px; color: var(--dim); }
+.attach { display: grid; flex: none; place-items: center; width: 32px; height: 32px; border-radius: 8px; color: var(--dim); }
 .attach:hover { color: var(--text); background: var(--control); }
 .attach:disabled { opacity: 0.4; }
 .composer-bar > button { flex: none; }
+.composer-bar > .pill { flex: 0 1 auto; }
+.round { display: grid; place-items: center; width: 32px; height: 32px; padding: 0; border-radius: 50%; }
+.round.nothing { color: var(--dim); }
+.round.stop { color: #ffffff; background: #d9484b; }
+.round.stop > .i { fill: currentColor; stroke: none; }
+.round.stop:disabled { opacity: 0.5; }
 .composer[data-dragged] { border-color: var(--info); }
 /* Nothing to send yet. */
 .secondary.nothing { color: var(--dim); background: #1f1f1f; }

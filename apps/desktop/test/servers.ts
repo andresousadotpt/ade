@@ -5,7 +5,7 @@
 import { existsSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ElectronApplication, Page } from "playwright-core";
-import { built, check, chooseAgent, finish, folder, launch, shot, sleep, typeFolder, until } from "./harness.ts";
+import { built, check, chooseAgent, chosenAgent, finish, folder, launch, shot, sleep, typeFolder, until } from "./harness.ts";
 import { agentsFile, home, Other, project } from "./other-server.ts";
 
 const PICTURE = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64");
@@ -40,7 +40,7 @@ async function create(page: Page, server: string, agent: string, path: string, t
   await page.click(id("new-session"));
   await page.click(id("new-session-server"));
   await page.click(`${id("server-choice")}[data-value="${server}"]`);
-  await until(`the agent of ${server} is there`, async () => (await textOf(page, id("new-session-agent"))).includes(agent));
+  await until(`the agent of ${server} is there`, async () => (await chosenAgent(page)) === agent);
   await typeFolder(page, path);
   await page.fill(id("new-session-text"), text);
   await until("the form is ready", () => page.locator(id("new-session-start")).isEnabled());

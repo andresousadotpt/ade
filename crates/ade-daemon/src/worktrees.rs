@@ -200,8 +200,16 @@ impl Copy {
 /// A name for a folder and a branch, from the words of a task.
 fn name(title: &str) -> String {
     let mut name = String::new();
+    let mut whole = 0;
     for c in title.chars().flat_map(char::to_lowercase) {
+        if !c.is_ascii_alphanumeric() && !name.ends_with('-') {
+            whole = name.len();
+        }
         if name.len() == MAX_NAME {
+            // A word that does not fit is left out, if enough stays.
+            if c.is_ascii_alphanumeric() && whole >= MAX_NAME / 2 {
+                name.truncate(whole);
+            }
             break;
         }
         if c.is_ascii_lowercase() || c.is_ascii_digit() {
@@ -224,5 +232,8 @@ mod tests {
         assert_eq!(name("../../etc"), "etc");
         assert_eq!(name("検索結果"), "task");
         assert_eq!(name(&"word ".repeat(20)).len(), 39);
+        let long = "One test fails. Run the tests, fix the code";
+        assert_eq!(name(long), "one-test-fails-run-the-tests-fix-the");
+        assert_eq!(name(&"b".repeat(60)).len(), 40);
     }
 }

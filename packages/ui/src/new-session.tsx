@@ -1,8 +1,7 @@
-import type { Agent, SavedSetup, Server } from "@ade/client";
+import type { SavedSetup, Server } from "@ade/client";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
-import { AgentIcon } from "./agent-icon.tsx";
 import { pickOption, useAgentOptions } from "./agent-options.ts";
-import { closeNewSession, getScreen, isMac, openSession, openSignIn, subscribeScreen } from "./app.ts";
+import { closeNewSession, getScreen, isMac, openMarket, openSession, openSignIn, subscribeScreen } from "./app.ts";
 import { AttachButtons, Attached, useAttachments } from "./attach.tsx";
 import { attach, detach, readyToSend, uploadAgain } from "./attachments.ts";
 import { client, useServers } from "./core.ts";
@@ -13,7 +12,7 @@ import { Icon } from "./icons.tsx";
 import { imagesIn } from "./image-files.ts";
 import { checkKeys } from "./key-check.ts";
 import { Menu } from "./menu.tsx";
-import { ModelMenu } from "./model-menu.tsx";
+import { ModelPicker } from "./model-picker.tsx";
 import { awayWords, serverName, STATES } from "./server-words.ts";
 import { AppsMenu, Gaps, PermissionMenu, SetupDialog, SetupMenu } from "./setup-menus.tsx";
 import { gapsAfter, justSaved, lookAgain, moreOf, pickSetup, takeOpening, useChoices, useSetup, useSetups } from "./setups.ts";
@@ -147,12 +146,14 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
             onPaste={(event) => { const files = imagesIn(event.clipboardData); if (files.length > 0) { event.preventDefault(); attach(DRAFT, files); } }}
           />
           <div className="choices">
-            <AgentMenu agents={agents} chosen={fields.agent} disabled={starting} connected={connected} signIn={(agent) => openSignIn(agent, { server: server.key })} pick={(agent) => change({ agent, options: {} })} />
-            {options.length > 0 && <ModelMenu options={options} disabled={starting} pick={(id, value) => change({ options: pickOption(options, fields.options, id, value) })} />}
-            {canEdit && <PermissionMenu chosen={fields.permission} disabled={starting} pick={(permission) => change({ permission })} />}
-            <span className="space" />
-            {choices && choices.apps.length > 0 && <AppsMenu apps={choices.apps} chosen={fields.apps} disabled={starting} pick={(apps) => change({ apps })} />}
             <AttachButtons draft={DRAFT} disabled={starting} />
+            {canEdit && <PermissionMenu chosen={fields.permission} disabled={starting} pick={(permission) => change({ permission })} />}
+            {choices && choices.apps.length > 0 && <AppsMenu apps={choices.apps} chosen={fields.apps} disabled={starting} pick={(apps) => change({ apps })} />}
+            <span className="space" />
+            <ModelPicker
+              testId="new-session-agent" end leave={first} agents={agents} agent={agent} name={agent?.name ?? noAgent(agents)} options={options} disabled={starting} server={server.key} signIn={{ disabled: !connected, open: (agent) => openSignIn(agent, { server: server.key }) }}
+              pickAgent={(agent, options) => change({ agent, options })} pick={(id, value) => change({ options: pickOption(options, fields.options, id, value) })}
+            />
             <button type="submit" className="primary" data-testid="new-session-start" disabled={!ready}><Icon name="up" />{starting ? "Starting" : "Start"}</button>
           </div>
         </div>
@@ -177,7 +178,7 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
         {fields.setup && <Gaps gaps={fields.missing} again={{ title: fields.looked.endsWith(" no") ? "Try again" : `Use ${serverName(server)}`, act: () => change(lookAgain) }} />}
         {signedIn !== undefined && signedIn.agent === fields.agent && signedIn.server === server.key && <p className="status with-icon allowed" data-testid="signed-in"><Icon name="check" size={14} />Signed in</p>}
         {info?.git && info.dirty && copy && <p className="form-note warning" data-testid="left-behind">This folder has changes that are not committed. They stay there, and the separate copy doesn't have them.</p>}
-        {agents?.length === 0 && <p className="form-note warning">{server.key === "" ? "The server has no agents. Start ADE with ADE_AGENTS set to the path of your agents file." : `${serverName(server)} has no agents yet.`}</p>}
+        {agents?.length === 0 && <p className="form-note warning" data-testid="no-agents">{serverName(server)} has no agents yet. <button type="button" className="text-button" onClick={() => openMarket("agents")}>Get one from the Marketplace</button></p>}
         <p className="form-note error" role="alert" data-testid="new-session-error">{error || checked?.problem}</p>
         <p className="form-note">{connected ? `The agent works with the rights of your account${server.key === "" ? "" : ` on ${serverName(server)}`}. What it does without asking also depends on its own settings.` : awayWords(server)}</p>
       </form>
@@ -225,30 +226,8 @@ export function ServerMenu({ testId = "new-session-server", servers, chosen, dis
   );
 }
 
-export function AgentMenu({ agents, chosen, disabled, connected, signIn, pick }: { agents: Agent[] | undefined; chosen: string; disabled: boolean; connected: boolean; signIn?: (agent: string) => void; pick: (agent: string) => void }) {
-  const agent = agents?.find(({ id }) => id === chosen);
-  const name = agent ? words(agent.name) : !agents ? "Loading" : agents.length === 0 ? "No agents" : "Choose an agent";
-  return (
-    <Menu testId="new-session-agent" className="pill strong" disabled={disabled || !agents?.length} button={<>{agent && <AgentIcon name={agent.name} icon={agent.icon} />}<span className="cut">{name}</span></>}>
-      {(close) => (
-        <div role="menu" aria-label="Agent" className="menu-items">
-          {agents?.map(({ id, name, icon }) => (
-            <button key={id} type="button" role="menuitemradio" aria-checked={id === chosen} data-testid="agent-choice" data-value={id} onClick={() => { pick(id); close(); }}>
-              <AgentIcon name={name} icon={icon} />
-              <span>{words(name)}</span>
-              {id === chosen && <Icon name="check" />}
-            </button>
-          ))}
-          {agent && signIn && (
-            <button type="button" role="menuitem" className="apart" data-testid="new-session-sign-in" disabled={!connected} onClick={() => { close(); signIn(agent.id); }}>
-              <span>Sign in to {words(agent.name)}</span>
-            </button>
-          )}
-        </div>
-      )}
-    </Menu>
-  );
-}
+/** The button that chooses an agent, when there is none yet. */
+export const noAgent = (agents: readonly unknown[] | undefined): string => (!agents ? "Loading" : agents.length === 0 ? "No agents" : "Choose an agent");
 
 export function FolderMenu({ here, folder, disabled, change, failed }: { /** The server is on this computer, so its folders are in the dialog of the system. */ here: boolean; folder: string; disabled: boolean; change: (folder: string) => void; failed: (problem: string) => void }) {
   const name = words(folder.trim().replace(/\/+$/, "").split("/").at(-1) ?? "");

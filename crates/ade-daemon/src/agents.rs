@@ -477,13 +477,15 @@ impl Agents {
         let Some(mut title) = title(&said) else {
             return Ok(Err("write a task first".to_owned()));
         };
+        let mut own_title = true;
         let named = named
             .or_else(|| task.begin.as_ref().map(|begin| begin.title.clone()))
             .or_else(|| task.schedule.as_ref().map(|schedule| schedule.name.clone()));
         if let Some(named) = named.as_deref().map(visible_line)
             && !named.trim().is_empty()
         {
-            title = named.trim().chars().take(MAX_TITLE).collect();
+            title = short_title(named.trim());
+            own_title = false;
         }
         if let Some(outside) = &said.outside
             && let Err(problem) = outside.check().and_then(|()| self.may_read(&agent))
@@ -525,6 +527,7 @@ impl Agents {
         let mut new = NewSession {
             project,
             title,
+            own_title,
             agent,
             // Before there is a copy, which has the key of its project.
             project_key: match &task.begin {
@@ -822,7 +825,27 @@ fn title(said: &Said) -> Option<String> {
     let line = lines
         .find(|line| !line.is_empty())
         .or_else(|| said.images.first().map(|image| image.name.as_str()))?;
-    Some(line.chars().take(MAX_TITLE).collect())
+    Some(short_title(line))
+}
+
+/// At most 80 characters. A longer one ends after a whole word, if there is one near the end.
+pub fn short_title(line: &str) -> String {
+    let Some((end, _)) = line.char_indices().nth(MAX_TITLE) else {
+        return line.to_owned();
+    };
+    // One less, for the dots.
+    let end = line[..end]
+        .char_indices()
+        .next_back()
+        .map_or(0, |(at, _)| at);
+    let start = &line[..end];
+    let is_word_over = line[end..].starts_with(char::is_whitespace);
+    let words = match start.rfind(char::is_whitespace) {
+        Some(at) if !is_word_over && at >= end / 2 => &start[..at],
+        _ => start,
+    };
+    let words = words.trim_end_matches(|c: char| c.is_whitespace() || ",;:-".contains(c));
+    format!("{words}…")
 }
 
 /// What the form for a new session shows about a folder.
@@ -948,7 +971,18 @@ mod tests {
             })
         };
         assert_eq!(title("\n  Fix it \nnow").as_deref(), Some("Fix it"));
-        assert_eq!(title(&"é".repeat(90)), Some("é".repeat(80)));
+        assert_eq!(title(&"é".repeat(80)), Some("é".repeat(80)));
+        assert_eq!(title(&"é".repeat(90)), Some(format!("{}…", "é".repeat(79))));
+        let long = "One test fails. Run the tests, find the cause, fix the code, and then run them again please";
+        let short =
+            "One test fails. Run the tests, find the cause, fix the code, and then run them…";
+        assert_eq!(title(long).as_deref(), Some(short));
+        let long = format!("{}, and more of it", "word ".repeat(15).trim_end());
+        let short = format!("{}, and…", "word ".repeat(15).trim_end());
+        assert_eq!(title(&long), Some(short));
+        let long = format!("{}, {}", "word ".repeat(15).trim_end(), "b".repeat(20));
+        let short = format!("{}…", "word ".repeat(15).trim_end());
+        assert_eq!(title(&long), Some(short));
         assert_eq!(title(" \n\t"), None);
     }
 }

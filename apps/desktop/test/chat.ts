@@ -372,7 +372,7 @@ try {
 
   const waiting = page.locator(id("waiting"));
   await page.fill(composer, "Use 200 a minute for paid keys");
-  check("the button says when the agent reads it", (await page.locator(id("send")).textContent()) === "Send at next step");
+  check("the button says when the agent reads it", (await page.locator(id("send")).getAttribute("aria-label")) === "Send at next step");
   await page.press(composer, "Enter");
   await until("a message waits", async () => (await waiting.count()) === 1 && (await page.inputValue(composer)) === "");
   check("it is not in the chat", (await page.locator(".row.user").count()) === 1);
@@ -397,7 +397,7 @@ try {
   await until("Send goes on after a pause", async () => server.received.some((m) => m.type === "waiting_resume"));
 
   server.tell("limits", { steers: false });
-  await until("an agent that can't steer reads it later", async () => (await page.locator(id("send")).textContent()) === "Send after this turn");
+  await until("an agent that can't steer reads it later", async () => (await page.locator(id("send")).getAttribute("aria-label")) === "Send after this turn");
   const sentNow = () => server.received.filter((m) => m.type === "waiting_now").length;
   const before = sentNow();
   await page.press(composer, "ControlOrMeta+Enter");

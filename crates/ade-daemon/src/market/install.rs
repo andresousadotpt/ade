@@ -23,7 +23,7 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 use super::read::{self, AgentEntry, Format, Way};
-use super::{Market, ask_mode, unpack};
+use super::{Market, ask_mode, own_icon, unpack};
 use crate::agents::lock;
 use crate::connected::{Address, Head, Out, send, within};
 use crate::describe::{shorten, visible_text};
@@ -277,11 +277,13 @@ impl Market {
         let Some(url) = url else {
             return Ok(None);
         };
-        let read = |conn: &Connection| {
+        let saved = url.clone();
+        let read = move |conn: &Connection| {
             let sql = "SELECT icon FROM market_icons WHERE url = ?1";
-            Ok(conn.query_row(sql, [url], |row| row.get(0)).optional()?)
+            Ok(conn.query_row(sql, [saved], |row| row.get(0)).optional()?)
         };
-        self.store.read(read).await
+        // Those that come with ADE are not fetched, so they are not saved either.
+        Ok(self.store.read(read).await?.or_else(|| own_icon(&url)))
     }
 
     /// What the page shows about an agent. `gone`: the registry has it no more.

@@ -937,6 +937,7 @@ async fn session_for(
     let id = format!("live-{}", crate::random_id());
     let new = NewSession {
         title: format!("{name}: {title}"),
+        own_title: false,
         project,
         agent: NOBODY.to_owned(),
         folder: copy.folder.to_string_lossy().into_owned(),

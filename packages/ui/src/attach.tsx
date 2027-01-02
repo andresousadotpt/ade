@@ -60,8 +60,8 @@ function PickButton({ draft, disabled, icon, name, testId, camera = false }: { d
   const input = useRef<HTMLInputElement>(null);
   return (
     <>
-      <button type="button" className="attach" data-testid={testId} disabled={disabled} aria-label={entry.phone ? name : undefined} onClick={() => input.current!.click()}>
-        <Icon name={icon} size={entry.phone ? 20 : 16} />{!entry.phone && name}
+      <button type="button" className="attach" data-testid={testId} disabled={disabled} aria-label={name} title={name} onClick={() => input.current!.click()}>
+        <Icon name={icon} size={entry.phone ? 20 : 16} />
       </button>
       <input
         ref={input} type="file" hidden multiple={!camera} accept={TYPES.join()} {...(camera ? { capture: "environment" as const } : {})}

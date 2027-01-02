@@ -318,6 +318,7 @@ async fn make(
     let id = format!("live-{}", crate::random_id());
     let new = NewSession {
         title: title.clone(),
+        own_title: false,
         project,
         agent: wanted.id.clone(),
         folder: copy.folder.to_string_lossy().into_owned(),

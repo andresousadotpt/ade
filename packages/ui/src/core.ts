@@ -16,6 +16,8 @@ export type Entry = {
   signIn?: (agent: string, sessionId: string) => void;
   /** Shows the changes of the session. */
   seeChanges?: () => void;
+  /** Opens the page with more agents. */
+  addAgent?: () => void;
   /** Only where one can answer there, too. */
   openSession?: (sessionId: string) => void;
   /** Shows a schedule of the server with this key. A phone has no page for them. */

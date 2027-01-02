@@ -1,7 +1,7 @@
 import type { BackupState, Tailnet } from "@ade/client";
 import { useCallback, useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
 import { AgentIcon } from "./agent-icon.tsx";
-import { computer, getScreen, openAdd, openSignIn, subscribeScreen, type FirstScreen } from "./app.ts";
+import { computer, getScreen, openAdd, openMarket, openSignIn, subscribeScreen, type FirstScreen } from "./app.ts";
 import { client, useConnected } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
 import { Icon, type IconName } from "./icons.tsx";
@@ -99,7 +99,7 @@ function Ready() {
         <Title name={`${computer} is ready`}>{none ? "It has no agents yet." : "Give an agent its first task."}</Title>
         <SectionView section={{
           title: "", rows,
-          note: none ? <p className="settings-note" data-testid="first-no-agents">ADE starts the agents of a file that you write. Start ADE with ADE_AGENTS set to the path of that file.</p>
+          note: none ? <p className="settings-note" data-testid="first-no-agents">Agents such as Claude Agent, Codex and OpenCode are in the Marketplace. <button type="button" className="text-button" data-testid="first-market" onClick={() => { end(); openMarket("agents"); }}>Choose one</button></p>
             : agents ? undefined : <p className="settings-note">Looking for agents</p>,
         }} />
         {!none && <NewSession first={end} />}

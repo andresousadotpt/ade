@@ -90,6 +90,8 @@ An agent comes in one of three ways. ADE takes the first that works on the serve
 
 **Remove:** not while a session with it works. Sessions that do nothing end first. The sessions stay and can be read. What the agent saved in your home folder, such as its sign-in, stays, and the dialog says so.
 
+**Logos.** ADE comes with the drawings of the agents that the registry had when this version was made, so an installed agent has its logo without a connection. Others are fetched with the list. The registry wants drawings of one colour. Claude's has its own colour in `agent-icons.json`.
+
 **An agent from `agents.json`** comes first. The page shows it, and ADE doesn't change that file.
 
 **The mode that asks.** The registry doesn't say how an agent is told to ask before it changes something. For a few, ADE knows it, from `known-agents.json`. That counts only for the package or the address that stands there, and not for another program with the same id. All others begin with the notice from [real-agent.md](real-agent.md#safety-rules), **decides by itself when to ask**, and the dialog says it before.

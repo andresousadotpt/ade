@@ -34,6 +34,7 @@ button { font: inherit; color: inherit; background: none; border: 0; padding: 0;
 .primary { background: var(--strong); color: #141414; }
 .refuse { color: var(--dim); }
 .refuse:hover { color: var(--text); }
+.text-button { padding: 0; color: var(--text); text-decoration: underline; text-underline-offset: 3px; }
 .icon-button { display: grid; flex: none; place-items: center; width: 28px; height: 28px; border-radius: 8px; color: var(--dim); }
 .icon-button:hover { color: var(--text); background: var(--control); }
 .secondary { color: var(--text); background: var(--control); }

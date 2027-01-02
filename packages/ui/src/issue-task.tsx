@@ -10,8 +10,8 @@ import { firstTask, isProject, lastPart, refOf, sessionsOf, type Item, type View
 import { rememberFolder, useFolderFor } from "./issue-folders.ts";
 import { checkKeys } from "./key-check.ts";
 import { Menu } from "./menu.tsx";
-import { ModelMenu } from "./model-menu.tsx";
-import { AgentMenu, FolderMenu, ServerMenu } from "./new-session.tsx";
+import { ModelPicker } from "./model-picker.tsx";
+import { FolderMenu, noAgent, ServerMenu } from "./new-session.tsx";
 import { makeOutside, takenWords, type Ready } from "./outside-text.ts";
 import { shown } from "./page.tsx";
 import { serverName } from "./server-words.ts";
@@ -115,8 +115,10 @@ export function IssueTask({ item, view, detail, comments, left, checks, open }: 
           )}
           {!chosen && server && (
             <>
-              <AgentMenu agents={agents} chosen={agent} disabled={busy} connected={connected} pick={(agent) => setPlace({ ...place, agent, options: {} })} />
-              {options.length > 0 && <ModelMenu options={options} disabled={busy} pick={(id, value) => setPlace({ ...place, options: pickOption(options, place.options, id, value) })} />}
+              <ModelPicker
+                testId="new-session-agent" agents={agents} agent={agents?.find(({ id }) => id === agent)} name={agents?.find(({ id }) => id === agent)?.name ?? noAgent(agents)} options={options} disabled={busy} server={server.key}
+                pickAgent={(agent, options) => setPlace({ ...place, agent, options })} pick={(id, value) => setPlace({ ...place, options: pickOption(options, place.options, id, value) })}
+              />
               {servers.length > 1 && <ServerMenu servers={servers} chosen={server} disabled={busy} pick={(server) => setPlace({ server, agent: undefined, folder: undefined, options: {} })} />}
               <FolderMenu key={server.key} here={server.key === ""} folder={folder} disabled={busy} change={(folder) => { setPlace({ ...place, folder }); setProblem(""); }} failed={setProblem} />
             </>

@@ -31,6 +31,7 @@ entry.openSession = (sessionId) => openSession(sessionId);
 entry.saveSetup = (sessionId) => void saveSetup(sessionId);
 entry.openRequest = (request) => openRequest(request);
 entry.openSchedule = (server, id) => showSchedules({ view: "all", open: { server, id } });
+entry.addAgent = () => openMarket("agents");
 entry.seeChanges = () => withPanels(() => showTool("changes"));
 
 /** A sign-in dialog. The session is the one that waits for it, if there is one. */

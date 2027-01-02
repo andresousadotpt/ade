@@ -8,7 +8,7 @@ import xtermLicence from "../node_modules/@xterm/xterm/LICENSE?raw";
 import markedLicence from "../node_modules/marked/LICENSE?raw";
 import reactLicence from "../node_modules/react/LICENSE?raw";
 import { AgentIcon } from "./agent-icon.tsx";
-import { closeSettings, computer as thisComputer, isMac, openServers, openSettings, openSignIn } from "./app.ts";
+import { closeSettings, computer as thisComputer, isMac, openMarket, openServers, openSettings, openSignIn } from "./app.ts";
 import { copiesSection, copiesSpace, RemoveCopy, useCopies, type Copies } from "./copies.tsx";
 import { copyText } from "./copy.ts";
 import { client } from "./core.ts";
@@ -243,7 +243,7 @@ const agentsPage = (agents: ReturnType<typeof useAgents>): Page => page("agents"
     id: `agent-${id}`, name, about: "Sign in starts the agent and asks it how", icon: <AgentIcon name={name} icon={icon} />,
     control: <button type="button" className="secondary" data-testid="agent-sign-in" data-value={id} aria-label={`Sign in to ${shown(name)}`} onClick={() => openSignIn(id)}>Sign in</button>,
   })),
-  note: agents?.length === 0 ? <p className="settings-note">This server has no agents. They come from the file agents.json.</p> : undefined,
+  note: agents?.length === 0 ? <p className="settings-note">This server has no agents yet. <button type="button" className="text-button" onClick={() => openMarket("agents")}>Get one from the Marketplace</button></p> : undefined,
 }]);
 
 // Phones

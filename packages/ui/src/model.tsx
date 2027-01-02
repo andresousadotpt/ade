@@ -1,7 +1,8 @@
+import { serverOf } from "@ade/client";
 import { memo, useEffect, useSyncExternalStore } from "react";
-import { AgentIcon, useAgent } from "./agent-icon.tsx";
+import { useAgent } from "./agent-icon.tsx";
 import { client, useConnected } from "./core.ts";
-import { ModelMenu } from "./model-menu.tsx";
+import { ModelPicker } from "./model-picker.tsx";
 
 const NONE: [] = [];
 
@@ -17,8 +18,9 @@ export const Model = memo(function Model({ sessionId }: { sessionId: string }) {
   }, [sessionId, connected]);
   if (options.length === 0 && !model) return null;
   return (
-    <ModelMenu
-      options={options} model={model} disabled={!connected} icon={<AgentIcon name={agent?.name ?? agentId ?? ""} icon={agent?.icon} />}
+    <ModelPicker
+      testId="model" end options={options} name={model ?? ""} disabled={!connected} server={serverOf(sessionId)}
+      agent={{ id: agentId ?? "", name: agent?.name ?? agentId ?? "", icon: agent?.icon ?? null }}
       pick={(optionId, value) => client.setOption(sessionId, optionId, value)}
     />
   );

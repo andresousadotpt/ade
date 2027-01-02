@@ -85,7 +85,7 @@ Each of them fills the window, without the bars at the sides. Closing the app go
 
 - **Screen access** (mockup 39). Nothing in ADE can use a screen yet, and the helper for the permission needs a Mac (issue #25). The issue says that the step isn't shown where the system can't do it. At the moment, that is everywhere.
 - **"mac-mini already runs agents"** (mockup 34). ADE would have to knock at every computer of the Tailscale network, before the user has chosen anything. To join, an invitation from that computer is needed anyway.
-- **Installing an agent** (mockup 35). That is in the [marketplace](marketplace.md#agents), and this screen doesn't lead there yet.
+- **Installing an agent** (mockup 35). That is in the [marketplace](marketplace.md#agents). Without any agent, this screen leads there, and the first run is over then.
 
 ## Changing the role later
 

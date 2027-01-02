@@ -111,6 +111,7 @@ CREATE TABLE IF NOT EXISTS outputs (
 -- base is the commit that was current at the start, or empty when there was none. rev and digest
 -- belong to the last look at the changes. offers, chosen, commands and queue are JSON.
 -- project_key is the real path of the main repository. tool_server is the name of ADE's tools in this session.
+-- own_title: ADE made the title out of the task, and the agent can give a better one.
 CREATE TABLE IF NOT EXISTS live (
     session       INTEGER PRIMARY KEY,
     folder        TEXT NOT NULL,
@@ -123,7 +124,8 @@ CREATE TABLE IF NOT EXISTS live (
     commands      TEXT,
     queue         TEXT,
     project_key   TEXT,
-    tool_server   TEXT
+    tool_server   TEXT,
+    own_title     INTEGER NOT NULL DEFAULT 0
 );
 -- What each agent offered for its last new session, as JSON.
 CREATE TABLE IF NOT EXISTS offers (
@@ -338,6 +340,7 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "schedule", "TEXT"),
     ("sessions", "items", "TEXT"),
     ("live", "base", "TEXT"),
+    ("live", "own_title", "INTEGER NOT NULL DEFAULT 0"),
     ("copies", "is_foreign", "INTEGER NOT NULL DEFAULT 0"),
     ("phones", "push", "TEXT"),
     ("variables", "unseen", "INTEGER NOT NULL DEFAULT 0"),
@@ -435,6 +438,8 @@ pub struct Work {
     pub heard: bool,
     /// An issue or a request that the session belongs to from now on.
     pub item: Option<CodeRef>,
+    /// A name from the agent. It counts only when ADE made the one before out of the task.
+    pub title: Option<String>,
 }
 
 /// What an agent said that it can do.
@@ -503,11 +508,14 @@ impl Work {
             && self.run_over.is_none()
             && !self.heard
             && self.item.is_none()
+            && self.title.is_none()
     }
 }
 
 pub struct NewSession {
     pub title: String,
+    /// ADE made the title out of the task, so the agent can give a better one.
+    pub own_title: bool,
     pub project: String,
     pub agent: String,
     pub folder: String,
@@ -928,6 +936,15 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
                 let many = items.len().saturating_sub(MAX_ITEMS);
                 items.drain(..many);
             }
+            if let Some(title) = &job.work.title {
+                let sql = "SELECT own_title FROM live WHERE session = ?1";
+                let is_own = tx
+                    .prepare_cached(sql)?
+                    .query_row([entry.num], |row| row.get(0));
+                if is_own.optional()? == Some(true) {
+                    entry.session.title.clone_from(title);
+                }
+            }
             if let Some(exposed) = &job.work.exposed {
                 entry.session.exposed.clone_from(exposed);
             }
@@ -958,8 +975,8 @@ fn create_session(
     let used = sessions.values().chain(changed.values()).map(|e| e.num);
     let num = used.max().unwrap_or(0) + 1;
     conn.execute(
-        "INSERT INTO live (session, folder, base, chosen, project_key, tool_server)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        "INSERT INTO live (session, folder, base, chosen, project_key, tool_server, own_title)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
         params![
             num,
             new.folder,
@@ -967,6 +984,7 @@ fn create_session(
             serde_json::to_string(&new.chosen)?,
             new.project_key,
             new.tool_server,
+            new.own_title,
         ],
     )?;
     if let Some(copy) = &new.copy {
@@ -1693,7 +1711,7 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
          ON CONFLICT (num) DO UPDATE SET status = ?7, last_seq = ?8, row_count = ?9,
              updated_at = ?10, status_at = ?11, waiting = ?12, settled = ?13, branch = ?14,
              changes = ?15, model = ?16, steers = ?17, sees_images = ?18,
-             exposed = ?19, guarded = ?20, items = ?21, begun = ?24,
+             exposed = ?19, guarded = ?20, items = ?21, title = ?3, begun = ?24,
              schedule = ?25",
     )?
     .execute(params![

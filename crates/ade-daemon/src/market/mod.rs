@@ -92,6 +92,10 @@ fn own_icons() -> HashMap<String, String> {
     shipped(include_str!("agent-icons.json"))
 }
 
+fn own_icon(url: &str) -> Option<String> {
+    icon_address(own_icons().get(url)?.as_bytes()).ok()
+}
+
 fn own_apps() -> Vec<Value> {
     shipped(include_str!("apps.json"))
 }
@@ -979,6 +983,8 @@ mod tests {
         for entry in agents["agents"].as_array().unwrap() {
             let icon = icons.get(entry["icon"].as_str().unwrap()).unwrap();
             assert!(icon_address(icon.as_bytes()).is_ok());
+            // An installed agent gets it from here, because it is never fetched.
+            assert!(own_icon(entry["icon"].as_str().unwrap()).is_some());
             assert!(logos::is_plain_drawing(icon.as_bytes()), "{entry}");
         }
         let npm = |package: &str| read::Way::Npm {

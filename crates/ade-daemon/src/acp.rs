@@ -130,6 +130,8 @@ pub enum Update {
     Mode(String),
     /// The complete commands that the agent knows.
     Commands(Vec<AgentCommand>),
+    /// The agent's own name for the session.
+    Title(String),
     /// The complete options of the session.
     Settings(Settings),
     /// What one or more calls of a model used, and the model when the agent knows it.
@@ -354,6 +356,11 @@ fn update(params: &str) -> serde_json::Result<Message> {
         current_mode_id: String,
     }
     #[derive(Deserialize)]
+    struct Info {
+        #[serde(default)]
+        title: Option<String>,
+    }
+    #[derive(Deserialize)]
     struct Calls {
         model: Option<String>,
         usage: Usage,
@@ -389,6 +396,10 @@ fn update(params: &str) -> serde_json::Result<Message> {
         "current_mode_update" => {
             Update::Mode(serde_json::from_str::<Mode>(update)?.current_mode_id)
         }
+        "session_info_update" => match serde_json::from_str::<Info>(update) {
+            Ok(Info { title: Some(title) }) => Update::Title(title),
+            _ => Update::Other,
+        },
         "available_commands_update" => Update::Commands(commands(update)?),
         "config_option_update" => Update::Settings(serde_json::from_str(update)?),
         // Without these the work still goes on, so one that ADE can't read is no problem.

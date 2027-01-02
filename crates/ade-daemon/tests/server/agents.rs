@@ -274,6 +274,21 @@ pub fn agents_of(server: &Server) -> Vec<String> {
 // ---- Turns ----
 
 #[tokio::test]
+async fn an_agent_should_name_its_session_unless_it_has_a_name() {
+    let home = Home::new(&[]);
+    let mut chat = home.start("name").await;
+    chat.done().await;
+    assert_eq!(chat.page()["session"]["title"], "A better name");
+
+    // The title of an issue stays.
+    let named = crate::issues::body(&home, "name");
+    let answer = home.server.try_post("/sessions/outside", &named).json();
+    let mut chat = home.watch(answer["session"]["id"].as_str().unwrap()).await;
+    chat.done().await;
+    assert_eq!(chat.page()["session"]["title"], "The cart is empty");
+}
+
+#[tokio::test]
 async fn a_turn_should_stream_the_answer() {
     let home = Home::new(&[]);
     let list = home.server.get("/agents").json();

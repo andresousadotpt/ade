@@ -331,8 +331,22 @@ try {
   check("the agent can decide", (await lastText(page)).includes("decline") && (await question.count()) === 0);
 
   // The model
+  const choices = () => page.locator('.picker-list [data-testid="model-choice"]');
+  const large = page.locator('.picker-row', { has: page.locator('[data-value="large"]') });
   await page.click('[data-testid="model"]');
-  await page.click('[data-testid="model-choice"][data-value="large"]');
+  check("the picker shows the models, and the efforts beside them", (await choices().count()) === 4 && (await page.locator('.picker-options [data-testid="model-choice"]').allTextContents()).join() === "Low,Medium", await page.locator(".picker").textContent());
+  await shot(page, "model-picker");
+  await large.hover();
+  await large.locator('[data-testid="model-star"]').click();
+  await page.click('[data-testid="favourites-tab"]');
+  check("a star puts a model into the favourites", (await choices().count()) === 1 && (await choices().getAttribute("data-value")) === "large");
+  await page.click('[data-testid="agent-choice"]');
+  await page.fill('[data-testid="model-search"]', "larg");
+  check("the search finds a model", (await choices().count()) === 1);
+  await page.fill('[data-testid="model-search"]', "nothing like it");
+  check("and says when there is none", ((await page.locator(".picker-empty").textContent()) ?? "") === "Nothing found");
+  await page.fill('[data-testid="model-search"]', "larg");
+  await page.keyboard.press("ControlOrMeta+Digit1");
   await until("the model is chosen", async () => ((await page.locator('[data-testid="model"]').textContent()) ?? "").startsWith("Large"));
   await say(page, "model");
   // Not "Done": that can still be the state of the turn before.
@@ -358,7 +372,7 @@ try {
   await typeFolder(page, shop);
   await until("a copy is the default with Git", async () => ((await page.locator('[data-testid="worktree"]').textContent().catch(() => "")) ?? "") === "New worktree from main");
   check("the form says what stays behind", await page.locator('[data-testid="left-behind"]').isVisible());
-  await page.click('[data-testid="model"]');
+  await page.click('[data-testid="new-session-agent"]');
   await page.click('[data-testid="model-choice"][data-value="large"]');
   await page.fill('[data-testid="new-session-text"]', "write notes.txt first");
   await page.click('[data-testid="new-session-start"]');

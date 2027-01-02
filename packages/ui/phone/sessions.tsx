@@ -14,16 +14,17 @@ import { useProblems } from "../src/use-problems.ts";
 import { change, closeOffer, install, openForm, openSession } from "./app.ts";
 import { Unreachable, Updating, useLink } from "./freshness.tsx";
 
-/** First what needs the user. What is settled starts closed. */
-const GROUPS = [["needs_you", "Needs you"], ["done", "Done"], ["working", "Working"], ["settled", "Settled"]] as const;
+/** First what needs the user. What is snoozed or settled starts closed. */
+const GROUPS = [["needs_you", "Needs you"], ["done", "Done"], ["working", "Working"], ["snoozed", "Snoozed"], ["settled", "Settled"]] as const;
 
 function Group({ name, title, sessions, working, searching }: { name: string; title: string; sessions: Session[]; working: ReadonlyMap<string, number>; searching: boolean }) {
-  const [opened, setOpen] = useState(name !== "settled");
+  const closes = name === "settled" || name === "snoozed";
+  const [opened, setOpen] = useState(!closes);
   const open = opened || searching;
   if (sessions.length === 0) return null;
   return (
     <section aria-label={title} data-testid={`group-${name}`}>
-      {name === "settled" ? (
+      {closes ? (
         <button type="button" className="group-title" aria-expanded={open} onClick={() => setOpen(!open)}>{title}<span>{sessions.length}</span><Icon name={open ? "down" : "right"} /></button>
       ) : <h2 className="group-title">{title}<span>{sessions.length}</span></h2>}
       {open && sessions.map((session) => <SessionRow key={session.id} session={session} open={false} pick={openSession} helpers={working.get(session.id)} />)}
@@ -45,7 +46,7 @@ export function Sessions({ offer, canInstall, covered }: { offer: boolean; canIn
   // Helpers are in the one that they work for, until the user looks for something.
   const folded = foldHelpers(sessions, servers);
   const groups = groupSessions(looks ? sessions : folded.sessions, query, filter);
-  const searching = query.trim() !== "" || filter.state === "settled";
+  const searching = query.trim() !== "" || filter.state === "settled" || filter.state === "snoozed";
   return (
     <section className="list" data-testid="sessions" inert={covered}>
       <header>

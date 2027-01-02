@@ -43,6 +43,29 @@ type Session = {
 - An older database gets the new columns when the server starts. No session is lost.
 - **Settled** is the user's decision that a session needs nothing more. `POST /sessions/:id/settle` with `{settled: boolean}` answers `{session}`. A session can be settled when its status is `done`. On the computer, also when its turn is over and only a value, a command or a text to send waits for the user: that is then cancelled. A phone can't do that. Any other gets `409` with `{error}`. A new message brings it back. Settling deletes nothing.
 
+## Snooze
+
+**Settled** says that a session needs nothing more. **Snooze** says "not now": the session leaves the list until a time.
+
+- In the menu of a session, on the computer and the phone: one hour, this evening (18:00), tomorrow morning (9:00), next week (Monday, 9:00), or a time of your choice. The app works out the time, in the time zone of the app.
+- It goes into the group **Snoozed**, which starts closed, with the time when it comes back. Those that come back first are first. It is in no count of what needs you.
+- Work goes on in between, and it can also be snoozed while it needs you. Then what is open stays open.
+- It comes back at that time, and earlier when
+  - it newly needs you, or an agent that works for it does,
+  - something fails. A limit that it [waits for](chat.md#after-a-limit) is no failure,
+  - you write to it. An answer to something that is open is not that.
+- **Wake** brings it back at once. **Settle** ends the sleep, too.
+- While it sleeps, there is no notification, also not when its work is done. When its time comes there is one: what it needs, or that it is back.
+- The server keeps the time. If it is off then, the session comes back when it runs again.
+- Not for a side chat, for an agent that works for another session here, or for a settled one.
+
+```ts
+// Session. An older server doesn't say it, and then the app has no Snooze
+snoozed?: { until: number; since: number } | null // ms
+```
+
+`POST /sessions/:id/snooze` with `{until: number | null}` answers `{session}`. `null` wakes it. The time is in the next 366 days, otherwise `400`. `409` when the session can't be snoozed. A phone may do it, and it works for another server of the group.
+
 ## Changes
 
 `GET /sessions/:id/changes` answers:
@@ -153,9 +176,9 @@ type AgentOption = { id: string; name: string; category: "model" | "thought_leve
 Match the mockups in colour, size and spacing.
 
 - **Left rail:** Sessions, and at the bottom Phones. **Right rail:** Changes, Terminal, Files, Agents and Side chat ([beside-the-chat.md](beside-the-chat.md)). Each icon has a name for screen readers and a tooltip. A click on the open tool closes it. Each session remembers which tool was open. The width is shared, can be dragged and is remembered.
-- **Session list:** first what needs the user, then what is done, then "Working", then "Settled", which starts closed. Each row: project, status with its age ("Approve 2m", "Answer 2m", "Running 11m", "Done"), title, computer, counts, and the agent's icon. Ages change once a minute. Nothing in the list is animated.
+- **Session list:** first what needs the user, then what is done, then "Working", then "Snoozed" and "Settled", which start closed. Each row: project, status with its age ("Approve 2m", "Answer 2m", "Running 11m", "Done"), title, computer, counts, and the agent's icon. Ages change once a minute. Nothing in the list is animated.
 - **Search** filters by title and project.
-- **Header:** icon, title, "This Mac, <branch>", and a menu with Settle and Copy folder path.
+- **Header:** icon, title, "This Mac, <branch>", and a menu with Snooze, Settle and Copy folder path.
 - **Changes:** the mockup's list of files and the diff, in the existing fast view. It asks again when `rev` changes, and keeps its place. Say so when there are no changes, no Git, or something was cut.
 - **New session:** mockup 06, with one row of choices under the text: agent, model, folder, and "New worktree from <branch>" or "Work in this folder". The separate copy is the default when the folder has Git.
 - **Question card:** mockup 16, above the composer. One field at a time with tabs when there are several. "Let the agent decide" declines. The user's own answer is typed in the card. A card never takes the focus, and the click guard of approvals applies. Under a text field: "Don't type passwords or keys here. The answer is saved in the chat."

@@ -57,6 +57,7 @@ mod shell;
 mod side;
 mod side_attacks;
 mod signin;
+mod snooze;
 mod support;
 mod terminals;
 mod thinking;

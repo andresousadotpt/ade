@@ -28,7 +28,7 @@ describe("the list of sessions", () => {
   ];
   it("puts first what needs the user", () => {
     const ids = Object.fromEntries(Object.entries(groupSessions(all)).map(([name, group]) => [name, group.map((s) => s.id)]));
-    expect(ids).toEqual({ needs_you: ["new", "old"], done: ["Versão nova"], working: ["busy"], settled: ["put away"] });
+    expect(ids).toEqual({ needs_you: ["new", "old"], done: ["Versão nova"], working: ["busy"], snoozed: [], settled: ["put away"] });
   });
   it("finds titles and projects, whatever the accents", () => {
     expect(groupSessions(all, "VERSAO").done).toHaveLength(1);

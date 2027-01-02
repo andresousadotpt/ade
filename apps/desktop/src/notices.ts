@@ -1,10 +1,10 @@
 /** What a session can tell someone who is not looking at it. */
-export type NoticeState = "approval" | "question" | "value" | "command" | "proposal" | "done" | "left" | "limit";
+export type NoticeState = "approval" | "question" | "value" | "command" | "proposal" | "done" | "left" | "limit" | "back";
 export type Notice = { sessionId: string; title: string; state: NoticeState };
 /** Without a session, it is about several. */
 export type Shown = { title: string; body: string; sessionId: string | undefined };
 
-const WORDS = new Map<unknown, string>([["approval", "Needs your approval"], ["question", "Has a question"], ["value", "Needs a value"], ["command", "Needs your approval"], ["proposal", "Wrote something for you to send"], ["done", "Done"], ["left", "Needs you to go on"], ["limit", "Reached a limit"]]);
+const WORDS = new Map<unknown, string>([["approval", "Needs your approval"], ["question", "Has a question"], ["value", "Needs a value"], ["command", "Needs your approval"], ["proposal", "Wrote something for you to send"], ["done", "Done"], ["left", "Needs you to go on"], ["limit", "Reached a limit"], ["back", "Back from Snoozed"]]);
 const LONGEST = { id: 200, title: 120 };
 const PAUSE = 5_000;
 

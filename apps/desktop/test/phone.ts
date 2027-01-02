@@ -1167,6 +1167,22 @@ async function more(): Promise<void> {
     await tap(page, id("changes-back"));
     await page.fill(id("composer"), "");
 
+    // Snoozing one
+    home.tell("s1", { snoozed: null });
+    await inMenu(page, "snooze");
+    await page.locator(id("snooze-dialog")).waitFor();
+    check("the choices fit", (await fits(page)) && (await small(page, 44, id("snooze-dialog"))).length === 0, await small(page, 44, id("snooze-dialog")));
+    await shot(page, "27-phone-snooze");
+    await tap(page, `${id("snooze-choice")}[data-value="tomorrow"]`);
+    await until("a phone can snooze a session", async () => home.about.get("s1")?.snoozed != null && (await page.locator(id("snooze-strip")).count()) === 1);
+    await shot(page, "28-phone-snoozed");
+    await tap(page, id("back"));
+    await page.locator(id("group-snoozed")).waitFor();
+    await tap(page, `${id("group-snoozed")} .group-title`);
+    await tap(page, id("session-s1"));
+    await tap(page, id("wake"));
+    await until("and wake it", async () => home.about.get("s1")?.snoozed === null);
+
     // Settling one
     await inMenu(page, "settle");
     await until("a phone can settle a session", async () => home.about.get("s1")?.settled === true);

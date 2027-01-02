@@ -163,6 +163,8 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 
 .dialog { width: calc(100% - 32px); max-width: 480px; }
 .dialog h2 { font-size: 1.15rem; line-height: 1.4; }
+.snooze-choice { min-height: 48px; }
+.snooze-own input { height: 48px; font-size: 1rem; }
 .dialog .address { font: calc(12 * var(--u))/1.5 var(--mono); color: var(--dim); }
 .dialog header > .icon-button { width: 48px; height: 44px; }
 

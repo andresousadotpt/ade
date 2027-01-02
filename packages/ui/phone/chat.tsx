@@ -1,5 +1,5 @@
 import type { Session } from "@ade/client";
-import { useSyncExternalStore } from "react";
+import { useState, useSyncExternalStore } from "react";
 import { AboveComposer } from "../src/above-composer.tsx";
 import { getNow, subscribeNow } from "../src/clock.ts";
 import { Composer } from "../src/composer.tsx";
@@ -8,7 +8,8 @@ import { showHidden } from "../src/hidden-characters.ts";
 import { Icon } from "../src/icons.tsx";
 import { Menu } from "../src/menu.tsx";
 import { awayStatus, serverName } from "../src/server-words.ts";
-import { canSettle, counts } from "../src/session-list.ts";
+import { canSettle, canSnooze, counts } from "../src/session-list.ts";
+import { SnoozeDialog } from "../src/snooze.tsx";
 import { Transcript } from "../src/transcript.tsx";
 import { computer, goBack, openChanges } from "./app.ts";
 import { Unreachable, Updating, useLink } from "./freshness.tsx";
@@ -51,15 +52,22 @@ function More({ session }: { session: Session }) {
   const waits = useSyncExternalStore(client.subscribeRequests, () => client.waiting(id).messages.length > 0);
   const ended = useSyncExternalStore(client.onFrame, () => client.turnEnded(id));
   const connected = useConnected(id);
+  const [snoozing, setSnoozing] = useState(false);
   const changed = changes !== null && changes.files > 0;
   // A session from a test has neither.
   if (!changed && !live && !settled) return null;
   const may = canSettle(session, waits, ended, true);
   return (
+    <>
     <Menu button={<Icon name="more" size={20} />} label="More" testId="more" className="icon" end>
       {(close) => (
         <div role="menu" aria-label="Session" className="menu-items">
           {changed && <button type="button" role="menuitem" data-testid="see-all-changes" onClick={() => { close(); openChanges(); }}><Icon name="changes" /><span>See changes</span><span className="counts">{counts(changes) || changes.files}</span></button>}
+          {canSnooze(session) && (
+            <button type="button" role="menuitem" data-testid="snooze" disabled={!connected} onClick={() => { close(); if (session.snoozed) void client.snooze(id, null); else setSnoozing(true); }}>
+              <Icon name="clock" /><span>{session.snoozed ? "Wake" : "Snooze"}</span>
+            </button>
+          )}
           {(live || settled) && (
             <button type="button" role="menuitem" data-testid="settle" disabled={!may || !connected} onClick={() => { close(); void client.settle(id, !settled); }}>
               <Icon name={settled ? "back" : "check"} /><span>{settled ? "Move out of Settled" : "Settle"}{!may && <small>When nothing goes on in it</small>}</span>
@@ -68,5 +76,7 @@ function More({ session }: { session: Session }) {
         </div>
       )}
     </Menu>
+    {snoozing && <SnoozeDialog sessionId={id} close={() => setSnoozing(false)} />}
+    </>
   );
 }

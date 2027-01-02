@@ -63,7 +63,7 @@ export function behindWords(servers: Server[]): string {
 export type Counts = { running: number; waiting: number };
 export function countSessions(sessions: readonly Session[]): Counts {
   const open = sessions.filter(({ settled }) => !settled);
-  return { running: open.filter(({ status }) => status === "running").length, waiting: open.filter(({ status }) => status === "needs_you").length };
+  return { running: open.filter(({ status }) => status === "running").length, waiting: open.filter(({ status, snoozed }) => status === "needs_you" && !snoozed).length };
 }
 /** "2 running, 1 waiting for you". While the server is away, it is what was true at the end. */
 export function countWords({ running, waiting }: Counts, away: boolean): string {

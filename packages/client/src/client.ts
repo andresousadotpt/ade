@@ -709,9 +709,23 @@ export class AdeClient {
     try {
       const { session } = await this.#post<{ session: Session }>(`/sessions/${encodeURIComponent(sessionId)}/settle`, { settled });
       this.#putSession(this.#own(readSession(session)));
+      this.#saveSoon();
       this.requestFrame();
     } catch (error) {
       if (view) this.#setProblem(view, wordsOf(error));
+    }
+  }
+
+  /** The session is out of the way until this time, in ms. `null`: it is back now. Says why when that is not possible. */
+  async snooze(sessionId: string, until: number | null): Promise<string> {
+    try {
+      const { session } = await this.#post<{ session: Session }>(`/sessions/${encodeURIComponent(sessionId)}/snooze`, { until });
+      this.#putSession(this.#own(readSession(session)));
+      this.#saveSoon();
+      this.requestFrame();
+      return "";
+    } catch (error) {
+      return wordsOf(error);
     }
   }
 
@@ -1672,7 +1686,12 @@ export class AdeClient {
   #saveLater(view: SessionView): void {
     if (!this.#options.cache) return;
     this.#toSave.add(view);
-    this.#saveTimer ??= setTimeout(() => void this.save(), SAVE_DELAY);
+    this.#saveSoon();
+  }
+
+  /** At least the list, such as after a decision of the user. */
+  #saveSoon(): void {
+    if (this.#options.cache) this.#saveTimer ??= setTimeout(() => void this.save(), SAVE_DELAY);
   }
 
   #store(view: SessionView): Promise<void> | undefined {

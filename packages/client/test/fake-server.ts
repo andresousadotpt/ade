@@ -231,6 +231,12 @@ export class FakeServer {
       this.add(brings, { kind: "helper", rowId, helper: { ...row.helper, work: { ...row.helper.work, brought: true } } });
       return json(200, { files: row.helper.work.files });
     }
+    const snooze = /^\/sessions\/([^/]+)\/snooze$/.exec(url.pathname)?.[1];
+    if (snooze && req.method === "POST") {
+      const { until } = JSON.parse(Buffer.concat(await req.toArray()).toString()) as { until: number | null };
+      this.tell(snooze, { snoozed: until === null ? null : { until, since: Date.now() } });
+      return json(200, { session: this.session(snooze) });
+    }
     const settle = /^\/sessions\/([^/]+)\/settle$/.exec(url.pathname)?.[1];
     if (settle && req.method === "POST") {
       const { settled } = JSON.parse(Buffer.concat(await req.toArray()).toString()) as { settled: boolean };

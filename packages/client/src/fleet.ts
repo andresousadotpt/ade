@@ -460,6 +460,7 @@ export class Fleet {
   askSide = (id: string, text: string): Promise<PromptResult> => this.of(id).askSide(id, text);
   endSide = (id: string): Promise<PromptResult> => this.of(id).endSide(id);
   settle = (id: string, settled: boolean): Promise<void> => this.of(id).settle(id, settled);
+  snooze = (id: string, until: number | null): Promise<string> => this.of(id).snooze(id, until);
   stopTurn = (id: string): boolean => this.of(id).stopTurn(id);
   retry = (id: string): boolean => this.of(id).retry(id);
   afterLimit = (id: string, then: AfterLimit): boolean => this.of(id).afterLimit(id, then);

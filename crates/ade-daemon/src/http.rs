@@ -43,6 +43,7 @@ use crate::secret::Secret;
 use crate::shared;
 use crate::shared::boxes::{SealedBox, write_box};
 use crate::shared::change::MAX_MACHINES;
+use crate::snooze::snooze;
 use crate::store::Work;
 use crate::variables::{self, Kind, New, Refusal};
 use crate::ws::Visitor;
@@ -86,6 +87,7 @@ fn routes() -> Router<Arc<App>> {
         .route("/sessions/{id}/commands", get(session_commands))
         .route("/sessions/{id}/helpers", get(named::offered))
         .route("/sessions/{id}/settle", post(settle))
+        .route("/sessions/{id}/snooze", post(snooze))
         .route("/sessions/{id}/side", post(ask_side))
         .route("/sessions/{id}/side/end", post(end_side))
         .route("/sessions/{id}/bring-in", post(bring_in))

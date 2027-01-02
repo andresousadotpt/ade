@@ -256,6 +256,15 @@ button.chip:hover { background: #444444; }
 .dialog h2 { font-size: 15px; line-height: 20px; font-weight: 600; }
 .quiet-button { padding: 3px 10px; border-radius: 8px; color: var(--dim); }
 .quiet-button:hover { color: var(--text); background: var(--control); }
+.snooze { display: grid; gap: 4px; }
+.snooze-choice { display: flex; align-items: center; gap: 12px; min-height: 40px; padding: 0 12px; border-radius: 8px; text-align: left; }
+.snooze-choice:hover:not(:disabled) { background: var(--control); }
+.snooze-choice span { flex: 1; }
+.snooze-choice small { font-size: inherit; color: var(--dim); }
+.snooze-own { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; margin-top: 8px; padding: 14px 12px 0; border-top: 1px solid var(--line); }
+.snooze-own label { flex: 1 0 100%; color: var(--dim); }
+.snooze-own input { flex: 1; min-width: 0; height: 32px; padding: 0 10px; border: 1px solid var(--border); border-radius: 8px; font: inherit; color: var(--text); background: #212121; color-scheme: dark; }
+.snooze > .status { padding: 6px 12px 0; }
 .dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
 .dialog-actions > button { white-space: nowrap; }
 .dialog-actions .apart { margin-right: auto; }

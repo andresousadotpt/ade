@@ -54,7 +54,10 @@ export function foldHelpers(sessions: Session[], servers: readonly Server[]): { 
   });
   const merged = own.map((session) => {
     const first = waits.get(session.id);
-    return first && session.status !== "needs_you" && !session.settled ? { ...session, status: first.status, waiting: first.waiting, statusAt: first.statusAt } : session;
+    if (!first || session.settled) return session;
+    // Its own server wakes it for a helper there, and can't know of one on another server.
+    const awake = session.snoozed && first.statusAt > session.snoozed.since ? { ...session, snoozed: null } : session;
+    return session.status !== "needs_you" ? { ...awake, status: first.status, waiting: first.waiting, statusAt: first.statusAt } : awake;
   });
   return { sessions: merged, working, top };
 }

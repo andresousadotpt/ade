@@ -103,6 +103,7 @@ On the **phone's** port:
 | `GET /setups`, `POST /setups/check` | As on the desktop, see [setups.md](setups.md#for-the-app). Added to start from a saved setup. A phone can't save one, and one with a folder inside a project is "missing" for it |
 | `POST /sessions/setup` | As `POST /sessions` here, with the choices of a setup. With the permission to edit, files in the separate copy change without a yes |
 | `POST /sessions/:id/settle` | As on the desktop: `{settled: boolean}`. Added to keep the list short. It works only when the session is done. While a value, a command or a text to send waits for the user, only the computer can settle it, because that ends what waits. It deletes nothing by itself, but a [clean-up on the computer](settings.md) looks at settled sessions, and asks there first |
+| `POST /sessions/:id/snooze` | As on the desktop: `{until: number \| null}`. See [sessions.md](sessions.md#snooze) |
 | `POST /sessions/:id/ask-again` | As on the desktop. It only takes a permission away |
 | `POST /sessions/:id/bring-in` | As on the desktop, see [helpers.md](helpers.md#for-the-app). It changes files in the folder of the session, only to what a helper of this session did, and only when they still fit. Added because the card of a helper is in the chat |
 | `GET /copies/space` | As on the desktop: how many separate copies there are, and the space that they use. Added for the [card about a full disk](problems.md). No names and no paths, and a phone can't delete one |
@@ -122,9 +123,9 @@ When a phone is removed, its WebSocket closes with code `4401`. The app then del
 
 - A second entry in `packages/ui`, built to its own folder, so the desktop's bundle stays the same. It shares the client, the chat, the approval card and the composer. It must run in Safari from iOS 17 and in current Chrome on Android.
 - **Code screen**, as in mockup 38. In a normal Safari tab on an iPhone, explain first how to add ADE to the Home Screen: the Home Screen app may not share the tab's storage, so connect inside it.
-- **Sessions**: groups "Needs you", "Done", "Working" and "Settled", in that order. What is settled starts closed. Saved rows show at once, with "Updating…" until the server answers.
+- **Sessions**: groups "Needs you", "Done", "Working", "Snoozed" and "Settled", in that order. The last two start closed. Saved rows show at once, with "Updating…" until the server answers.
 - **Search** looks for titles, projects and branches, as on the desktop, and also in what is settled. **Filter** limits the list to a server, a state, an agent or a project, and a line says what it is limited to. Both stay until the page ends.
-- **A session**: the chat, **Stop** and the composer. **…** has what is rare: **See changes** and **Settle**. The line below the title has the server and the branch, or that the server is away. Back goes to the list, also with the system's own back gesture.
+- **A session**: the chat, **Stop** and the composer. **…** has what is rare: **See changes**, **Snooze** and **Settle**. The line below the title has the server and the branch, or that the server is away. Back goes to the list, also with the system's own back gesture.
 - **Approvals** keep every rule from the desktop: the full text before anything can be allowed, hidden characters visible, and the click guard. Buttons are full width and at least 48 pixels high, with **Reject** apart from the others. An answer is never saved to send later.
   - **The card is above the composer,** and the chat has only a line for it. So it is there wherever the user has scrolled to. One card shows at a time, and the one that waits the longest comes first. What only the computer can answer comes last, so it never hides an approval. The click guard starts again with each of them, and when somebody scrolls in the card.
   - With a phone on its side and the keyboard open, there is no room for the card. It comes back after the keyboard.

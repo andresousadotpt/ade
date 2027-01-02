@@ -37,6 +37,7 @@ use crate::lines::Line;
 use crate::phones::{Closing, Connection, Known, Presence};
 use crate::setups;
 use crate::shared::link::{Way, parse_address};
+use crate::snooze::Snooze;
 use crate::store::now_ms;
 use crate::ws::{self, FromPhone, REMOVED};
 use crate::{App, images, outgoing};
@@ -133,6 +134,8 @@ enum Kind {
     AskAgain,
     /// A finished session needs nothing more, or does again.
     Settle,
+    /// A session is out of the way until a time.
+    Snooze,
 }
 
 /// The same requests as at the door for phones. `path` is without the first `/`.
@@ -167,6 +170,7 @@ fn kind_of(method: &Method, path: &str) -> Option<Kind> {
         (&Method::POST, ["sessions", _, "bring-in"]) => Some(Kind::Bring),
         (&Method::POST, ["sessions", _, "ask-again"]) => Some(Kind::AskAgain),
         (&Method::POST, ["sessions", _, "settle"]) => Some(Kind::Settle),
+        (&Method::POST, ["sessions", _, "snooze"]) => Some(Kind::Snooze),
         (&Method::POST, ["setups", "check"]) => Some(Kind::Setup),
         _ => None,
     }
@@ -247,6 +251,13 @@ pub async fn ask(
             let Json(mut wanted) = read.map_err(bad)?;
             wanted.only_done = true;
             let body = serde_json::to_vec(&wanted).context("what is settled as JSON")?;
+            question.body = body.into();
+        }
+        Kind::Snooze => {
+            let read = Json::<Snooze>::from_request(request, &()).await;
+            let bad = |error: JsonRejection| Failure(StatusCode::BAD_REQUEST, error.body_text());
+            let Json(wanted) = read.map_err(bad)?;
+            let body = serde_json::to_vec(&wanted).context("a time as JSON")?;
             question.body = body.into();
         }
         Kind::Setup => {
@@ -670,6 +681,7 @@ mod tests {
         assert_eq!(post("sessions/live-1/ask-again"), Some(Kind::AskAgain));
         assert_eq!(post("sessions/live-1/settle"), Some(Kind::Settle));
         assert_eq!(get("sessions/live-1/settle"), None);
+        assert_eq!(post("sessions/live-1/snooze"), Some(Kind::Snooze));
         assert_eq!(post("setups/check"), Some(Kind::Setup));
         for path in ["setups", "setups/about", "setups/a/remove"] {
             assert_eq!(post(path), None, "{path}");

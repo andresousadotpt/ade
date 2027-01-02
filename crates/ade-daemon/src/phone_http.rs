@@ -35,6 +35,7 @@ use crate::lines::Line;
 use crate::phone_files::AppFiles;
 use crate::phones::{Known, clean_name};
 use crate::push::Target;
+use crate::snooze::snooze;
 use crate::{App, far, lines, named, setups, ws};
 
 /// How long a request may take, with its answer and the pause after it. Not for WebSockets.
@@ -163,6 +164,7 @@ fn router(app: &Arc<App>) -> Router {
         )
         .route("/sessions/{id}/ask-again", post(ask_again))
         .route("/sessions/{id}/settle", post(settle_done))
+        .route("/sessions/{id}/snooze", post(snooze))
         .route("/setups", get(setups::list))
         .route("/setups/check", post(setups::check_for_phone))
         .route("/sessions/{id}/changes", get(session_changes))

@@ -672,6 +672,16 @@ describe("the state of a session", () => {
     await until(() => of(client).status === "running");
     expect(of(client).settled).toBe(false);
   });
+  it("saves that it is snoozed, also when nothing else happens", async () => {
+    const cache = new IndexedDbCache("test", new IDBFactory());
+    const client = connect({ cache });
+    await until(() => client.connected);
+    expect(await client.snooze("s1", 5)).toBe("");
+    expect(of(client).snoozed?.until).toBe(5);
+    await vi.waitFor(async () => expect((await cache.sessions())?.find(({ id }) => id === "s1")?.snoozed?.until).toBe(5), { timeout: 5_000 });
+    await client.snooze("s1", null);
+    expect(of(client).snoozed).toBeNull();
+  });
 });
 
 describe("the choices of an agent", () => {

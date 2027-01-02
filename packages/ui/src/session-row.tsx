@@ -6,20 +6,20 @@ import { useServer } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { colourOf, subscribeColours } from "./project-colours.ts";
-import { badge, counts, needsUser, statusOf } from "./session-list.ts";
+import { badge, counts, isSnoozed, needsUser, statusOf } from "./session-list.ts";
 import { awayStatus, serverName } from "./server-words.ts";
 
 /** An icon and words, so that colour is never the only sign. Only this is drawn again when a minute is over. */
 export const Status = memo(function Status({ session }: { session: Session }) {
   const server = useServer(session.id);
   // While its server is away, nobody knows if it still runs or waits.
-  const away = session.settled || session.status === "done" ? undefined : awayStatus(server, 0);
+  const away = session.settled || isSnoozed(session) || session.status === "done" ? undefined : awayStatus(server, 0);
   const words = useSyncExternalStore(subscribeNow, () => (away === undefined ? statusOf(session, getNow()).words : awayStatus(server, getNow())!));
   if (away !== undefined) {
     const isBack = server?.state === "reconnecting";
     return <span className={`status with-icon ${isBack ? "needs_you" : "away"}`}><Icon name={isBack ? "sync" : "alert"} size={14} />{words}</span>;
   }
-  return <span className={`status with-icon ${needsUser(session) ? "needs_you" : session.limit && session.status === "done" ? "limited" : session.status}`}><Icon name={statusOf(session, 0).icon} size={14} />{words}</span>;
+  return <span className={`status with-icon ${isSnoozed(session) ? "limited" : needsUser(session) ? "needs_you" : session.limit && session.status === "done" ? "limited" : session.status}`}><Icon name={statusOf(session, 0).icon} size={14} />{words}</span>;
 }, (a, b) => same(a.session, b.session));
 
 /** Drawn again when the user gives the project another colour. */
@@ -35,7 +35,7 @@ export const SessionRow = memo(function SessionRow({ session, open, pick, helper
   const { letters, colour } = useBadge(session.project);
   const { changes } = session;
   return (
-    <button type="button" className={`session ${session.settled ? "settled" : needsUser(session) ? "needs_you" : session.status}`} data-testid={`session-${session.id}`} aria-current={open || undefined} onClick={() => pick(session.id)}>
+    <button type="button" className={`session ${session.settled || isSnoozed(session) ? "settled" : needsUser(session) ? "needs_you" : session.status}`} data-testid={`session-${session.id}`} aria-current={open || undefined} onClick={() => pick(session.id)}>
       <span className="session-line">
         <span className={`badge colour-${colour}`} aria-hidden>{letters}</span>
         <span className="project">{showHidden(session.project).text}</span>
@@ -58,5 +58,5 @@ export const SessionRow = memo(function SessionRow({ session, open, pick, helper
 const same = (a: Session, b: Session) =>
   a.id === b.id && a.title === b.title && a.project === b.project && a.agent === b.agent && a.settled === b.settled
   && a.status === b.status && a.statusAt === b.statusAt && a.waiting === b.waiting && a.schedule?.waits === b.schedule?.waits
-  && a.limit?.until === b.limit?.until && a.limit?.waits === b.limit?.waits
+  && a.snoozed?.until === b.snoozed?.until && a.limit?.until === b.limit?.until && a.limit?.waits === b.limit?.waits
   && a.changes?.added === b.changes?.added && a.changes?.removed === b.changes?.removed;

@@ -66,6 +66,8 @@ pub struct Session {
     pub schedule: Option<OfSchedule>,
     /// A limit ended its last turn. `docs/chat.md` is the contract.
     pub limit: Option<Limit>,
+    /// The user wants to see it later. `docs/sessions.md` is the contract.
+    pub snoozed: Option<Snoozed>,
     #[serde(flatten)]
     pub begun: Begun,
 }
@@ -79,7 +81,19 @@ pub struct Limit {
     pub waits: bool,
 }
 
+/// A session that is out of the way until a time, or until it needs the user.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Snoozed {
+    pub until: i64,
+    pub since: i64,
+}
+
 impl Session {
+    /// Nobody sees a side chat or a helper in the list, and what is settled is away already.
+    pub fn can_sleep(&self) -> bool {
+        !self.settled && !self.side && self.asker.is_none()
+    }
+
     /// The schedule, as long as nobody is there. What it allows counts only until then.
     pub fn alone(&self) -> Option<&OfSchedule> {
         self.schedule.as_ref().filter(|schedule| !schedule.over)

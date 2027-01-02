@@ -36,7 +36,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use zeroize::Zeroizing;
 
 use crate::http::Failure;
-use crate::model::{Limit, Session, Status, Waiting};
+use crate::model::{Limit, Session, Snoozed, Status, Waiting};
 use crate::store::now_ms;
 use crate::{App, far, hex, log, outgoing};
 
@@ -414,6 +414,8 @@ struct Light {
     schedule: Option<OfSchedule>,
     #[serde(default)]
     limit: Option<Limit>,
+    #[serde(default)]
+    snoozed: Option<Snoozed>,
 }
 
 /// The run of a schedule.
@@ -444,11 +446,15 @@ struct Seen {
     status_at: i64,
     waiting: Option<Waiting>,
     settled: bool,
+    /// The user wants to see it then.
+    until: Option<i64>,
 }
 
 struct News {
     at: Instant,
     seen: Seen,
+    /// It was snoozed, and its time has come.
+    back: bool,
     project: String,
     agent: String,
     /// When something else is true of the session.
@@ -503,19 +509,31 @@ impl Watch {
             status_at: session.status_at,
             waiting: session.waiting,
             settled: session.settled,
+            until: session.snoozed.map(|snoozed| snoozed.until),
         };
-        match self.known.get_mut(&session.id) {
-            Some(known) if *known == seen => return,
-            Some(known) => *known = seen,
-            None => {
-                self.known.insert(session.id.clone(), seen);
-            }
+        let before = self.known.insert(session.id.clone(), seen);
+        if before == Some(seen) {
+            return;
         }
         self.due.remove(&session.id);
         self.true_now.remove(&session.id);
+        // The user knew all of it, and wants it back.
+        let until = before.and_then(|before| before.until);
+        let slept = before.filter(|before| before.until.is_some());
+        let nothing_new = slept.map(|before| Seen {
+            until: None,
+            ..before
+        }) == Some(seen);
+        // The clock of another server is not quite the same.
+        let back = nothing_new && until.is_some_and(|until| until <= now_ms() + 60_000);
+        if seen.until.is_some() || nothing_new && !back {
+            return;
+        }
         // The end of its work is news for the agent there, and not for the user.
         let is_news = match seen.status {
-            _ if seen.alone || session.side => false,
+            _ if session.side => false,
+            _ if back => true,
+            _ if seen.alone => false,
             Status::Running => false,
             Status::Done => !seen.linked && !seen.helps,
             Status::NeedsYou => true,
@@ -524,6 +542,7 @@ impl Watch {
             let news = News {
                 at: Instant::now() + wait,
                 seen,
+                back,
                 project: session.project.clone(),
                 agent: match &session.link {
                     Some(user) => user.name.clone(),
@@ -562,7 +581,7 @@ impl Watch {
 }
 
 /// Only names, and nothing that the user or the agent wrote.
-fn words(seen: &Seen, agent: &str) -> String {
+fn words(seen: &Seen, back: bool, agent: &str) -> String {
     match (seen.status, seen.waiting) {
         (Status::NeedsYou, Some(Waiting::Question)) => format!("{agent} has a question"),
         (Status::NeedsYou, Some(Waiting::Value)) => {
@@ -578,6 +597,7 @@ fn words(seen: &Seen, agent: &str) -> String {
             format!("{agent} wrote something to send. Look at it on your computer")
         }
         (Status::NeedsYou, _) => format!("{agent} needs your approval"),
+        _ if back => format!("A snoozed session of {agent} is back"),
         _ if seen.limited => format!("{agent} reached a limit"),
         _ if seen.left => format!("{agent} needs you to go on"),
         (Status::Done | Status::Running, _) => format!("{agent} is done"),
@@ -604,7 +624,7 @@ fn say(app: &Arc<App>, machine: &str, server: &str, agent: &str, session: &str, 
     let topic: Arc<str> = app.push.topic(&format!("{machine}/{session}")).into();
     let text = json!({
         "title": format!("{} on {}", name(&news.project), name(server)),
-        "body": words(&news.seen, &name(agent)),
+        "body": words(&news.seen, news.back, &name(agent)),
         "server": machine,
         "session": session,
         "tag": &*topic,
@@ -689,6 +709,7 @@ impl From<&Session> for Light {
                 waits: run.waits,
             }),
             limit: session.limit,
+            snoozed: session.snoozed,
         }
     }
 }
@@ -928,6 +949,7 @@ mod tests {
             side: false,
             schedule: None,
             limit: None,
+            snoozed: None,
         }
     }
 
@@ -947,7 +969,7 @@ mod tests {
         watch.note(&linked(Status::NeedsYou), Duration::ZERO);
         let (_, news) = watch.take().remove(0);
         assert_eq!(
-            words(&news.seen, &news.agent),
+            words(&news.seen, news.back, &news.agent),
             "hetzner-1 wants to use this server. Answer on your computer"
         );
         watch.note(&linked(Status::Done), Duration::ZERO);
@@ -973,6 +995,33 @@ mod tests {
             watch.take();
         }
         assert_eq!(watch.said.len(), MOST_A_MINUTE);
+    }
+
+    #[test]
+    fn a_snoozed_session_should_be_quiet_until_it_is_back() {
+        let now = now_ms();
+        let slept = |until, status, at| Light {
+            snoozed: Some(Snoozed { until, since: 1 }),
+            ..light(status, at)
+        };
+        let mut watch = Watch::default();
+        watch.hear_all(&[light(Status::Running, 1)], Duration::ZERO);
+        let mut hear = |session: Light| {
+            watch.hear(&session, Duration::ZERO);
+            let said = watch.take();
+            let words = |(_, news): &(String, News)| words(&news.seen, news.back, "Claude");
+            said.first().map(words)
+        };
+        assert_eq!(hear(slept(now - 1, Status::Running, 1)), None);
+        assert_eq!(hear(slept(now - 1, Status::Done, 2)), None, "it sleeps");
+        let back = Some("A snoozed session of Claude is back".to_owned());
+        assert_eq!(hear(light(Status::Done, 2)), back);
+        let later = now + 3_600_000;
+        assert_eq!(hear(slept(later, Status::Done, 2)), None);
+        assert_eq!(hear(light(Status::Done, 2)), None, "the user woke it");
+        assert_eq!(hear(slept(later, Status::Running, 3)), None);
+        let needs = Some("Claude needs your approval".to_owned());
+        assert_eq!(hear(light(Status::NeedsYou, 4)), needs);
     }
 
     #[test]

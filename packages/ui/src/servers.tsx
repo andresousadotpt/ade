@@ -266,9 +266,9 @@ function OneServer({ server, copies, servers, sessions, remove, install }: Visit
     if (copies !== undefined) setTab("settings");
   }, [copies]);
   const newest = useOwnVersion();
-  const { needs_you, working, done } = groupSessions(sessions.filter(({ id }) => serverOf(id) === server.key));
+  const { needs_you, working, done, snoozed } = groupSessions(sessions.filter(({ id }) => serverOf(id) === server.key));
   const all = sessions.filter(({ id }) => serverOf(id) === server.key);
-  const own = [...needs_you, ...working, ...done];
+  const own = [...needs_you, ...working, ...done, ...snoozed];
   const home = server.key === "";
   const ready = server.state === "ready";
   const away = isAway(server);

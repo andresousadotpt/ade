@@ -57,6 +57,8 @@ export type Session = {
   schedule?: { id: string; name: string; over: boolean; waits: boolean } | null;
   /** A limit ended its last turn. `until`: when that ends, in ms, if somebody said. `waits`: it goes on by itself then. */
   limit?: { until: number | null; waits: boolean } | null;
+  /** Out of the way until this time, in ms, and since when. An older server doesn't say it, and can't do it. */
+  snoozed?: { until: number; since: number } | null;
 };
 /** After a limit: go on when it ends, go on at once, or not by itself. */
 export type AfterLimit = "wait" | "now" | "rest";

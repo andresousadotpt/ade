@@ -67,6 +67,7 @@ mod shared;
 mod shell;
 mod side;
 mod signin;
+mod snooze;
 mod spread;
 mod store;
 mod term;
@@ -564,6 +565,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
         app.tasks.spawn(project_commands::clean_up_rest(agents));
     }
     app.tasks.spawn(after_limit::run(Arc::clone(&app), apart));
+    app.tasks.spawn(snooze::run(Arc::clone(&app)));
 
     let mut ready = serde_json::json!({ "ready": true, "port": port });
     if let Some(made) = made.filter(|_| !args.service) {

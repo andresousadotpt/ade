@@ -28,7 +28,15 @@ export const needsUser = ({ status, schedule }: Session): boolean => status === 
 export const canSettle = ({ settled, live, status, waiting }: Session, hasMessages: boolean, ended: boolean, phone = false): boolean =>
   settled || (live && !hasMessages && (status === "done" || ((waiting === "value" || waiting === "command" || waiting === "proposal") && ended && !phone)));
 
-export function statusOf({ status, waiting, statusAt, schedule, limit }: Session, now: number): { words: string; icon: IconName } {
+/** The user wants to see it later. */
+export const isSnoozed = ({ snoozed, settled }: Session): boolean => !settled && snoozed != null;
+
+/** The server has to know how, and the list shows no helper. */
+export const canSnooze = ({ snoozed, settled, asker, live }: Session): boolean => snoozed !== undefined && !settled && !asker && live;
+
+export function statusOf(session: Session, now: number): { words: string; icon: IconName } {
+  const { status, waiting, statusAt, schedule, limit, snoozed } = session;
+  if (isSnoozed(session)) return { words: `Until ${untilWords(snoozed!.until, now)}`, icon: "clock" };
   if (status === "done" && schedule?.waits) return { words: `Needs you ${age(statusAt, now)}`.trim(), icon: ICONS.needs_you };
   const icon = status === "needs_you" && waiting === "value" ? "key" : ICONS[status];
   if (status === "done" && limit) return { words: limit.waits && limit.until !== null ? `Until ${untilWords(limit.until, now)}` : "Limit reached", icon: "clock" };
@@ -39,17 +47,17 @@ export function statusOf({ status, waiting, statusAt, schedule, limit }: Session
 /** Without accents and capitals, so that "sessao" finds "Sessão". */
 export const plain = (text: string) => text.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
 
-export type Groups = Record<"needs_you" | "done" | "working" | "settled", Session[]>;
+export type Groups = Record<"needs_you" | "done" | "working" | "snoozed" | "settled", Session[]>;
 
 /** What the list is limited to. Sessions of any kind fit when nothing is chosen for it. */
 export type Filter = { /** By its key. */ server?: string; project?: string; agent?: string; state?: keyof Groups };
-export const STATES: Record<keyof Groups, string> = { needs_you: "Needs you", done: "Done", working: "Working", settled: "Settled" };
+export const STATES: Record<keyof Groups, string> = { needs_you: "Needs you", done: "Done", working: "Working", snoozed: "Snoozed", settled: "Settled" };
 
-const groupOf = (session: Session): keyof Groups => (session.settled ? "settled" : session.status === "running" || session.limit?.waits ? "working" : needsUser(session) ? "needs_you" : "done");
+const groupOf = (session: Session): keyof Groups => (session.settled ? "settled" : isSnoozed(session) ? "snoozed" : session.status === "running" || session.limit?.waits ? "working" : needsUser(session) ? "needs_you" : "done");
 
-/** The order of the list: first what needs the user. In each group, what changed last is first. */
+/** The order of the list: first what needs the user. In each group, what changed last is first, and what comes back first. */
 export function groupSessions(sessions: Session[], query = "", { server, project, agent, state }: Filter = {}): Groups {
-  const groups: Groups = { needs_you: [], done: [], working: [], settled: [] };
+  const groups: Groups = { needs_you: [], done: [], working: [], snoozed: [], settled: [] };
   const words = plain(query).split(/\s+/).filter(Boolean);
   for (const session of sessions) {
     const group = groupOf(session);
@@ -59,6 +67,7 @@ export function groupSessions(sessions: Session[], query = "", { server, project
     groups[group].push(session);
   }
   for (const group of Object.values(groups)) group.sort((a, b) => b.statusAt - a.statusAt);
+  groups.snoozed.sort((a, b) => a.snoozed!.until - b.snoozed!.until);
   return groups;
 }
 

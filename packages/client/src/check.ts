@@ -66,6 +66,7 @@ const session = shape({
   apps: maybe(listOf(text)),
   schedule: maybe(shape({ id: text, name: text, over: flag, waits: flag })),
   limit: maybe(shape({ until: nullOr(number), waits: flag })),
+  snoozed: maybe(shape({ until: number, since: number })),
 });
 const part = shape({ used: number, total: number });
 

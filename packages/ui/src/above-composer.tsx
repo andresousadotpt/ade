@@ -10,6 +10,7 @@ import { PermissionStrip } from "./permission-strip.tsx";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { countOf } from "./image-comments.ts";
+import { SnoozeStrip } from "./snooze.tsx";
 import { ScheduleStrip } from "./schedule-strip.tsx";
 import { PlanLine } from "./plan.tsx";
 
@@ -24,6 +25,7 @@ export const AboveComposer = memo(function AboveComposer({ sessionId }: { sessio
       <HelperStrip key={`helpers-${sessionId}`} sessionId={sessionId} />
       <ScheduleStrip key={`schedule-${sessionId}`} sessionId={sessionId} />
       <PermissionStrip key={`permission-${sessionId}`} sessionId={sessionId} />
+      <SnoozeStrip key={`snooze-${sessionId}`} sessionId={sessionId} />
       <LimitStrip key={`limit-${sessionId}`} sessionId={sessionId} />
       <PlanLine key={`plan-${sessionId}`} sessionId={sessionId} />
       <WaitingMessages key={`waiting-${sessionId}`} sessionId={sessionId} />

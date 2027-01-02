@@ -31,8 +31,8 @@ use crate::log;
 use crate::model::{
     AgentCommand, AskState, Begun, ChangeCounts, CommandState, Compaction, Environment, Event,
     EventBody, Exposed, Helper, Image, Level, Limit, Linked, OfSchedule, Permission, ProposalState,
-    QuestionState, Queue, Reply, Row, RowBody, Said, SecretState, SentCode, Session, Status, Step,
-    ToolState, Turn, Waiting,
+    QuestionState, Queue, Reply, Row, RowBody, Said, SecretState, SentCode, Session, Snoozed,
+    Status, Step, ToolState, Turn, Waiting,
 };
 use crate::options::{self, Chosen, Offer};
 use crate::outside::{CodeRef, MAX_ITEMS};
@@ -92,7 +92,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     begun      TEXT,
     schedule   TEXT,
     items      TEXT,
-    limited    TEXT
+    limited    TEXT,
+    snoozed    TEXT
 );
 -- json is the complete event, exactly as it is sent.
 CREATE TABLE IF NOT EXISTS events (
@@ -376,6 +377,7 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "status_at", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "waiting", "TEXT"),
     ("sessions", "limited", "TEXT"),
+    ("sessions", "snoozed", "TEXT"),
     ("sessions", "settled", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "branch", "TEXT"),
     ("sessions", "worktree", "INTEGER NOT NULL DEFAULT 0"),
@@ -490,6 +492,10 @@ pub struct Work {
     pub reached: Option<Reached>,
     /// Whether the session goes on by itself when its limit ends.
     pub waits_for_limit: Option<bool>,
+    /// The user puts it away until this time, or wakes it.
+    pub snooze: Option<Option<i64>>,
+    /// It comes back if its time is over.
+    pub wakes: bool,
     /// New image files that the agent sent.
     pub images: Vec<Image>,
     /// The messages that wait after these events.
@@ -617,6 +623,8 @@ impl Work {
             && !self.cleaned
             && self.reached.is_none()
             && self.waits_for_limit.is_none()
+            && self.snooze.is_none()
+            && !self.wakes
             && self.images.is_empty()
             && self.queue.is_none()
             && !self.turn_starts
@@ -737,6 +745,8 @@ pub struct Store {
     sessions: watch::Receiver<Sessions>,
     /// A session waits for the end of a limit from now on.
     pub limited: Arc<Notify>,
+    /// A session sleeps from now on.
+    pub snoozed: Arc<Notify>,
     /// The sessions that are being deleted. Nothing of them is saved.
     leaving: Leaving,
     /// Commands and helpers on other servers that were open when the last server here ended: the
@@ -789,16 +799,18 @@ impl Store {
         let leaving = Leaving::default();
         let gone = Arc::clone(&leaving);
         let limited = Arc::new(Notify::new());
-        let waits = Arc::clone(&limited);
+        let snoozed = Arc::new(Notify::new());
+        let times = [Arc::clone(&limited), Arc::clone(&snoozed)];
         std::thread::Builder::new()
             .name("store-writer".into())
-            .spawn(move || write_loop(conn, &jobs, sessions, &publish, &gone, &waits))?;
+            .spawn(move || write_loop(conn, &jobs, sessions, &publish, &gone, &times))?;
         Ok(Arc::new(Self {
             path,
             writer,
             readers: Mutex::default(),
             sessions: committed,
             limited,
+            snoozed,
             leaving,
             lost: Mutex::new(lost),
             cut: Mutex::new(cut),
@@ -995,7 +1007,7 @@ fn write_loop(
     mut sessions: Sessions,
     publish: &watch::Sender<Sessions>,
     leaving: &Leaving,
-    limited: &Notify,
+    [limited, snoozed]: &[Arc<Notify>; 2],
 ) {
     let mut last_commit: Option<Instant> = None;
     while let Ok(first) = jobs.recv() {
@@ -1041,9 +1053,13 @@ fn write_loop(
                     sessions.insert(id.clone(), entry.clone());
                 }
                 let waits = changed.values().any(|one| one.session.waits_for_limit());
+                let sleeps = changed.values().any(|one| one.session.snoozed.is_some());
                 publish.send_modify(|state| state.extend(changed));
                 if waits {
                     limited.notify_one();
+                }
+                if sleeps {
+                    snoozed.notify_one();
                 }
                 for job in batch {
                     let answer = sessions
@@ -1215,6 +1231,7 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
             changed.insert(job.session.clone(), entry.clone());
         }
         if let Some(entry) = changed.get_mut(&job.session) {
+            let before = Before::of(entry);
             if let Some(agent_session) = &job.work.agent_session {
                 tx.prepare_cached("UPDATE live SET agent_session = ?2 WHERE session = ?1")?
                     .execute(params![entry.num, agent_session])?;
@@ -1382,6 +1399,10 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
                     .execute(params![entry.num, serde_json::to_string(commands)?])?;
                 entry.commands_rev += 1;
             }
+            let needs = before.needs(entry, &job.work);
+            snooze(entry, &job.work, &before, needs, now);
+            let asker = entry.session.asker.clone().filter(|_| needs);
+            wake_askers(asker, sessions, &mut changed);
         }
     }
     for entry in changed.values() {
@@ -1389,6 +1410,97 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
     }
     tx.commit()?;
     Ok(changed)
+}
+
+/// What a session was before a piece of work, to know what is new in it.
+struct Before {
+    status: Status,
+    waiting: Option<Waiting>,
+    left: bool,
+    /// So many messages of the user wait.
+    written: usize,
+}
+
+impl Before {
+    fn of(entry: &Entry) -> Self {
+        let Session {
+            status,
+            waiting,
+            schedule,
+            ..
+        } = &entry.session;
+        let written = entry.queue.messages.iter();
+        Self {
+            status: *status,
+            waiting: *waiting,
+            left: schedule.as_ref().is_some_and(|schedule| schedule.waits),
+            written: written.filter(|one| one.from.is_none()).count(),
+        }
+    }
+
+    /// The session needs the user for something new.
+    fn needs(&self, entry: &Entry, work: &Work) -> bool {
+        let now = Self::of(entry);
+        let asks = |body: &EventBody| {
+            matches!(
+                body,
+                EventBody::Ask { .. }
+                    | EventBody::Question { .. }
+                    | EventBody::Secret { .. }
+                    | EventBody::Proposal { .. }
+                    | EventBody::Command {
+                        state: CommandState::Waiting,
+                        ..
+                    }
+            )
+        };
+        let is_new = self.status != Status::NeedsYou || self.waiting != now.waiting;
+        now.status == Status::NeedsYou && (is_new || work.bodies.iter().any(asks))
+            || now.left && !self.left
+    }
+}
+
+/// Puts a session away, or brings it back. `docs/sessions.md` says what does.
+fn snooze(entry: &mut Entry, work: &Work, before: &Before, needs: bool, now: i64) {
+    if let Some(until) = work.snooze {
+        let until = until.filter(|until| *until > now && entry.session.can_sleep());
+        entry.session.snoozed = until.map(|until| Snoozed { until, since: now });
+    }
+    let Some(snoozed) = entry.session.snoozed else {
+        return;
+    };
+    let waits = entry.session.waits_for_limit();
+    let wakes = |body: &EventBody| match body {
+        EventBody::User { from, .. } => from.is_none(),
+        EventBody::Notice { level, .. } => *level == Level::Error && !waits,
+        _ => false,
+    };
+    let is_back = needs
+        || work.wakes && snoozed.until <= now
+        || work.bodies.iter().any(wakes)
+        || Before::of(entry).written > before.written;
+    if needs {
+        // The list and the notifications say since when.
+        entry.session.status_at = now;
+    }
+    if is_back || !entry.session.can_sleep() {
+        entry.session.snoozed = None;
+    }
+}
+
+/// An agent needs the user that works for these, and for those that they work for.
+fn wake_askers(mut asker: Option<String>, sessions: &Sessions, changed: &mut Sessions) {
+    while let Some(id) = asker.take() {
+        let Some(entry) = changed.get(&id).or_else(|| sessions.get(&id)) else {
+            return;
+        };
+        asker = entry.session.asker.clone();
+        if entry.session.snoozed.is_some() {
+            let mut entry = entry.clone();
+            entry.session.snoozed = None;
+            changed.insert(id, entry);
+        }
+    }
 }
 
 fn create_session(
@@ -1455,6 +1567,7 @@ fn create_session(
             asker: new.asker.clone(),
             side: new.side,
             limit: None,
+            snoozed: None,
             schedule: new.schedule.clone(),
             begun: new.begun.clone(),
         },
@@ -2318,14 +2431,15 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
         "INSERT INTO sessions
              (num, id, title, project, agent, worktree, status, last_seq, row_count, updated_at,
               status_at, waiting, settled, branch, changes, model, steers, sees_images, exposed,
-              guarded, items, link, asker, begun, schedule, side, limited)
+              guarded, items, link, asker, begun, schedule, side, limited,
+              snoozed)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
          ON CONFLICT (num) DO UPDATE SET status = ?7, last_seq = ?8, row_count = ?9,
              updated_at = ?10, status_at = ?11, waiting = ?12, settled = ?13, branch = ?14,
              changes = ?15, model = ?16, steers = ?17, sees_images = ?18,
              exposed = ?19, guarded = ?20, items = ?21, title = ?3, begun = ?24,
-             schedule = ?25, side = ?26, limited = ?27",
+             schedule = ?25, side = ?26, limited = ?27, snoozed = ?28",
     )?
     .execute(params![
         entry.num,
@@ -2371,6 +2485,9 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
         s.limit
             .map(|limit| serde_json::to_string(&limit))
             .transpose()?,
+        s.snoozed
+            .map(|snoozed| serde_json::to_string(&snoozed))
+            .transpose()?,
     ])?;
     Ok(())
 }
@@ -2408,7 +2525,7 @@ const SESSION_COLUMNS: &str =
      (SELECT project_key FROM live WHERE live.session = sessions.num) AS project_key,
      (SELECT tool_server FROM live WHERE live.session = sessions.num) AS tool_server,
      status_at, waiting, settled, branch, worktree, changes, model, steers, sees_images, exposed,
-     guarded, items, link, asker, begun, schedule, side, limited";
+     guarded, items, link, asker, begun, schedule, side, limited, snoozed";
 
 fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let status: String = row.get("status")?;
@@ -2423,6 +2540,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let schedule: Option<String> = row.get("schedule")?;
     let side: Option<i64> = row.get("side")?;
     let limited: Option<String> = row.get("limited")?;
+    let snoozed: Option<String> = row.get("snoozed")?;
     let mut queue: Queue = queue
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
@@ -2474,6 +2592,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
                 asker: row.get("asker")?,
                 side: side.is_some(),
                 limit: limited.and_then(|json| serde_json::from_str(&json).ok()),
+                snoozed: snoozed.and_then(|json| serde_json::from_str(&json).ok()),
                 schedule: schedule.and_then(|json| serde_json::from_str(&json).ok()),
                 begun: begun.map_or_else(Begun::default, |json| {
                     // One that can't be read gives less, and not all.

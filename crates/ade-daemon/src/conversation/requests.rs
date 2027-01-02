@@ -38,7 +38,8 @@ use crate::model::{
 use crate::outside::CodeRef;
 use crate::run::{self, Done, Job};
 use crate::secret::Secret;
-use crate::store::{now_ms, read_body, read_comment, read_output};
+use crate::shown_page::PageCall;
+use crate::store::{now_ms, read_body, read_comment, read_output, read_page_times};
 use crate::transcript::{MAX_DETAIL, ONLY_ONCE, row_id};
 use crate::variables::{Kind, New, Refusal, Stamp, Usable, Use};
 use crate::{files, log, project};
@@ -51,6 +52,7 @@ const MAX_OPEN_CALLS: usize = 8;
 const MAX_CALLS_IN_AN_HOUR: usize = 100;
 /// Of what an app calls its tool. In letters.
 const MAX_TITLE: usize = 200;
+const MAX_PAGES_IN_AN_HOUR: usize = 60;
 const HOUR: Duration = Duration::from_secs(60 * 60);
 /// How long a command may run.
 const RUN_TIME: Duration = Duration::from_secs(30 * 60);
@@ -234,6 +236,9 @@ pub struct Requests {
     times: VecDeque<Instant>,
     /// The same for the calls of apps.
     app_times: VecDeque<Instant>,
+    /// The same for pages in the chat, as the time of the clock. Nothing before the first one, because
+    /// those from before a restart count as well.
+    page_times: Option<VecDeque<i64>>,
     last_stamp: u64,
     tell: mpsc::UnboundedSender<News>,
     pub news: mpsc::UnboundedReceiver<News>,
@@ -253,6 +258,7 @@ impl Default for Requests {
             allowed: Vec::new(),
             times: VecDeque::new(),
             app_times: VecDeque::new(),
+            page_times: None,
             last_stamp: 0,
             tell,
             news,
@@ -394,6 +400,7 @@ impl Conversation {
             | ToolCall::Run(_)
             | ToolCall::ProposeRequest(_)
             | ToolCall::ProposeReply(_)
+            | ToolCall::Page(_)
             | ToolCall::Away(_)
             | ToolCall::Helper(_)
                 if self.user_stops =>
@@ -405,6 +412,7 @@ impl Conversation {
             ToolCall::Result(id) => self.result_of(&id).await?,
             ToolCall::ProposeRequest(call) => now(self.propose_request(call)),
             ToolCall::ProposeReply(call) => now(self.propose_reply(call).await),
+            ToolCall::Page(call) => now(self.show_page(call).await),
             ToolCall::Away(call) => self.ask_away(call).await,
             ToolCall::Helper(call) => self.ask_for_helper(call).await,
             ToolCall::Linked(mut call) => match call.helper.take() {
@@ -1224,6 +1232,42 @@ impl Conversation {
             answer,
         };
         self.transcript.end_own(row_id, body);
+    }
+
+    // ---- Pages in the chat ----
+
+    async fn show_page(&mut self, call: PageCall) -> Answer {
+        let page = match call.read() {
+            Ok(page) => page,
+            Err(problem) => return Answer::error(problem),
+        };
+        let since = now_ms() - HOUR.as_millis() as i64;
+        if self.requests.page_times.is_none() {
+            let num = self.agents.store.session_num(&self.id).unwrap_or_default();
+            let store = &self.agents.store;
+            let read = store.read(move |conn| read_page_times(conn, num, since));
+            match read.await {
+                Ok(times) => self.requests.page_times = Some(times.into()),
+                Err(error) => {
+                    log(format_args!(
+                        "{}: cannot count its pages: {error:#}",
+                        self.id
+                    ));
+                    return Answer::error("ADE is busy. Try again");
+                }
+            }
+        }
+        let times = self.requests.page_times.get_or_insert_default();
+        times.retain(|time| *time > since);
+        if times.len() >= MAX_PAGES_IN_AN_HOUR {
+            return Answer::error(format!(
+                "This session has shown {MAX_PAGES_IN_AN_HOUR} pages in the last hour. That is the \
+                 limit"
+            ));
+        }
+        times.push_back(now_ms());
+        self.transcript.show_page(page);
+        Answer::ok("The page is in the chat now. Do not describe all of it again in your answer")
     }
 
     // ---- What the agent wants to send ----

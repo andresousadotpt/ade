@@ -68,6 +68,7 @@ mod setups;
 mod several;
 mod shared;
 mod shell;
+mod shown_page;
 mod side;
 mod signin;
 mod snooze;

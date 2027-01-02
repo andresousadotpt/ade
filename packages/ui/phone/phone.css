@@ -194,6 +194,11 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 .composer .attached button { min-height: 0; padding: 0; }
 .composer .attached .remove { width: 28px; height: 28px; top: -10px; right: -10px; }
 .attached ul { gap: 14px; padding-top: 8px; }
+.agent-page > header { height: 48px; padding-right: 0; }
+.agent-page h3 { font-size: 1rem; line-height: 1.5; }
+.agent-page header button { justify-content: center; min-width: 44px; height: 48px; padding: 0 12px; }
+/* The title needs the room. The button keeps its name for who listens. */
+.agent-page header button span { display: none; }
 .viewer { padding: env(safe-area-inset-top) env(safe-area-inset-right) env(safe-area-inset-bottom) env(safe-area-inset-left); }
 .viewer > header { height: 56px; padding: 0 4px 0 16px; gap: 0 8px; }
 .viewer header p { font-size: 0.85rem; }

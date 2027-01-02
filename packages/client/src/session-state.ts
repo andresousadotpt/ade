@@ -187,6 +187,10 @@ export class SessionState {
       return;
     }
 
+    if (event.kind === "page") {
+      this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "page", title: event.title, height: event.height });
+      return;
+    }
     if (event.kind === "proposal") {
       const { what, title, text, to, commentId, item } = event;
       this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "proposal", what, title, text, to, commentId, item, state: "waiting", url: null });

@@ -125,7 +125,7 @@ export class PhoneDoor {
     const same = req.headers["sec-fetch-site"];
     const headers = {
       "content-security-policy":
-        `default-src 'none'; script-src 'self'; style-src 'self'; img-src 'self' data: blob:; manifest-src 'self'; font-src 'self'; worker-src 'self'; connect-src 'self' ${this.address.replace("http", "ws")}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
+        `default-src 'none'; script-src 'self'; style-src 'self' 'unsafe-inline'; img-src 'self' data: blob:; manifest-src 'self'; font-src 'self'; worker-src 'self'; connect-src 'self' ${this.address.replace("http", "ws")}; base-uri 'none'; form-action 'none'; frame-ancestors 'none'`,
       "referrer-policy": "no-referrer", "x-content-type-options": "nosniff",
     };
     for (const [name, value] of Object.entries(headers)) res.setHeader(name, value);

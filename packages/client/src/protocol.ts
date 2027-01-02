@@ -254,6 +254,8 @@ export type AdeEvent = { seq: number; ts: number } & (
   | { kind: "helper"; rowId: string; helper: Helper }
   | { kind: "command_away"; rowId: string; stage: Stage; session: string | null; code: SentCode | null }
   | { kind: "command_end"; rowId: string; state: CommandEnd; exitCode: number | null; ms: number | null; hidden: number; problem?: string }
+  /** The agent shows a page. Its HTML is the output. See docs/pages.md. */
+  | { kind: "page"; rowId: string; title: string; height: number }
   | ({ kind: "proposal"; rowId: string } & Proposal)
   | { kind: "proposal_end"; rowId: string; state: ProposalEnd; url: string | null }
   | { kind: "status"; status: SessionStatus }
@@ -282,6 +284,7 @@ export type Row = { id: string; index: number; firstSeq: number; lastSeq: number
     }
   | { type: "images"; images: Image[] }
   | { type: "plan"; entries: PlanEntry[] }
+  | { type: "page"; title: string; height: number }
   | {
       type: "ask";
       title: string;

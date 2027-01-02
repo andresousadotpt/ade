@@ -5,6 +5,8 @@ export const metrics = {
   /** Space beside the rows, left and right together. */
   gutter: 48,
   tool: 28,
+  /** The title of a page of the agent. */
+  pageHead: 36,
   /** An open approval is above the composer, and not in the chat. */
   apart: false,
   /** Characters in one line of a command, when the chat has its full width. */

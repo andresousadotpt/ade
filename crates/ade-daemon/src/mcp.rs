@@ -37,6 +37,7 @@ use crate::links::LinkedCall;
 use crate::links::away::{self, AgentThere};
 use crate::model::Environment;
 use crate::schedules::FinishCall;
+use crate::shown_page::PageCall;
 
 /// The largest request.
 const MAX_REQUEST: usize = 1024 * 1024;
@@ -61,8 +62,10 @@ const WRITE_THERE: &str = "write_on_server";
 const AGENTS: &str = "list_agents";
 const HELPER: &str = "start_helper";
 const FINISH: &str = "finish_run";
+const PAGE: &str = "show_page";
 /// Each tool with its arguments.
-const TOOLS: [(&str, &[&str]); 13] = [
+const TOOLS: [(&str, &[&str]); 14] = [
+    (PAGE, &["title", "html", "height"]),
     (FINISH, &["result", "line"]),
     (LIST, &["environment"]),
     (SECRET, &["name", "reason", "used_for", "environment"]),
@@ -88,7 +91,8 @@ const INSTRUCTIONS: &str = "ADE keeps the user's variables and secrets. Never as
     ADE, and you learn only that it exists. Use run_with_secrets for each command that needs a \
     secret. ADE runs the command after the user has approved it, and removes the values from its \
     output. Call propose_pull_request when your work is ready for a pull request or a merge \
-    request, and propose_reply to answer a comment. The user looks at both and sends them.";
+    request, and propose_reply to answer a comment. The user looks at both and sends them. Call \
+    show_page when a chart, a diagram or a sketch of a screen says more than text.";
 
 // ---- Who may call ----
 
@@ -281,6 +285,7 @@ pub enum ToolCall {
     Result(String),
     ProposeRequest(RequestCall),
     ProposeReply(ReplyCall),
+    Page(PageCall),
     /// An agent of another server asks.
     Linked(Box<LinkedCall>),
     /// Something for another server.
@@ -734,6 +739,7 @@ fn read_call(params: &str) -> Result<Result<Read, String>, &'static str> {
         RESULT => read(json).map(|Id { id }| ToolCall::Result(id)),
         REQUEST => read(json).map(ToolCall::ProposeRequest),
         REPLY => read(json).map(ToolCall::ProposeReply),
+        PAGE => read(json).map(ToolCall::Page),
         RUN_THERE => read(json).map(|call| ToolCall::Away(AwayCall::Run(call))),
         WRITE_THERE => read(json).map(|call| ToolCall::Away(AwayCall::Write(call))),
         HELPER => read(json).map(ToolCall::Helper),
@@ -933,6 +939,29 @@ fn list(with_links: bool, with_helpers: bool, for_schedule: bool) -> Value {
                 "text": text("Your answer, in Markdown"),
             }),
             &["text"],
+        ),
+        tool(
+            PAGE,
+            "Shows the user a page in the chat: a chart, a diagram, a table or a sketch of a \
+             screen. Write HTML with CSS and SVG, all of it in html. Draw charts as SVG. There are \
+             no scripts, no links, no forms, no network and no animations, and fields take no text. \
+             Filters, blend modes, masks, 3D and fixed positions are left out. A picture has to \
+             be a PNG, JPEG or WebP as a data: address in an img. At most 5,000 elements. Leave \
+             out html, head, meta and link. The background, the font and \
+             the colours fit the app already. Use its colours as var(--text), --dim, --background, \
+             --surface, --border, --ok, --warning, --error, --info, and --series-1 to --series-6 \
+             in this order for the parts of a chart. The page is as wide as the chat, from 320 to \
+             800 pixels, so give an svg a viewBox and no fixed width.",
+            json!({
+                "title": text("What it shows, on one line with at most 100 characters"),
+                "html": text("The page, at most 256 KB"),
+                "height": {
+                    "type": "integer",
+                    "description": "How high it is in the chat in pixels, from 80 to 800. 360 when \
+                        it is missing. What is higher scrolls",
+                },
+            }),
+            &["title", "html"],
         ),
     ];
     if for_schedule {
@@ -1192,7 +1221,7 @@ mod tests {
         assert_eq!(listed.len(), TOOLS.len());
         let short = [(false, true), (true, false), (false, false)];
         let short = short.map(|(links, helpers)| list(links, helpers, false));
-        assert_eq!(short.map(|all| all.as_array().unwrap().len()), [8, 10, 6]);
+        assert_eq!(short.map(|all| all.as_array().unwrap().len()), [9, 11, 7]);
         for (tool, arguments) in TOOLS {
             let found = listed.iter().find(|listed| listed["name"] == tool).unwrap();
             let schema = &found["inputSchema"];

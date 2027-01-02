@@ -129,7 +129,7 @@ Each agent that says `mcpCapabilities.http` gets one tool server in `session/new
 | `run_with_secrets` | `shell_command`, `names`, `environment?`, `folder?` | The end of the output with the exit code, "The user did not allow this command", or an id with "waiting" or "running" |
 | `command_result` | `id` | The same, for that command. While it is open, this waits as well |
 
-Two more tools, `propose_pull_request` and `propose_reply`, are in [issues.md](issues.md#what-an-agent-can-propose).
+Two more tools, `propose_pull_request` and `propose_reply`, are in [issues.md](issues.md#what-an-agent-can-propose), and `show_page` is in [pages.md](pages.md).
 
 `environment` is `development` when it is missing. The descriptions tell the agent: never ask for a secret in the chat, never print one, and use `run_with_secrets` for a command that needs one.
 

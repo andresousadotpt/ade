@@ -96,6 +96,8 @@ export function estimateHeight(row: Row | undefined, width: number): number {
   if (row.type === "secret" || row.type === "command" || row.type === "proposal" || (row.type === "user" && row.from === "ade")) return tool + 4;
   if (row.type === "notice") return wrappedLines(row.text, Math.max(20, (width - 14) / letter)) * line + (row.action ? 20 : 12);
   if (row.type === "images") return groupHeight(row.images, width) + 16;
+  // A line above and below, the title with its line, and the padding of the row.
+  if (row.type === "page") return row.height + metrics.pageHead + 2 + 16;
   if (row.type === "plan") return row.entries.reduce((sum, { text }) => sum + wrappedLines(text, Math.max(20, (width - 54) / letter)) * line + 4, 54);
   const perLine = Math.max(20, (row.type === "user" ? Math.min(width * 0.75, 440) - 28 : width) / letter);
   if (row.type === "text") return wrappedLines(row.text, perLine) * line + 32;

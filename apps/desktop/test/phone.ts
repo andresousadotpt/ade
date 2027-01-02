@@ -11,7 +11,7 @@ import type { AgentOption, ChangedFile, Changes, Option, Problem, Row, Shared } 
 import { PhoneDoor } from "../../../packages/client/test/fake-phone-door.ts";
 import { FakeServer } from "../../../packages/client/test/fake-server.ts";
 import { Wire } from "../../../packages/client/test/wire.ts";
-import { addTurn, compact, pictures, story, SUMMARY, think, THOUGHT } from "./chat-story.ts";
+import { addTurn, CHART, compact, pictures, showPage, story, SUMMARY, think, THOUGHT } from "./chat-story.ts";
 import { built, check, finish, folder, launch, root, shot, sleep, until } from "./harness.ts";
 
 const at = process.argv.indexOf("--only");
@@ -70,9 +70,10 @@ async function phone(name: string, address: string, kind: typeof ANDROID, before
   await height(kind.height);
   await devtools.send("Emulation.setTouchEmulationEnabled", { enabled: true, maxTouchPoints: kind.touch });
   await devtools.send("Emulation.setUserAgentOverride", { userAgent: kind.agent, userAgentMetadata: { platform: kind.model ? "Android" : "iOS", platformVersion: "16", architecture: "", model: kind.model, mobile: true } });
-  await page.addInitScript(() => localStorage.setItem("ade:bench", "1"));
+  // A page of an agent has no storage.
+  await page.addInitScript(() => void (top === self && localStorage.setItem("ade:bench", "1")));
   // Only the part "more" looks at the question about notifications.
-  if (name !== "phone-more") await page.addInitScript(() => localStorage.setItem("ade:notices-asked", "1"));
+  if (name !== "phone-more") await page.addInitScript(() => void (top === self && localStorage.setItem("ade:notices-asked", "1")));
   if (before) await page.addInitScript(before);
   await page.goto(address);
   const fling = async (distance: number, speed = 4_000) => {
@@ -978,6 +979,18 @@ async function chat(): Promise<void> {
     await until("a touch shows what it thought", async () => ((await page.locator(id("thought-text")).textContent()) ?? "").endsWith("while the shop is open."));
     check("the thought fits", await fits(page));
     await shot(page, "15-phone-thought");
+    showPage(server, "limits", "h-2", CHART);
+    const inside = page.frameLocator(id("agent-page-frame"));
+    await until("a page of the agent is in the chat", async () => (await page.locator(id("agent-page-frame")).count()) === 1 && (await inside.locator("h2").count()) === 1);
+    check("it has its own styles and the colours of the app", (await inside.locator("h2").evaluate((e) => getComputedStyle(e).fontSize)) === "16px" && (await inside.locator("rect").first().evaluate((e) => getComputedStyle(e).fill)) === "rgb(231, 102, 36)");
+    check("it fits the phone", (await fits(page)) && (await inside.locator("body").evaluate((e) => e.scrollWidth <= innerWidth)));
+    check("its button is large enough for a thumb", (await small(page, 44, id("agent-page"))).length === 0, await small(page, 44, id("agent-page")));
+    await shot(page, "16-phone-page");
+    await tap(page, id("agent-page-larger"));
+    await until("a touch shows it in the whole window", async () => (await page.locator(`${id("agent-page-viewer")} ${id("agent-page-frame")}`).count()) === 1);
+    await shot(page, "17-phone-page-larger");
+    await tap(page, id("agent-page-close"));
+    await until("and closes it", async () => (await page.locator(id("agent-page-viewer")).count()) === 0);
     const { gaps, duplicates, maxRowsInDom } = await page.evaluate(() => window.__adeBench.stats());
     check("nothing was lost or repeated in the chat", gaps === 0 && duplicates === 0 && maxRowsInDom <= 150, { gaps, duplicates, maxRowsInDom });
   } finally {

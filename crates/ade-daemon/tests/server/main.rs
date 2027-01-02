@@ -28,6 +28,8 @@ mod links;
 mod links_attacks;
 mod market;
 mod options;
+mod pages;
+mod pages_attacks;
 mod phone_attacks;
 mod phone_far;
 mod phone_settle_attacks;

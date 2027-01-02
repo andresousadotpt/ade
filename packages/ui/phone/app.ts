@@ -235,7 +235,7 @@ function fit(): void {
   const scale = Number.parseFloat(getComputedStyle(root).fontSize) / 14;
   const widest = WIDEST * 14 * scale - 32;
   setMetrics({
-    scale, widest, gutter: 32, tool: 44, apart: true,
+    scale, widest, gutter: 32, tool: 44, pageHead: 48, apart: true,
     perLine: Math.max(10, Math.floor((Math.min(window.innerWidth - 32, widest) - 54) / (7.4 * scale))),
   });
 }

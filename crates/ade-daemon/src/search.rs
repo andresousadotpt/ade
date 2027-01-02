@@ -193,7 +193,13 @@ fn visit(
             .map(|text| question.count(text, &mut folded))
             .sum();
         let output = row.get_ref(5)?.as_str_or_null()?;
-        let output = output.filter(|_| !matches!(body, RowBody::Tool { thought: true, .. }));
+        let output = output.filter(|_| {
+            let is_inside = matches!(
+                body,
+                RowBody::Tool { thought: true, .. } | RowBody::Page { .. }
+            );
+            !is_inside
+        });
         let output = output.is_some_and(|text| question.is_in(text, &mut folded));
         if count > 0 || output {
             finds.push(Find {
@@ -250,6 +256,7 @@ fn shown(body: &RowBody) -> Vec<&str> {
                 .chain(answers)
                 .collect()
         }
+        RowBody::Page { title, .. } => vec![title],
         RowBody::Secret { name, .. } => vec![name],
         RowBody::Proposal { title, text, .. } => vec![title, text],
         RowBody::Command { command, names, .. } => [command]

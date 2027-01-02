@@ -4,6 +4,7 @@ import { NotLetIn, serverOf } from "@ade/client";
 import { client, entry, forgetSession, list, showSession, updateList } from "./core.ts";
 import { changeServer, forgetChoices, newSession } from "./drafts.ts";
 import { uploadAgain } from "./attachments.ts";
+import { leavePage } from "./shown-pages.ts";
 import type { App } from "./apps.ts";
 import type { Item, View } from "./issue-lists.ts";
 import { commandFor } from "./keys.ts";
@@ -544,6 +545,7 @@ export function start(): void {
   window.ade!.onOpenSession((id) => {
     if (client.sessions().some((session) => session.id === id)) openSession(id);
   });
+  window.ade!.onPageEscape(leavePage);
   document.addEventListener("visibilitychange", () => {
     if (document.visibilityState === "visible") client.wake();
     else void client.save();

@@ -50,6 +50,10 @@ electron.contextBridge.exposeInMainWorld("ade", {
     if (typeof sessionId !== "string" || typeof title !== "string" || !STATES.includes(state as string)) return;
     void electron.ipcRenderer.invoke("ade:notify", { sessionId, title, state });
   },
+  /** Runs when the user presses Esc while a page of an agent has the keys. This page doesn't hear of it. */
+  onPageEscape(listener: () => void): void {
+    electron.ipcRenderer.on("ade:page-escape", () => listener());
+  },
   /** Runs when the user clicks a notification. */
   onOpenSession(listener: (sessionId: string) => void): void {
     electron.ipcRenderer.on("ade:open-session", (_event, sessionId: unknown) => {

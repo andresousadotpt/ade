@@ -963,7 +963,7 @@ impl Agent {
         self.apps = servers.iter().skip(1).map(ToolServer::read).collect();
         if let Some(tools) = &self.tools {
             // More with helpers, and when a link leads to another server.
-            assert!([6, 7, 8, 10, 12].contains(&tools.greet().0.len()));
+            assert!([7, 8, 9, 11, 13].contains(&tools.greet().0.len()));
         }
         self.started = how;
         self.folder = params["cwd"].as_str().unwrap().to_owned();

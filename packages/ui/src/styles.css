@@ -301,8 +301,8 @@
 .browser > .panel-header { padding-left: 10px; }
 .browser .panel-header input { flex: 1; min-width: 0; padding: 4px 0; border: 0; outline: 0; font: inherit; color: var(--text); background: none; text-overflow: ellipsis; }
 /* What draws no background expects a white one. */
-.page { flex: 1; min-height: 0; background: #ffffff; }
-.page[hidden] { display: none; }
+webview.page { flex: 1; min-height: 0; background: #ffffff; }
+webview.page[hidden] { display: none; }
 .page-note, .page-leaves { flex: none; margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
 .page-note { color: var(--error); }
 .page-leaves p { margin: 0; }

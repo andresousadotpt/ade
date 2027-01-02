@@ -883,6 +883,12 @@ pub enum EventBody {
         #[serde(skip_serializing_if = "Option::is_none")]
         problem: Option<String>,
     },
+    /// The agent shows a page. Its HTML is the output.
+    Page {
+        row_id: String,
+        title: String,
+        height: i64,
+    },
     /// The agent wrote something for GitHub or GitLab.
     Proposal {
         row_id: String,
@@ -1024,6 +1030,10 @@ pub enum RowBody {
         place: Box<Place>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         problem: Option<String>,
+    },
+    Page {
+        title: String,
+        height: i64,
     },
     Proposal {
         what: Proposed,

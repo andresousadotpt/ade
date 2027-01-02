@@ -2,6 +2,7 @@ import type { Exposed, FullText, ProjectFolder } from "@ade/client";
 import type { Draft } from "./answers.ts";
 import { NOTHING, type AllChosen } from "./chosen.ts";
 import type { Chosen } from "./names.ts";
+import type { CleanPage } from "./page-clean.ts";
 import type { Filter } from "./session-list.ts";
 
 // Texts that outlive their elements. In memory only.
@@ -10,6 +11,10 @@ import type { Filter } from "./session-list.ts";
 export const fullTexts = new Map<string, FullText>();
 /** Open tool rows and their output. Rows leave the page while you scroll, and this must not close them. */
 export const outputs = new Map<string, string | undefined>();
+/** The last pages of agents, for the same reason, as they go into the frame. Nothing for one that can't be shown. shown-pages.ts limits them. */
+export const pages = new Map<string, CleanPage | null>();
+/** Large pages that the user wants to see. */
+export const wantedPages = new Set<string>();
 /** The lines with a thought that the user opened or closed, by the setting that they began with. */
 export const turnedThoughts = new Set<string>();
 /** Unsent text of each session. */
@@ -39,6 +44,6 @@ export const sessionSearch: { query: string; filter: Filter } = { query: "", fil
 export const hasUnsent = (): boolean => questionDrafts.size > 0 || [...drafts.values()].some((text) => text.trim() !== "");
 
 export function forgetKept(): void {
-  for (const map of [fullTexts, outputs, turnedThoughts, drafts, chosen, openTurns, questionDrafts, seenExposed, changedFiles, knownProjects]) map.clear();
+  for (const map of [fullTexts, outputs, pages, wantedPages, turnedThoughts, drafts, chosen, openTurns, questionDrafts, seenExposed, changedFiles, knownProjects]) map.clear();
   Object.assign(sessionSearch, { query: "", filter: {} });
 }

@@ -14,6 +14,7 @@ import { Icon, type IconName } from "./icons.tsx";
 import { outputs } from "./kept.ts";
 import { Markdown } from "./markdown.tsx";
 import { outsideWords } from "./outside-text.ts";
+import { AgentPage, LargerPage } from "./agent-page.tsx";
 import { ImageGroup, SmallImages } from "./picture.tsx";
 import { NamedIcon } from "./named-icon.tsx";
 import { PlanList } from "./plan.tsx";
@@ -45,6 +46,7 @@ export const Transcript = memo(function Transcript() {
         </div>
       </div>
       <ViewerPlace />
+      <LargerPage sessionId={view?.id} />
     </>
   );
 });
@@ -90,6 +92,7 @@ export function RowContent({ view, row }: { view: SessionView; row: Row }) {
   return row.type === "user" ? row.from === "ade" ? <><FromAde sessionId={view.id} row={row} />{row.outside && <FromOutside rowKey={`${view.id}:${row.id}`} outside={row.outside} />}</> : row.from ? <FromAsker sessionId={view.id} row={row} /> : <UserMessage view={view} row={row} />
     : row.type === "text" ? <Markdown text={row.text} />
     : row.type === "images" ? <ImageGroup sessionId={view.id} row={row.index} images={row.images} />
+    : row.type === "page" ? <AgentPage sessionId={view.id} row={row} />
     : row.type === "plan" ? <section className="plan-box" aria-label="Plan"><h2>Plan</h2><PlanList entries={row.entries} /></section>
     : row.type === "tool" && row.compaction ? <CompactionLine key={row.id} sessionId={view.id} row={row as CompactionRow} />
     : row.type === "tool" && row.thought ? <ThoughtLine key={row.id} sessionId={view.id} row={row} />

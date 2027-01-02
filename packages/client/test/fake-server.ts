@@ -390,6 +390,7 @@ export class FakeServer {
       if (e.kind === "user") rows.push({ ...base, type: "user", text: e.text, ...(e.images ? { images: e.images } : {}), ...(e.files ? { files: e.files } : {}), ...(e.named ? { named: e.named } : {}), ...(e.from ? { from: e.from } : {}), ...(e.outside ? { outside: e.outside } : {}) });
       else if (e.kind === "plan" && !find(e.rowId)) rows.push({ ...base, type: "plan", entries: e.entries });
       else if (e.kind === "image" && !find(e.rowId)) rows.push({ ...base, type: "images", images: [e.image] });
+      else if (e.kind === "page") rows.push({ ...base, type: "page", title: e.title, height: e.height });
       else if (e.kind === "text_start") rows.push({ ...base, type: "text", text: "", done: false });
       else if (e.kind === "tool_start")
         rows.push({ ...base, type: "tool", verb: e.verb, target: e.target, state: "running", result: "", preview: "", outputBytes: 0, ...(e.app ? { app: e.app } : {}), ...(e.compaction ? { compaction: e.compaction } : {}), ...(e.thought ? { thought: true } : {}) });

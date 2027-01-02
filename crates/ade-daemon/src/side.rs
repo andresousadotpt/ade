@@ -317,6 +317,7 @@ fn said(body: RowBody) -> Option<String> {
         RowBody::Proposal { title, text, .. } => {
             part("The agent wrote this to send", &format!("{title}\n{text}"))
         }
+        RowBody::Page { title, .. } => part("The agent showed a page", &title),
         RowBody::Notice { text, .. } => part("ADE", &text),
         RowBody::Images { .. }
         | RowBody::Plan { .. }

@@ -202,6 +202,7 @@ fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
             RowBody::User { .. }
             | RowBody::Question { .. }
             | RowBody::Images { .. }
+            | RowBody::Page { .. }
             | RowBody::Secret { .. }
             | RowBody::Proposal { .. }
             | RowBody::Command { .. } => true,

@@ -21,6 +21,7 @@ use crate::model::{
 };
 use crate::questions::{self, Question};
 use crate::run::Done;
+use crate::shown_page::Page;
 use crate::store::{Reached, Work};
 
 /// The longest `detail` in an event or a row. The full text is saved as the row's output.
@@ -477,6 +478,18 @@ impl Transcript {
     pub fn output(&mut self, row_id: String, output: String) {
         self.work.outputs.push((row_id, output));
         self.look = true;
+    }
+
+    /// A page in the chat, which is over as soon as it is there.
+    pub fn show_page(&mut self, page: Page) {
+        self.close_text();
+        let row_id = row_id("page");
+        self.add(EventBody::Page {
+            row_id: row_id.clone(),
+            title: page.title,
+            height: page.height,
+        });
+        self.work.outputs.push((row_id, page.html));
     }
 
     /// Everything that a card of ADE is about, when the card shows only its start.

@@ -1794,6 +1794,16 @@ pub fn save_image(conn: &Connection, image: &Image) -> Result<()> {
     Ok(())
 }
 
+/// When a session showed pages since then, without those that are not in the chat any more.
+pub fn read_page_times(conn: &Connection, session: i64, since: i64) -> Result<Vec<i64>> {
+    let mut statement = conn.prepare(
+        "SELECT ts FROM rows WHERE session = ?1 AND ts > ?2 AND body ->> 'type' = 'page'
+         ORDER BY idx",
+    )?;
+    let times = statement.query_map([session, since], |row| row.get(0))?;
+    Ok(times.collect::<rusqlite::Result<_>>()?)
+}
+
 pub fn read_image(conn: &Connection, id: &str) -> Result<Option<Image>> {
     let json: Option<String> = conn
         .prepare_cached("SELECT json FROM images WHERE id = ?1")?
@@ -2461,6 +2471,17 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
                 item: item.clone(),
                 state: ProposalState::Waiting,
                 url: None,
+            };
+            insert_row(conn, num, session, row_id, seq, ts, &row)?;
+        }
+        EventBody::Page {
+            row_id,
+            title,
+            height,
+        } => {
+            let row = RowBody::Page {
+                title: title.clone(),
+                height: *height,
             };
             insert_row(conn, num, session, row_id, seq, ts, &row)?;
         }

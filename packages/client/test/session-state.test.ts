@@ -165,6 +165,12 @@ describe("folding events into rows", () => {
     expect(state.rowCount).toBe(1);
   });
 
+  it("has a row for a page of the agent, without its HTML", () => {
+    const state = new SessionState("s", 500);
+    state.apply({ seq: 1, ts: 0, kind: "page", rowId: "p", title: "Times", height: 200 });
+    expect(state.row(0)).toEqual({ id: "p", index: 0, firstSeq: 1, lastSeq: 1, ts: 0, type: "page", title: "Times", height: 200 });
+  });
+
   it("knows a thought, and keeps that when it ends", () => {
     const { state } = empty();
     state.apply({ seq: 1, ts: 0, kind: "tool_start", rowId: "t", verb: "Think", target: "", thought: true });

@@ -27,6 +27,8 @@ export type Shell = {
   setTextSize: (size: "small" | "normal" | "large") => void;
   notify: (notice: { sessionId: string; title: string; state: "approval" | "question" | "value" | "command" | "proposal" | "done" | "left" | "limit" | "back" }) => void;
   onOpenSession: (listener: (sessionId: string) => void) => void;
+  /** Esc while a page of an agent has the keys. */
+  onPageEscape: (listener: () => void) => void;
 };
 declare global {
   interface Window {

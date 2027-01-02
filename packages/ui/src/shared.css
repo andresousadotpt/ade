@@ -4,6 +4,8 @@
   --background: #0d0d0d; --surface: #141414; --raised: #1a1a1a; --control: #242424; --chip: #363636; --border: #2a2a2a; --line: #1f1f1f;
   --text: #fafafa; --dim: #a0a0a0; --strong: #f0f0f0;
   --ok: #4cc38a; --warning: #e2a336; --error: #f2777a; --info: #6ea8fe;
+  /* For charts of agents, in this order. Each one is far enough from the next one, also for colour-blind people. */
+  --series-1: #338ced; --series-2: #e76624; --series-3: #00a888; --series-4: #d28e05; --series-5: #e24d8b; --series-6: #0aac23;
   --alert: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M12 8v4M12 16h.01'/%3E%3C/svg%3E");
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: dark;

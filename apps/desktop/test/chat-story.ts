@@ -112,3 +112,21 @@ export function compact(server: FakeServer, session: string, rowId: string) {
     server.add(session, { kind: "tool_end", rowId, ok: fails === undefined && !stopped, result: fails ?? (stopped ? "stopped" : ""), ms: 12_000, preview: summary.slice(0, 200), outputBytes: new TextEncoder().encode(summary).length, compaction });
   };
 }
+
+/** A page as an agent shows it: bars with their numbers, and a legend. */
+export const CHART = {
+  title: "Slow requests before and after the index",
+  height: 300,
+  html: (() => {
+    const all = [["GET /orders", 412, 38], ["GET /invoices", 286, 61], ["POST /checkout", 194, 183], ["GET /customers", 121, 24]] as const;
+    const bar = (y: number, ms: number, colour: number) => `<rect x="130" y="${y}" width="${ms}" height="12" rx="3" fill="var(--series-${colour})"/><text x="${138 + ms}" y="${y + 10}">${ms} ms</text>`;
+    return `<style>h2{margin:0 0 2px;font-size:16px}p{margin:0 0 10px;color:var(--dim)}svg{width:100%;font-size:12px}text{fill:var(--dim)}.name{fill:var(--text)}</style>
+<h2>95% of requests are faster than this</h2><p>In the test shop, 2,000 requests for each</p>
+<svg viewBox="0 0 620 196"><rect x="130" y="0" width="10" height="10" rx="2" fill="var(--series-2)"/><text x="146" y="10">Before</text><rect x="200" y="0" width="10" height="10" rx="2" fill="var(--series-1)"/><text x="216" y="10">After</text>
+${all.map(([name, before, after], i) => `<g><title>${name}: ${before} ms before, ${after} ms after</title><text class="name" x="0" y="${46 + i * 42}">${name}</text>${bar(28 + i * 42, before, 2)}${bar(42 + i * 42, after, 1)}</g>`).join("\n")}</svg>`;
+  })(),
+};
+export function showPage(server: FakeServer, id: string, rowId: string, { title, height, html }: typeof CHART): void {
+  server.texts.set(rowId, html);
+  server.add(id, { kind: "page", rowId, title, height });
+}

@@ -186,6 +186,13 @@ app.on("web-contents-created", (_event, contents) => {
   }
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-navigate", (event) => event.preventDefault());
+  // Also for the frame of a page of an agent, where a link could open something. docs/pages.md is the contract.
+  contents.on("will-frame-navigate", (event) => {
+    if (!event.isMainFrame && event.url !== "about:srcdoc") event.preventDefault();
+  });
+  contents.on("before-input-event", (_event, { type, key }) => {
+    if (type === "keyDown" && key === "Escape" && contents.focusedFrame !== contents.mainFrame) contents.send("ade:page-escape");
+  });
   contents.on("will-redirect", (event) => event.preventDefault());
   contents.on("will-attach-webview", (event, preferences, params) => {
     if (!contents.getURL().startsWith(`${ORIGIN}/`) || !pages.allows(preferences, params)) event.preventDefault();

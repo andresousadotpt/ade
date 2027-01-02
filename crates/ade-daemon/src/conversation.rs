@@ -337,6 +337,17 @@ impl Conversation {
                         Ok(())
                     }
                 }
+                Ok(Next::Command(Command::Begin {
+                    transcript,
+                    said,
+                    received,
+                })) => {
+                    *lock(&self.idle) = None;
+                    // Nothing should be here before the first turn.
+                    self.end_agent().await;
+                    self.transcript = *transcript;
+                    self.turn(&said, received).await
+                }
                 Ok(Next::Command(Command::WaitingNow { id, reply })) => {
                     *lock(&self.idle) = None;
                     let first = self.put_first(&id, When::AfterTurn);
@@ -558,8 +569,8 @@ impl Conversation {
 
     /// Nothing starts by itself any more.
     fn pause(&mut self) {
-        if self.is_linked() && !self.queue.messages.is_empty() {
-            // Nobody here can go on with it.
+        if (self.is_linked() || self.main.is_some()) && !self.queue.messages.is_empty() {
+            // Nobody here can go on with it, and no app shows what waits in a side chat.
             self.queue.messages.clear();
             self.queue_changed = true;
         }
@@ -997,7 +1008,10 @@ impl Conversation {
                         Ok(result) => match read::<acp::Prompted>(&result) {
                             Ok(prompted) => {
                                 self.worked = true;
-                                if let Some(heard) = self.told_to.take() {
+                                // The agent forgets a message that it refused.
+                                if let Some(heard) = self.told_to.take()
+                                    && prompted.stop_reason != "refusal"
+                                {
                                     self.queue_work(Work {
                                         side_heard: Some(heard),
                                         ..Work::default()
@@ -1087,22 +1101,13 @@ impl Conversation {
         };
         self.told_refused = false;
         let gone = || End::Failed("The other chat is gone".to_owned());
-        let (num, guarded, heard) = {
+        let (num, heard) = {
             let sessions = self.agents.store.sessions();
             let sessions = sessions.borrow();
             let main = sessions.get(&main).ok_or_else(gone)?;
             let heard = sessions.get(&self.id).map_or(0, |own| own.side_heard);
-            (main.num, main.session.guarded, heard)
+            (main.num, heard)
         };
-        if guarded && !self.is_guarded() {
-            self.queue_work(Work {
-                guard: true,
-                ..Work::default()
-            });
-            while !self.unsaved.is_empty() {
-                self.saved().await?;
-            }
-        }
         let store = &self.agents.store;
         let read = store.read(move |conn| {
             let live = store::read_live(conn, num)?;
@@ -1112,7 +1117,16 @@ impl Conversation {
             log(format_args!("{}: cannot read {main}: {error:#}", self.id));
             End::Failed("ADE cannot read the other chat".to_owned())
         })?;
-        (self.told, self.told_to) = (Some(told.0), Some(told.1));
+        if told.guarded && !self.is_guarded() {
+            self.queue_work(Work {
+                guard: true,
+                ..Work::default()
+            });
+            while !self.unsaved.is_empty() {
+                self.saved().await?;
+            }
+        }
+        (self.told, self.told_to) = (Some(told.text), Some(told.last));
         // Once for each change, so that a choice that the agent refuses does not come back.
         let chosen = live.ok_or_else(gone)?.chosen;
         if chosen != self.main_chosen {
@@ -1928,6 +1942,7 @@ impl Conversation {
     /// Handles a command that does not start or stop a turn.
     async fn obey(&mut self, command: Command) -> Result<(), End> {
         match command {
+            command @ Command::Begin { .. } => self.later.push_back(command),
             Command::Prompt {
                 said, when, reply, ..
             } => {

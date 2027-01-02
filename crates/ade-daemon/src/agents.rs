@@ -51,6 +51,12 @@ pub const FULL: &str = "4 agents are already working. Stop one, or wait until on
 
 /// What an app asks of a session.
 pub enum Command {
+    /// The first turn, whose text is already saved.
+    Begin {
+        transcript: Box<Transcript>,
+        said: Said,
+        received: Instant,
+    },
     Prompt {
         said: Said,
         /// Counts only while the agent works.
@@ -249,7 +255,7 @@ pub struct Agents {
     /// The process of each agent that runs.
     pub running: Arc<Running>,
     /// Held while a side chat begins, is asked or ends.
-    pub sides: tokio::sync::Mutex<()>,
+    sides: Mutex<HashMap<String, Arc<tokio::sync::Mutex<()>>>>,
     room: Arc<Semaphore>,
     contacts: Mutex<HashMap<String, Contact>>,
     /// The last sign-in for each agent.
@@ -358,7 +364,7 @@ impl Agents {
             looks: Looks::default(),
             last_uses: Arc::new(LastUses::new(Arc::clone(&parts.store), parts.tasks.clone())),
             running: Arc::default(),
-            sides: tokio::sync::Mutex::default(),
+            sides: Mutex::default(),
             store: parts.store,
             tasks: parts.tasks,
             stop: parts.stop,
@@ -744,6 +750,13 @@ impl Agents {
         Ok(())
     }
 
+    /// Lets one request at a time make or delete the side chat of a session.
+    pub fn side_lock(&self, main: &str) -> Arc<tokio::sync::Mutex<()>> {
+        let mut sides = lock(&self.sides);
+        sides.retain(|_, held| Arc::strong_count(held) > 1);
+        Arc::clone(sides.entry(main.to_owned()).or_default())
+    }
+
     /// `first` is a turn whose text is already saved.
     pub fn contact(
         self: &Arc<Self>,
@@ -752,7 +765,18 @@ impl Agents {
     ) -> (mpsc::Sender<Command>, mpsc::Sender<Command>) {
         let mut contacts = lock(&self.contacts);
         if let Some(contact) = contacts.get(id) {
-            return (contact.commands.clone(), contact.calls.clone());
+            let (commands, calls) = (contact.commands.clone(), contact.calls.clone());
+            // Somebody was faster, such as a stop in the moment after the text was saved.
+            if let Some((transcript, said, received)) = first {
+                let begin = Command::Begin {
+                    transcript: Box::new(transcript),
+                    said,
+                    received,
+                };
+                let commands = commands.clone();
+                self.tasks.spawn(async move { commands.send(begin).await });
+            }
+            return (commands, calls);
         }
         let (commands, queue) = mpsc::channel(64);
         let (calls, called) = mpsc::channel(MAX_CALLS);

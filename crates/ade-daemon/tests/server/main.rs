@@ -49,6 +49,7 @@ mod setups;
 mod shared;
 mod shell;
 mod side;
+mod side_attacks;
 mod signin;
 mod support;
 mod terminals;

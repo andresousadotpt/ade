@@ -42,7 +42,8 @@ pub async fn ask(
     text: String,
 ) -> Result<Result<Session, String>> {
     // One at a time, so that a session never gets two.
-    let _turn = agents.sides.lock().await;
+    let lock = agents.side_lock(main);
+    let _turn = lock.lock().await;
     let received = Instant::now();
     let Some(main) = agents.session(main) else {
         return Ok(Err("This session is gone".to_owned()));
@@ -154,7 +155,8 @@ pub async fn stop(agents: &Arc<Agents>, main: &str) {
 
 /// Deletes the side chat of a session, so that the next question begins an empty one.
 pub async fn forget(agents: &Arc<Agents>, main: &str) -> Result<Result<(), String>> {
-    let _turn = agents.sides.lock().await;
+    let lock = agents.side_lock(main);
+    let _turn = lock.lock().await;
     stop(agents, main).await;
     let Some(side) = of(agents, main) else {
         return Ok(Ok(()));
@@ -192,13 +194,22 @@ pub fn for_agent(told: &str) -> Result<String> {
     Ok(text)
 }
 
-/// What was said in a chat after an event, without any output, value or image, and the number of
-/// its last event.
-pub fn told(conn: &Connection, num: i64, after: i64) -> Result<(String, i64)> {
+/// What a side chat hears of the other chat.
+pub struct Told {
+    pub text: String,
+    /// The number of its last event.
+    pub last: i64,
+    /// It has text that other people wrote.
+    pub guarded: bool,
+}
+
+/// What was said in a chat after an event, without any output, value or image.
+pub fn told(conn: &Connection, num: i64, after: i64) -> Result<Told> {
+    // All of it from one moment, so that no text comes without its mark.
     let tx = conn.unchecked_transaction()?;
-    let last = tx
-        .prepare_cached("SELECT last_seq FROM sessions WHERE num = ?1")?
-        .query_row([num], |row| row.get(0))?;
+    let (last, guarded) = tx
+        .prepare_cached("SELECT last_seq, guarded FROM sessions WHERE num = ?1")?
+        .query_row([num], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let mut rows = tx.prepare_cached(
         "SELECT id, first_seq, last_seq, body FROM rows
          WHERE session = ?1 AND last_seq > ?2 ORDER BY idx DESC",
@@ -220,13 +231,19 @@ pub fn told(conn: &Connection, num: i64, after: i64) -> Result<(String, i64)> {
         parts.push(part);
     }
     parts.reverse();
-    Ok((parts.concat(), last))
+    Ok(Told {
+        text: parts.concat(),
+        last,
+        guarded,
+    })
 }
 
 fn said(body: RowBody) -> Option<String> {
     let part = |who: &str, text: &str| {
         let text = text.trim();
-        (!text.is_empty()).then(|| format!("{who}:\n{}\n\n", visible_text(&end_of(text))))
+        // Again, because the names of hidden characters are longer than they are.
+        let shown = || end_of(&visible_text(&end_of(text))).into_owned();
+        (!text.is_empty()).then(|| format!("{who}:\n{}\n\n", shown()))
     };
     match body {
         RowBody::User {

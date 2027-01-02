@@ -40,7 +40,8 @@ export function quoteOf(rows: readonly (Row | undefined)[]): string | undefined 
   const said = rows.slice(asked + 1).findLast((row) => row?.type === "text" && row.text.trim() !== "");
   const question = rows[asked];
   if (question?.type !== "user" || said?.type !== "text" || !said.done) return undefined;
-  const quote = (text: string) => text.trim().split("\n").map((line) => `> ${line}`.trimEnd()).join("\n");
+  // The field for messages shows nothing that is hidden, and it makes a new line of each kind of line end.
+  const quote = (text: string) => showHidden(text.replace(/\r\n?/g, "\n")).text.trim().split("\n").map((line) => `> ${line}`.trimEnd()).join("\n");
   return `From the side chat:\n\n${quote(`**${question.text.trim().replace(/\s*\n\s*/g, " ")}**`)}\n>\n${quote(said.text)}`;
 }
 

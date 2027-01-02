@@ -98,6 +98,7 @@ impl Filler<'_> {
             verb: tool.verb.to_owned(),
             target: tool.target,
             app: None,
+            compaction: None,
         })?;
         store::save_output(self.conn, self.entry.num, &row_id, &tool.output)?;
         self.add(EventBody::ToolEnd {
@@ -109,6 +110,7 @@ impl Filler<'_> {
             preview: content::preview(&tool.output),
             output_bytes: tool.output.len() as i64,
             images: Vec::new(),
+            compaction: None,
         })
     }
 

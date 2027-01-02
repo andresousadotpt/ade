@@ -80,6 +80,8 @@ export function estimateHeight(row: Row | undefined, width: number): number {
   const { scale, tool } = metrics;
   const line = 22 * scale;
   const letter = 7.2 * scale;
+  // The reason why it failed stands in a line of its own.
+  if (row.type === "tool" && row.compaction) return tool + (row.state === "running" ? 0 : 4 + (row.state === "failed" && !row.compaction.stopped ? line : 0));
   if (row.type === "tool") return tool + (row.images ? smallHeight(row.images.length, width - 24) : 0);
   if (row.type === "ask") return askHeight(row, width);
   if (row.type === "question") {

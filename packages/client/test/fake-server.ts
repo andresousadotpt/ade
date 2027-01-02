@@ -305,7 +305,7 @@ export class FakeServer {
   add(sessionId: string, ...events: NewEvent[]): void {
     const list = this.#events.get(sessionId) ?? [];
     this.#events.set(sessionId, list);
-    const added = events.map((event, i) => ({ ...event, seq: list.length + i + 1, ts: 0 }) as AdeEvent);
+    const added = events.map((event, i) => ({ ...event, seq: list.length + i + 1, ts: event.kind === "tool_start" && event.compaction ? Date.now() : 0 }) as AdeEvent);
     list.push(...added);
     for (const [socket, subscribed] of this.#sockets) if (subscribed.has(sessionId)) this.#sendEvents(socket, sessionId, added);
   }
@@ -386,7 +386,7 @@ export class FakeServer {
       else if (e.kind === "image" && !find(e.rowId)) rows.push({ ...base, type: "images", images: [e.image] });
       else if (e.kind === "text_start") rows.push({ ...base, type: "text", text: "", done: false });
       else if (e.kind === "tool_start")
-        rows.push({ ...base, type: "tool", verb: e.verb, target: e.target, state: "running", result: "", preview: "", outputBytes: 0, ...(e.app ? { app: e.app } : {}) });
+        rows.push({ ...base, type: "tool", verb: e.verb, target: e.target, state: "running", result: "", preview: "", outputBytes: 0, ...(e.app ? { app: e.app } : {}), ...(e.compaction ? { compaction: e.compaction } : {}) });
       else if (e.kind === "ask")
         rows.push({ ...base, type: "ask", title: e.title, detail: e.detail, detailBytes: e.detailBytes, options: e.options, state: "open", answer: null, ...(e.tool === undefined ? {} : { tool: e.tool }) });
       else if (e.kind === "question") rows.push({ ...base, type: "question", message: e.message, fields: e.fields, state: "open", content: null });
@@ -409,7 +409,7 @@ export class FakeServer {
         if (e.kind === "command_away" && row.type === "command" && row.server) Object.assign(row, { server: { ...row.server, stage: e.stage, session: e.session ?? row.server.session }, ...(e.code ? { code: e.code } : {}) });
         if (e.kind === "command_end" && row.type === "command") Object.assign(row, { state: e.state, exitCode: e.exitCode, ms: e.ms, hidden: e.hidden, ...(e.problem ? { problem: e.problem } : {}) });
         if (e.kind === "tool_end" && row.type === "tool")
-          Object.assign(row, { state: e.ok ? "ok" : "failed", result: e.result, preview: e.preview, outputBytes: e.outputBytes, ...(e.ms === undefined ? {} : { ms: e.ms }), ...(e.images ? { images: e.images } : {}) });
+          Object.assign(row, { state: e.ok ? "ok" : "failed", result: e.result, preview: e.preview, outputBytes: e.outputBytes, ...(e.ms === undefined ? {} : { ms: e.ms }), ...(e.images ? { images: e.images } : {}), ...(e.compaction ? { compaction: e.compaction } : {}) });
         if (e.kind === "plan" && row.type === "plan") row.entries = e.entries;
         if (e.kind === "image" && row.type === "images") row.images = [...row.images, e.image];
       }

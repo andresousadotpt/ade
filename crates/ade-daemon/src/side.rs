@@ -256,6 +256,10 @@ fn said(body: RowBody) -> Option<String> {
             &format!("{text}\n[with a text that other people wrote]"),
         ),
         RowBody::Text { text, .. } => part("Agent", &text),
+        RowBody::Tool {
+            compaction: Some(_),
+            ..
+        } => None,
         RowBody::Tool { verb, target, .. } => {
             let name = format!("{verb} {target}");
             Some(format!("Tool: {}\n\n", visible_line(&name)))

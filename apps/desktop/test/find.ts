@@ -67,6 +67,7 @@ async function run(): Promise<void> {
   };
   await idle();
   await say("meta-output");
+  await say("compact");
   await say("work 12");
   await say("Um café é bom, and a cafe is good");
   await say("hello");
@@ -119,6 +120,9 @@ async function run(): Promise<void> {
   await counts("1 of 1");
   await until("a place in an output opens it", async () => { const now = await current(page); return now?.text === "an error" && now.inOutput && now.seen; });
   await shot(page, "3-find-in-output");
+  await page.fill(id("find-text"), "index for session");
+  await counts("1 of 1");
+  await until("a place in the summary of a compaction opens that", async () => { const now = await current(page); return now?.text === "index for session" && now.inOutput && now.seen; });
 
   // New rows
   await page.fill(id("find-text"), "You said");

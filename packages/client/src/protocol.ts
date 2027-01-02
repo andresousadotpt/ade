@@ -213,14 +213,17 @@ export type NoticeLevel = "info" | "error";
 /** What the user can do about a notice. */
 export type NoticeAction = "sign_in";
 
+/** The agent makes the context of its model smaller. Sizes in tokens, when the agent said them. */
+export type Compaction = { before?: number; after?: number; /** It neither worked nor failed. */ stopped?: true };
+
 export type AdeEvent = { seq: number; ts: number } & (
   | { kind: "user"; rowId: string; text: string; images?: Image[]; files?: string[]; named?: Named[]; comments?: ImageComment[]; from?: "ade" | "asker"; outside?: Outside }
   | { kind: "text_start"; rowId: string }
   | { kind: "text_delta"; rowId: string; text: string }
   | { kind: "text_end"; rowId: string }
-  | { kind: "tool_start"; rowId: string; verb: string; target: string; app?: ToolOf }
+  | { kind: "tool_start"; rowId: string; verb: string; target: string; app?: ToolOf; compaction?: Compaction }
   | { kind: "tool_update"; rowId: string; verb: string; target: string; app?: ToolOf }
-  | { kind: "tool_end"; rowId: string; ok: boolean; result: string; /** When the agent said it. */ exitCode?: number; /** How long it took, without the time that it waited for the user. */ ms?: number; preview: string; outputBytes: number; images?: Image[] }
+  | { kind: "tool_end"; rowId: string; ok: boolean; result: string; /** When the agent said it. */ exitCode?: number; /** How long it took, without the time that it waited for the user. */ ms?: number; preview: string; outputBytes: number; images?: Image[]; compaction?: Compaction }
   /** These two make a row or change one. Without `index`, nobody could tell which while the row is not in memory. */
   | { kind: "image"; rowId: string; index?: number; image: Image }
   | { kind: "plan"; rowId: string; index?: number; entries: PlanEntry[] }
@@ -256,6 +259,7 @@ export type Row = { id: string; index: number; firstSeq: number; lastSeq: number
       preview: string;
       outputBytes: number;
       images?: Image[];
+      compaction?: Compaction;
     }
   | { type: "images"; images: Image[] }
   | { type: "plan"; entries: PlanEntry[] }

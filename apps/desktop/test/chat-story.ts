@@ -89,3 +89,15 @@ export function story(server: FakeServer): void {
     server.changes.set(id, CHANGES);
   }
 }
+
+export const SUMMARY = "The task is to stop the login redirect loop of ACME-482.\n\n**Done:** `src/middleware/auth.ts` skips public routes and clears the old cookie. The tests pass.\n\n**Next:** add an index for session lookups, in `db/migrations`.";
+/** The agent makes its context smaller. Gives what ends it. */
+export function compact(server: FakeServer, session: string, rowId: string) {
+  server.add(session, { kind: "tool_start", rowId, verb: "Compact", target: "context", compaction: { before: 367_000 } });
+  return (end: { after?: number; summary?: string; fails?: string; stopped?: true } = {}) => {
+    const { after, summary = "", fails, stopped } = end;
+    server.texts.set(rowId, summary);
+    const compaction = { ...(after === undefined ? {} : { before: 367_000, after }), ...(stopped ? { stopped } : {}) };
+    server.add(session, { kind: "tool_end", rowId, ok: fails === undefined && !stopped, result: fails ?? (stopped ? "stopped" : ""), ms: 12_000, preview: summary.slice(0, 200), outputBytes: new TextEncoder().encode(summary).length, compaction });
+  };
+}

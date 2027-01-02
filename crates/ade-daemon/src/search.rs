@@ -127,6 +127,11 @@ fn shown(body: &RowBody) -> Vec<&str> {
         }
         RowBody::Images { .. } => Vec::new(),
         RowBody::Plan { entries } => entries.iter().map(|entry| &*entry.text).collect(),
+        // The chat says it in words of its own.
+        RowBody::Tool {
+            compaction: Some(_),
+            ..
+        } => Vec::new(),
         RowBody::Tool { target, .. } => vec![target],
         RowBody::Ask { title, detail, .. } => vec![title, detail],
         RowBody::Question {

@@ -4,6 +4,7 @@ import { answerWords } from "./answers.ts";
 import { Ask } from "./ask.tsx";
 import { probe } from "./bench.ts";
 import { getNow, subscribeNow } from "./clock.ts";
+import { CompactionLine, type CompactionRow } from "./compaction.tsx";
 import { client, entry, list, useConnected } from "./core.ts";
 import { filePath } from "./file-path.ts";
 import { splitPath } from "./file-tree.ts";
@@ -89,6 +90,7 @@ export function RowContent({ view, row }: { view: SessionView; row: Row }) {
     : row.type === "text" ? <Markdown text={row.text} />
     : row.type === "images" ? <ImageGroup sessionId={view.id} row={row.index} images={row.images} />
     : row.type === "plan" ? <section className="plan-box" aria-label="Plan"><h2>Plan</h2><PlanList entries={row.entries} /></section>
+    : row.type === "tool" && row.compaction ? <CompactionLine key={row.id} sessionId={view.id} row={row as CompactionRow} />
     : row.type === "tool" ? <Tool sessionId={view.id} row={row} />
     // The key keeps a click for one approval from ever reaching another.
     : row.type === "ask" ? entry.phone && row.state === "open" ? <Waits since={row.ts} words="Waiting for you" /> : <Ask key={row.id} sessionId={view.id} row={row} />

@@ -44,7 +44,7 @@
 //! | `withdraw` | Asks, and takes the question back after 300 ms |
 //! | `slow` | Streams a piece of text every 50 ms until it is stopped, for at most 60 s |
 //! | `slow MS` | The same, and ends well after that many milliseconds |
-//! | `background FILE ask\|helper\|alive REST` | Does REST as its turn. Something in the background goes on, and acts when `FILE.go` is there |
+//! | `background FILE ask\|helper\|compact\|alive REST` | Does REST as its turn. Something in the background goes on, and acts when `FILE.go` is there. `compact` ends when `FILE.end` is there |
 //! | `work N` | Text, then N tool calls that read files, then text. For folding |
 //! | `work N slow` | The same, and then like `slow` instead of the last text |
 //! | `plan` | A plan of five steps, which it completes one after the other, and then text |
@@ -54,6 +54,9 @@
 //! | `image-link URI` | Links to an image at this address or path |
 //! | `image-bad` | Shows image data that is broken |
 //! | `blocks` | Answers with the parts of the prompt: each text, and the type and size of each image |
+//! | `compact` | Makes its context smaller, from 367,000 tokens to 19,900, with a summary of three pieces |
+//! | `compact bare` `compact fails` `compact cancels` | The same without sizes or a summary, or with that end |
+//! | `compact slow` | Begins with it, and goes on until it is stopped |
 //! | `stubborn` | Like `slow`, but ignores the request to stop |
 //! | `burst` | Streams 3,000 numbered pieces, as fast as about one each millisecond, and ends |
 //! | `crash` | Streams some text, then ends the process with code 1 in the middle of a tool call |
@@ -162,6 +165,7 @@ use std::io::{BufRead, IsTerminal, Read, Write};
 use std::net::{Shutdown, TcpStream};
 use std::path::Path;
 use std::process::{Command, Stdio};
+use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::mpsc::{Receiver, RecvTimeoutError, channel};
 use std::time::{Duration, Instant};
 
@@ -545,6 +549,16 @@ impl ToolServer {
     }
 }
 
+const SUMMARY: [&str; 3] = [
+    "The task is to stop the login redirect loop of ACME-482.\n\n",
+    "Done: `src/middleware/auth.ts` skips public routes and clears the old cookie. The tests pass.\n\n",
+    "Next: add an index for session lookups, in `db/migrations`.",
+];
+
+fn compaction(id: &str, status: &str) -> Value {
+    json!({ "sessionUpdate": "compaction_update", "compactionId": id, "status": status })
+}
+
 static LATER: std::sync::OnceLock<String> = std::sync::OnceLock::new();
 
 fn later(file: &str, what: &str, session: &str, tools: Option<ToolServer>, folder: &str) {
@@ -567,6 +581,19 @@ fn later(file: &str, what: &str, session: &str, tools: Option<ToolServer>, folde
             send(
                 &json!({ "jsonrpc": "2.0", "id": "later", "method": "session/request_permission", "params": params }),
             );
+        }
+        "compact" => {
+            let tell = |update: Value| {
+                let params = json!({ "sessionId": session, "update": update });
+                send(&json!({ "jsonrpc": "2.0", "method": "session/update", "params": params }));
+            };
+            tell(compaction("later", "in_progress"));
+            while !std::path::Path::new(&format!("{file}.end")).exists() {
+                std::thread::sleep(Duration::from_millis(20));
+            }
+            let mut end = compaction("later", "completed");
+            end["summary"] = json!([{ "type": "text", "text": SUMMARY.concat() }]);
+            tell(end);
         }
         "helper" => {
             let tools = tools.unwrap();
@@ -1569,6 +1596,45 @@ impl Agent {
                 if let Some(ms) = said["ms"].as_u64() {
                     self.pause(Duration::from_millis(ms));
                 }
+            }
+            "compact" => {
+                let kind = word(1);
+                let context = |used: u64| json!({ "sessionUpdate": "usage_update", "used": used, "size": 1_000_000 });
+                static COUNT: AtomicU32 = AtomicU32::new(0);
+                let count = COUNT.fetch_add(1, Ordering::Relaxed);
+                let id = format!("compaction-{}-{count}", std::process::id());
+                self.text("The loop is fixed and the tests pass.");
+                if kind != "bare" {
+                    self.update(context(367_000));
+                }
+                self.update(compaction(&id, "in_progress"));
+                if kind == "slow" {
+                    self.pause(Duration::from_secs(60));
+                    return Some("end_turn");
+                }
+                self.pause(Duration::from_millis(300));
+                if kind.is_empty() {
+                    for piece in SUMMARY {
+                        let content = json!({ "type": "text", "text": piece });
+                        self.update(json!({ "sessionUpdate": "compaction_summary_chunk", "compactionId": id, "content": content }));
+                    }
+                }
+                let mut end = compaction(
+                    &id,
+                    match kind {
+                        "fails" => "failed",
+                        "cancels" => "cancelled",
+                        _ => "completed",
+                    },
+                );
+                if kind == "fails" {
+                    end["error"] = "Request too large (413)".into();
+                }
+                self.update(end);
+                if kind.is_empty() {
+                    self.update(context(19_900));
+                }
+                self.text("I'll add the migration now.");
             }
             "propose" => {
                 let (_, wanted) = text.split_once(' ').expect("propose JSON");

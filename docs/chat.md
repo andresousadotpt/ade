@@ -153,6 +153,25 @@ type Check = { row: number                          // the row of the command
 - `changedSince`: the agent edited, moved or deleted a file with a tool after the check. A command that changes files isn't noticed.
 - **App.** What failed comes first, then what is unknown. Five lines, and a button for more. A click opens the turn and goes to the command. Without any check: "ADE saw no tests or other checks".
 
+### Compacting
+
+From the mockup [44](design/mockups/ade-44-compaction.png). When the context of a model is nearly full, the agent makes it smaller: it writes a summary and goes on with that. ADE says in `initialize` that it can show this, and the agent tells it with the updates `compaction_update` and `compaction_summary_chunk` of ACP.
+
+```ts
+type Compaction = { before?: number; after?: number     // tokens in the context
+                    stopped?: true }
+// `tool_start`, `tool_end` and the `tool` row get `compaction?: Compaction`
+```
+
+- It is a `tool` row with the verb `Compact`. So an older app shows an ordinary line, such as "Compact context 367K → 19.9K". `state` says whether it runs, worked or failed, `result` has the reason of the agent, and `ms` the time.
+- The summary is the output of the row, at most 1 MiB. The app loads it with the first click on **Show summary**.
+- While it goes on, the words "Compacting context" shimmer at the end of the chat, with the time. Then a line across the chat says how it ended. Nothing moves when the system asks for less motion.
+- The sizes come from `usage_update`: the last one before, and the first one after. ADE shows them only when it knows both, and when the second one is smaller. The first one after can come with the next answer, and then it has that in it.
+- An agent can also do this between turns. Then the session counts as running, and **Stop** works.
+- `tool_end` can come more than once for such a row, when more of the summary or the size comes later. A turn that ends in the middle, a stop and the end of the agent close the row with "Compacting was stopped". When the agent says later that it worked, that counts.
+- It is no step, and it stays visible when its turn is folded. A side chat doesn't hear of it.
+- Not every agent says anything about this. Then ADE can't show it.
+
 ## Files
 
 | Request | Answer |
@@ -255,7 +274,7 @@ A phone also gets `POST /images`, `GET /images/:id`, `GET /sessions/:id/images`,
 
 ## New test ids
 
-`attach`, `suggest`, `suggestion`, `chip`, `image`, `viewer`, `waiting`, `waiting-remove`, `waiting-edit`, `waiting-now`, `plan`, `fold`, `result`, `open-files`, `files-search`, `file`, `rail-settings`, `settings-search`, `settings-<page>`, `copy-remove`. `rail-phones` goes away, and `open-phones` opens Settings at Phones.
+`attach`, `suggest`, `suggestion`, `chip`, `image`, `viewer`, `waiting`, `waiting-remove`, `waiting-edit`, `waiting-now`, `plan`, `fold`, `result`, `compacting`, `compaction`, `summary`, `summary-toggle`, `open-files`, `files-search`, `file`, `rail-settings`, `settings-search`, `settings-<page>`, `copy-remove`. `rail-phones` goes away, and `open-phones` opens Settings at Phones.
 
 ## Checks
 

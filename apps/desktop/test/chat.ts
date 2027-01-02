@@ -4,7 +4,7 @@ import { rmSync } from "node:fs";
 import type { ElectronApplication, Page } from "playwright-core";
 import type { Check } from "../../../packages/client/src/protocol.ts";
 import { FakeServer } from "../../../packages/client/test/fake-server.ts";
-import { addTurn, MINUTE, pictures, story } from "./chat-story.ts";
+import { addTurn, compact, MINUTE, pictures, story, SUMMARY } from "./chat-story.ts";
 import { check, finish, folder, launch, shot, sleep, until } from "./harness.ts";
 
 const id = (name: string) => `[data-testid="${name}"]`;
@@ -558,6 +558,41 @@ try {
   await page.keyboard.press("Enter");
   await until("Enter sends when nothing fits", async () => (await bubble.textContent()) === "@zzz");
   check("text that nobody chose is not a file", server.received.findLast((m) => m.type === "prompt")?.type === "prompt" && !("files" in server.received.findLast((m) => m.type === "prompt")!));
+
+  // The agent makes its context smaller. From the mockup 44
+  const says = (rowId: string, text: string) => server.add("pay", { kind: "text_start", rowId }, { kind: "text_delta", rowId, text }, { kind: "text_end", rowId });
+  await open(page, "pay");
+  says("c-t0", "The loop is fixed and the tests pass. Session lookups are slow without an index, so I added a migration for it.");
+  const compacting = page.locator(id("compacting"));
+  const compaction = page.locator(id("compaction"));
+  let ends = compact(server, "pay", "c-1");
+  await until("the chat says that the context gets smaller", async () => /^Compacting context\d+ s$/.test((await compacting.textContent()) ?? ""), 5_000);
+  const moves = () => compacting.locator(".words").evaluate((e) => getComputedStyle(e).animationName);
+  check("its words shimmer", (await moves()) === "shimmer");
+  await page.emulateMedia({ reducedMotion: "reduce" });
+  check("but not with less motion", (await moves()) === "none");
+  await page.emulateMedia({ reducedMotion: null });
+  await shot(page, "30-compacting");
+  ends({ summary: SUMMARY });
+  await until("and then that it is done", async () => (await compaction.textContent()) === "Context compactedShow summary" && (await compacting.count()) === 0);
+  // The size comes later, with the next answer.
+  ends({ after: 19_900, summary: SUMMARY });
+  await until("with both sizes", async () => (await compaction.textContent()) === "Context compacted367K → 19.9K tokensShow summary");
+  check("the summary is closed", (await page.locator(id("summary")).count()) === 0);
+  await page.click(id("summary-toggle"));
+  await until("a click shows it", async () => ((await page.locator(id("summary")).textContent()) ?? "").endsWith("in db/migrations."));
+  check("as text with its marks", (await page.locator(`${id("summary")} code`).count()) === 2 && (await page.locator(`${id("summary")} p`).count()) === 3);
+  says("c-t1", "I'll add the migration now.");
+  await until("the next answer is below it", async () => (await page.locator(".row.text").last().textContent()) === "I'll add the migration now.");
+  await shot(page, "31-compacted");
+  compact(server, "pay", "c-2")();
+  compact(server, "pay", "c-3")({ fails: "Request too large (413)" });
+  compact(server, "pay", "c-4")({ stopped: true });
+  await until("each end has its words", async () => (await compaction.allTextContents()).slice(1).join("|") === "Context compacted|Context could not be compacted|Compacting was stopped");
+  check("with the reason of the agent", (await page.locator(".compaction-why").allTextContents()).join() === "Request too large (413)");
+  await shot(page, "32-compaction-ends");
+  await page.click(id("summary-toggle"));
+  await until("another click hides the summary", async () => (await page.locator(id("summary")).count()) === 0);
 
   // Typing and new text
   const busy = await page.evaluate(() => window.__adeBench.stats());

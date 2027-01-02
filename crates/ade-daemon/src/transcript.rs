@@ -8,14 +8,14 @@ use std::time::{Duration, Instant};
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
-use crate::acp::{Permission, ToolPatch};
+use crate::acp::{CompactionPatch, Permission, ToolPatch};
 use crate::connected::Entry;
 use crate::content::preview;
 use crate::describe::{Tool, shorten, start_of, visible_line};
 use crate::mcp::{self, Call};
 use crate::model::{
-    Action, Choice, Content, EventBody, Field, Image, Level, OptionKind, Reply, Said, Status, Step,
-    ToolOf, Waiting,
+    Action, Choice, Compaction, Content, EventBody, Field, Image, Level, OptionKind, Reply, Said,
+    Status, Step, ToolOf, Waiting,
 };
 use crate::questions::{self, Question};
 use crate::store::Work;
@@ -29,10 +29,15 @@ const MAX_TEXT_ROW: usize = 1024 * 1024;
 const MAX_HELD_BYTES: usize = 64 * 1024 * 1024;
 const MAX_HELD: usize = 1_000;
 const MAX_ENDED: usize = 10_000;
+/// The verb of the row that says that the agent made the context of its model smaller.
+pub const COMPACT: &str = "Compact";
 /// Limits of what an app can show as buttons.
 const MAX_CHOICES: usize = 20;
 const MAX_CHOICE_NAME: usize = 1_000;
 const MAX_STEP: usize = 1_000;
+/// The summary of a compaction, and the reason why it failed.
+const MAX_SUMMARY: usize = 1024 * 1024;
+const MAX_REASON: usize = 300;
 /// What an agent can show in one turn.
 const MAX_IMAGES: usize = 100;
 const MAX_IMAGE_BYTES: u64 = 200 * 1024 * 1024;
@@ -95,6 +100,30 @@ struct OwnRow {
     waits_for: Option<Waiting>,
 }
 
+#[derive(Clone, Copy, PartialEq)]
+enum Compacting {
+    Runs,
+    Worked,
+    Failed,
+    Stopped,
+}
+
+/// The newest time that the agent made the context of its model smaller.
+struct Compacted {
+    id: String,
+    row_id: String,
+    since: Instant,
+    state: Compacting,
+    sizes: Compaction,
+    /// The next size is the one after it.
+    size_follows: bool,
+    reason: String,
+    summary: String,
+    ms: Option<i64>,
+    /// More came after its end, and no event has it yet.
+    changed: bool,
+}
+
 /// A request of the agent that is over, with the result to send.
 pub struct Closed {
     pub request: Box<RawValue>,
@@ -134,7 +163,10 @@ pub struct Transcript {
     images_left_out: bool,
     /// Something happened that may have changed files, or that the user will look at.
     look: bool,
-    /// The tool calls that have ended, because agents can still send updates about them.
+    compacted: Option<Compacted>,
+    /// How many tokens the agent last said that the context has.
+    used: Option<i64>,
+    /// The tool calls and compactions that have ended, because agents can still send updates about them.
     ended: HashSet<u64>,
     work: Work,
 }
@@ -149,6 +181,17 @@ impl Transcript {
         self.text.is_some()
     }
 
+    /// Something is over as soon as nothing more comes for a moment.
+    pub fn waits_for_more(&self) -> bool {
+        self.has_open_text() || self.compacted.as_ref().is_some_and(|last| last.changed)
+    }
+
+    /// The agent makes the context of its model smaller now. It can do that between turns.
+    pub fn is_compacting(&self) -> bool {
+        let last = self.compacted.as_ref();
+        last.is_some_and(|last| last.state == Compacting::Runs)
+    }
+
     /// The agent waits for the user. This does not count the rows of ADE itself.
     pub fn has_open_asks(&self) -> bool {
         !self.asks.is_empty() || !self.questions.is_empty()
@@ -160,7 +203,10 @@ impl Transcript {
     }
 
     pub fn has_open_rows(&self) -> bool {
-        self.has_open_text() || self.has_open_asks() || !self.tools.is_empty()
+        self.has_open_text()
+            || self.has_open_asks()
+            || !self.tools.is_empty()
+            || self.is_compacting()
     }
 
     /// Paths inside this folder are shown without it.
@@ -234,7 +280,7 @@ impl Transcript {
         let mut own = self.own.iter().map(|row| row.waits_for);
         if self.waiting().is_some() {
             Status::NeedsYou
-        } else if self.working || own.any(|waits_for| waits_for.is_none()) {
+        } else if self.working || self.is_compacting() || own.any(|waits_for| waits_for.is_none()) {
             Status::Running
         } else {
             Status::Done
@@ -443,6 +489,167 @@ impl Transcript {
         if let Some(Text { row_id, .. }) = self.text.take() {
             self.add(EventBody::TextEnd { row_id });
         }
+        if let Some(last) = self.compacted.take_if(|last| last.changed) {
+            self.end_compacted(last);
+        }
+    }
+
+    // ---- Compacting ----
+
+    /// The agent says how many tokens are in the context. Some say 0 when they don't know it.
+    pub fn context(&mut self, used: u64) {
+        let Some(used) = i64::try_from(used).ok().filter(|used| *used > 0) else {
+            return;
+        };
+        self.used = Some(used);
+        let Some(last) = &mut self.compacted else {
+            return;
+        };
+        let smaller = last.sizes.before.is_some_and(|before| used < before);
+        if last.state == Compacting::Runs {
+            if smaller {
+                last.sizes.after = Some(used);
+                last.size_follows = false;
+            }
+        } else if std::mem::take(&mut last.size_follows) && smaller {
+            last.sizes.after = Some(used);
+            last.changed = true;
+            self.close_text();
+        }
+    }
+
+    pub fn compact(&mut self, patch: CompactionPatch) {
+        if !self.is_compacted(&patch.id) {
+            return;
+        }
+        self.change(|this| {
+            let Some(mut last) = this.compacted.take() else {
+                return;
+            };
+            if let Some(summary) = patch.summary {
+                last.summary = start_of(&summary, MAX_SUMMARY).to_owned();
+                last.changed = true;
+            }
+            if let Some(reason) = patch.error {
+                last.reason = shorten(visible_line(reason.trim()).into_owned(), MAX_REASON);
+            }
+            // Other words are from a newer version of ACP, and it goes on.
+            let state = match patch.status.as_deref() {
+                Some("completed") => Compacting::Worked,
+                Some("failed") => Compacting::Failed,
+                Some("cancelled") => Compacting::Stopped,
+                _ => last.state,
+            };
+            if state == last.state {
+                last.changed &= state != Compacting::Runs;
+                this.compacted = Some(last);
+                return;
+            }
+            if last.state == Compacting::Runs {
+                last.ms = i64::try_from(last.since.elapsed().as_millis()).ok();
+            }
+            last.state = state;
+            this.end_compacted(last);
+        });
+    }
+
+    pub fn compact_text(&mut self, id: &str, text: &str) {
+        if !self.is_compacted(id) {
+            return;
+        }
+        if let Some(last) = &mut self.compacted {
+            let room = MAX_SUMMARY - last.summary.len();
+            last.summary.push_str(start_of(text, room));
+            last.changed = last.state != Compacting::Runs;
+        }
+    }
+
+    /// Makes this compaction the newest one. False when a newer one has followed already.
+    fn is_compacted(&mut self, id: &str) -> bool {
+        if self.compacted.as_ref().is_some_and(|last| last.id == id) {
+            return true;
+        }
+        // Apart from the ids of tools.
+        let known = short(&format!("compaction {id}"));
+        if self.ended.contains(&known) {
+            return false;
+        }
+        self.change(|this| {
+            this.stop_compacting();
+            this.close_text();
+            if this.ended.len() > MAX_ENDED {
+                this.ended.clear();
+            }
+            this.ended.insert(known);
+            let row_id = row_id("compaction");
+            let sizes = Compaction {
+                before: this.used,
+                ..Compaction::default()
+            };
+            this.add(EventBody::ToolStart {
+                row_id: row_id.clone(),
+                verb: COMPACT.to_owned(),
+                target: "context".to_owned(),
+                app: None,
+                compaction: Some(sizes),
+            });
+            this.compacted = Some(Compacted {
+                id: id.to_owned(),
+                row_id,
+                since: Instant::now(),
+                state: Compacting::Runs,
+                sizes,
+                size_follows: true,
+                reason: String::new(),
+                summary: String::new(),
+                ms: None,
+                changed: false,
+            });
+        });
+        true
+    }
+
+    /// Nobody goes on with it, as far as ADE knows.
+    pub fn stop_compacting(&mut self) {
+        if !self.is_compacting() {
+            return;
+        }
+        self.change(|this| {
+            if let Some(mut last) = this.compacted.take() {
+                last.state = Compacting::Stopped;
+                last.ms = i64::try_from(last.since.elapsed().as_millis()).ok();
+                this.end_compacted(last);
+            }
+        });
+    }
+
+    /// Says how it ended, and what came later.
+    fn end_compacted(&mut self, mut last: Compacted) {
+        last.changed = false;
+        let sizes = last.sizes.before.zip(last.sizes.after);
+        let result = match last.state {
+            Compacting::Failed if last.reason.is_empty() => "failed".to_owned(),
+            Compacting::Failed => last.reason.clone(),
+            Compacting::Stopped => "stopped".to_owned(),
+            _ => sizes.map_or(String::new(), |(before, after)| {
+                format!("{} → {}", thousands(before), thousands(after))
+            }),
+        };
+        last.sizes.stopped = last.state == Compacting::Stopped;
+        self.add(EventBody::ToolEnd {
+            row_id: last.row_id.clone(),
+            ok: last.state == Compacting::Worked,
+            result,
+            exit_code: None,
+            ms: last.ms,
+            preview: preview(&last.summary),
+            output_bytes: last.summary.len() as i64,
+            images: Vec::new(),
+            compaction: Some(last.sizes),
+        });
+        let output = (last.row_id.clone(), last.summary.clone());
+        self.work.outputs.push(output);
+        self.compacted = Some(last);
     }
 
     /// Nothing more of these can be shown in this turn.
@@ -589,6 +796,7 @@ impl Transcript {
             verb: label.verb.to_owned(),
             target: label.target,
             app: label.app,
+            compaction: None,
         });
     }
 
@@ -611,6 +819,7 @@ impl Transcript {
             preview: preview(&output),
             output_bytes: output.len() as i64,
             images: open.tool.images(),
+            compaction: None,
         });
         self.work.outputs.push((open.row_id.clone(), output));
         let ran = open.tool.verb() == "Run" && (ok || open.tool.exit_code().is_some());
@@ -932,6 +1141,22 @@ pub fn no_answer() -> Value {
 /// The result of a question that nobody answered.
 pub fn no_reply() -> Value {
     json!({ "action": "cancel" })
+}
+
+/// "367K" or "19.9K".
+fn thousands(tokens: i64) -> String {
+    let tokens = tokens as f64;
+    let short = |value: f64, unit: &str| {
+        let digits = usize::from(value < 99.95);
+        let text = format!("{value:.digits$}");
+        let text = text.strip_suffix(".0").unwrap_or(&text);
+        format!("{text}{unit}")
+    };
+    match tokens {
+        ..1_000.0 => format!("{tokens}"),
+        ..999_500.0 => short(tokens / 1_000.0, "K"),
+        _ => short(tokens / 1_000_000.0, "M"),
+    }
 }
 
 /// Ids come from the agent and can be long.

@@ -699,7 +699,10 @@ pub enum EventBody {
         target: String,
         #[serde(skip_serializing_if = "Option::is_none")]
         app: Option<ToolOf>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        compaction: Option<Compaction>,
     },
+    /// Once for each tool. A compaction can have several, when the agent says more later.
     ToolEnd {
         row_id: String,
         ok: bool,
@@ -713,6 +716,8 @@ pub enum EventBody {
         output_bytes: i64,
         #[serde(skip_serializing_if = "Vec::is_empty")]
         images: Vec<Image>,
+        #[serde(skip_serializing_if = "Option::is_none")]
+        compaction: Option<Compaction>,
     },
     ToolUpdate {
         row_id: String,
@@ -888,6 +893,8 @@ pub enum RowBody {
         output_bytes: i64,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         images: Vec<Image>,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        compaction: Option<Compaction>,
     },
     Ask {
         title: String,
@@ -963,6 +970,18 @@ pub enum QuestionState {
     Answered,
     Declined,
     Cancelled,
+}
+
+/// The agent makes the context of its model smaller. The sizes are in tokens.
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Compaction {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub before: Option<i64>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<i64>,
+    /// It neither worked nor failed.
+    #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+    pub stopped: bool,
 }
 
 impl RowBody {

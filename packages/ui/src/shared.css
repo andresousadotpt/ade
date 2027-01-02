@@ -83,21 +83,21 @@ span.agent.agent-mark { color: inherit; background: currentColor; border-radius:
 .bubble { width: fit-content; max-width: min(75%, 440px); unicode-bidi: plaintext; margin-left: auto; padding: 10px 14px; border-radius: 10px; background: var(--control); white-space: pre-wrap; }
 .placeholder { width: 45%; height: 12px; max-height: 50%; margin-top: 10px; border-radius: 4px; background: var(--raised); }
 
-.row.text > * { margin: 5px 0; }
-.row.text p { white-space: pre-wrap; margin: 5px 0; }
-.row.text .h1 { font-size: 16px; font-weight: 600; }
-.row.text .h2 { font-weight: 600; }
-.row.text ul, .row.text ol { padding-left: 24px; }
-.row.text blockquote { padding-left: 12px; border-left: 2px solid var(--border); color: var(--dim); }
-.row.text hr { height: 0; border: 0; border-top: 1px solid var(--border); }
-.row.text table { border-collapse: collapse; }
-.row.text th, .row.text td { padding: 3px 10px; border: 1px solid var(--border); text-align: left; }
-.row.text .link { text-decoration: underline; text-decoration-color: var(--dim); }
-.row.text button.link { max-width: 100%; overflow-wrap: anywhere; color: var(--info); text-decoration-color: currentColor; cursor: pointer; }
-.row.text code { font: 12.5px/20px var(--mono); }
-.row.text :not(pre) > code { padding: 1px 4px; border-radius: 4px; background: var(--control); }
-.row.text pre, .output { margin: 5px 0; padding: 10px 12px; border-radius: 8px; background: var(--background); white-space: pre-wrap; }
-.row.text pre code { display: block; }
+:is(.row.text, .summary) > * { margin: 5px 0; }
+:is(.row.text, .summary) p { white-space: pre-wrap; margin: 5px 0; }
+:is(.row.text, .summary) .h1 { font-size: 16px; font-weight: 600; }
+:is(.row.text, .summary) .h2 { font-weight: 600; }
+:is(.row.text, .summary) ul, :is(.row.text, .summary) ol { padding-left: 24px; }
+:is(.row.text, .summary) blockquote { padding-left: 12px; border-left: 2px solid var(--border); color: var(--dim); }
+:is(.row.text, .summary) hr { height: 0; border: 0; border-top: 1px solid var(--border); }
+:is(.row.text, .summary) table { border-collapse: collapse; }
+:is(.row.text, .summary) th, :is(.row.text, .summary) td { padding: 3px 10px; border: 1px solid var(--border); text-align: left; }
+:is(.row.text, .summary) .link { text-decoration: underline; text-decoration-color: var(--dim); }
+:is(.row.text, .summary) button.link { max-width: 100%; overflow-wrap: anywhere; color: var(--info); text-decoration-color: currentColor; cursor: pointer; }
+:is(.row.text, .summary) code { font: 12.5px/20px var(--mono); }
+:is(.row.text, .summary) :not(pre) > code { padding: 1px 4px; border-radius: 4px; background: var(--control); }
+:is(.row.text, .summary) pre, .output { margin: 5px 0; padding: 10px 12px; border-radius: 8px; background: var(--background); white-space: pre-wrap; }
+:is(.row.text, .summary) pre code { display: block; }
 
 .tool-line { display: flex; gap: 8px; align-items: center; width: 100%; height: 28px; white-space: nowrap; }
 .tool-line > .i { color: var(--dim); }
@@ -108,6 +108,26 @@ span.agent.agent-mark { color: inherit; background: currentColor; border-radius:
 .tool-line .result.running { color: var(--info); }
 .tool-line .result.waits { color: var(--warning); }
 .tool-line .result.failed { color: var(--error); }
+/* The mockup 44. */
+.compaction { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: center; justify-content: center; min-height: 32px; padding: 4px 0; }
+.compaction::before, .compaction::after { content: ""; flex: 1 1 24px; height: 1px; background: var(--border); }
+.compaction > span { display: flex; gap: 8px; align-items: center; }
+.compaction .i, .compaction .sizes, .compaction button { color: var(--dim); }
+.compaction button:hover { color: var(--text); }
+.compaction .failed, .compaction .failed .i { color: var(--error); }
+.compaction .since { color: var(--dim); }
+.compaction-why { padding-bottom: 8px; text-align: center; font-size: 13px; color: var(--dim); }
+.output.summary { max-height: none; margin-block: 4px 8px; font: inherit; color: inherit; padding: 9px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--raised); }
+.compacting { display: flex; gap: 8px; align-items: center; height: 28px; }
+.compacting .i { color: var(--dim); }
+.compacting .since { margin-left: auto; font-size: 13px; color: var(--dim); }
+/* The only thing in the chat that moves. It is there only while it goes on. */
+.compacting .words { color: transparent; background: linear-gradient(100deg, var(--text) 40%, var(--dim) 50%, var(--text) 60%) 0 / 250% 100%; background-clip: text; animation: shimmer 2s linear infinite; }
+@keyframes shimmer { from { background-position: 100% 0; } to { background-position: 0 0; } }
+.compaction-place { container-type: inline-size; }
+/* Both parts don't fit beside each other. */
+@container (max-width: 480px) { .compaction .more { order: 1; flex-basis: 100%; justify-content: center; } }
+@media (prefers-reduced-motion: reduce) { .compacting .words { color: inherit; background: none; animation: none; } }
 .output { max-height: 320px; margin-top: 0; overflow: auto; font: 12px/18px var(--mono); color: var(--dim); }
 
 /* The heights here are also in approval.ts, which guesses the height of a row before it is drawn. */

@@ -154,6 +154,17 @@ describe("folding events into rows", () => {
     expect(state.row(0)).not.toHaveProperty("app");
   });
 
+  it("takes what an agent says about a compaction after its end", () => {
+    const { state } = empty();
+    const end = (seq: number, compaction: object) => state.apply({ seq, ts: 0, kind: "tool_end", rowId: "c", ok: true, result: "", preview: "", outputBytes: 0, compaction });
+    state.apply({ seq: 1, ts: 0, kind: "tool_start", rowId: "c", verb: "Compact", target: "context", compaction: { before: 9 } });
+    expect(state.row(0)).toMatchObject({ type: "tool", state: "running", compaction: { before: 9 } });
+    end(2, { before: 9 });
+    end(3, { before: 9, after: 2 });
+    expect(state.row(0)).toMatchObject({ state: "ok", compaction: { before: 9, after: 2 } });
+    expect(state.rowCount).toBe(1);
+  });
+
   it("builds images and plans, and never counts a row twice", () => {
     const image = (id: string) => ({ id, type: "image/png" as const, width: 1, height: 1, bytes: 1, name: id });
     const state = new SessionState("s", 1_000);

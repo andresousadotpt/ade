@@ -12,6 +12,7 @@ mod chat;
 mod clean;
 mod clean_attacks;
 mod codehosts;
+mod compacting;
 mod events;
 mod files;
 mod hacked;

@@ -113,7 +113,7 @@ fn may_have_written(conn: &Connection, session: i64, turn: &Turn) -> Result<bool
            SELECT 1 FROM rows WHERE session = ?1 AND idx >= ?2
               AND (body ->> 'type' = 'command' AND body ->> 'state' IN ('running', 'done')
                    OR body ->> 'type' = 'tool'
-                      AND body ->> 'verb' NOT IN ('Read', 'Search', 'Fetch', 'Think')))",
+                      AND body ->> 'verb' NOT IN ('Read', 'Search', 'Fetch', 'Think', 'Compact')))",
         params![session, turn.start],
         |row| row.get(0),
     )?)
@@ -172,7 +172,8 @@ fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
                 last_text = Some(index);
                 false
             }
-            RowBody::Tool { .. } | RowBody::Plan { .. } => false,
+            RowBody::Tool { compaction, .. } => compaction.is_some(),
+            RowBody::Plan { .. } => false,
         };
         match &body {
             RowBody::Tool {
@@ -181,6 +182,7 @@ fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
                 state,
                 exit_code,
                 images,
+                compaction: None,
                 ..
             } => {
                 turn.steps += 1;

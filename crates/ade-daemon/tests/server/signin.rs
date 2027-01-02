@@ -236,7 +236,7 @@ async fn the_methods_should_be_shown_and_checked() {
     let mut chat = home.start("client").await;
     let declared = concat!(
         r#"{"_meta":{"terminal_output":true},"elicitation":{"form":{}},"#,
-        r#""session":{"tokenUsage":{}}}"#
+        r#""session":{"compaction":{},"tokenUsage":{}}}"#
     );
     assert_eq!(text(&chat.done().await), declared);
 }

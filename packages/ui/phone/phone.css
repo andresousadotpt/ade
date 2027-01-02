@@ -64,10 +64,14 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 /* The sizes here are also in app.ts, which guesses heights with them. */
 .row { max-width: var(--widest); padding-inline: 16px; }
 .bubble { max-width: 85%; }
-.row.text .h1 { font-size: calc(16 * var(--u)); }
-.row.text code, .tool-line .target { font: calc(12.5 * var(--u))/calc(20 * var(--u)) var(--mono); }
-.row.text table { display: block; overflow-x: auto; }
+:is(.row.text, .summary) .h1 { font-size: calc(16 * var(--u)); }
+:is(.row.text, .summary) code, .tool-line .target { font: calc(12.5 * var(--u))/calc(20 * var(--u)) var(--mono); }
+:is(.row.text, .summary) table { display: block; overflow-x: auto; }
 .tool-line { height: 44px; text-align: left; }
+.compacting { height: 44px; }
+.compaction { padding: 8px 0 0; }
+.compaction .more { gap: 16px; }
+.compaction button { min-height: 44px; }
 .output, .ask-detail { font: calc(12 * var(--u))/calc(18 * var(--u)) var(--mono); }
 .ask-note, .form-note, .ask-options .effect { font-size: calc(13 * var(--u)); line-height: 1.4; }
 .ask-note .quiet { min-height: 44px; padding: 0 8px; }

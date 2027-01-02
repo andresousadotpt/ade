@@ -29,10 +29,10 @@ use crate::clean;
 use crate::git;
 use crate::log;
 use crate::model::{
-    AgentCommand, AskState, Begun, ChangeCounts, CommandState, Environment, Event, EventBody,
-    Exposed, Helper, Image, Level, Linked, OfSchedule, Permission, ProposalState, QuestionState,
-    Queue, Reply, Row, RowBody, Said, SecretState, SentCode, Session, Status, Step, ToolState,
-    Turn, Waiting,
+    AgentCommand, AskState, Begun, ChangeCounts, CommandState, Compaction, Environment, Event,
+    EventBody, Exposed, Helper, Image, Level, Linked, OfSchedule, Permission, ProposalState,
+    QuestionState, Queue, Reply, Row, RowBody, Said, SecretState, SentCode, Session, Status, Step,
+    ToolState, Turn, Waiting,
 };
 use crate::options::{self, Chosen, Offer};
 use crate::outside::{CodeRef, MAX_ITEMS};
@@ -1362,7 +1362,8 @@ fn end_interrupted(
     for entry in sessions.values_mut().filter(working) {
         let open: Vec<(String, String, Option<String>)> = tx
             .prepare(
-                "SELECT id, body ->> 'type', body ->> '$.server.machine' FROM rows WHERE session = ?1
+                "SELECT id, iif(body ->> 'compaction' IS NULL, body ->> 'type', 'compaction'),
+                    body ->> '$.server.machine' FROM rows WHERE session = ?1
                    AND (body ->> 'done' = 0
                         OR body ->> 'state' IN ('running', 'open', 'waiting'))
                  ORDER BY idx",
@@ -1404,9 +1405,13 @@ fn end_interrupted(
                     hidden: 0,
                     problem: None,
                 },
-                _ => EventBody::ToolEnd {
+                kind => EventBody::ToolEnd {
                     row_id,
                     ok: false,
+                    compaction: (kind == "compaction").then(|| Compaction {
+                        stopped: true,
+                        ..Compaction::default()
+                    }),
                     result: "failed".to_owned(),
                     exit_code: None,
                     ms: None,
@@ -1541,8 +1546,10 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             verb,
             target,
             app,
+            compaction,
         } => {
             let row = RowBody::Tool {
+                compaction: *compaction,
                 verb: verb.clone(),
                 target: target.clone(),
                 app: app.clone(),
@@ -1565,6 +1572,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             preview,
             output_bytes,
             images,
+            compaction,
         } => {
             if !images.is_empty()
                 && let Some(index) = index_of(conn, num, row_id)?
@@ -1581,6 +1589,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
                 verb,
                 target,
                 app,
+                compaction: *compaction,
                 state: if *ok {
                     ToolState::Ok
                 } else {
@@ -2000,8 +2009,10 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
 }
 
 pub fn save_output(conn: &Connection, num: i64, row_id: &str, text: &str) -> Result<()> {
-    conn.prepare_cached("INSERT INTO outputs (session, row_id, text) VALUES (?1, ?2, ?3)")?
-        .execute(params![num, row_id, text])?;
+    conn.prepare_cached(
+        "INSERT OR REPLACE INTO outputs (session, row_id, text) VALUES (?1, ?2, ?3)",
+    )?
+    .execute(params![num, row_id, text])?;
     Ok(())
 }
 

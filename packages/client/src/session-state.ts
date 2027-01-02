@@ -9,7 +9,8 @@ export const TAIL_ROWS = 100;
 function finished(row: Row): boolean {
   switch (row.type) {
     case "text": return row.done;
-    case "tool": return row.state !== "running";
+    // The size after a compaction can come with the next answer.
+    case "tool": return row.state !== "running" && (!row.compaction || row.compaction.after !== undefined);
     case "ask":
     case "question": return row.state !== "open";
     case "secret":
@@ -141,7 +142,7 @@ export class SessionState {
     if (event.kind === "tool_start") {
       this.#append({
         id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts,
-        type: "tool", verb: event.verb, target: event.target, state: "running", result: "", preview: "", outputBytes: 0, ...(event.app ? { app: event.app } : {}),
+        type: "tool", verb: event.verb, target: event.target, state: "running", result: "", preview: "", outputBytes: 0, ...(event.app ? { app: event.app } : {}), ...(event.compaction ? { compaction: event.compaction } : {}),
       });
       return;
     }
@@ -203,7 +204,7 @@ export class SessionState {
     else if (event.kind === "tool_end" && row.type === "tool") {
       next = {
         ...row, state: event.ok ? "ok" : "failed", result: event.result,
-        preview: event.preview, outputBytes: event.outputBytes, lastSeq: seq, ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }), ...(event.ms === undefined ? {} : { ms: event.ms }), ...(event.images?.length ? { images: event.images } : {}),
+        preview: event.preview, outputBytes: event.outputBytes, lastSeq: seq, ...(event.exitCode === undefined ? {} : { exitCode: event.exitCode }), ...(event.ms === undefined ? {} : { ms: event.ms }), ...(event.images?.length ? { images: event.images } : {}), ...(event.compaction ? { compaction: event.compaction } : {}),
       };
     } else if (event.kind === "plan" && row.type === "plan") next = { ...row, entries: event.entries, lastSeq: seq };
     else if (event.kind === "image" && row.type === "images") next = { ...row, images: [...row.images, event.image], lastSeq: seq };

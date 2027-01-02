@@ -11,7 +11,7 @@ import type { AgentOption, ChangedFile, Changes, Option, Problem, Row, Shared } 
 import { PhoneDoor } from "../../../packages/client/test/fake-phone-door.ts";
 import { FakeServer } from "../../../packages/client/test/fake-server.ts";
 import { Wire } from "../../../packages/client/test/wire.ts";
-import { addTurn, pictures, story } from "./chat-story.ts";
+import { addTurn, compact, pictures, story, SUMMARY } from "./chat-story.ts";
 import { built, check, finish, folder, launch, root, shot, sleep, until } from "./harness.ts";
 
 const at = process.argv.indexOf("--only");
@@ -947,6 +947,20 @@ async function chat(): Promise<void> {
     await tap(page, id("exposed-hide"));
     await until("Hide takes it away", async () => (await exposed.count()) === 0);
     check("the phone can attach an image and take a photo", (await page.locator(id("attach")).count()) === 1 && (await page.locator('input[capture="environment"]').count()) === 1);
+    // The agent makes its context smaller. From the mockup 44
+    const ends = compact(server, "limits", "c-1");
+    await until("the chat says that the context gets smaller", async () => /^Compacting context\d+ s$/.test((await page.locator(id("compacting")).textContent()) ?? ""));
+    await shot(page, "12-phone-compacting");
+    ends({ after: 19_900, summary: SUMMARY });
+    await until("and that it did", async () => (await page.locator(id("compaction")).textContent()) === "Context compacted367K → 19.9K tokensShow summary");
+    const [said, sizes] = await Promise.all([".done", ".more"].map((part) => page.locator(`${id("compaction")} ${part}`).boundingBox()));
+    check("the sizes stand on a line of their own", sizes!.y >= said!.y + said!.height - 1, [said, sizes]);
+    check("the button is large enough for a thumb", (await small(page, 44, id("compaction"))).length === 0, await small(page, 44, id("compaction")));
+    await shot(page, "13-phone-compacted");
+    await tap(page, id("summary-toggle"));
+    await until("a touch shows the summary", async () => ((await page.locator(id("summary")).textContent()) ?? "").endsWith("in db/migrations."));
+    check("the summary fits", await fits(page));
+    await shot(page, "14-phone-summary");
     const { gaps, duplicates, maxRowsInDom } = await page.evaluate(() => window.__adeBench.stats());
     check("nothing was lost or repeated in the chat", gaps === 0 && duplicates === 0 && maxRowsInDom <= 150, { gaps, duplicates, maxRowsInDom });
   } finally {

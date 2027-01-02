@@ -139,9 +139,28 @@ pub enum Update {
         model: Option<String>,
         usage: Usage,
     },
-    /// The cost of the whole session until now.
-    Cost(Cost),
+    /// The cost of the whole session until now, and how many tokens are in the context.
+    State {
+        cost: Option<Cost>,
+        used: Option<u64>,
+    },
+    Compaction(CompactionPatch),
+    /// More of the summary.
+    CompactionText {
+        id: String,
+        text: String,
+    },
     Other,
+}
+
+/// The agent makes the context of its model smaller. Missing parts stay as they were.
+#[derive(Debug, Default)]
+pub struct CompactionPatch {
+    pub id: String,
+    pub status: Option<String>,
+    /// The whole summary until now.
+    pub summary: Option<String>,
+    pub error: Option<String>,
 }
 
 /// Counts of tokens. This is a draft of ACP, so each part can be missing.
@@ -368,7 +387,34 @@ fn update(params: &str) -> serde_json::Result<Message> {
     #[derive(Deserialize)]
     struct State {
         cost: Option<Cost>,
+        used: Option<u64>,
     }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Compaction {
+        compaction_id: String,
+        status: Option<String>,
+        // Without it, the summary stays. With `null`, it goes.
+        #[serde(default, deserialize_with = "there")]
+        summary: Option<Option<Vec<Block>>>,
+        #[serde(default)]
+        error: Option<Value>,
+    }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct CompactionChunk {
+        compaction_id: String,
+        content: Block,
+    }
+    fn there<'de, D: Deserializer<'de>, T: Deserialize<'de>>(
+        value: D,
+    ) -> Result<Option<Option<T>>, D::Error> {
+        Option::deserialize(value).map(Some)
+    }
+    let text = |block: Block| match block.read() {
+        ToolContent::Text(text) => text,
+        _ => String::new(),
+    };
 
     let Params { session_id, update } = serde_json::from_str(params)?;
     let update = update.get();
@@ -408,8 +454,30 @@ fn update(params: &str) -> serde_json::Result<Message> {
             Err(_) => Update::Other,
         },
         "usage_update" => match serde_json::from_str::<State>(update) {
-            Ok(State { cost: Some(cost) }) => Update::Cost(cost),
-            _ => Update::Other,
+            Ok(State { cost, used }) => Update::State { cost, used },
+            Err(_) => Update::Other,
+        },
+        "compaction_update" => match serde_json::from_str::<Compaction>(update) {
+            Ok(said) => Update::Compaction(CompactionPatch {
+                id: said.compaction_id,
+                status: said.status,
+                summary: said.summary.map(|blocks| {
+                    let blocks = blocks.unwrap_or_default().into_iter();
+                    blocks.map(text).collect()
+                }),
+                error: said.error.and_then(|error| match error {
+                    Value::String(text) => Some(text),
+                    other => other["message"].as_str().map(str::to_owned),
+                }),
+            }),
+            Err(_) => Update::Other,
+        },
+        "compaction_summary_chunk" => match serde_json::from_str::<CompactionChunk>(update) {
+            Ok(said) => Update::CompactionText {
+                id: said.compaction_id,
+                text: text(said.content),
+            },
+            Err(_) => Update::Other,
         },
         _ => Update::Other,
     };

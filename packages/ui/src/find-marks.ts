@@ -4,7 +4,7 @@ import { asQuestion, placesOf, type Question } from "./fold-text.ts";
 export type Spot = { row: number; nth: number; output: boolean };
 
 /** The server does not search in these words of ADE. */
-const OURS = ".fold-line, .since, .verb, .result, .effect, .ask-options, .ask-note, .said-comments h4, button:not(.tool-line, .chip)";
+const OURS = ".fold-line, .since, .verb, .result, .effect, .ask-options, .ask-note, .said-comments h4, .compaction, .compaction-why, .compacting, button:not(.tool-line, .chip)";
 /** Words in two of these never belong together. */
 const BLOCKS = "p, li, pre, td, th, h1, h2, h3, h4, h5, h6, div, dt, dd, button, section, .target";
 /** An output has this long to arrive. */
@@ -143,7 +143,7 @@ export class FindMarks {
       this.#show(spot!.row, range.getBoundingClientRect());
       return this.#missing(false);
     }
-    const line = row.querySelector<HTMLElement>(".tool-line[aria-expanded=false]");
+    const line = row.querySelector<HTMLElement>(":is(.tool-line, .compaction button)[aria-expanded=false]");
     if (spot!.output && line && !wanted.clicked) {
       wanted.clicked = true;
       // Later, because React may be drawing now.

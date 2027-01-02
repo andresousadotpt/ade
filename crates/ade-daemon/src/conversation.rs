@@ -292,11 +292,13 @@ impl Conversation {
             }
         }
         loop {
-            let resting = self.agent.is_some() && !self.transcript.has_open_asks();
+            let resting = self.agent.is_some()
+                && !self.transcript.has_open_asks()
+                && !self.transcript.is_compacting();
             *lock(&self.idle) = resting.then(std::time::Instant::now);
             let until = self
                 .transcript
-                .has_open_text()
+                .waits_for_more()
                 .then(|| Instant::now() + PAUSE);
             let next = match self.later.pop_front() {
                 Some(command) => Ok(Next::Command(command)),
@@ -933,6 +935,10 @@ impl Conversation {
                 other => info(&format!("The agent ended with: {}", shown_error(other))),
             },
         };
+        // An agent can go on with it after its turn.
+        if !matches!(end, End::Reason(reason) if reason == "end_turn") {
+            self.transcript.stop_compacting();
+        }
         let closed = self.transcript.finish(notice);
         // The agent can still wait for these. If it has ended, that is no problem any more.
         for closed in closed {
@@ -1270,9 +1276,10 @@ impl Conversation {
         });
 
         // Links are only for signing in, which has a process of its own. With `terminal_output`,
-        // adapters say the exit code of a command. Without it, a check has no result.
+        // adapters say the exit code of a command. Without it, a check has no result. With `compaction`,
+        // they say when they make the context smaller.
         let params = acp::initialize(&json!({ "elicitation": { "form": {} },
-            "session": { "tokenUsage": {} },
+            "session": { "tokenUsage": {}, "compaction": {} },
             "_meta": { "terminal_output": true },
         }));
         let started: acp::Initialized = self.call("initialize", params).await?;
@@ -1643,7 +1650,9 @@ impl Conversation {
                     Update::Mode(mode) => self.agent()?.mode = Some(mode),
                     Update::Commands(commands) => self.take_commands(commands),
                     Update::Title(title) => self.take_title(&title),
-                    update @ (Update::Tokens { .. } | Update::Cost(_)) => self.measure(&update),
+                    update @ (Update::Tokens { .. } | Update::State { .. }) => {
+                        self.measure(&update)
+                    }
                     _ => {}
                 },
                 Next::Message(message, bytes) => self.follow(message, bytes).await?,
@@ -1714,7 +1723,14 @@ impl Conversation {
     fn measure(&mut self, update: &Update) {
         match update {
             Update::Tokens { model, usage } => self.meter.calls(model.as_deref(), usage),
-            Update::Cost(cost) => self.meter.cost(cost.amount, &cost.currency),
+            Update::State { cost, used } => {
+                if let Some(cost) = cost {
+                    self.meter.cost(cost.amount, &cost.currency);
+                }
+                if let Some(used) = used {
+                    self.transcript.context(*used);
+                }
+            }
             _ => {}
         }
         if !self.transcript.works()
@@ -1758,7 +1774,11 @@ impl Conversation {
                     Update::Settings(settings) => self.take_settings(&settings, false)?,
                     Update::Commands(commands) => self.take_commands(commands),
                     Update::Title(title) => self.take_title(&title),
-                    update @ (Update::Tokens { .. } | Update::Cost(_)) => self.measure(&update),
+                    update @ (Update::Tokens { .. } | Update::State { .. }) => {
+                        self.measure(&update)
+                    }
+                    Update::Compaction(patch) => self.transcript.compact(patch),
+                    Update::CompactionText { id, text } => self.transcript.compact_text(&id, &text),
                     Update::Other => {}
                 }
             }
@@ -2058,6 +2078,7 @@ impl Conversation {
                 if self.transcript.has_open_rows() {
                     self.stop_turn()?;
                 }
+                self.transcript.stop_compacting();
                 self.save();
             }
             Command::Release => {}
@@ -2108,6 +2129,10 @@ impl Conversation {
             // First, so that what it does at its end cannot ask for anything.
             drop(access);
             process.end().await;
+        }
+        if self.transcript.is_compacting() {
+            self.transcript.stop_compacting();
+            self.save();
         }
     }
 

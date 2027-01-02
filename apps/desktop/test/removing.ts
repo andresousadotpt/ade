@@ -75,16 +75,16 @@ try {
     await other.ask("POST", "/shared/join", { invitation, name: other.name, control: true });
     await page.locator(`${named("server", other.name)}[data-state="ready"]`).waitFor({ timeout: 30_000 });
   }
-  const plan = async (other: Other, name: string, path: string, text: string) => {
+  const plan = async (other: Other, name: string, path: string, text: string, event = false) => {
     const { project: where } = await other.ask<{ project: object }>("POST", "/setups/about", { folder: path, apps: null });
     const setup = { name, server: null, project: where, agent: { id: "pretend", name: "Agent at home" }, options: {}, model: null, worktree: true, permission: "edits", text, apps: null, variables: [] };
-    await other.ask("POST", "/schedules", { id: null, schedule: { name, setup, when: { kind: "hours", every: 2, minute: 0 }, zone: "Europe/Lisbon", missed: "skip", commands: [{ command: "pnpm test", names: [] }], minutes: 30, dayRuns: 12, dayMinutes: 120, ends: null } });
+    await other.ask("POST", "/schedules", { id: null, schedule: { name, setup, when: event ? { kind: "request" } : { kind: "hours", every: 2, minute: 0 }, zone: "Europe/Lisbon", missed: "skip", commands: event ? [] : [{ command: "pnpm test", names: [] }], minutes: 30, dayRuns: 12, dayMinutes: 120, ends: null } });
   };
   const keptKeys = (begins: string) => page.evaluate((start) => Object.keys(localStorage).filter((key) => key.startsWith(start)).length, begins);
   const planned = async (other: Other) => (await other.ask<{ schedules: Scheduled[] }>("GET", "/schedules")).schedules;
   await hetzner.ask("POST", "/sessions", { agent: "pretend", folder: alone, text: "Say hello" });
   await plan(hetzner, "New failures on main", join(folder, "hetzner-1-work", "acme-api"), "Look at the newest failures\nand say what is new");
-  await plan(hetzner, "Look at storefront", alone, "Look at the shop");
+  await plan(hetzner, "Look at storefront", alone, "Look at the shop", true);
   await plan(lab, "Click through checkout", join(folder, "homelab-work", "acme-api"), "Click through the checkout");
   await lab.ask("POST", "/variables", { variables: [{ name: "STAGING_KEY", value: ["made", "up", "key"].join("-"), kind: "secret", project: null, environment: "development" }] });
   await until("the app knows what runs on the one that gets lost", async () => page.evaluate(() => ["Click through checkout", "STAGING_KEY"].every((known) => Object.entries(localStorage).some(([key, text]) => key.startsWith("ade:last-known/") && text.includes(known)))));
@@ -105,6 +105,7 @@ try {
   const row = (name: string) => named("move-row", name);
   await until("it finds a server that has everything", async () => (await textOf(page, `${row("New failures on main")} ${id("move-to")}`)) === "mac-mini" || (await textOf(page, `${row("New failures on main")} ${id("move-to")}`)) === "homelab");
   await until("and says when none has", async () => (await textOf(page, `${row("Look at storefront")} ${id("move-gaps")}`)).startsWith("No other server has everything for it"));
+  check("one that a request starts says what changes", (await textOf(page, row("Look at storefront"))).includes("There it has another address, and needs a new key") && !(await textOf(page, row("New failures on main"))).includes("another address"));
   const first = await textOf(page, row("New failures on main"));
   check("a row says all that a schedule may do", first.includes("Edits files in its copy without asking") && first.includes("Runs without asking: pnpm test") && first.includes("and say what is new") && first.includes("and 1 more line") && first.includes("Uses all apps of the project there") && first.includes("A run may take 30 minutes. At most 12 runs") && first.includes("There: Agent of "), first);
   await page.click(`${row("New failures on main")} ${id("move-to")}`);

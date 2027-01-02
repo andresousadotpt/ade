@@ -103,7 +103,7 @@ pub async fn open(
             format!("this needs Upgrade: {KIND}"),
         ));
     }
-    if port == 0 || app.ports.own.contains(&port) {
+    if port == 0 || app.ports.own.contains(&port) || app.schedules.port() == Some(port) {
         let text = "this port belongs to ADE itself";
         return Err(Failure(StatusCode::FORBIDDEN, text.to_owned()));
     }

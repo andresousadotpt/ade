@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 use super::About;
 use super::diff::{At, Line, lines_of};
 use super::read::{
-    Approvals, Change, Check, Comment, Detail, Item, ItemKind, MANY, Mine, NewChange, PER_PAGE,
-    Page, Person, Place, Project, Trust, check_commit, flag, line, lines, link, list, need, next,
-    page, project_path, text, time, when,
+    Approvals, Change, Check, Comment, Detail, FailedRun, Item, ItemKind, MANY, Mine, New,
+    NewChange, PER_PAGE, Page, Person, Place, Project, Trust, check_commit, flag, line, lines,
+    link, list, need, next, page, project_path, text, time, when,
 };
 use super::send::{Host, Problem};
 
@@ -131,19 +131,48 @@ pub async fn items(
     kind: ItemKind,
     at: &str,
 ) -> Result<Page<Item>, Problem> {
-    let at = page(at)?;
+    let mut all = items_at(
+        host,
+        project,
+        kind,
+        "state=open&sort=updated",
+        PER_PAGE,
+        page(at)?,
+    )
+    .await?;
+    // Pull requests are issues too there.
+    all.all.retain(|one| one.kind == kind);
+    Ok(all)
+}
+
+/// Also closed ones, the newest first. The list of issues has the pull requests, too.
+pub async fn newest(
+    host: &Host<'_>,
+    project: &str,
+    kind: ItemKind,
+    size: usize,
+    at: u32,
+) -> Result<Page<Item>, Problem> {
+    let which = "state=all&sort=created";
+    items_at(host, project, kind, which, size, at).await
+}
+
+async fn items_at(
+    host: &Host<'_>,
+    project: &str,
+    kind: ItemKind,
+    which: &str,
+    size: usize,
+    at: u32,
+) -> Result<Page<Item>, Problem> {
     let what = match kind {
         ItemKind::Issue => "issues",
         ItemKind::Change => "pulls",
     };
-    let path = format!(
-        "/repos/{project}/{what}?state=open&sort=updated&direction=desc&per_page={PER_PAGE}&page={at}"
-    );
+    let path = format!("/repos/{project}/{what}?{which}&direction=desc&per_page={size}&page={at}");
     let answer = host.get(&path).await?;
-    // Pull requests are issues too there.
-    let issues = list(&answer.body, PER_PAGE)?.iter();
-    let wanted = issues.filter(|one| kind == ItemKind::Change || one["pull_request"].is_null());
-    let all = wanted.map(|one| item(one, project));
+    let all = list(&answer.body, size)?.iter();
+    let all = all.map(|one| item(one, project));
     Ok(Page {
         all: all.collect::<Result<_, _>>()?,
         next: next(&answer.headers, at),
@@ -328,6 +357,102 @@ pub async fn comments(
         next: more
             .map(|at| format!("{letter}{at}"))
             .or(after.map(|letter| format!("{letter}1"))),
+        cut: false,
+    })
+}
+
+/// The newest comments of a project, or with `lines` those on lines of pull requests.
+pub async fn new_comments(
+    host: &Host<'_>,
+    project: &str,
+    lines: bool,
+    size: usize,
+    at: u32,
+) -> Result<Page<New>, Problem> {
+    let (what, which) = if lines {
+        ("pulls", b'c')
+    } else {
+        ("issues", b'a')
+    };
+    let path = format!(
+        "/repos/{project}/{what}/comments?sort=created&direction=desc&per_page={size}&page={at}"
+    );
+    let answer = host.get(&path).await?;
+    let all = list(&answer.body, size)?
+        .iter()
+        .map(|one| -> Result<_, Problem> {
+            let about = one["pull_request_url"].as_str();
+            let about = need(about.or_else(|| one["issue_url"].as_str()))?;
+            let number = about.rsplit('/').next().and_then(|n| n.parse().ok());
+            // Nothing else says which of the two it is.
+            let of_pull = format!("{WEB}/{project}/pull/").to_lowercase();
+            let page = one["html_url"].as_str().unwrap_or_default();
+            let is_change = lines || page.to_lowercase().starts_with(&of_pull);
+            Ok(New {
+                id: need(one["id"].as_u64())?,
+                comment: comment(one, which)?,
+                kind: if is_change {
+                    ItemKind::Change
+                } else {
+                    ItemKind::Issue
+                },
+                number: need(number)?,
+            })
+        });
+    Ok(Page {
+        all: all.collect::<Result<_, _>>()?,
+        next: next(&answer.headers, at),
+        cut: false,
+    })
+}
+
+/// What starts a run only when somebody can write to the project, or to the branch of the request.
+/// Anybody can cause the others, such as `issues`, and a run can have their words in its title.
+const BY_MEMBERS: [&str; 7] = [
+    "push",
+    "pull_request",
+    "merge_group",
+    "schedule",
+    "workflow_dispatch",
+    "repository_dispatch",
+    "release",
+];
+
+/// The runs of Actions that failed, the newest first.
+pub async fn failed_runs(
+    host: &Host<'_>,
+    project: &str,
+    size: usize,
+    at: u32,
+) -> Result<Page<FailedRun>, Problem> {
+    let path = format!("/repos/{project}/actions/runs?status=failure&per_page={size}&page={at}");
+    let answer = host.get(&path).await?;
+    let all = list(&answer.body["workflow_runs"], size)?;
+    let all = all.iter().map(|one| -> Result<_, Problem> {
+        let of = |which: &str| one[which]["full_name"].as_str().map(str::to_lowercase);
+        Ok(FailedRun {
+            id: format!(
+                "{}.{}",
+                need(one["id"].as_u64())?,
+                one["run_attempt"].as_u64().unwrap_or(1)
+            ),
+            what: "run of GitHub Actions",
+            name: line(&one["name"]),
+            title: line(&one["display_title"]),
+            branch: line(&one["head_branch"]).unwrap_or_default(),
+            commit: need(line(&one["head_sha"]).filter(|commit| check_commit(commit)))?,
+            url: link(&one["html_url"]),
+            by: line(&one["actor"]["login"]).unwrap_or_else(|| "ghost".to_owned()),
+            fork: of("head_repository") != of("repository"),
+            by_member: one["event"]
+                .as_str()
+                .is_some_and(|event| BY_MEMBERS.contains(&event)),
+            at: when(&one["updated_at"]),
+        })
+    });
+    Ok(Page {
+        all: all.collect::<Result<_, _>>()?,
+        next: next(&answer.headers, at),
         cut: false,
     })
 }

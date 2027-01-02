@@ -1,6 +1,7 @@
-import type { Run, Scheduled, Session } from "@ade/client";
+import type { FromNews, Run, Scheduled, Session } from "@ade/client";
 import { describe, expect, it } from "vitest";
-import { aboutRun, foldRuns, headWords, markOf, momentWords, needsYou, nextWords, shortTimes, spanWords, timesWords, weekWords } from "../src/schedule-words.ts";
+import { aboutRun, foldRuns, headWords, markOf, momentWords, needsYou, nextWords, pausesWords, sampleOf, shortTimes, spanWords, timesWords, weekWords } from "../src/schedule-words.ts";
+import { movedSchedule, staysWords } from "../src/cut-off-words.ts";
 import { groupSessions, needsUser, statusOf } from "../src/session-list.ts";
 
 const NOW = new Date(2027, 0, 6, 13, 0).getTime(); // A Wednesday
@@ -29,6 +30,39 @@ describe("the times of a schedule", () => {
     expect(headWords(one({ next: at(11, 7) }), "UTC", NOW)).toBe("Every 2 hours, next on Mon 11 Jan at 07:00");
     expect(headWords(one({ next: null }), "UTC", NOW)).toBe("Every 2 hours");
     expect([nextWords(at(6, 14), NOW), nextWords(at(7, 7), NOW), momentWords(at(5, 22), NOW), momentWords(at(1, 9, 5), NOW)]).toEqual(["14:00", "Tomorrow 07:00", "Yesterday 22:00", "Fri 1 Jan 09:05"]);
+  });
+});
+
+describe("a schedule that an event starts", () => {
+  const news: FromNews = { kind: "news", account: "a", project: "acme/storefront", what: ["check", "issue"], everyone: false };
+  it("should say what starts it", () => {
+    expect(shortTimes(news)).toBe("new issues and failed checks");
+    expect(shortTimes({ ...news, what: ["issue", "change", "comment", "check"] }, "gitlab")).toBe("new issues, new merge requests, new comments and failed checks");
+    expect([shortTimes({ ...news, what: ["change"] }, "github"), shortTimes({ ...news, what: ["change"] })]).toEqual(["new pull requests", "new pull or merge requests"]);
+    expect(headWords(one({ when: news, next: null, zone: "Asia/Tokyo" }), "UTC", NOW)).toBe("On new issues and failed checks in acme/storefront");
+    expect(headWords(one({ when: { ...news, project: "a\u202eb" }, next: null }), "UTC", NOW)).not.toContain("\u202e");
+    expect([shortTimes({ kind: "request" }), timesWords({ kind: "request" }, "UTC", "UTC")]).toEqual(["on a request", "On a request to its server"]);
+  });
+  it("should not pause because it asks", () => {
+    expect([pausesWords(news), pausesWords(one({}).when)]).toEqual(["It pauses by itself after 3 runs in a row that failed.", "It pauses by itself after 3 runs in a row that failed or needed you."]);
+  });
+  it("should name the event, and say what was refused and how often", () => {
+    const about = "Issue acme/storefront#94, by mira-k";
+    expect(aboutRun(run({ about }))).toBe(`${about}. 2 tests started failing. Took 3 min`);
+    expect(aboutRun(run({ state: "refused", note: "Its key was wrong", about: null, ms: null, count: 1 }))).toBe("Refused. Its key was wrong");
+    expect(aboutRun(run({ state: "refused", note: "Its key was wrong", ms: null, count: 1_200 }))).toBe("Refused. Its key was wrong. 1,200 times");
+    expect(aboutRun(run({ about: "a\u202eb" }))).not.toContain("\u202e");
+  });
+  it("should make an example with all that the task needs", () => {
+    expect(sampleOf("Say hello")).toBe("{}");
+    expect(JSON.parse(sampleOf("Look at {{ branch }} and {{pull_request.head.ref}}, {{pull_request.number}}, {{not a name}}"))).toEqual({ branch: "value", pull_request: { head: { ref: "value" }, number: "value" } });
+    expect(sampleOf("{{a'b}} {{$(id)}} {{__proto__.x}}")).toBe('{"__proto__":{"x":"value"}}');
+  });
+  it("should stay where its account is, and lose its rights with a computer that is lost", () => {
+    expect(staysWords({ when: news })).toContain("with an account of its own computer");
+    expect([staysWords({ when: { kind: "request" } }), staysWords(one({}))]).toEqual([undefined, undefined]);
+    const lost = movedSchedule(one({ when: { kind: "request" }, setup: { text: "Look", permission: "edits", apps: null } as Scheduled["setup"] }), true);
+    expect(lost).toMatchObject({ when: { kind: "request" }, commands: [], setup: { permission: "ask", apps: [] } });
   });
 });
 

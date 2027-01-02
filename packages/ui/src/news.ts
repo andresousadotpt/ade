@@ -24,7 +24,8 @@ export function newsOf(before: Session | undefined, after: Session, now = Date.n
   const isOver = after.schedule?.over === true && before.schedule?.over === false;
   if (isOver && after.status === "done") return after.schedule!.waits ? "left" : "done";
   const state = after.status === "done" ? (after.limit ? "limit" : "done") : after.waiting;
-  return same || state === null ? undefined : state;
+  // The run of an event ends while its question stays open.
+  return (same && !isOver) || state === null ? undefined : state;
 }
 
 export function watchForNotices(client: Pick<Fleet, "sessions" | "onSessionNews">, { notify }: Pick<Shell, "notify">): void {

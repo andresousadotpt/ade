@@ -10,17 +10,22 @@ use tokio::time::{MissedTickBehavior, sleep};
 use tokio_util::sync::CancellationToken;
 
 use super::{
-    Finish, MINUTE, RunState, Schedule, count_failure, end_rights, last_run, line, many, read_one,
-    used, word, write,
+    Finish, MINUTE, RunState, Schedule, count_failure, end_rights, events, last_line, line, many,
+    read_one, used, word, write,
 };
 use crate::agents::{Task, lock};
+use crate::codehosts::Event;
 use crate::git::{self, Git};
-use crate::model::{Action, Allowed, Begun, Level, OfSchedule, Row, RowBody, Status};
+use crate::model::{Action, Allowed, Begun, Level, OfSchedule, Permission, Row, RowBody, Status};
 use crate::store::{now_ms, read_live, read_rows};
 use crate::{App, copies, helpers, log, setups};
 
 /// Of a session, the newest rows. The reason of its end is in them.
 const MAX_ROWS: i64 = 200;
+
+/// So many agents of events may keep their place while they wait for an answer. Others decide how many
+/// events come, and the user and all other schedules need places, too.
+const MOST_ASKING: usize = 2;
 
 /// An agent that is asked to end has so long for it.
 const END_TIME: Duration = Duration::from_secs(60);
@@ -53,6 +58,9 @@ impl End {
 struct Begins {
     id: String,
     schedule: Schedule,
+    /// The task, with the parts of the event.
+    text: String,
+    event: Option<Event>,
     before: Option<String>,
     /// How much of its day is left.
     left: i64,
@@ -75,6 +83,8 @@ pub fn start(app: &Arc<App>, num: i64) {
         }
         lock(&app.schedules.working).remove(&num);
         app.shared.changed();
+        // An event can wait for its end.
+        app.schedules.soon.notify_one();
     });
 }
 
@@ -132,8 +142,10 @@ async fn work(
     if let Some(why) = begins.skipped {
         return skip(app, num, why).await;
     }
+    let most = (begins.schedule.minutes * MINUTE).min(begins.left);
+    let by_event = begins.event.is_some();
     let began = Instant::now();
-    let session = match begin(app, begins.id, &begins.schedule, begins.before).await? {
+    let session = match begin(app, begins).await? {
         Ok(session) => session,
         Err(problem) => return finish(app, num, End::failed(problem), 0).await,
     };
@@ -148,10 +160,11 @@ async fn work(
     })
     .await?;
     app.shared.changed();
-    let most = (begins.schedule.minutes * MINUTE).min(begins.left);
-    let (end, works) = follow(app, num, &session, most, stop).await?;
-    // While the rights of the run still count, so that it can't get more.
-    end_agent(app, &session, works).await;
+    let (end, after) = follow(app, num, &session, most, by_event, stop).await?;
+    // While the rights of the run still count, so that it can't get more. One that asks has none.
+    if after != After::Asks {
+        end_agent(app, &session, after == After::Works).await;
+    }
     if app.stop.is_cancelled() {
         // The next server notes it.
         return Ok(());
@@ -186,11 +199,19 @@ async fn read(app: &App, num: i64) -> Result<Option<Begins>> {
         };
         let day = schedule.times().map_or(now, |times| times.day_start(now));
         // One that the user started gets its whole time.
-        let by_hand: bool = conn.query_row(
-            "SELECT by_hand FROM schedule_runs WHERE num = ?1",
+        let (by_hand, event): (bool, Option<i64>) = conn.query_row(
+            "SELECT by_hand, event FROM schedule_runs WHERE num = ?1",
             [num],
-            |row| row.get(0),
+            |row| Ok((row.get(0)?, row.get(1)?)),
         )?;
+        let event = event.map(|event| events::read(conn, event)).transpose()?;
+        let event = event.flatten();
+        // It can have other times, or other names in its task, since the event came.
+        let text = match &event {
+            Some(event) => events::fill(&schedule.setup.text, &event.values),
+            None if schedule.when.is_event() => Err("The event is gone".to_owned()),
+            None => Ok(schedule.setup.text.clone()),
+        };
         let left = match by_hand {
             true => i64::MAX,
             false => schedule.day_minutes * MINUTE - used(conn, &id, day)?,
@@ -206,6 +227,7 @@ async fn read(app: &App, num: i64) -> Result<Option<Begins>> {
             false => limits.reached(conn, now_ms())?.map(|full| full.words),
         };
         let skipped = match by_hand {
+            _ if text.is_err() => text.as_ref().err().cloned(),
             true => None,
             false if is_over => Some("The schedule ended while this waited for a place".to_owned()),
             false if paused => {
@@ -214,9 +236,15 @@ async fn read(app: &App, num: i64) -> Result<Option<Begins>> {
             false if left <= 0 => Some("The minutes of the day were used up".to_owned()),
             false => reached,
         };
-        let before = last_run(conn, &id)?.map(|run| run.note);
+        // What others wrote can be in the line of a run that an event started.
+        let before = match &event {
+            Some(_) => None,
+            None => last_line(conn, &id)?,
+        };
         Ok(Some(Begins {
             before: before.filter(|note| !note.is_empty()),
+            text: text.unwrap_or_default(),
+            event,
             id,
             schedule,
             left,
@@ -227,13 +255,17 @@ async fn read(app: &App, num: i64) -> Result<Option<Begins>> {
 }
 
 /// Starts the session. An inner error is for the user to read.
-async fn begin(
-    app: &Arc<App>,
-    id: String,
-    schedule: &Schedule,
-    before: Option<String>,
-) -> Result<Result<String, String>> {
+async fn begin(app: &Arc<App>, begins: Begins) -> Result<Result<String, String>> {
+    let Begins {
+        id,
+        schedule,
+        text,
+        event,
+        before,
+        ..
+    } = begins;
     let setup = &schedule.setup;
+    let by_event = event.is_some();
     let found = match setups::find(app, setup, false).await {
         Ok(found) => found,
         Err(problem) => return Ok(Err(problem.1)),
@@ -253,25 +285,36 @@ async fn begin(
     let created = app.agents.create(Task {
         agent,
         folder,
-        text: setup.text.clone(),
+        text,
         images: Vec::new(),
         worktree: true,
         options: setup.options.clone(),
-        outside: None,
+        // It makes the session a guarded one, whatever the setup says.
+        outside: event.map(|event| {
+            let title = event.about.unwrap_or_else(|| schedule.name.clone());
+            (title, event.outside)
+        }),
         begin: None,
         begun: Begun {
             setup: Some(setup.name.clone()),
-            permission: setup.permission,
+            permission: match by_event {
+                true => Permission::Ask,
+                false => setup.permission,
+            },
             apps: found.apps,
         },
         schedule: Some(OfSchedule {
             id,
             name: schedule.name.clone(),
-            commands: schedule.commands.clone(),
+            commands: match by_event {
+                true => Vec::new(),
+                false => schedule.commands.clone(),
+            },
             before,
             over: false,
             waits: false,
             heard: false,
+            event: by_event,
         }),
     });
     Ok(created.await?.map(|session| session.id))
@@ -300,14 +343,24 @@ async fn note_time(app: &App, num: i64, began: Instant) -> Result<()> {
     .await
 }
 
-/// Waits until the turn ends, needs somebody or takes too long. Also gives whether it still works.
+/// What the agent does after the end of its run.
+#[derive(Clone, Copy, PartialEq)]
+enum After {
+    Nothing,
+    Works,
+    /// It waits for the user, as in every other session.
+    Asks,
+}
+
+/// Waits until the turn ends, needs somebody or takes too long.
 async fn follow(
     app: &Arc<App>,
     num: i64,
     session: &str,
     most: i64,
+    by_event: bool,
     stop: &CancellationToken,
-) -> Result<(End, bool)> {
+) -> Result<(End, After)> {
     enum Why {
         Done,
         Needs,
@@ -349,15 +402,20 @@ async fn follow(
         Why::Needs => open_request(&rows(app, session).await?),
         _ => None,
     };
-    let works = !matches!(why, Why::Done);
-    if works {
+    let after = match why {
+        Why::Done => After::Nothing,
+        Why::Needs if by_event && asking(app, session) < MOST_ASKING => After::Asks,
+        _ => After::Works,
+    };
+    if after == After::Works {
         helpers::end(agents, session).await;
     }
     let heard = agents.alone.take(session);
     let end = match why {
         Why::Done if let Some(asked) = heard.asked => End::new(RunState::NeedsYou, asked),
         Why::Needs => End {
-            wanted: heard.wanted,
+            // A list of commands doesn't count there.
+            wanted: heard.wanted.filter(|_| !by_event),
             ..End::new(
                 RunState::NeedsYou,
                 asked.as_deref().unwrap_or("It needed you to go on"),
@@ -408,7 +466,18 @@ async fn follow(
             }
         }
     };
-    Ok((end, works))
+    Ok((end, after))
+}
+
+/// How many other sessions of events wait for an answer.
+fn asking(app: &App, session: &str) -> usize {
+    let sessions = app.agents.store.sessions();
+    let sessions = sessions.borrow();
+    let others = sessions.values().map(|entry| &entry.session);
+    others
+        .filter(|one| one.id != session && one.status == Status::NeedsYou)
+        .filter(|one| one.schedule.as_ref().is_some_and(|of| of.event))
+        .count()
 }
 
 async fn rows(app: &App, session: &str) -> Result<Vec<Row>> {
@@ -471,25 +540,30 @@ fn answer(rows: &[Row]) -> String {
 async fn finish(app: &App, num: i64, end: End, ms: i64) -> Result<()> {
     let wanted = end.wanted.map(|wanted| serde_json::to_string(&wanted));
     let wanted = wanted.transpose()?;
+    let now = app.schedules.now();
     write(app, move |conn| {
         let tx = conn.unchecked_transaction()?;
         tx.execute(
             "UPDATE schedule_runs SET state = ?2, note = ?3, ms = ?4, wanted = ?5 WHERE num = ?1",
             params![num, word(end.state), end.note, ms, wanted],
         )?;
-        let id: Option<String> = tx
+        let of: Option<(String, bool)> = tx
             .query_row(
-                "SELECT schedule FROM schedule_runs WHERE num = ?1",
+                "SELECT schedule, event IS NOT NULL FROM schedule_runs WHERE num = ?1",
                 [num],
-                |row| row.get(0),
+                |row| Ok((row.get(0)?, row.get(1)?)),
             )
             .optional()?;
-        let went_well = matches!(end.state, RunState::NothingNew | RunState::News);
-        match id.filter(|_| !end.stopped) {
+        let went_well = match &of {
+            // To ask is how such a run goes.
+            Some((_, true)) => end.state != RunState::Failed,
+            _ => matches!(end.state, RunState::NothingNew | RunState::News),
+        };
+        match of.map(|(id, _)| id).filter(|_| !end.stopped) {
             Some(id) if went_well => {
                 tx.execute("UPDATE schedules SET failures = 0 WHERE id = ?1", [id])?;
             }
-            Some(id) => count_failure(&tx, &id)?,
+            Some(id) => count_failure(&tx, &id, now)?,
             None => {}
         }
         tx.commit()?;

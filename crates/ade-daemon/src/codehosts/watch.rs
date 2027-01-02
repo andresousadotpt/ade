@@ -25,7 +25,7 @@ use crate::http::{Failure, read_private};
 use crate::news::{self, News};
 use crate::outside::{CodeRef, MAX_PARTS, MAX_TEXT, MAX_TITLE, Outside, Part, clean};
 use crate::store::now_ms;
-use crate::{App, far, log};
+use crate::{App, far, log, schedules};
 
 const MAX_WATCHES: usize = 10;
 /// Pages of each list of comments. The newest ones are at the end.
@@ -265,13 +265,18 @@ async fn stop(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<Jso
 /// `every` is the time between two looks at one request.
 pub async fn run(app: Arc<App>, every: Duration) {
     loop {
-        let next = match look_at_all(&app, every).await {
-            Ok(next) => next,
-            Err(error) => {
+        // One slow answer does not keep the others from theirs.
+        let (here, there) = tokio::join!(
+            look_at_all(&app, every),
+            schedules::look_at_all(&app, every)
+        );
+        let next = [here, there].into_iter().filter_map(|next| {
+            next.unwrap_or_else(|error| {
                 log(format_args!("cannot read what to watch: {error:#}"));
                 Some(LOOK)
-            }
-        };
+            })
+        });
+        let next = next.min();
         let wait = async {
             match next {
                 Some(next) => tokio::time::sleep(next.min(LOOK)).await,
@@ -633,7 +638,7 @@ fn compare(watch: &Watch, seen: &Seen, found: &Found, now: i64) -> (Option<News>
         return (None, after);
     }
     let news = News {
-        outside: Some(parts.outside(&watch.item)),
+        outside: Some(parts.outside(Some(&watch.item))),
         comments,
         checks,
         conflicts,
@@ -641,7 +646,7 @@ fn compare(watch: &Watch, seen: &Seen, found: &Found, now: i64) -> (Option<News>
     (Some(news), after)
 }
 
-fn who(person: &Person) -> String {
+pub fn who(person: &Person) -> String {
     let trust = match person.trust {
         Trust::Inside => "member of the project",
         Trust::Outside => "not a member of the project",
@@ -652,7 +657,7 @@ fn who(person: &Person) -> String {
 
 /// What it is about stands in the text, because others choose the names of files. ADE alone says what
 /// is in a title.
-fn with_place(comment: &Comment) -> String {
+pub fn with_place(comment: &Comment) -> String {
     let Some(path) = &comment.path else {
         return comment.text.clone();
     };
@@ -661,7 +666,7 @@ fn with_place(comment: &Comment) -> String {
     format!("About {}{line}:\n\n{}", one_line(path), comment.text)
 }
 
-fn check_lines(checks: &[&Check]) -> String {
+pub fn check_lines(checks: &[&Check]) -> String {
     let line = |check: &&Check| {
         let says = [check.says.as_deref(), check.file.as_deref()];
         let says: Vec<_> = says.into_iter().flatten().map(one_line).collect();
@@ -678,25 +683,27 @@ fn check_lines(checks: &[&Check]) -> String {
 }
 
 /// The parts of one message, as long as there is room.
-struct Parts {
+pub struct Parts {
     title: String,
     first: String,
     more: Vec<Part>,
     room: usize,
 }
 
+/// "Issue acme/storefront#94"
+pub fn name_of(item: &CodeRef) -> String {
+    let (name, sign) = match (item.kind, item.app) {
+        (ItemKind::Issue, _) => ("Issue", '#'),
+        (ItemKind::Change, Kind::Github) => ("Pull request", '#'),
+        (ItemKind::Change, Kind::Gitlab) => ("Merge request", '!'),
+    };
+    format!("{name} {}{sign}{}", item.project, item.number)
+}
+
 impl Parts {
-    fn new(detail: &Detail, item: &CodeRef) -> Self {
-        let name = match item.app {
-            Kind::Github => "Pull request",
-            Kind::Gitlab => "Merge request",
-        };
-        let sign = match item.app {
-            Kind::Github => '#',
-            Kind::Gitlab => '!',
-        };
+    pub fn new(detail: &Detail, item: &CodeRef) -> Self {
         let author = who(&detail.item.author);
-        let title = format!("{name} {}{sign}{}, {author}", item.project, item.number);
+        let title = format!("{}, {author}", name_of(item));
         let mut first = format!("Title: {}", one_line(&detail.item.title));
         if let Some(change) = &detail.change {
             first.push_str(&format!(
@@ -711,8 +718,13 @@ impl Parts {
                 change.commit
             ));
         }
+        Self::with(&title, first)
+    }
+
+    /// `first` is already on lines of its own, and clean.
+    pub fn with(title: &str, first: String) -> Self {
         Self {
-            title: cut_title(&title),
+            title: cut_title(title),
             room: MAX_TEXT - MAX_TITLE - first.len() - 1024,
             first,
             more: Vec::new(),
@@ -720,7 +732,7 @@ impl Parts {
     }
 
     /// False when it has to wait for the next message. A single one that is too long is cut.
-    fn add(&mut self, id: Option<&str>, title: &str, text: &str) -> bool {
+    pub fn add(&mut self, id: Option<&str>, title: &str, text: &str) -> bool {
         let (title, mut text) = (cut_title(title), clean(text));
         let most = self.room.saturating_sub(title.len() + CUT.len());
         if self.more.len() + 1 >= MAX_PARTS || (text.len() > most && !self.more.is_empty()) {
@@ -739,7 +751,7 @@ impl Parts {
         true
     }
 
-    fn outside(self, item: &CodeRef) -> Outside {
+    pub fn outside(self, item: Option<&CodeRef>) -> Outside {
         let mut parts = vec![Part {
             id: None,
             title: self.title,
@@ -747,13 +759,13 @@ impl Parts {
         }];
         parts.extend(self.more);
         Outside {
-            item: item.clone(),
+            item: item.cloned(),
             parts,
         }
     }
 }
 
-fn one_line(text: &str) -> String {
+pub fn one_line(text: &str) -> String {
     let words: Vec<_> = text.split_whitespace().collect();
     clean(&words.join(" "))
 }

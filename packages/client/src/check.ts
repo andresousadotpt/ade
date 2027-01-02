@@ -33,7 +33,7 @@ function checked<T>(what: string, check: Check): (value: unknown) => T {
 
 const codeKind = oneOf("issue", "change");
 const codeRef = shape({ app: oneOf("github", "gitlab"), address: text, project: text, kind: codeKind, number });
-const outside = shape({ item: codeRef, parts: listOf(shape({ id: maybe(text), title: text, text })) });
+const outside = shape({ item: nullOr(codeRef), parts: listOf(shape({ id: maybe(text), title: text, text })) });
 
 const session = shape({
   id: text,
@@ -95,16 +95,23 @@ export const readAboutSetup = checked<AboutSetup>("a setup", shape({ project: se
 export const readSetupChoices = checked<SetupChoices>("the choices", shape({ apps: distinct(shape({ id: text, name: text, agents: optional(nullOr(listOf(text))) })), variables: listOf(text) }));
 const allowed = shape({ command: text, names: listOf(text) });
 const run = shape({
-  id: number, planned: number, byHand: flag, state: oneOf("working", "nothing_new", "news", "needs_you", "failed", "skipped", "missed"), ms: nullOr(number), session: nullOr(text), note: text, count: number,
-  wanted: nullOr(allowed),
+  id: number, planned: number, byHand: flag, state: oneOf("working", "nothing_new", "news", "needs_you", "failed", "skipped", "missed", "refused"), ms: nullOr(number), session: nullOr(text), note: text, count: number,
+  wanted: nullOr(allowed), about: maybe(text),
 });
 const day = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 6;
 const days = shape({ kind: oneOf("days"), days: listOf(day), at: text });
 const hours = shape({ kind: oneOf("hours"), every: number, minute: number });
+const news = shape({ kind: oneOf("news"), account: text, project: text, what: listOf(oneOf("issue", "change", "comment", "check")), everyone: flag });
+const request = shape({ kind: oneOf("request") });
+const when: Check = (value) => [days, hours, news, request].some((one) => one(value));
+/** Someone puts it into a command, so nothing else fits in it. */
+const eventAddress: Check = (value) => typeof value === "string" && /^http:\/\/127\.0\.0\.1:\d{1,5}\/events\/[\w-]{1,100}$/.test(value);
+const events = shape({ lookedAt: nullOr(number), problem: nullOr(text), address: nullOr(eventAddress), hasKey: flag, waiting: number });
 const schedule = shape({
-  id: text, name: text, setup: shape(plainSetup), when: (value) => days(value) || hours(value), zone: text, missed: oneOf("skip", "once"), commands: listOf(allowed), minutes: number, dayRuns: number, dayMinutes: number,
-  ends: nullOr(number), agent: nullOr(text), paused: nullOr(oneOf("you", "failures", "ended")), next: nullOr(number), last: nullOr(run), working: flag, week: shape({ runs: number, quiet: number, ms: number }),
+  id: text, name: text, setup: shape(plainSetup), when, zone: text, missed: oneOf("skip", "once"), commands: listOf(allowed), minutes: number, dayRuns: number, dayMinutes: number,
+  ends: nullOr(number), agent: nullOr(text), paused: nullOr(oneOf("you", "failures", "ended")), next: nullOr(number), last: nullOr(run), working: flag, week: shape({ runs: number, quiet: number, ms: number }), events: maybe(events),
 });
+export const readScheduleKey = checked<{ address: string; key: string }>("the new key", shape({ address: eventAddress, key: (value) => typeof value === "string" && /^\w{1,200}$/.test(value) }));
 export const readSchedules = checked<Schedules>("the schedules", shape({ checkedAt: nullOr(number), now: number, schedules: distinct(schedule) }));
 export const readRunsOf = checked<Run[]>("the history", listOf(run));
 export const readNext = checked<number[]>("the next times", listOf(number));

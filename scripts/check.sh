@@ -14,7 +14,7 @@ cd "$(dirname "$0")/.."
 
 # The slowest ones first, so that nothing long is left for the end.
 # The parts of the phone suite have nothing in common, so each one is a suite here.
-app_suites="phone-page phone-more answer-attacks name-attacks smoke beside browser browser-attacks agent servers links helpers helper-attacks setups shared-settings removing commands command-attacks schedules limits snooze usage problems server-variables backup first-run install phone-server variables sign-in apps tools market issues phone-chat find everything message-box back several pages page-attacks chat settings"
+app_suites="phone-page phone-more answer-attacks name-attacks smoke beside browser browser-attacks agent servers links helpers helper-attacks setups shared-settings removing commands command-attacks schedules events limits snooze usage problems server-variables backup first-run install phone-server variables sign-in apps tools market issues phone-chat find everything message-box back several pages page-attacks chat settings"
 all="server $app_suites lint unit types format"
 
 cpus=$(getconf _NPROCESSORS_ONLN 2>/dev/null || echo 2)

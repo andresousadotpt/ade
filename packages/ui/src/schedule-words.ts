@@ -1,4 +1,4 @@
-import type { Run, RunState, Scheduled, Setup, Times } from "@ade/client";
+import type { CodeHostKind, FromNews, NewsKind, Run, RunState, Scheduled, Setup, StartsWhen, Times } from "@ade/client";
 import { showHidden } from "./hidden-characters.ts";
 import type { IconName } from "./icons.tsx";
 
@@ -26,14 +26,39 @@ const dayWords = (at: number, now: number): string => ({ [-1]: "Yesterday", 0: "
 export const momentWords = (at: number, now: number): string => `${dayWords(at, now)} ${time(at)}`;
 /** The same for a time that comes. Without a day, it is today. */
 export const nextWords = (at: number, now: number): string => (daysApart(at, now) === 0 ? time(at) : momentWords(at, now));
-export const appsWords = ({ apps }: Setup): string => (apps === null ? "All apps of the project, as the page of each app says" : apps.length === 0 ? "No apps" : `${many(apps.length, "app")} of the setup, as the page of each app says`);
+/** `asks`: each use of a tool waits for a yes, whatever the page of the app says. */
+export const appsWords = ({ apps }: Setup, asks = false): string => asks ? (apps?.length === 0 ? "No apps" : `${apps === null ? "All apps of the project" : `${many(apps.length, "app")} of the setup`}, and each use of a tool asks first`) : (apps === null ? "All apps of the project, as the page of each app says" : apps.length === 0 ? "No apps" : `${many(apps.length, "app")} of the setup, as the page of each app says`);
 export const endWords = (at: number | null): string => (at === null ? "Never" : new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }));
+
+/** Something starts it that happens, and no time. */
+export const isEvent = (when: StartsWhen): when is Exclude<StartsWhen, Times> => when.kind === "news" || when.kind === "request";
+export const NEWS: readonly NewsKind[] = ["issue", "change", "comment", "check"];
+/** `host`: where it is, when that is known. */
+export const newsName = (what: NewsKind, host?: CodeHostKind): string => ({ issue: "new issues", change: host === "gitlab" ? "new merge requests" : host ? "new pull requests" : "new pull or merge requests", comment: "new comments", check: "failed checks" })[what];
+function newsWords({ what }: FromNews, host?: CodeHostKind): string {
+  const names = NEWS.filter((one) => what.includes(one)).map((one) => newsName(one, host));
+  return names.length < 2 ? names.join("") : `${names.slice(0, -1).join(", ")} and ${names.at(-1)}`;
+}
+/** What a request has to bring for this task: a value for each name in double braces, such as {{head.ref}}. */
+export function sampleOf(task: string): string {
+  const sample: Record<string, unknown> = Object.create(null);
+  for (const [, name] of task.matchAll(/\{\{\s*([\w.-]{1,100})\s*\}\}/g)) {
+    const path = name!.split(".");
+    const last = path.pop()!;
+    let at = sample;
+    for (const one of path) at = (typeof at[one] === "object" ? at[one] : (at[one] = Object.create(null))) as Record<string, unknown>;
+    at[last] ??= "value";
+  }
+  return JSON.stringify(sample);
+}
 
 const WEEK = "0,1,2,3,4";
 /** Another server can say a day that no week has. */
 const sorted = (days: readonly number[]) => [...new Set(days)].filter((day) => DAYS[day] !== undefined).sort((a, b) => a - b);
 /** In the list: "weekdays", "daily", "Mondays", "every 2 hours". */
-export function shortTimes(when: Times): string {
+export function shortTimes(when: StartsWhen, host?: CodeHostKind): string {
+  if (when.kind === "news") return newsWords(when, host);
+  if (when.kind === "request") return "on a request";
   if (when.kind === "hours") return when.every === 1 ? "every hour" : `every ${when.every} hours`;
   const days = sorted(when.days);
   if (days.length === 7) return "daily";
@@ -41,7 +66,9 @@ export function shortTimes(when: Times): string {
   return days.length === 1 ? `${DAYS[days[0]!]}s` : days.map((day) => DAYS[day]!.slice(0, 3)).join(", ");
 }
 /** The whole of it. `zone` counts when it is another one than here. */
-export function timesWords(when: Times, zone: string, here: string): string {
+export function timesWords(when: StartsWhen, zone: string, here: string, host?: CodeHostKind): string {
+  if (when.kind === "news") return `On ${newsWords(when, host)} in ${shown(when.project)}`;
+  if (when.kind === "request") return "On a request to its server";
   const there = zone === here ? "" : ` (${shown(zone)})`;
   if (when.kind === "hours") {
     const minute = when.minute === 0 ? "" : `, ${many(when.minute, "minute")} past the hour`;
@@ -51,8 +78,8 @@ export function timesWords(when: Times, zone: string, here: string): string {
   const names = days.length === 7 ? "Every day" : days.join() === WEEK ? "Weekdays" : days.length === 1 ? `${DAYS[days[0]!]}s` : days.map((day) => DAYS[day]!.slice(0, 3)).join(", ");
   return `${names} at ${shown(when.at)}${there}`;
 }
-export function headWords(one: Scheduled, here: string, now: number): string {
-  const times = timesWords(one.when, one.zone, here);
+export function headWords(one: Scheduled, here: string, now: number, host?: CodeHostKind): string {
+  const times = timesWords(one.when, one.zone, here, host);
   if (one.next === null) return times;
   const apart = daysApart(one.next, now);
   return `${times}, next ${apart === 0 ? "at" : apart === 1 ? "tomorrow at" : `on ${date(one.next, now)} at`} ${time(one.next)}`;
@@ -67,6 +94,7 @@ export const RESULTS: Record<RunState, Mark> = {
   failed: { words: "Failed", icon: "alert", tone: "error" },
   skipped: { words: "Skipped", icon: "clock", tone: "" },
   missed: { words: "Missed", icon: "clock", tone: "" },
+  refused: { words: "Refused", icon: "shield", tone: "" },
 };
 const PAUSED = { you: "Paused", failures: "Paused after 3 bad runs", ended: "Ended" } as const;
 
@@ -98,9 +126,9 @@ export function spanWords({ runs }: Line, now: number): string {
   if (runs.length === 1) return momentWords(newest, now);
   return `${momentWords(oldest, now)} to ${daysApart(oldest, now) === daysApart(newest, now) ? time(newest) : momentWords(newest, now)}`;
 }
-export function aboutRun({ state, note, ms, byHand }: Run): string {
+export function aboutRun({ state, note, ms, byHand, about, count }: Run): string {
   const told = shown(note).replace(/[.\s]+$/, "");
-  return [told || RESULTS[state].words, ms !== null && ms > 0 && `Took ${took(ms)}`, byHand && "You started it"].filter(Boolean).join(". ");
+  return [about && shown(about), state === "refused" ? `Refused. ${told || "ADE did not take it"}` : told || RESULTS[state].words, state === "refused" && count > 1 && `${count.toLocaleString("en")} times`, ms !== null && ms > 0 && `Took ${took(ms)}`, byHand && "You started it"].filter(Boolean).join(". ");
 }
 export function weekWords({ week: { runs, quiet, ms } }: Scheduled): string {
   if (runs === 0) return "";
@@ -109,4 +137,4 @@ export function weekWords({ week: { runs, quiet, ms } }: Scheduled): string {
 }
 export const limitWords = ({ minutes, dayRuns, dayMinutes }: Pick<Scheduled, "minutes" | "dayRuns" | "dayMinutes">): string =>
   `A run may take ${many(minutes, "minute")}. At most ${many(dayRuns, "run")} and ${many(dayMinutes, "minute")} of work in a day.`;
-export const PAUSES_ITSELF = "It pauses by itself after 3 runs in a row that failed or needed you.";
+export const pausesWords = (when: StartsWhen): string => `It pauses by itself after 3 runs in a row that failed${isEvent(when) ? "" : " or needed you"}.`;

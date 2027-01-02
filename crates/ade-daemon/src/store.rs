@@ -453,6 +453,8 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("tool_accounts", "used_project", "TEXT"),
     ("tool_accounts", "agents", "TEXT"),
     ("tool_accounts", "stamp", "TEXT"),
+    ("schedule_runs", "event", "INTEGER"),
+    ("schedule_runs", "about", "TEXT"),
 ];
 
 /// A session and its number in the database.
@@ -875,6 +877,7 @@ impl Store {
         conn.execute_batch(shared::SCHEMA)?;
         conn.execute_batch(backup::SCHEMA)?;
         conn.execute_batch(schedules::SCHEMA)?;
+        conn.execute_batch(schedules::EVENTS_SCHEMA)?;
         conn.execute_batch(usage::SCHEMA)?;
         conn.execute_batch(project_commands::SCHEMA)?;
         add_new_columns(&mut conn)?;
@@ -1434,6 +1437,7 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &mut [Append]) -> Res
             for (row_id, text) in &job.work.outputs {
                 save_output(&tx, entry.num, row_id, text)?;
             }
+            let needed = entry.session.status == Status::NeedsYou;
             // Small steps are over when another row follows, or when the last one of them ends.
             let mut steps = Vec::new();
             for body in &job.work.bodies {
@@ -1466,6 +1470,14 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &mut [Append]) -> Res
             }
             let can_settle = entry.queue.messages.is_empty();
             let session = &mut entry.session;
+            // Somebody answered what its run had asked.
+            if let Some(schedule) = &mut session.schedule
+                && schedule.event
+                && needed
+                && session.status != Status::NeedsYou
+            {
+                schedule.waits = false;
+            }
             if session.status == Status::NeedsYou && job.work.waiting.is_some() {
                 session.waiting = job.work.waiting;
             }
@@ -3231,7 +3243,7 @@ pub fn read_comment(conn: &Connection, num: i64, id: &str) -> Result<Option<(Str
         };
         let mut parts = outside.parts.into_iter();
         if let Some(part) = parts.find(|part| part.id.as_deref() == Some(id)) {
-            return Ok(Some((part.title, outside.item)));
+            return Ok(outside.item.map(|item| (part.title, item)));
         }
     }
     Ok(None)

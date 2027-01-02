@@ -8,9 +8,9 @@ use serde_json::{Value, json};
 use super::About;
 use super::diff::{At, Line, lines_of};
 use super::read::{
-    Approvals, Change, Check, Comment, Detail, Item, ItemKind, MANY, Mine, NewChange, PER_PAGE,
-    Page, Person, Place, Project, Trust, check_commit, flag, line, lines, link, list, need, next,
-    page, project_path, text, time, when,
+    Approvals, Change, Check, Comment, Detail, FailedRun, Item, ItemKind, MANY, Mine, New,
+    NewChange, PER_PAGE, Page, Person, Place, Project, Trust, check_commit, flag, line, lines,
+    link, list, need, next, page, project_path, text, time, when,
 };
 use super::send::{Host, Problem};
 
@@ -158,7 +158,11 @@ pub async fn mine(
         Mine::Created => (ItemKind::Change, "scope=created_by_me".to_owned()),
         Mine::Assigned => (ItemKind::Issue, "scope=assigned_to_me".to_owned()),
     };
-    items_at(host, &format!("/{}?{question}", items_of(kind)), kind, at).await
+    let path = format!(
+        "/{}?{question}&state=opened&order_by=updated_at",
+        items_of(kind)
+    );
+    items_at(host, &path, kind, PER_PAGE, page(at)?).await
 }
 
 /// For a login, which has only letters, numbers, `-`, `_` and `.` there. Anything else is written so
@@ -183,23 +187,44 @@ pub async fn items(
 ) -> Result<Page<Item>, Problem> {
     items_at(
         host,
-        &format!("{}/{}?scope=all", project(path), items_of(kind)),
+        &format!(
+            "{}/{}?scope=all&state=opened&order_by=updated_at",
+            project(path),
+            items_of(kind)
+        ),
         kind,
-        at,
+        PER_PAGE,
+        page(at)?,
     )
     .await
+}
+
+/// Also closed ones, the newest first.
+pub async fn newest(
+    host: &Host<'_>,
+    path: &str,
+    kind: ItemKind,
+    size: usize,
+    at: u32,
+) -> Result<Page<Item>, Problem> {
+    let path = format!(
+        "{}/{}?scope=all&order_by=created_at&sort=desc",
+        project(path),
+        items_of(kind)
+    );
+    items_at(host, &path, kind, size, at).await
 }
 
 async fn items_at(
     host: &Host<'_>,
     path: &str,
     kind: ItemKind,
-    at: &str,
+    size: usize,
+    at: u32,
 ) -> Result<Page<Item>, Problem> {
-    let at = page(at)?;
-    let path = format!("{path}&state=opened&order_by=updated_at&per_page={PER_PAGE}&page={at}");
+    let path = format!("{path}&per_page={size}&page={at}");
     let answer = host.get(&path).await?;
-    let all = list(&answer.body, PER_PAGE)?
+    let all = list(&answer.body, size)?
         .iter()
         .map(|one| item(host, one, kind));
     Ok(Page {
@@ -519,6 +544,123 @@ pub async fn checks(
     // It can run in the project of a fork.
     let owner = one["head_pipeline"]["project_id"].as_u64();
     let base = owner.map_or(base, |owner| format!("/projects/{owner}"));
+    jobs(host, &base, pipeline).await
+}
+
+/// The jobs of a pipeline of this project.
+pub async fn jobs_of(
+    host: &Host<'_>,
+    path: &str,
+    pipeline: u64,
+) -> Result<(Vec<Check>, bool), Problem> {
+    jobs(host, &project(path), pipeline).await
+}
+
+/// The newest comments of a project.
+pub async fn new_comments(
+    host: &Host<'_>,
+    path: &str,
+    size: usize,
+    at: u32,
+) -> Result<Page<New>, Problem> {
+    let events = format!(
+        "{}/events?action=commented&sort=desc&per_page={size}&page={at}",
+        project(path)
+    );
+    let answer = host.get(&events).await?;
+    let all = list(&answer.body, size)?;
+    let notes = all.iter().map(|one| &one["note"]);
+    // A comment on a commit or a snippet belongs to neither.
+    let notes = notes.filter_map(|note| {
+        let kind = match note["noteable_type"].as_str()? {
+            "Issue" => ItemKind::Issue,
+            "MergeRequest" => ItemKind::Change,
+            _ => return None,
+        };
+        (!flag(&note["system"])).then_some((kind, note))
+    });
+    let notes: Vec<_> = notes.collect();
+    let users = notes.iter();
+    let users = users.filter_map(|(_, note)| note["author"]["id"].as_u64());
+    let known = trust(host, path, users.collect()).await?;
+    let all = notes.into_iter().map(|(kind, note)| -> Result<_, Problem> {
+        let mut comment = comment(String::new(), note)?;
+        comment.author.trust = trust_of(&known, &note["author"]);
+        Ok(New {
+            id: need(note["id"].as_u64())?,
+            comment,
+            kind,
+            number: need(note["noteable_iid"].as_u64())?,
+        })
+    });
+    Ok(Page {
+        all: all.collect::<Result<_, _>>()?,
+        next: next(&answer.headers, at),
+        cut: false,
+    })
+}
+
+/// The pipelines that failed, the newest first.
+pub async fn failed_runs(
+    host: &Host<'_>,
+    path: &str,
+    size: usize,
+    at: u32,
+) -> Result<Page<FailedRun>, Problem> {
+    let path = format!(
+        "{}/pipelines?status=failed&order_by=updated_at&sort=desc&per_page={size}&page={at}",
+        project(path)
+    );
+    let answer = host.get(&path).await?;
+    let all = list(&answer.body, size)?
+        .iter()
+        .map(|one| -> Result<_, Problem> {
+            Ok(FailedRun {
+                id: need(one["id"].as_u64())?.to_string(),
+                what: "pipeline",
+                name: line(&one["name"]),
+                title: None,
+                branch: line(&one["ref"]).unwrap_or_default(),
+                commit: need(line(&one["sha"]).filter(|commit| check_commit(commit)))?,
+                url: link(&one["web_url"]),
+                // The list doesn't say it.
+                by: String::new(),
+                // `is_of_fork` asks for it.
+                fork: false,
+                by_member: true,
+                at: when(&one["updated_at"]),
+            })
+        });
+    Ok(Page {
+        all: all.collect::<Result<_, _>>()?,
+        next: next(&answer.headers, at),
+        cut: false,
+    })
+}
+
+/// A member can start the checks of a fork in the project itself. Its branch is then the one of the
+/// merge request.
+pub async fn is_of_fork(host: &Host<'_>, path: &str, branch: &str) -> Result<bool, Problem> {
+    let Some(rest) = branch.strip_prefix("refs/merge-requests/") else {
+        return Ok(false);
+    };
+    let Some(number) = rest.split('/').next().and_then(|n| n.parse::<u64>().ok()) else {
+        return Ok(true);
+    };
+    let path = format!("{}/merge_requests/{number}", project(path));
+    match host.get(&path).await {
+        Ok(answer) => {
+            let of = |which: &str| answer.body[which].as_u64();
+            let (from, to) = (of("source_project_id"), of("target_project_id"));
+            Ok(from.is_none() || from != to)
+        }
+        // Nobody can tell.
+        Err(Problem::NoRights | Problem::NotFound) => Ok(true),
+        Err(problem) => Err(problem),
+    }
+}
+
+async fn jobs(host: &Host<'_>, base: &str, pipeline: u64) -> Result<(Vec<Check>, bool), Problem> {
     let path_of = format!("{base}/pipelines/{pipeline}/jobs?per_page=100");
     let answer = match host.get(&path_of).await {
         Ok(answer) => answer,

@@ -390,13 +390,18 @@ export type AboutSetup = { project: SetupProject; apps: SetupApp[] | null; optio
 export type SetupChoices = { apps: { id: string; name: string; agents?: string[] | null }[]; variables: string[] };
 /** 0 is Monday. `at` is "07:00". Hours count from midnight. */
 export type Times = { kind: "days"; days: number[]; at: string } | { kind: "hours"; every: number; minute: number };
+export type NewsKind = "issue" | "change" | "comment" | "check";
+/** Something new in a project, as this account sees it. `everyone`: also from people outside the project. */
+export type FromNews = { kind: "news"; account: string; project: string; what: NewsKind[]; everyone: boolean };
+/** Times, or something that happens. A request comes to the server itself, from a program there. */
+export type StartsWhen = Times | FromNews | { kind: "request" };
 /** What may run without asking, letter for letter. With names, it is a command that gets these secrets. */
 export type Allowed = { command: string; names: string[] };
-/** Starts a setup at set times, on one server. `docs/schedules.md` is the contract. */
+/** Starts a setup at set times, or when something happens, on one server. `docs/schedules.md` is the contract. */
 export type Schedule = {
   name: string;
   setup: Setup;
-  when: Times;
+  when: StartsWhen;
   /** Such as Europe/Lisbon. */
   zone: string;
   missed: "skip" | "once";
@@ -406,11 +411,13 @@ export type Schedule = {
   dayMinutes: number;
   ends: number | null;
 };
-export type RunState = "working" | "nothing_new" | "news" | "needs_you" | "failed" | "skipped" | "missed";
-/** `count`: how many times were missed. `wanted`: the command that ended it. */
-export type Run = { id: number; planned: number; byHand: boolean; state: RunState; ms: number | null; session: string | null; note: string; count: number; wanted: Allowed | null };
+export type RunState = "working" | "nothing_new" | "news" | "needs_you" | "failed" | "skipped" | "missed" | "refused";
+/** `count`: how many times were missed, or how many events were refused. `wanted`: the command that ended it. `about`: the event that started it. */
+export type Run = { id: number; planned: number; byHand: boolean; state: RunState; ms: number | null; session: string | null; note: string; count: number; wanted: Allowed | null; about?: string | null };
+/** What ADE knows about the events of a schedule. `address` and `hasKey` are for requests. */
+export type Events = { lookedAt: number | null; problem: string | null; address: string | null; hasKey: boolean; waiting: number };
 /** `agent`: its id on this server. `last`: the last run with a result. `week`: of the last 7 days. */
-export type Scheduled = Schedule & { id: string; agent: string | null; paused: "you" | "failures" | "ended" | null; next: number | null; last: Run | null; working: boolean; week: { runs: number; quiet: number; ms: number } };
+export type Scheduled = Schedule & { id: string; agent: string | null; paused: "you" | "failures" | "ended" | null; next: number | null; last: Run | null; working: boolean; week: { runs: number; quiet: number; ms: number }; events?: Events | null };
 /** `checkedAt`: when the timer looked at the clock last. Null when it has nothing to do. */
 export type Schedules = { checkedAt: number | null; now: number; schedules: Scheduled[] };
 /** A session with text that other people wrote. */
@@ -930,8 +937,8 @@ export type NewChange = { project: string; from: string; to: string; title: stri
 export type NewComment = { project: string; kind: CodeItem["kind"]; number: number; thread: string | null; text: string };
 /** An issue or a request, wherever it is. */
 export type CodeRef = { app: CodeHostKind; address: string; project: string; kind: CodeItem["kind"]; number: number };
-/** What other people wrote, as the agent gets it. Each part is the item itself or one comment. See docs/issues.md. */
-export type Outside = { item: CodeRef; parts: { id?: string | null; title: string; text: string }[] };
+/** What other people wrote, as the agent gets it. Each part is the item itself or one comment. Without an item, a program sent it. See docs/issues.md. */
+export type Outside = { item: CodeRef | null; parts: { id?: string | null; title: string; text: string }[] };
 /** What the user saw before a push. `seen` and `more` are of the commits. */
 export type SeenPush = { commit: string; branch: string; into: string; url: string; seen: string[]; more: number };
 /** What a push of the session's branch would do. */

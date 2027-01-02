@@ -51,7 +51,7 @@ The agent can't tell a task from a text that only looks like one. So the rules o
 
 ```ts
 type CodeRef = { app: "github" | "gitlab"; address: string; project: string; kind: "issue" | "change"; number: number }
-type Outside = { item: CodeRef; parts: { id?: string; title: string; text: string }[] }   // each part is the item itself, the checks that failed, or one comment with its id
+type Outside = { item: CodeRef | null; parts: { id?: string; title: string; text: string }[] }   // each part is the item itself, the checks that failed, or one comment with its id. Without an item, a program sent it: see schedules.md
 ```
 
 1. The app makes the parts. It takes out HTML comments and characters that nobody sees, and counts them. At most 50 parts and 64 KiB together. What doesn't fit is cut, and the app says so.

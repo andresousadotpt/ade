@@ -137,6 +137,34 @@ pub struct Check {
     pub file: Option<String>,
 }
 
+/// A comment from the list of a whole project.
+pub struct New {
+    /// Later ones have a higher one.
+    pub id: u64,
+    pub comment: Comment,
+    pub kind: ItemKind,
+    pub number: u64,
+}
+
+/// A run of checks that failed, on any branch.
+pub struct FailedRun {
+    /// Another one when it runs again.
+    pub id: String,
+    /// What the code host calls such a run.
+    pub what: &'static str,
+    pub name: Option<String>,
+    pub title: Option<String>,
+    pub branch: String,
+    pub commit: String,
+    pub url: Option<String>,
+    pub by: String,
+    /// Of code from another project.
+    pub fork: bool,
+    /// Nobody from outside can have started it.
+    pub by_member: bool,
+    pub at: i64,
+}
+
 /// What a pull request or merge request is made of.
 #[derive(Deserialize)]
 pub struct NewChange {

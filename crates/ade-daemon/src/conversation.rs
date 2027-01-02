@@ -218,7 +218,8 @@ pub struct Conversation {
     /// that a link uses.
     from_link: Option<FromLink>,
     /// A text that other people wrote comes with the next commit, and belongs to this.
-    guard: Option<CodeRef>,
+    /// What it belongs to can be unknown.
+    guard: Option<Option<CodeRef>>,
     /// The session that this one is the side chat of.
     main: Option<String>,
     /// What was said there since the last question. It goes with the next one.
@@ -1100,7 +1101,7 @@ impl Conversation {
             self.sends = self.agent.is_some();
             work.stage = self.sends.then_some(Stage::Sends);
         }
-        (work.guard, work.item) = (self.guard.is_some(), self.guard.take());
+        (work.guard, work.item) = (self.guard.is_some(), self.guard.take().flatten());
         let saved = self
             .agents
             .store

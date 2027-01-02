@@ -72,7 +72,10 @@ pub async fn take(app: &App, id: &str, news: News) -> Result<(), Failure> {
         return Ok(());
     };
     outside.check().map_err(bad)?;
-    let text = words(outside.item.app, news.comments, news.checks, news.conflicts);
+    let Some(app_of) = outside.item.as_ref().map(|item| item.app) else {
+        return Err(bad("ADE doesn't know this request".to_owned()));
+    };
+    let text = words(app_of, news.comments, news.checks, news.conflicts);
     let said = Said {
         text,
         from: Some(Author::Ade),

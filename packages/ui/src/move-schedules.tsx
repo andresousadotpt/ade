@@ -3,7 +3,7 @@ import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AgentIcon } from "./agent-icon.tsx";
 import { nameWithKey } from "./backup-names.ts";
 import { client, useServers } from "./core.ts";
-import { firstFit, movedSchedule, taskWords, type Fit, type Fits } from "./cut-off-words.ts";
+import { firstFit, movedSchedule, staysWords, taskWords, type Fit, type Fits } from "./cut-off-words.ts";
 import { Dialog } from "./dialog.tsx";
 import { Icon } from "./icons.tsx";
 import { Menu } from "./menu.tsx";
@@ -31,6 +31,12 @@ function useFits(schedules: readonly Scheduled[], servers: readonly Server[], lo
     for (const { one, key, pair } of pairs) {
       if (asked.current.has(pair)) continue;
       asked.current.add(pair);
+      // The sign-in stays where it is.
+      const stays = staysWords(one);
+      if (stays !== undefined) {
+        put(one.id, key, { missing: [stays], folder: null, agent: null });
+        continue;
+      }
       client.at(key).checkSetup(movedSchedule(one, lost).setup).then(
         ({ missing, folder, agent }) => put(one.id, key, { missing: missing.map((gap) => gap.words), folder, agent }),
         (error: unknown) => put(one.id, key, { missing: [words(error)], folder: null, agent: null }));
@@ -209,6 +215,7 @@ function MoveRow({ one, servers, nameOf, lost, target, fit, none, disabled, pick
         {!lost && setup.apps?.length !== 0 && <small data-testid="move-apps">Uses {appWords(setup)}</small>}
         {!lost && setup.permission === "edits" && <small data-testid="move-edits">Edits files in its copy without asking</small>}
         {!lost && commands.length > 0 && <small data-testid="move-commands">Runs without asking: {commands.map(({ command, names }) => <code key={JSON.stringify([command, names])} className="code-order">{shown(command)}{names.length > 0 && ` with ${names.map(shown).join(", ")}`}</code>)}</small>}
+        {one.when.kind === "request" && <small data-testid="move-request">There it has another address, and needs a new key</small>}
         {(gaps.length > 0 || (target === null && none)) && <small className="warning" data-testid="move-gaps">{gaps.length > 0 ? shown(gaps.join(". ")) : shown(none!)}</small>}
       </div>
       <Menu testId="move-to" label={`Where ${shown(one.name)} goes`} className="secondary" disabled={disabled} end button={<span className="cut">{server ? nameOf(server) : "Don't move"}</span>}>

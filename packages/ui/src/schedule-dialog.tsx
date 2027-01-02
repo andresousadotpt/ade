@@ -1,4 +1,4 @@
-import type { Allowed, FoundSetup, SavedSetup, Schedule, Server, Setup, Times } from "@ade/client";
+import type { Allowed, FoundSetup, SavedSetup, Schedule, Server, Setup, StartsWhen } from "@ade/client";
 import { useEffect, useState, type FormEvent, type ReactNode } from "react";
 import { client, serverByKey } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
@@ -6,7 +6,9 @@ import { Icon } from "./icons.tsx";
 import { checkKeys } from "./key-check.ts";
 import { Menu } from "./menu.tsx";
 import { shown, words } from "./page.tsx";
-import { appsWords, DAYS, endWords, EVERY, LIMITS, many, momentWords } from "./schedule-words.ts";
+import { Choice } from "./schedule-choice.tsx";
+import { AskNote, isWhole, newNews, NewsFields, RequestNote } from "./schedule-event.tsx";
+import { appsWords, DAYS, endWords, EVERY, isEvent, LIMITS, many, momentWords } from "./schedule-words.ts";
 import { serverName } from "./server-words.ts";
 import { Gaps, PERMISSIONS } from "./setup-menus.tsx";
 import { aboutSetup, useSetups } from "./setups.ts";
@@ -19,27 +21,13 @@ const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 const ENDS = [["In 30 days", 30], ["In 90 days", 90], ["In a year", 365], ["Never", null]] as const;
 const two = (n: number) => String(n).padStart(2, "0");
 type Part = Omit<Schedule, "setup" | "name">;
+const KINDS = [["days", "On days"], ["hours", "Every few hours"], ["news", "At GitHub or GitLab"], ["request", "On a request"]] as const;
+const startOf = (kind: StartsWhen["kind"]): StartsWhen => ({ days: NEW.when, hours: { kind: "hours", every: 2, minute: 0 } as const, news: newNews(), request: { kind: "request" } as const })[kind];
 const NEW: Part = { when: { kind: "days", days: [0, 1, 2, 3, 4], at: "07:00" }, zone: HERE, missed: "skip", commands: [], minutes: 30, dayRuns: 24, dayMinutes: 60, ends: null };
 
 /** The setup as the schedule keeps it. */
 const plain = ({ name, server, project, agent, options, model, worktree, permission, text, apps, variables }: Setup): Setup => ({ name, server, project, agent, options, model, worktree, permission, text, apps, variables });
 
-function Choice<T extends string | number | null>({ testId, label, text, options, value, pick, disabled }: { testId: string; label: string; text: string; options: readonly { value: T; name: string; about?: string }[]; value: T | undefined; pick: (value: T) => void; disabled: boolean }) {
-  return (
-    <Menu testId={testId} className="value-field choice-field schedule-choice" disabled={disabled} button={<><span className="cut">{text}</span><Icon name="down" size={14} /></>}>
-      {(close) => (
-        <div role="menu" aria-label={label} className="menu-items">
-          {options.map((option) => (
-            <button key={String(option.value)} type="button" role="menuitemradio" aria-checked={option.value === value} data-testid={`${testId}-choice`} data-name={option.name} onClick={() => { close(); pick(option.value); }}>
-              <span>{shown(option.name)}{option.about && <small>{option.about}</small>}</span>
-              {option.value === value && <Icon name="check" />}
-            </button>
-          ))}
-        </div>
-      )}
-    </Menu>
-  );
-}
 const Field = ({ name, children }: { name: string; children: ReactNode }) => <div className="schedule-field"><span>{name}</span>{children}</div>;
 
 /** What the setup is on that server, and the secrets that a run there can ask for. */
@@ -64,11 +52,11 @@ function useFound(server: string | undefined, setup: Setup | undefined, turn: nu
 }
 
 /** The next times, from the server that will use them. */
-function useNext(server: string | undefined, when: Times, zone: string): { next?: number[]; problem?: string } {
+function useNext(server: string | undefined, when: StartsWhen, zone: string): { next?: number[]; problem?: string } {
   const key = `${server} ${JSON.stringify([when, zone])}`;
   const [known, setKnown] = useState<{ key: string; next?: number[]; problem?: string }>();
   useEffect(() => {
-    if (server === undefined) return;
+    if (server === undefined || isEvent(when)) return;
     let on = true;
     client.at(server).nextTimes(when, zone).then((next) => on && setKnown({ key, next }), (error: unknown) => on && setKnown({ key, problem: words(error) }));
     return () => void (on = false);
@@ -116,11 +104,12 @@ export function ScheduleDialog({ at, servers, first, close, saved }: {
   const save = (event: FormEvent) => {
     event.preventDefault();
     if (busy || !setup || key === undefined) return;
-    const commands = part.commands.filter(({ command }) => command.trim() !== "");
+    const { when } = part;
+    const commands = isEvent(when) ? [] : part.commands.filter(({ command }) => command.trim() !== "");
     setProblem("");
     setStep("saving");
     checkKeys(commands.map(({ command }) => command), { folder: found?.folder ?? setup.project.path, server: key }, shown(setup.project.name), (clean) => {
-      const schedule: Schedule = { ...part, name: name.trim(), setup, commands: commands.map((one) => ({ ...one, command: clean(one.command) })) };
+      const schedule: Schedule = { ...part, when: when.kind === "news" ? { ...when, project: when.project.trim() } : when, name: name.trim(), setup, commands: commands.map((one) => ({ ...one, command: clean(one.command) })) };
       client.at(key).saveSchedule(old?.id ?? null, schedule).then((id) => saved(key, id)).catch(fail);
     }, () => setStep(undefined));
   };
@@ -134,7 +123,7 @@ export function ScheduleDialog({ at, servers, first, close, saved }: {
   const gaps = unfound !== undefined ? [{ what: "server" as const, words: unfound }] : (found?.missing ?? []);
   const nobody = setups?.length === 0 && !old;
   return (
-    <Dialog name="schedule-form" wide title={old ? "Edit this schedule" : "New schedule"} about="Starts a saved setup at set times, also when this app is closed" close={() => { if (!busy) close(); }}>
+    <Dialog name="schedule-form" wide title={old ? "Edit this schedule" : "New schedule"} about="Starts a saved setup at set times or when something happens, also when this app is closed" close={() => { if (!busy) close(); }}>
       {nobody ? (
         <p className="form-note" data-testid="schedule-no-setup">A schedule needs a saved setup. Open a new session, fill in the form, and choose <b>Setups</b>, <b>Save as a setup</b>.</p>
       ) : (
@@ -160,17 +149,17 @@ export function ScheduleDialog({ at, servers, first, close, saved }: {
           {setup && (
             <>
               <p className="schedule-text" data-testid="schedule-text" tabIndex={0} role="group" aria-label="The task">{shown(setup.text) || "This setup has no task."}</p>
-              <p className="form-note">{shown(setup.agent.name)}{setup.model ? `, ${shown(setup.model)}` : ""}. {setup.permission === "edits" ? "Edits files in its copy without asking" : PERMISSIONS[0]!.title}. Later changes of the setup don't count here.</p>
-              <p className="form-note" data-testid="schedule-where">Project: <b className="code-order">{shown(setup.project.name)}</b>. {appsWords(setup)}.</p>
+              <p className="form-note">{shown(setup.agent.name)}{setup.model ? `, ${shown(setup.model)}` : ""}. {setup.permission === "edits" && !isEvent(when) ? "Edits files in its copy without asking" : PERMISSIONS[0]!.title}. Later changes of the setup don't count here.</p>
+              <p className="form-note" data-testid="schedule-where">Project: <b className="code-order">{shown(setup.project.name)}</b>. {appsWords(setup, isEvent(when))}.</p>
             </>
           )}
           <Gaps gaps={gaps} again={{ title: "Try again", act: () => setTurn(turn + 1) }} />
           <label>Name<input type="text" className="value-field" data-testid="schedule-name" maxLength={80} autoComplete="off" value={name} readOnly={busy} onChange={(event) => { setNamed(true); setName(event.target.value); }} /></label>
 
           <div className="schedule-when">
-            <div className="segments" role="radiogroup" aria-label="How often">
-              {(["days", "hours"] as const).map((kind) => (
-                <label key={kind}><input type="radio" name="schedule-kind" data-testid={`schedule-${kind}`} checked={when.kind === kind} disabled={busy} onChange={() => change({ when: kind === "days" ? (NEW.when) : { kind: "hours", every: 2, minute: 0 } })} />{kind === "days" ? "On days" : "Every few hours"}</label>
+            <div className="segments" role="radiogroup" aria-label="What starts it">
+              {KINDS.map(([kind, title]) => (
+                <label key={kind}><input type="radio" name="schedule-kind" data-testid={`schedule-${kind}`} checked={when.kind === kind} disabled={busy} onChange={() => change({ when: old?.when.kind === kind ? old.when : startOf(kind) })} />{title}</label>
               ))}
             </div>
             {when.kind === "days" ? (
@@ -182,29 +171,37 @@ export function ScheduleDialog({ at, servers, first, close, saved }: {
                 </div>
                 <input type="time" className="value-field" data-testid="schedule-time" aria-label="Time" value={when.at} disabled={busy} required onChange={(event) => change({ when: { ...when, at: event.target.value } })} />
               </>
-            ) : (
+            ) : when.kind === "hours" && (
               <>
                 <Choice testId="schedule-every" label="Every" disabled={busy} value={when.every} text={when.every === 1 ? "Every hour" : `Every ${when.every} hours`} options={EVERY.map((n) => ({ value: n as number, name: n === 1 ? "Every hour" : `Every ${n} hours` }))} pick={(every) => change({ when: { ...when, every } })} />
                 <Choice testId="schedule-minute" label="Minute" disabled={busy} value={when.minute} text={`At :${two(when.minute)}`} options={[...new Set([0, 15, 30, 45, when.minute])].sort((a, b) => a - b).map((n) => ({ value: n, name: `At :${two(n)}` }))} pick={(minute) => change({ when: { ...when, minute } })} />
               </>
             )}
           </div>
-          <p className="form-note" data-testid="schedule-times" role="status">
-            {noTimes ? shown(noTimes) : next && next.length > 0 ? `Next: ${next.map((one) => momentWords(one, Date.now())).join(", ")}.` : key === undefined ? "Choose a server to see the next times." : next ? "This never happens." : "Looking"}
-            {part.zone !== HERE && ` It goes by the clock in ${shown(part.zone)}.`} {server ? serverName(server) : "The server"} has to be on. A computer that sleeps misses the time.
-          </p>
-          <Field name="After missed times">
-            <div className="segments" role="radiogroup" aria-label="After missed times">
-              {(["skip", "once"] as const).map((missed) => <label key={missed}><input type="radio" name="schedule-missed" data-testid={`schedule-missed-${missed}`} checked={part.missed === missed} disabled={busy} onChange={() => change({ missed })} />{missed === "skip" ? "Wait for the next time" : "Run once when it is back"}</label>)}
-            </div>
-          </Field>
-
-          <fieldset className="schedule-commands" disabled={busy}>
-            <legend>Commands without asking</legend>
-            {part.commands.map((one, i) => <CommandRow key={i} one={one} secrets={secrets ?? []} set={(next) => change({ commands: next ? part.commands.map((old, n) => (n === i ? next : old)) : part.commands.filter((_, n) => n !== i) })} />)}
-            <button type="button" className="quiet-button with-icon" data-testid="schedule-add-command" onClick={() => change({ commands: [...part.commands, { command: "", names: [] }] })}><Icon name="plus" size={14} />Add a command</button>
-            <p className="form-note">Exactly these words. Everything else that the agent would ask ends the run as <b>Needs you</b>. It never waits, and nothing says yes for you. An agent that can change files can make a command do anything, also with its secrets.</p>
-          </fieldset>
+          {isEvent(when) ? (
+            <>
+              {when.kind === "news" ? <NewsFields when={when} server={server} setup={setup} disabled={busy} set={(when) => change({ when })} /> : <RequestNote server={server} />}
+              <AskNote />
+            </>
+          ) : (
+            <>
+              <p className="form-note" data-testid="schedule-times" role="status">
+                {noTimes ? shown(noTimes) : next && next.length > 0 ? `Next: ${next.map((one) => momentWords(one, Date.now())).join(", ")}.` : key === undefined ? "Choose a server to see the next times." : next ? "This never happens." : "Looking"}
+                {part.zone !== HERE && ` It goes by the clock in ${shown(part.zone)}.`} {server ? serverName(server) : "The server"} has to be on. A computer that sleeps misses the time.
+              </p>
+              <Field name="After missed times">
+                <div className="segments" role="radiogroup" aria-label="After missed times">
+                  {(["skip", "once"] as const).map((missed) => <label key={missed}><input type="radio" name="schedule-missed" data-testid={`schedule-missed-${missed}`} checked={part.missed === missed} disabled={busy} onChange={() => change({ missed })} />{missed === "skip" ? "Wait for the next time" : "Run once when it is back"}</label>)}
+                </div>
+              </Field>
+              <fieldset className="schedule-commands" disabled={busy}>
+                <legend>Commands without asking</legend>
+                {part.commands.map((one, i) => <CommandRow key={i} one={one} secrets={secrets ?? []} set={(next) => change({ commands: next ? part.commands.map((old, n) => (n === i ? next : old)) : part.commands.filter((_, n) => n !== i) })} />)}
+                <button type="button" className="quiet-button with-icon" data-testid="schedule-add-command" onClick={() => change({ commands: [...part.commands, { command: "", names: [] }] })}><Icon name="plus" size={14} />Add a command</button>
+                <p className="form-note">Exactly these words. Everything else that the agent would ask ends the run as <b>Needs you</b>. It never waits, and nothing says yes for you. An agent that can change files can make a command do anything, also with its secrets.</p>
+              </fieldset>
+            </>
+          )}
 
           <fieldset className="schedule-limits-form" disabled={busy}>
             <legend>Limits</legend>
@@ -218,12 +215,12 @@ export function ScheduleDialog({ at, servers, first, close, saved }: {
               />
             </Field>
           </fieldset>
-          <p className="form-note">ADE doesn't know how much of your plan the agent has left. After 3 runs in a row that failed or needed you, the schedule pauses.{old?.working && " The run that works now keeps what it began with."}</p>
+          <p className="form-note">ADE doesn't know how much of your plan the agent has left. After 3 runs in a row that failed{isEvent(when) ? "" : " or needed you"}, the schedule pauses.{old?.working && " The run that works now keeps what it began with."}</p>
           <p className="dialog-error" role="alert" data-testid="schedule-form-problem">{shown(problem)}</p>
           <div className="dialog-actions">
             {old && <button type="button" className={`secondary apart${step === "sure" ? " error" : ""}`} data-testid="schedule-remove" disabled={busy} onClick={remove}>{step === "deleting" ? "Deleting" : step === "sure" ? `Delete it and its history${old.working ? ", and stop its run" : ""}` : "Delete"}</button>}
             <button type="button" className="refuse" disabled={busy} onClick={close}>Cancel</button>
-            <button type="submit" className="primary" data-testid="schedule-save" disabled={busy || !setup || key === undefined || name.trim() === "" || gaps.length > 0}>{step === "saving" ? "Saving" : "Save"}</button>
+            <button type="submit" className="primary" data-testid="schedule-save" disabled={busy || !setup || key === undefined || name.trim() === "" || gaps.length > 0 || !isWhole(when)}>{step === "saving" ? "Saving" : "Save"}</button>
           </div>
         </form>
       )}

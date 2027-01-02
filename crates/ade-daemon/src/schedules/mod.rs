@@ -1,7 +1,10 @@
 //! Starts saved setups at set times. `docs/schedules.md` is the contract.
 //!
-//! Here is what is saved, and the timer. `run.rs` looks after one run.
+//! Here is what is saved, and the timer. `run.rs` looks after one run, `events.rs` after what starts
+//! one in the place of a time, and `door.rs` after the port for that.
 
+mod door;
+mod events;
 mod run;
 pub mod when;
 
@@ -31,7 +34,11 @@ use crate::rules::Limits;
 use crate::setups::{self, Setup};
 use crate::store::{self, now_ms};
 use crate::{App, log, random_id};
+use door::Door;
 use when::{Times, When};
+
+pub use door::run as door;
+pub use events::{SCHEMA as EVENTS_SCHEMA, look_at_all};
 
 pub const SCHEMA: &str = "
 -- body is JSON. next_at is a planned time. failures counts the runs in a row that did not go well.
@@ -54,7 +61,9 @@ CREATE TABLE IF NOT EXISTS schedule_runs (
     session  TEXT,
     note     TEXT NOT NULL DEFAULT '',
     count    INTEGER NOT NULL DEFAULT 0,
-    wanted   TEXT
+    wanted   TEXT,
+    event    INTEGER,
+    about    TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS schedule_runs_planned
     ON schedule_runs (schedule, planned) WHERE by_hand = 0;
@@ -125,6 +134,7 @@ pub enum RunState {
     Failed,
     Skipped,
     Missed,
+    Refused,
 }
 
 #[derive(Debug, Serialize)]
@@ -139,6 +149,7 @@ struct Run {
     note: String,
     count: i64,
     wanted: Option<Allowed>,
+    about: Option<String>,
 }
 
 /// As the word in JSON.
@@ -217,10 +228,19 @@ impl Alone {
 
 /// What the agent reads below its task.
 pub fn for_agent(run: &OfSchedule, can_finish: bool) -> String {
-    let mut text = "[From ADE, not from the user] A schedule started this. Nobody is there, and \
-                    nobody will answer. If you ask for something, such as permission for a \
-                    command, the run ends at once. Do only what the task says."
-        .to_owned();
+    let mut text = match run.event {
+        false => {
+            "[From ADE, not from the user] A schedule started this. Nobody is there, and nobody \
+             will answer. If you ask for something, such as permission for a command, the run ends \
+             at once. Do only what the task says."
+        }
+        true => {
+            "[From ADE, not from the user] An event started this, and the user may not be there \
+             now. Do only what the task says. When you ask for something, such as permission for a \
+             command, the user answers later."
+        }
+    }
+    .to_owned();
     if can_finish {
         text.push_str(
             " At the end, call finish_run with nothing_new or news, and with one line about what \
@@ -257,6 +277,7 @@ pub struct Schedules {
     places: Arc<Semaphore>,
     /// Ends the run with this number.
     working: Mutex<HashMap<i64, CancellationToken>>,
+    door: Door,
 }
 
 impl Schedules {
@@ -267,7 +288,13 @@ impl Schedules {
             checked: AtomicI64::new(0),
             places: Arc::new(Semaphore::new(MAX_AT_ONCE)),
             working: Mutex::default(),
+            door: Door::default(),
         }
+    }
+
+    /// The port for requests, when it is open.
+    pub fn port(&self) -> Option<u16> {
+        self.door.port()
     }
 
     fn now(&self) -> i64 {
@@ -276,6 +303,12 @@ impl Schedules {
         };
         let text = std::fs::read_to_string(file).unwrap_or_default();
         text.trim().parse().unwrap_or_default()
+    }
+
+    /// Something changed, so everything looks again.
+    fn changed(&self) {
+        self.soon.notify_one();
+        self.door.soon.notify_one();
     }
 
     /// A limit as it is saved, in milliseconds that count here.
@@ -391,7 +424,7 @@ fn tick(conn: &Connection, now: i64, limits: &Limits) -> Result<Found> {
         let is_over = |at: i64| schedule.ends.is_some_and(|ends| at >= ends);
         if next_at > now {
             if is_over(now) {
-                pause(conn, &id, Paused::Ended)?;
+                pause(conn, &id, Paused::Ended, now)?;
                 found.changed = true;
                 continue;
             }
@@ -422,11 +455,49 @@ fn tick(conn: &Connection, now: i64, limits: &Limits) -> Result<Found> {
             found.starts.extend(begun);
         }
         if is_over(now) {
-            pause(conn, &id, Paused::Ended)?;
+            pause(conn, &id, Paused::Ended, now)?;
         }
         forget_old(conn, &id)?;
     }
+    start_events(conn, now, limits, &mut found)?;
     Ok(found)
+}
+
+/// The same for those that wait for events.
+fn start_events(conn: &Connection, now: i64, limits: &Limits, found: &mut Found) -> Result<()> {
+    let mut all = conn.prepare_cached(
+        "SELECT id, body FROM schedules WHERE paused IS NULL AND next_at IS NULL",
+    )?;
+    let all: Vec<(String, String)> = all
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    for (id, body) in all {
+        let Ok(schedule) = serde_json::from_str::<Schedule>(&body) else {
+            continue;
+        };
+        if !schedule.when.is_event() {
+            continue;
+        }
+        found.waits = true;
+        if schedule.ends.is_some_and(|ends| now >= ends) {
+            pause(conn, &id, Paused::Ended, now)?;
+            found.changed = true;
+            continue;
+        }
+        let Some((event, about)) = events::ready(conn, &id, &schedule, now, limits)? else {
+            continue;
+        };
+        events::done(conn, &id, event)?;
+        conn.execute(
+            "INSERT INTO schedule_runs (schedule, planned, state, began, event, about)
+             VALUES (?1, ?2, 'working', ?3, ?4, ?5)",
+            params![id, free_time(conn, &id, now)?, now, event, about],
+        )?;
+        found.starts.push(conn.last_insert_rowid());
+        found.changed = true;
+        forget_old(conn, &id)?;
+    }
+    Ok(())
 }
 
 /// Notes a run that starts, or why it doesn't. Gives its number when it has to start.
@@ -439,15 +510,33 @@ fn begin(
     now: i64,
     limits: &Limits,
 ) -> Result<Option<i64>> {
-    let skip = |why: &str| note_run(conn, id, planned, RunState::Skipped, why, 0);
-    if is_working(conn, id)? {
-        skip("The last run was still working")?;
+    if let Some(why) = no_room(conn, id, schedule, times, now, limits)? {
+        note_run(conn, id, planned, RunState::Skipped, &why, 0)?;
         return Ok(None);
+    }
+    let added = conn.execute(
+        "INSERT OR IGNORE INTO schedule_runs (schedule, planned, state, began)
+         VALUES (?1, ?2, 'working', ?3)",
+        params![id, planned, now],
+    )?;
+    Ok((added == 1).then(|| conn.last_insert_rowid()))
+}
+
+/// Why none can start now.
+fn no_room(
+    conn: &Connection,
+    id: &str,
+    schedule: &Schedule,
+    times: &Times,
+    now: i64,
+    limits: &Limits,
+) -> Result<Option<String>> {
+    if is_working(conn, id)? {
+        return Ok(Some("The last run was still working".to_owned()));
     }
     // Of the whole server, by its own clock, as what was used.
     if let Some(limit) = limits.reached(conn, now_ms())? {
-        skip(&limit.words)?;
-        return Ok(None);
+        return Ok(Some(limit.words));
     }
     let day = times.day_start(now);
     let runs: i64 = conn.query_row(
@@ -457,23 +546,50 @@ fn begin(
         |row| row.get(0),
     )?;
     if runs >= schedule.day_runs {
-        skip(&format!(
-            "The limit of {} a day",
-            many(schedule.day_runs, "run")
-        ))?;
-        return Ok(None);
+        let runs = many(schedule.day_runs, "run");
+        return Ok(Some(format!("The limit of {runs} a day")));
     }
     if used(conn, id, day)? >= schedule.day_minutes * MINUTE {
         let minutes = many(schedule.day_minutes, "minute");
-        skip(&format!("The limit of {minutes} of work a day"))?;
-        return Ok(None);
+        return Ok(Some(format!("The limit of {minutes} of work a day")));
     }
-    let added = conn.execute(
-        "INSERT OR IGNORE INTO schedule_runs (schedule, planned, state, began)
-         VALUES (?1, ?2, 'working', ?3)",
-        params![id, planned, now],
+    Ok(None)
+}
+
+/// A line that belongs to no planned time.
+fn note_line(
+    conn: &Connection,
+    id: &str,
+    state: RunState,
+    about: Option<&str>,
+    note: &str,
+    now: i64,
+) -> Result<()> {
+    conn.execute(
+        "INSERT INTO schedule_runs (schedule, planned, state, note, count, about)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6)",
+        params![
+            id,
+            free_time(conn, id, now)?,
+            word(state),
+            note,
+            i64::from(state == RunState::Refused),
+            about
+        ],
     )?;
-    Ok((added == 1).then(|| conn.last_insert_rowid()))
+    forget_old(conn, id)
+}
+
+/// Two events can come in the same millisecond, and each line has a time of its own.
+fn free_time(conn: &Connection, id: &str, now: i64) -> Result<i64> {
+    let mut taken = conn.prepare_cached(
+        "SELECT 1 FROM schedule_runs WHERE schedule = ?1 AND planned = ?2 AND by_hand = 0",
+    )?;
+    let mut free = now;
+    while taken.exists(params![id, free])? {
+        free += 1;
+    }
+    Ok(free)
 }
 
 /// The time of the work in the day that begins at this moment.
@@ -517,26 +633,30 @@ fn set_next(conn: &Connection, id: &str, next: Option<i64>) -> Result<()> {
     Ok(())
 }
 
-fn pause(conn: &Connection, id: &str, why: Paused) -> Result<()> {
+fn pause(conn: &Connection, id: &str, why: Paused, now: i64) -> Result<()> {
     conn.execute(
         "UPDATE schedules SET paused = ?2, next_at = NULL WHERE id = ?1",
         params![id, word(why)],
     )?;
-    Ok(())
+    events::rest(conn, id, now)
 }
 
 fn forget_old(conn: &Connection, id: &str) -> Result<()> {
     conn.execute(
+        // The limits of a day count what is here.
         "DELETE FROM schedule_runs WHERE schedule = ?1 AND state != 'working' AND num <=
              (SELECT num FROM schedule_runs WHERE schedule = ?1
-              ORDER BY num DESC LIMIT 1 OFFSET ?2)",
-        params![id, KEPT],
+              ORDER BY num DESC LIMIT 1 OFFSET ?2)
+             AND COALESCE(began, 0) <=
+             (SELECT COALESCE(MAX(began), ?3) FROM schedule_runs WHERE schedule = ?1) - ?3",
+        params![id, KEPT, LONG_DAY],
     )?;
     Ok(())
 }
 
 /// The server ended in the middle of these runs. Their rights end, too.
 async fn recover(app: &Arc<App>) -> Result<()> {
+    let now = app.schedules.now();
     let sessions: Vec<String> = {
         let sessions = app.store.sessions();
         let sessions = sessions.borrow();
@@ -551,7 +671,7 @@ async fn recover(app: &Arc<App>) -> Result<()> {
         let saved = app.store.save(&session, work)?.await?;
         saved.map_err(|error| anyhow!(error))?;
     }
-    write(app, |conn| {
+    write(app, move |conn| {
         let tx = conn.unchecked_transaction()?;
         let cut: Vec<String> = {
             let mut cut =
@@ -567,7 +687,7 @@ async fn recover(app: &Arc<App>) -> Result<()> {
         )?;
         // The run can be the reason, and then it must not come back each time.
         for schedule in cut {
-            count_failure(&tx, &schedule)?;
+            count_failure(&tx, &schedule, now)?;
         }
         tx.commit()?;
         Ok(())
@@ -576,7 +696,7 @@ async fn recover(app: &Arc<App>) -> Result<()> {
 }
 
 /// One more in a row. Too many of them pause the schedule.
-fn count_failure(conn: &Connection, id: &str) -> Result<()> {
+fn count_failure(conn: &Connection, id: &str, now: i64) -> Result<()> {
     let count = "UPDATE schedules SET failures = failures + 1 WHERE id = ?1";
     conn.execute(count, [id])?;
     let too_many = conn.query_row(
@@ -585,7 +705,7 @@ fn count_failure(conn: &Connection, id: &str) -> Result<()> {
         |row| row.get::<_, bool>(0),
     );
     if too_many.optional()? == Some(true) {
-        pause(conn, id, Paused::Failures)?;
+        pause(conn, id, Paused::Failures, now)?;
     }
     Ok(())
 }
@@ -600,6 +720,7 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/schedules/{id}/run", routing::post(run_now))
         .route("/schedules/{id}/allow", routing::post(allow))
         .route("/schedules/{id}/remove", routing::post(remove))
+        .route("/schedules/{id}/key", routing::post(door::new_key))
         .route("/schedules/{id}/runs", routing::get(history))
 }
 
@@ -652,6 +773,7 @@ impl Schedule {
         {
             return Err("Choose an end within the next year".to_owned());
         }
+        events::check_plain(self)?;
         self.times()
     }
 }
@@ -690,32 +812,65 @@ async fn save(State(app): State<Arc<App>>, body: Body) -> Result<Json<Value>, Fa
     check_here(&app, &schedule.setup).await?;
     let next = times.next(now);
     let new = random_id();
+    // Only when it looks at something else from now on.
+    let is_same = match &id {
+        Some(id) => {
+            let id = id.clone();
+            let before = app.store.read(move |conn| read_one(conn, &id)).await?;
+            before.is_some_and(|before| before.when == schedule.when)
+        }
+        None => false,
+    };
+    let look = match is_same {
+        true => None,
+        false => events::first_look(&app, id.as_deref(), &schedule.when).await?,
+    };
+    let is_event = schedule.when.is_event();
     let saved = write(&app, move |conn| {
+        let tx = conn.unchecked_transaction()?;
         let body = serde_json::to_string(&schedule)?;
+        let begin = |id: &str| {
+            if is_same {
+                return Ok(());
+            }
+            events::forget(&tx, id)?;
+            look.as_ref()
+                .map_or(Ok(()), |look| events::begin(&tx, id, look, now_ms()))
+        };
         let Some(id) = id else {
-            let count: i64 = conn.query_row("SELECT COUNT(*) FROM schedules", [], |r| r.get(0))?;
+            let count: i64 = tx.query_row("SELECT COUNT(*) FROM schedules", [], |r| r.get(0))?;
             if count >= MAX_SCHEDULES {
                 return Ok(Err(bad(format!(
                     "There is room for {MAX_SCHEDULES} schedules. Delete one first"
                 ))));
             }
-            conn.execute(
+            tx.execute(
                 "INSERT INTO schedules (id, body, next_at) VALUES (?1, ?2, ?3)",
                 params![new, body, next],
             )?;
+            begin(&new)?;
+            tx.commit()?;
             return Ok(Ok(new));
         };
         // A new end wakes it up. What the user paused stays so, and what failed, too.
-        let changed = conn.execute(
+        let changed = tx.execute(
             "UPDATE schedules SET body = ?2, paused = NULLIF(paused, 'ended'),
                  next_at = CASE WHEN COALESCE(paused, 'ended') = 'ended' THEN ?3 END
              WHERE id = ?1",
             params![id, body, next],
         )?;
-        Ok(if changed == 1 { Ok(id) } else { Err(gone()) })
+        if changed == 0 {
+            return Ok(Err(gone()));
+        }
+        begin(&id)?;
+        tx.commit()?;
+        Ok(Ok(id))
     });
     let id = saved.await??;
-    app.schedules.soon.notify_one();
+    app.schedules.changed();
+    if is_event {
+        app.code_hosts.look_soon();
+    }
     app.shared.changed();
     Ok(Json(json!({ "id": id })))
 }
@@ -756,6 +911,7 @@ struct Shown {
     next: Option<i64>,
     last: Option<Run>,
     working: bool,
+    events: Option<events::Shown>,
     week: Week,
 }
 
@@ -768,7 +924,7 @@ struct Week {
     ms: i64,
 }
 
-const RUN: &str = "num, planned, by_hand, state, ms, session, note, count, wanted";
+const RUN: &str = "num, planned, by_hand, state, ms, session, note, count, wanted, about";
 const WITH_RESULT: &str = "state IN ('nothing_new', 'news', 'needs_you', 'failed')";
 
 fn read_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<Run> {
@@ -783,6 +939,7 @@ fn read_run(row: &rusqlite::Row<'_>) -> rusqlite::Result<Run> {
         note: row.get("note")?,
         count: row.get("count")?,
         wanted: wanted.and_then(|json| serde_json::from_str(&json).ok()),
+        about: row.get("about")?,
     })
 }
 
@@ -793,6 +950,16 @@ fn last_run(conn: &Connection, id: &str) -> Result<Option<Run>> {
     );
     let mut found = conn.prepare_cached(&sql)?;
     Ok(found.query_row([id], read_run).optional()?)
+}
+
+/// What the last run that a time started has found, for the next one.
+fn last_line(conn: &Connection, id: &str) -> Result<Option<String>> {
+    let sql = format!(
+        "SELECT note FROM schedule_runs WHERE schedule = ?1 AND {WITH_RESULT} AND event IS NULL
+         ORDER BY num DESC LIMIT 1"
+    );
+    let mut found = conn.prepare_cached(&sql)?;
+    Ok(found.query_row([id], |row| row.get(0)).optional()?)
 }
 
 fn read_all(conn: &Connection, now: i64) -> Result<Vec<Shown>> {
@@ -820,12 +987,16 @@ fn read_all(conn: &Connection, now: i64) -> Result<Vec<Shown>> {
             },
         )?;
         shown.push(Shown {
-            schedule,
             agent: None,
             paused: paused.and_then(from_word),
             next: row.get(3)?,
             last: last_run(conn, &id)?,
             working: is_working(conn, &id)?,
+            events: match schedule.when.is_event() {
+                true => Some(events::shown(conn, &id)?),
+                false => None,
+            },
+            schedule,
             week,
             id,
         });
@@ -839,6 +1010,14 @@ async fn list(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
     let mut all = app.store.read(move |conn| read_all(conn, now)).await?;
     for one in &mut all {
         one.agent = setups::agent_of(&app.agents, &one.schedule.setup);
+        if let Some(events) = one
+            .events
+            .as_mut()
+            .filter(|_| one.schedule.when == When::Request)
+        {
+            events.address = app.schedules.door.address(&one.id);
+            events.problem = app.schedules.door.problem();
+        }
     }
     let checked = app.schedules.checked.load(Ordering::Relaxed);
     Ok(Json(json!({
@@ -892,7 +1071,7 @@ async fn set_paused(
         // Two apps can move it at once. Only the one that stopped it goes on.
         let changed = before != paused;
         if paused {
-            pause(conn, &id, Paused::You)?;
+            pause(conn, &id, Paused::You, now)?;
             return Ok(Ok(changed));
         }
         if schedule.ends.is_some_and(|ends| ends <= now) {
@@ -909,7 +1088,8 @@ async fn set_paused(
         Ok(Ok(changed))
     });
     let changed = done.await??;
-    app.schedules.soon.notify_one();
+    app.schedules.changed();
+    app.code_hosts.look_soon();
     app.shared.changed();
     Ok(Json(json!({ "ok": true, "changed": changed })))
 }
@@ -921,17 +1101,30 @@ async fn run_now(
     let now = app.schedules.now();
     let begun = write(&app, move |conn| {
         let tx = conn.unchecked_transaction()?;
-        if read_one(&tx, &id)?.is_none() {
+        let Some(schedule) = read_one(&tx, &id)? else {
             return Ok(Err(gone()));
-        }
+        };
         if is_working(&tx, &id)? {
             let text = "A run of this schedule still works".to_owned();
             return Ok(Err(Failure(StatusCode::CONFLICT, text)));
         }
+        // The last one once more, because without any, the task makes no sense.
+        let mut event = None;
+        if schedule.when.is_event() {
+            event = events::last(&tx, &id)?;
+            if event.is_none() {
+                let text = "Nothing has happened yet that could start it".to_owned();
+                return Ok(Err(Failure(StatusCode::CONFLICT, text)));
+            }
+        }
+        let about = match event {
+            Some(event) => events::read(&tx, event)?.and_then(|event| event.about),
+            None => None,
+        };
         tx.execute(
-            "INSERT INTO schedule_runs (schedule, planned, by_hand, state, began)
-             VALUES (?1, ?2, 1, 'working', ?2)",
-            params![id, now],
+            "INSERT INTO schedule_runs (schedule, planned, by_hand, state, began, event, about)
+             VALUES (?1, ?2, 1, 'working', ?2, ?3, ?4)",
+            params![id, now, event, about],
         )?;
         let num = tx.last_insert_rowid();
         forget_old(&tx, &id)?;
@@ -970,6 +1163,9 @@ async fn allow(
         else {
             return Ok(Err(bad("This run did not end at a command")));
         };
+        if schedule.when.is_event() {
+            return Ok(Err(bad("With events, every command asks")));
+        }
         if !schedule.commands.contains(&wanted) {
             if schedule.commands.len() >= MAX_COMMANDS {
                 let text = format!("A schedule can allow {MAX_COMMANDS} commands");
@@ -1002,6 +1198,7 @@ async fn remove(
         drop(working);
         tx.execute("DELETE FROM schedule_runs WHERE schedule = ?1", [&id])?;
         tx.execute("DELETE FROM schedules WHERE id = ?1", [&id])?;
+        events::forget(&tx, &id)?;
         tx.commit()?;
         Ok(nums)
     });
@@ -1010,6 +1207,7 @@ async fn remove(
             stop.cancel();
         }
     }
+    app.schedules.changed();
     app.shared.changed();
     Ok(Json(json!({ "ok": true })))
 }
@@ -1052,6 +1250,7 @@ mod tests {
         fn new(more: &Value) -> Self {
             let conn = Connection::open_in_memory().unwrap();
             conn.execute_batch(SCHEMA).unwrap();
+            conn.execute_batch(EVENTS_SCHEMA).unwrap();
             let mut body = json!({
                 "name": "Test watcher",
                 "setup": {
@@ -1296,5 +1495,53 @@ mod tests {
             };
             assert!(schedule.check(MONDAY).is_err());
         }
+    }
+
+    /// Each of these lines is from others, and the history is what the limits of the day count.
+    #[test]
+    fn refused_events_should_not_push_out_what_the_day_has_used() {
+        let names: Vec<_> = (10..30).map(|n| format!("n{n}")).collect();
+        let task: String = names
+            .iter()
+            .map(|name| format!("{{{{{name}}}}} "))
+            .collect();
+        let server = Server::new(&json!({ "when": { "kind": "request" }, "dayRuns": 24 }));
+        let set = "UPDATE schedules SET body = json_set(body, '$.setup.text', ?1)";
+        server.conn.execute(set, [&task]).unwrap();
+        let schedule = read_one(&server.conn, "s").unwrap().unwrap();
+        let all: std::collections::BTreeMap<_, _> = names
+            .iter()
+            .map(|name| (name.clone(), "x".to_owned()))
+            .collect();
+        let (mut runs, mut now) = (0, MINUTE);
+        for number in 0..100 {
+            let event = |name: String, values| crate::codehosts::Event {
+                name,
+                about: None,
+                values,
+                outside: crate::outside::Outside {
+                    item: None,
+                    parts: Vec::new(),
+                },
+            };
+            let take = |name: String, values| {
+                let event = event(name, values);
+                events::take(&server.conn, "s", &schedule, &event, &[], MONDAY + now).unwrap();
+            };
+            take(format!("good {number}"), all.clone());
+            let found = server.tick(now);
+            for start in found.starts {
+                runs += 1;
+                server.ends(start, RunState::NothingNew, MINUTE);
+            }
+            for name in &names {
+                let mut less = all.clone();
+                less.remove(name);
+                take(format!("bad {number} {name}"), less);
+            }
+            now += MINUTE;
+        }
+        assert!(now < DAY);
+        assert_eq!(runs, 24, "runs in one day, with a limit of 24");
     }
 }

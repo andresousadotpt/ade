@@ -43,3 +43,9 @@
 .schedule-command-row > .form-note { grid-column: 1 / -1; }
 .schedule-limits-form { grid-template-columns: 1fr 1fr; gap: 8px 12px; }
 .dialog .schedule-command { max-height: 240px; margin: 0; padding: 10px 12px; overflow: auto; border-radius: 8px; white-space: pre-wrap; overflow-wrap: anywhere; background: var(--background); user-select: text; }
+.schedule-starts { margin-bottom: 20px; }
+.schedule-news { display: grid; grid-template-columns: 1fr 1fr; gap: 6px 12px; }
+.schedule-form .form-note code { font: 12px/18px var(--mono); }
+.schedule-once { display: flex; align-items: start; gap: 12px; padding: 8px 8px 8px 12px; border-radius: 8px; background: var(--background); }
+.schedule-once code { flex: 1; min-width: 0; font: 12.5px/24px var(--mono); overflow-wrap: anywhere; user-select: text; }
+.schedule-once button { flex: none; padding: 0 10px; }

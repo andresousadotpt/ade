@@ -5,6 +5,8 @@ use jiff::tz::TimeZone;
 use jiff::{Timestamp, ToSpan};
 use serde::{Deserialize, Serialize};
 
+use crate::codehosts::What;
+
 const EVERY: [i8; 7] = [1, 2, 3, 4, 6, 8, 12];
 /// More missed times than this are only counted up to here.
 const MAX_MISSED: usize = 1_000;
@@ -18,6 +20,16 @@ pub enum When {
     Days { days: Vec<i8>, at: String },
     /// Counted from midnight.
     Hours { every: i8, minute: i8 },
+    /// Something new in a project at GitHub or GitLab.
+    News {
+        account: String,
+        project: String,
+        what: Vec<What>,
+        /// Also from people outside the project.
+        everyone: bool,
+    },
+    /// A request to this server.
+    Request,
 }
 
 /// The times of a schedule in its zone.
@@ -37,6 +49,11 @@ pub fn zone(name: &str) -> Result<TimeZone, String> {
 }
 
 impl When {
+    /// It has no times.
+    pub fn is_event(&self) -> bool {
+        matches!(self, Self::News { .. } | Self::Request)
+    }
+
     /// An error is for the user to read.
     pub fn times(&self, zone_name: &str) -> Result<Times, String> {
         let zone = zone(zone_name)?;
@@ -67,6 +84,10 @@ impl When {
                 let at = hours.filter_map(|hour| Time::new(hour, *minute, 0, 0).ok());
                 (all.to_vec(), at.collect())
             }
+            Self::News { what, .. } if what.is_empty() => {
+                return Err("Choose what starts it".to_owned());
+            }
+            Self::News { .. } | Self::Request => (Vec::new(), Vec::new()),
         };
         Ok(Times { zone, days, at })
     }
@@ -107,6 +128,9 @@ impl Times {
 
     /// The first time after this moment.
     pub fn next(&self, after: i64) -> Option<i64> {
+        if self.at.is_empty() {
+            return None;
+        }
         // A time that was jumped over can land on the next day.
         let mut date = self.date(after)?.checked_sub(1.day()).ok()?;
         for _ in 0..=AHEAD {

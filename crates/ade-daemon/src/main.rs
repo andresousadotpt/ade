@@ -618,6 +618,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
     // Without agents, every run would fail. They wait until this computer runs agents again.
     if !app.client {
         app.tasks.spawn(schedules::run(Arc::clone(&app)));
+        app.tasks.spawn(schedules::door(Arc::clone(&app)));
     }
     app.tasks.spawn(problems::run(Arc::clone(&app)));
     // Small messages must not wait for the previous one to be confirmed.

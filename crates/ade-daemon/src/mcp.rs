@@ -779,7 +779,7 @@ async fn ask_server(app: &App, session: &str, call: OwnCall) -> Answer {
     let alone = is_alone(app, session);
     let answer = match call {
         OwnCall::Finish(_) if !has_run(app, session) => {
-            Err("No schedule waits for a result here".to_owned())
+            Err("No schedule waits for a result here. Write it in your answer".to_owned())
         }
         OwnCall::Finish(call) => app.agents.alone.says(session, call),
         _ if alone => Err(NOT_ALONE.to_owned()),

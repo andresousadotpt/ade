@@ -142,6 +142,10 @@ export function movedSchedule({ name, setup, when, zone, missed, commands, minut
   return { name, setup: { ...rest, text, server: null, apps: lost ? [] : apps, permission: lost ? "ask" : permission }, when, zone, missed, commands: lost ? [] : commands, minutes, dayRuns, dayMinutes, ends };
 }
 
+/** Why no other server can have it, whatever is there. */
+export const staysWords = ({ when }: Pick<Schedule, "when">): string | undefined =>
+  when.kind === "news" ? "It looks at GitHub or GitLab with an account of its own computer. Make a new one where your accounts are" : undefined;
+
 /** What is missing for one schedule on each server. Undefined: not asked yet. */
 export type Fits = ReadonlyMap<string, Fit | undefined>;
 /** `folder` and `agent`: what that server takes for it. Null: it has none. */

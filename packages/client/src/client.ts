@@ -1,5 +1,5 @@
 import type { Cache } from "./cache.ts";
-import { readUsed, readCleaned, readCleanup, readProcesses, readTailnet, knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readCodeWatches, readMore, readPushable, readBackupFiles, readCommands, readOffered, readFolder, readOptions, readGroup, readLinks, readPage, readProjectCommands, readAllSaid, readAllWritten, readWayBack, readResult, readLeft, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readAsked, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
+import { readUsed, readCleaned, readCleanup, readProcesses, readTailnet, knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readScheduleKey, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readCodeWatches, readMore, readPushable, readBackupFiles, readCommands, readOffered, readFolder, readOptions, readGroup, readLinks, readPage, readProjectCommands, readAllSaid, readAllWritten, readWayBack, readResult, readLeft, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readAsked, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { NamesOf } from "./names.ts";
 import { Connection, type SocketLike } from "./connection.ts";
@@ -1039,6 +1039,8 @@ export class AdeClient {
   /** `changed`: it was not so before. An older server doesn't say it. */
   pauseSchedule = (id: string, paused: boolean): Promise<{ changed?: boolean }> => this.#post(`/schedules/${encodeURIComponent(id)}/pause`, { paused });
   runNow = (id: string): Promise<unknown> => this.#post(`/schedules/${encodeURIComponent(id)}/run`);
+  /** Makes a new key for requests, and the old one stops. Only this answer has it. */
+  scheduleKey = async (id: string): Promise<{ address: string; key: string }> => readScheduleKey(await this.#post(`/schedules/${encodeURIComponent(id)}/key`));
   /** What ended this run may happen without asking from now on. */
   allowInSchedule = (id: string, run: number): Promise<unknown> => this.#post(`/schedules/${encodeURIComponent(id)}/allow`, { run });
   removeSchedule = (id: string): Promise<unknown> => this.#post(`/schedules/${encodeURIComponent(id)}/remove`);

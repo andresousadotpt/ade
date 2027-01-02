@@ -179,6 +179,7 @@ The design file is [design/ade.figcraft](design/ade.figcraft). A picture of each
 | 45 | One field for everything, with Cmd+K |
 | 46 | One task for several models: the form, the list, the page that compares them, and keeping one |
 | 47 | A page of an agent in the chat, in the whole window, and on the phone |
+| 48 | A schedule that something starts: the form, its page, and the key for requests |
 
 ## Research
 

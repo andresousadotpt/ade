@@ -7,6 +7,7 @@
 mod diff;
 mod github;
 mod gitlab;
+mod happened;
 mod http;
 mod programs;
 mod read;
@@ -29,11 +30,12 @@ use crate::secret::Secret;
 use crate::store::{Store, now_ms};
 use crate::variables::{key_for_sealing, read_key, seal_text, unseal};
 
-pub use http::routes;
+pub use happened::{Event, Look, Seen, Wanted, What, look as look_for_news};
+pub use http::{ask, routes};
 pub use read::{ItemKind, check_project};
 use send::{Live, Problem, Sender};
 pub use send::{connector, is_small};
-pub use watch::run as watch;
+pub use watch::{Parts, run as watch};
 
 const MAX_ACCOUNTS: usize = 20;
 const MAX_TOKEN: usize = 500;
@@ -169,6 +171,11 @@ impl CodeHosts {
         })
     }
 
+    /// There is another project or request to look at.
+    pub fn look_soon(&self) {
+        self.watching.notify_one();
+    }
+
     /// Changes after every change of an account.
     pub fn changes(&self) -> channel::Receiver<u64> {
         self.changes.subscribe()
@@ -195,6 +202,10 @@ impl CodeHosts {
                 all.collect()
             })
             .await
+    }
+
+    pub async fn has(&self, id: &str) -> Result<bool> {
+        Ok(self.account(id).await?.is_some())
     }
 
     async fn account(&self, id: &str) -> Result<Option<Account>> {

@@ -132,6 +132,8 @@ try {
   await page.locator(id("schedule-form")).waitFor({ state: "detached" });
   hour(8);
   await until("it needs the user", async () => (await textOf(page, id("schedule-mark"))) === "Needs you");
+  // The history is asked for after the state has changed.
+  await until("the history has the run", async () => (await textOf(page, id("schedule-run-line"))).includes("08:"));
   check("the history says why", (await textOf(page, id("schedule-run-line"))).includes("Allow from now on"));
   check("the list on the left counts it", (await textOf(page, `${id("schedule-list")}[data-list="needs_you"]`)) === "Needs you1");
   await shot(page, "3-needs-you");

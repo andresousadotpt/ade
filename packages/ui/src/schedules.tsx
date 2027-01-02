@@ -8,7 +8,8 @@ import { Dialog } from "./dialog.tsx";
 import { Icon } from "./icons.tsx";
 import { moveFocus, shown, words } from "./page.tsx";
 import { ScheduleDialog } from "./schedule-dialog.tsx";
-import { aboutRun, appsWords, endWords, foldRuns, headWords, limitWords, many, markOf, momentWords, needsYou, nextWords, PAUSES_ITSELF, RESULTS, shortTimes, spanWords, weekWords, type Line } from "./schedule-words.ts";
+import { StartsSection, useHost } from "./schedule-event.tsx";
+import { aboutRun, appsWords, endWords, foldRuns, headWords, isEvent, limitWords, many, markOf, momentWords, needsYou, nextWords, pausesWords, RESULTS, shortTimes, spanWords, weekWords, type Line } from "./schedule-words.ts";
 import { isClient, serverName, span, STATES } from "./server-words.ts";
 import { useRuns, useSchedules, type Answer, type At } from "./use-schedules.ts";
 import "./settings.css";
@@ -90,7 +91,7 @@ export default function Schedules({ page }: { page: SchedulesPage }) {
         <div className="issue-rows" data-testid="schedule-rows" onKeyDown={(event) => moveFocus(event, [...event.currentTarget.querySelectorAll<HTMLElement>("button")])}>
           {found.map((at) => <ScheduleRow key={`${at.server.key} ${at.one.id}`} at={at} waits={waits(at.one.last)} open={at === opened} click={() => showSchedules({ view, open: { server: at.server.key, id: at.one.id } })} />)}
           {!loaded && <p className="note">Loading</p>}
-          {loaded && found.length === 0 && <p className="note" data-testid="schedule-none">{query !== "" ? "No schedule here has these words." : list?.none || "Nothing is planned here. A schedule starts a saved setup at set times, also when this app is closed."}</p>}
+          {loaded && found.length === 0 && <p className="note" data-testid="schedule-none">{query !== "" ? "No schedule here has these words." : list?.none || "Nothing is planned here. A schedule starts a saved setup at set times or when something happens, also when this app is closed."}</p>}
         </div>
       </section>
       {opened ? <Detail key={`${opened.server.key} ${opened.one.id}`} at={opened} waits={waits} edit={() => setEditing(opened)} load={() => load(opened.server.key)} close={() => showSchedules({ view, open: undefined })} />
@@ -122,7 +123,7 @@ function timerWords(server: Server, answer: Answer | undefined, now: number): st
   if (server.state !== "ready") return STATES[server.state].words;
   if (!answer) return "";
   if (answer.problem !== undefined) return "No answer";
-  if (!answer.schedules!.some(({ next }) => next !== null)) return "None";
+  if (!answer.schedules!.some(({ next, when, paused }) => next !== null || (isEvent(when) && paused === null))) return "None";
   // The server says its own time, so another clock there changes nothing.
   const since = answer.checkedAt == null ? Infinity : answer.now! - answer.checkedAt + Math.max(0, now - answer.at);
   return since < LATE ? "On time" : since === Infinity ? "Not looked yet" : `Stopped ${span(now - since, now)} ago`;
@@ -131,15 +132,16 @@ function timerWords(server: Server, answer: Answer | undefined, now: number): st
 function ScheduleRow({ at: { server, one }, waits, open, click }: { at: At; waits: boolean | undefined; open: boolean; click: () => void }) {
   const now = useNow();
   const mark = markOf(one, waits);
+  const host = useHost(one.when, server.key);
   return (
     <button type="button" className="issue-row" data-testid="schedule" data-name={one.name} aria-current={open || undefined} onClick={click}>
       <Agent server={server} one={one} />
       <span className="issue-title cut">{shown(one.name)}</span>
-      <span className="issue-age">{one.next === null ? "Not scheduled" : nextWords(one.next, now)}</span>
+      <span className="issue-age">{one.next !== null ? nextWords(one.next, now) : isEvent(one.when) && one.paused === null ? "Any time" : "Not scheduled"}</span>
       <span className="issue-about">
         <Icon name={server.key === "" ? "laptop" : "server"} />
         <span className="cut">{shown(one.setup.project.name)} on {serverName(server)}</span>
-        <span className="issue-label cut">{shortTimes(one.when)}</span>
+        <span className="issue-label cut">{shortTimes(one.when, host)}</span>
       </span>
       <span className={`status with-icon ${mark.tone}`} data-testid="schedule-mark"><Icon name={mark.icon} />{mark.words}</span>
     </button>
@@ -172,12 +174,14 @@ function Detail({ at: { server, one }, waits, edit, load, close }: { at: At; wai
   };
   const { setup } = one;
   const agent = useAgentOf({ server, one });
-  const never = runs !== undefined && !runs.some(({ state }) => state !== "missed" && state !== "skipped");
+  const host = useHost(one.when, server.key);
+  const event = isEvent(one.when);
+  const never = runs !== undefined && !runs.some(({ state }) => state !== "missed" && state !== "skipped" && state !== "refused");
   return (
     <section className="issue-detail" data-testid="schedule-detail" aria-label={shown(one.name)}>
       <header className="panel-header">
         <button type="button" className="icon-button issue-back" aria-label="Back to the list" title="Back to the list" onClick={close}><Icon name="back" /></button>
-        <p className="schedule-next cut" data-testid="schedule-next" title={one.zone === HERE ? undefined : `On the clock in ${shown(one.zone)}. The next time is on the clock here`}>{headWords(one, HERE, now)}</p>
+        <p className="schedule-next cut" data-testid="schedule-next" title={one.zone === HERE || event ? undefined : `On the clock in ${shown(one.zone)}. The next time is on the clock here`}>{headWords(one, HERE, now, host)}</p>
         <button type="button" className="quiet-button with-icon" data-testid="schedule-pause" disabled={away || busy || one.paused === "ended"} onClick={() => act(() => at.pauseSchedule(one.id, one.paused === null))}><Icon name={one.paused ? "play" : "pause"} />{one.paused ? "Resume" : "Pause"}</button>
         <button type="button" className="quiet-button with-icon" data-testid="schedule-edit" disabled={away || busy} onClick={edit}><Icon name="edit" />Edit</button>
         <button type="button" className="primary" data-testid="schedule-run" disabled={away || busy || one.working} onClick={() => act(() => at.runNow(one.id))}>{one.working ? "Running" : "Run now"}</button>
@@ -192,17 +196,18 @@ function Detail({ at: { server, one }, waits, edit, load, close }: { at: At; wai
           <div><dt>Project</dt><dd className="code-order">{shown(setup.project.name)}</dd></div>
           <div><dt>Ends</dt><dd>{endWords(one.ends)}</dd></div>
         </dl>
+        <StartsSection one={one} server={server} now={now} away={away} load={load} />
         <section className="schedule-may" aria-label="Without asking" data-testid="schedule-may">
           <h3>Without asking</h3>
           <ul className="facts">
-            <li><Icon name="shield" /><span>{`What the agent does by itself in the mode that asks${setup.permission === "edits" ? ", and it edits files in its copy" : ""}`}</span></li>
-            <li><Icon name="servers" /><span>{appsWords(setup)}</span></li>
+            <li><Icon name="shield" /><span>{event ? "What the agent does by itself in the mode that asks, such as reading, and what its own settings let it run. Other commands and edits ask first" : `What the agent does by itself in the mode that asks${setup.permission === "edits" ? ", and it edits files in its copy" : ""}`}</span></li>
+            <li><Icon name="servers" /><span>{appsWords(setup, event)}</span></li>
             {one.commands.map((allowed) => <li key={JSON.stringify(allowed)}><Icon name={allowed.names.length > 0 ? "key" : "terminal"} /><span><code className="code-order">{shown(allowed.command)}</code>{nameList(allowed)}</span></li>)}
           </ul>
-          <p className="settings-note">Anything else that it would ask ends the run as Needs you.</p>
+          <p className="settings-note">{event ? "A question ends the run as Needs you, and the agent waits for your answer. When 2 of them wait already, a message of yours goes on with it." : "Anything else that it would ask ends the run as Needs you."}</p>
         </section>
         {weekWords(one) && <p className="schedule-week">{weekWords(one)}</p>}
-        {never && <p className="schedule-week" data-testid="schedule-try">It has not run yet. Press Run now and look at what it asks for, so that it doesn't stop at night.</p>}
+        {never && <p className="schedule-week" data-testid="schedule-try">{one.when.kind === "request" ? "It has not run yet. Send it a request and look at what it asks for. Run now takes the last one once more." : event ? "It has not run yet. Run now takes the newest one that is there. Look at what the agent asks for." : "It has not run yet. Press Run now and look at what it asks for, so that it doesn't stop at night."}</p>}
         {unread && !away && <p className="error" role="alert">{shown(unread)}</p>}
         {runs && runs.length > 0 && (
           <ul className="schedule-runs" aria-label="History" data-testid="schedule-runs">
@@ -210,7 +215,7 @@ function Detail({ at: { server, one }, waits, edit, load, close }: { at: At; wai
           </ul>
         )}
       </div>
-      <footer className="schedule-limits">{limitWords(one)} {PAUSES_ITSELF}{one.missed === "once" ? " After missed times it runs once." : ""}</footer>
+      <footer className="schedule-limits">{limitWords(one)} {pausesWords(one.when)}{one.missed === "once" && !event ? " After missed times it runs once." : ""}</footer>
       {allowing && <AllowDialog one={one} run={allowing} close={() => setAllowing(undefined)} allow={() => at.allowInSchedule(one.id, allowing.id).then(load)} />}
     </section>
   );

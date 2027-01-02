@@ -13,7 +13,7 @@ export function ScheduleStrip({ sessionId }: { sessionId: string }) {
     <section className="helpers" aria-label="Schedule" data-testid="schedule-strip" data-waits={schedule.waits || undefined}>
       <div className="helper-line">
         <Icon name={schedule.waits ? "alert" : "clock"} />
-        <span>{schedule.waits ? <><b>{name}</b> stopped here because it needs you. Write a message to go on</> : <><b>{name}</b> works alone. It stops when it needs you</>}</span>
+        <span>{schedule.waits ? session.status === "needs_you" ? <><b>{name}</b> needs your answer, and goes on with it</> : <><b>{name}</b> stopped here because it needs you. Write a message to go on</> : <><b>{name}</b> works alone. It stops when it needs you</>}</span>
         {entry.openSchedule && <button type="button" className="secondary" data-testid="see-schedule" onClick={() => entry.openSchedule!(serverOf(sessionId), schedule.id)}>Open schedule</button>}
       </div>
     </section>

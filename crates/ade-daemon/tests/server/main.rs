@@ -48,6 +48,8 @@ mod role_attacks;
 mod role_attacks_again;
 mod rules;
 mod safety;
+mod schedule_event_attacks;
+mod schedule_requests;
 mod schedules;
 mod schedules_attacks;
 mod search;

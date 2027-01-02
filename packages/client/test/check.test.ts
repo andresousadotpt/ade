@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readAbout, readAgents, readCodeAccount, readCodeChecks, readCodeComment, readCodeDetail, readCodeProject, readCodeWatches, readCommands, readComputer, readSpace, knownProblems, readFolder, readLinks, readMessage, readOptions, readPage, readPushable, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurn, readVariables } from "../src/check.ts";
+import { readAbout, readAgents, readCodeAccount, readCodeChecks, readCodeComment, readCodeDetail, readCodeProject, readCodeWatches, readCommands, readComputer, readSpace, knownProblems, readFolder, readLinks, readMessage, readOptions, readPage, readPushable, readRuns, readSaved, readScheduleKey, readSchedules, readSession, readSessions, readShared, readBrought, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurn, readVariables } from "../src/check.ts";
 import { FakeServer } from "./fake-server.ts";
 
 const without = (value: object, name: string) => Object.fromEntries(Object.entries(value).filter(([key]) => key !== name));
@@ -19,6 +19,27 @@ describe("what a server sends", () => {
     strict(readSession, { ...session, changes: { rev: 1, files: 1, added: 2, removed: 3 }, exposed: { files: [{ path: "a", names: ["KEY"] }], more: 0 } }, ["seesImages"]);
     expect(() => readSession({ ...session, exposed: { files: [{ path: "a" }], more: 0 } })).toThrow();
     expect(() => readSession({ ...session, status: "constructor" })).toThrow();
+  });
+
+  it("is a schedule with its events, or an error", () => {
+    const setup = { name: "A", server: null, project: { name: "a", path: "", machine: "", roots: [], inside: "" }, agent: { id: "a", name: "A" }, options: {}, model: null, worktree: true, permission: "ask", text: "", apps: [], variables: [] };
+    const plain = { id: "a", name: "A", setup, zone: "UTC", missed: "skip", commands: [], minutes: 1, dayRuns: 1, dayMinutes: 1, ends: null, agent: null, paused: null, next: null, last: null, working: false, week: { runs: 0, quiet: 0, ms: 0 } };
+    const read = (one: object) => readSchedules({ checkedAt: null, now: 0, schedules: [one] });
+    const news = { kind: "news", account: "a", project: "acme/api", what: ["issue", "check"], everyone: false };
+    const address = "http://127.0.0.1:20001/events/a1b2";
+    const events = { lookedAt: null, problem: null, address, hasKey: true, waiting: 0 };
+    for (const when of [{ kind: "request" }, news, { kind: "days", days: [0], at: "07:00" }]) expect(read({ ...plain, when }).schedules[0]!.when).toEqual(when);
+    for (const when of [{ kind: "mail" }, { ...news, what: ["push"] }, without(news, "everyone")]) expect(() => read({ ...plain, when })).toThrow("can't read");
+    const ready = { ...plain, when: { kind: "request" }, events };
+    expect(read(ready).schedules[0]!.events).toEqual(events);
+    expect(read({ ...ready, events: null }).schedules).toHaveLength(1);
+    strict(readScheduleKey, { address, key: "0a1b" });
+    // The user puts both into a command.
+    for (const wrong of [`${address}; sh`, `${address}\n`, `${address}'$(id)'`, "http://example.com/events/a", "http://127.0.0.1:1@example.com/events/a", "http://127.0.0.1:20001/events/"]) {
+      expect(() => read({ ...ready, events: { ...events, address: wrong } }), wrong).toThrow("can't read");
+      expect(() => readScheduleKey({ address: wrong, key: "a" }), wrong).toThrow("can't read");
+    }
+    for (const key of ["", "a b", "$(id)", "a\n"]) expect(() => readScheduleKey({ address, key }), key).toThrow("can't read");
   });
 
   it("is checked where it is shown for all servers together", () => {

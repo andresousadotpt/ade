@@ -146,6 +146,9 @@ pub struct OfSchedule {
     /// The user wrote something after the end of the run.
     #[serde(default)]
     pub heard: bool,
+    /// An event started it, and not a time.
+    #[serde(default)]
+    pub event: bool,
 }
 
 fn for_apps<S: serde::Serializer>(run: &Option<OfSchedule>, to: S) -> Result<S::Ok, S::Error> {

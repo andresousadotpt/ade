@@ -799,7 +799,10 @@ impl Agents {
             let work = Work {
                 create: Some(ready.new),
                 guard: said.outside.is_some() || ready.guarded,
-                item: said.outside.as_ref().map(|outside| outside.item.clone()),
+                item: said
+                    .outside
+                    .as_ref()
+                    .and_then(|outside| outside.item.clone()),
                 ..transcript.take()
             };
             works.push((id.clone(), work));

@@ -82,8 +82,9 @@ export function takenWords({ comments, characters, cut }: Omit<Ready, "outside">
   return words;
 }
 
-/** For the chat: "storefront #94 and 2 comments" */
+/** For the chat: "storefront #94 and 2 comments". Without an item, the name of its first part */
 export function outsideWords({ item, parts }: Outside): string {
+  if (!item) return parts[0]?.title ?? "an event";
   const count = parts.filter(({ id }) => id != null).length;
   return `${itemName(item)}${count === 0 ? "" : count === 1 ? " and 1 comment" : ` and ${count} comments`}`;
 }

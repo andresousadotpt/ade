@@ -147,7 +147,7 @@ type Check = { row: number                          // the row of the command
 ```
 
 - The server knows checks by their command: the usual test, type, lint and build programs, scripts of a package, targets of `make` and the like, and files such as `scripts/check.sh`. It looks at no output and at no words of the agent. A command that it doesn't know isn't in the list.
-- **Only an exit code counts, and only when it is certainly the one of the check.** `pnpm test | tail`, `pnpm test; echo done` and `pnpm test || true` end with the code of another command, so their result is unknown. `cd web && pnpm test` is fine. After `pnpm install && pnpm test`, only 0 says something. Without an exit code from the agent, the result is unknown, also when the agent calls the command failed.
+- **Only an exit code counts, and only when it is certainly the one of the check.** `pnpm test | tail`, `pnpm test; echo done` and `pnpm test || true` end with the code of another command, so their result is unknown. `cd web && pnpm test` is fine. After `pnpm install && pnpm test`, only 0 says something. 126 and 127 mean that the program couldn't run, so they say nothing about the check. The same is true after `exit`, `exec`, `trap` and the like. Without an exit code from the agent, the result is unknown, also when the agent calls the command failed.
 - "after the last edit" stands beside a check that passed, when the turn changed files and no tool did so later.
 - The same command again replaces the one before, also when its result is then unknown. Commands with other words are other checks.
 - `changedSince`: the agent edited, moved or deleted a file with a tool after the check. A command that changes files isn't noticed.

@@ -391,7 +391,7 @@ export function finishSignIn(): void {
 function leaveGone(): void {
   const { sessionId, terminals, servers, signIn, request } = nextScreen;
   const gone = (key: string) => client.server(key) === undefined;
-  if (terminals.some((t) => !client.knows(t.sessionId))) change({ terminals: terminals.filter((t) => client.knows(t.sessionId)) });
+  if (terminals.some((t) => !client.knows(t.sessionId))) change({ terminals: terminals.filter((t) => client.knows(t.sessionId)), front: Object.fromEntries(Object.entries(nextScreen.front).filter(([owner]) => client.knows(owner))) });
   if (request && !client.knows(request.sessionId)) change({ request: undefined });
   if (signIn && gone(signIn.server)) change({ signIn: undefined });
   if (typeof servers === "object" && "server" in servers && gone(servers.server)) change({ servers: "all" });

@@ -287,6 +287,22 @@ async fn the_list_should_say_how_the_last_use_of_an_agent_went() {
 }
 
 #[tokio::test]
+async fn another_program_with_the_same_id_was_never_used() {
+    let mut home = Home::new(&[]);
+    home.start("hello").await.done().await;
+    last_use(&home, "answered").await;
+    let file = home.folder.path().join("agents.json");
+    let agents = std::fs::read_to_string(&file).unwrap();
+    let other = agents.replace("examples/fake_agent", "examples/another");
+    assert_ne!(agents, other);
+    std::fs::write(&file, other).unwrap();
+    home.restart();
+    // "Not used here yet", and not "Ready".
+    let agents = home.server.get("/agents").json();
+    assert_eq!(agents["agents"][0]["last"], Value::Null);
+}
+
+#[tokio::test]
 async fn an_agent_that_does_not_start_should_be_known() {
     let home = Home::with(&["--other-version"], &[]);
     let mut chat = home.start("session").await;

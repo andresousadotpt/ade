@@ -98,20 +98,21 @@ export function Ports({ server, processes, problem, sessions }: { server: Server
     <section>
       {ports.length > 0 && (
         <ul className="settings-rows" data-testid="server-ports">
-          {ports.map(({ port, open, program, session, own }, i) => (
-            <RowView key={i} row={{
+          {ports.map(({ port, open, program, session, own }, i) => {
+            const command = home ? undefined : forwardCommand(server, port);
+            return <RowView key={i} row={{
               id: String(port), testId: "server-port", dataName: String(port), name: String(port), icon: <Icon name={own ? "server" : "terminal"} />,
-              about: own ? "ADE's server" : `${program || "A program without a name"}${session === null ? "" : `, started in ${titleOf(session)}`}`,
+              about: own ? "ADE's server" : `${program || "A program that nobody can look into"}${session === null ? "" : `, started in ${titleOf(session)}`}`,
               state: open ? { words: "Open to other computers", tone: "needs_you" } : { words: `Only on ${home ? "this computer" : name}`, tone: "info" },
-              control: !own && <CopyButton text={home ? `http://127.0.0.1:${port}` : forwardCommand(server, port)} label={home ? `Copy the address of port ${port}` : `Copy the command for port ${port}`} testId="port-copy">{home ? "Copy address" : "Copy command"}</CopyButton>,
-            }} />
-          ))}
+              control: !own && (home || command !== undefined) && <CopyButton text={home ? `http://127.0.0.1:${port}` : command!} label={home ? `Copy the address of port ${port}` : `Copy the command for port ${port}`} testId="port-copy">{home ? "Copy address" : "Copy command"}</CopyButton>,
+            }} />;
+          })}
         </ul>
       )}
       <p className="settings-note">
         {ports.length === 0 ? `No program of your user listens on ${name}. ` : ""}{more ? "There are more. " : ""}ADE sees only the programs of your user there.
         {isOpen && " A firewall or your network can still stop other computers."}
-        {ports.some(({ own }) => !own) && !home && " The copied command opens the port on this computer, over SSH, for as long as it runs."}
+        {ports.some(({ own }) => !own) && !home && forwardCommand(server, 1) !== undefined && " The copied command opens the port on this computer, over SSH, for as long as it runs."}
       </p>
     </section>
   );

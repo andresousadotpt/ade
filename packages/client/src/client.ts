@@ -49,6 +49,8 @@ const RETRY_DELAY = 1_000;
 const RESYNC_TIMEOUT = 1_000;
 const BROKEN = "ADE can't read what the server sent for this session";
 const PROMPT_TIMEOUT = 10_000;
+/** As many as a server sends. */
+const MOST_PORTS = 200;
 /** A pass that ends this soon is not used for a new request. */
 const PASS_MARGIN = 60_000;
 const OFFLINE = "Not sent. Reconnecting";
@@ -1094,10 +1096,10 @@ export class AdeClient {
   /** Runs when that list may have changed, also after a new connection. */
   onRuns = (listener: Listener) => subscribeTo(this.#runListeners, listener);
 
-  /** The approval or the question at the end of a session that waits for the user. Undefined when it isn't among the last rows. */
-  async openRow(sessionId: string): Promise<Extract<Row, { type: "ask" | "question" }> | undefined> {
+  /** The approvals and the questions that wait at the end of a session, as far as they are among the last rows. */
+  async openRows(sessionId: string): Promise<Extract<Row, { type: "ask" | "question" }>[]> {
     const { rows } = readPage(await this.#json(`/sessions/${encodeURIComponent(sessionId)}/rows?limit=${TAIL_ROWS}`));
-    return rows.findLast((row) => row.type === "ask" || row.type === "question" ? row.state === "open" : false) as Extract<Row, { type: "ask" | "question" }> | undefined;
+    return rows.filter((row) => (row.type === "ask" || row.type === "question") && row.state === "open") as Extract<Row, { type: "ask" | "question" }>[];
   }
 
   /** What is different in the folder of a session since it started. */
@@ -1269,7 +1271,7 @@ export class AdeClient {
     const { sessions, ports, more } = readProcesses(await this.#look("/processes"));
     return {
       sessions: Object.fromEntries(Object.entries(sessions).map(([id, bytes]) => [this.#in(id), bytes])),
-      ports: ports.map((port) => ({ ...port, session: port.session === null ? null : this.#in(port.session) })), more,
+      ports: ports.slice(0, MOST_PORTS).map((port) => ({ ...port, session: port.session === null ? null : this.#in(port.session) })), more: more || ports.length > MOST_PORTS,
     };
   };
 

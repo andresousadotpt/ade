@@ -539,7 +539,7 @@ export type ServerMessage =
  * Where the server is. Asked again before each attempt, because a restarted server has a new port.
  * Without a token, the browser's cookie says who we are. That is how a phone connects.
  */
-export type Endpoint = { url: string; token?: string; /** When the token ends. Without it, never. */ until?: number };
+export type Endpoint = { url: string; token?: string; /** When the token ends. Without it, never. */ until?: number; /** The address of the other server, when `url` only leads to it. */ address?: string };
 
 /** A computer of the group. `docs/shared-settings.md` says what the parts mean. */
 export type Machine = {

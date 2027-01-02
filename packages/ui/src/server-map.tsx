@@ -8,7 +8,7 @@ import { Icon } from "./icons.tsx";
 import { LinkPanel, NewLink } from "./link-panel.tsx";
 import { shown } from "./page.tsx";
 import { APP, appMiddle, CARD, countLinks, linkArcs, linkKey, linkWords, mapHeight, middle, projectWords, rowAt, wayArc, type MapLink } from "./server-links.ts";
-import { seenWords, serverName, STATES, viaTailscale } from "./server-words.ts";
+import { seenWords, serverName, STATES, usedAddress, viaTailscale } from "./server-words.ts";
 import { plain } from "./session-list.ts";
 import { useLinks } from "./use-links.ts";
 import "./map.css";
@@ -177,7 +177,7 @@ function MapView({ servers, sessions, links, waits, find, setFind, open, now, pi
             {servers.map((server, row) => {
               const { label } = wayArc(row, servers.length);
               const ms = waits.get(server.key)?.ms;
-              return <span key={`state ${server.key}`} className={`map-label way ${KINDS[server.state]}`} data-dim={!isFound(server) || undefined} style={{ left: label.x, top: label.y }}>{server.state !== "ready" ? STATES[server.state].words : server.key === "" ? "On this computer" : ms === undefined ? "Connected" : `${viaTailscale(server.machine?.addresses[0]) ? "Tailscale, " : ""}${Math.max(1, Math.round(ms))} ms`}</span>;
+              return <span key={`state ${server.key}`} className={`map-label way ${KINDS[server.state]}`} data-dim={!isFound(server) || undefined} style={{ left: label.x, top: label.y }}>{server.state !== "ready" ? STATES[server.state].words : server.key === "" ? "On this computer" : ms === undefined ? "Connected" : `${viaTailscale(usedAddress(server)) ? "Tailscale, " : ""}${Math.max(1, Math.round(ms))} ms`}</span>;
             })}
             <ul className="map-cards" aria-label="Servers">
               {servers.map((server, row) => (

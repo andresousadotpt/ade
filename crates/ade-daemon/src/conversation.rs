@@ -828,7 +828,7 @@ impl Conversation {
     }
 
     fn note_last(&self, how: How) {
-        self.agents.last_uses.note(&self.agent_id(), how);
+        self.agents.note_use(&self.agent_id(), how);
     }
 
     /// After the run of a schedule, a message of the user says that somebody is there.
@@ -1132,7 +1132,7 @@ impl Conversation {
         let folder = Path::new(&live.folder);
         let process =
             Process::start(&program, folder, &plain, place, Errors::Log).map_err(|error| {
-                agents.last_uses.note(&agent_id, How::Failed);
+                agents.note_use(&agent_id, How::Failed);
                 End::Failed(format!("{} cannot start: {error}", program.name))
             })?;
         self.agent = Some(Agent {

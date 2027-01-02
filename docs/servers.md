@@ -115,11 +115,12 @@ type About = {
 | Overview | The connection with its time there and back, the system, the processor, the memory, the disk, the version and how long it has been up. Its sessions, with the memory of each agent that runs. Its agents with their version and [how their last use went](real-agent.md), with **Sign in** when that is the next step, and those that only other servers have, with **Install** |
 | Projects | The folders where agents worked, the last used first, with **New session** |
 | Apps | The connected apps there, with their state |
-| Ports | Where programs listen, whose agent started them, and whether other computers could come in. For another server, **Copy command** gives `ssh -N -L …`, which opens the port on this computer. ADE doesn't run it |
+| Ports | Where programs listen, whose agent started them, and whether other computers could come in. For another server, **Copy command** gives `ssh -N -L …`, which opens the port on this computer. ADE doesn't run it. Without a place that ssh can go to, such as with only 127.0.0.1, there is no command |
 | Settings | Its name and address, its [separate copies](problems.md#in-the-app), when the user asks for them, "Apps that can use it", what agents of other servers may do there, **Remove** and **Uninstall** |
 
 - The numbers are asked for every 5 seconds while the page is open, and only then.
-- "via Tailscale" is there when the address ends with `.ts.net`, or is a number of Tailscale. "Direct" and "Through a relay" come from Tailscale on this computer.
+- "via Tailscale" is there when the address ends with `.ts.net`, or is a number of Tailscale. "Direct" and "Through a relay" come from Tailscale on this computer, and are asked for again every minute. A server writes its addresses itself, so these words are only about the one that answered.
+- What waits for the user has its own line, such as "wants to run pnpm db:migrate, and 1 more". A command comes from the input of the tool, and never from the title that the agent gave it.
 - **Open terminal** starts a shell in the home folder of that computer, beside the page. It goes on when the page closes, and ends with the app.
 - When access for agents of another server waits for a yes, the question stands above every tab.
 
@@ -129,10 +130,10 @@ type Processes = {
   ports: {
     port: number
     open: boolean                    // it listens not only for programs on that computer
-    program: string
+    program: string                  // empty when it lets nobody look into it
     session: string | null           // whose agent started it
     own: boolean                     // it is ADE's server
-  }[]                                // at most 200
+  }[]                                // at most 200, and first those that others can reach
   more: boolean
 }
 ```

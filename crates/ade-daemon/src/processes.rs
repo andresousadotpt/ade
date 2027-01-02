@@ -1,13 +1,13 @@
 //! What the agents use of this computer, and the ports that programs listen on. For the page of a
 //! server. `docs/servers.md` is the contract.
 //!
-//! Only programs of the same user count, because the system says nothing about the others.
+//! Only programs of the same user count, because the system says too little about the others.
 
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::net::{IpAddr, Ipv4Addr, Ipv6Addr};
 use std::sync::{Arc, Mutex};
 
-use anyhow::Result;
+use anyhow::{Context, Result};
 use serde::Serialize;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
@@ -63,6 +63,7 @@ pub struct Port {
     port: u16,
     /// Programs on other computers can come in, if nothing in between stops them.
     open: bool,
+    /// Empty when the system lets nobody look into it.
     program: String,
     /// The session whose agent started the program.
     session: Option<String>,
@@ -102,25 +103,29 @@ pub fn read(running: &Running) -> Result<Processes> {
     }
 
     // A program that listens in two ways, such as with IPv4 and IPv6, is there once.
-    let mut ports: BTreeMap<(u16, Pid), bool> = BTreeMap::new();
-    for (pid, address, port) in listening() {
+    let mut ports: BTreeMap<(u16, Option<Pid>), bool> = BTreeMap::new();
+    for (pid, address, port) in listening()? {
         *ports.entry((port, pid)).or_default() |= !is_loopback(address);
     }
     let own = std::process::id();
     let more = ports.len() > MAX_PORTS;
-    let ports = ports
-        .into_iter()
-        .take(MAX_PORTS)
-        .map(|((port, pid), open)| {
-            let name = system.process(pid).map(|process| process.name());
-            Port {
-                port,
-                open,
-                program: visible_line(&name.unwrap_or_default().to_string_lossy()).into_owned(),
-                session: session_of.get(&pid).cloned(),
-                own: pid.as_u32() == own,
-            }
-        });
+    let mut ports: Vec<_> = ports.into_iter().collect();
+    // Those that others can reach must not get lost behind many that they can't.
+    ports.sort_by_key(|((port, _), open)| (!open, *port));
+    ports.truncate(MAX_PORTS);
+    ports.sort_unstable();
+    let ports = ports.into_iter().map(|((port, pid), open)| {
+        let name = pid
+            .and_then(|pid| system.process(pid))
+            .map(|process| process.name());
+        Port {
+            port,
+            open,
+            program: visible_line(&name.unwrap_or_default().to_string_lossy()).into_owned(),
+            session: pid.and_then(|pid| session_of.get(&pid)).cloned(),
+            own: pid.is_some_and(|pid| pid.as_u32() == own),
+        }
+    });
     Ok(Processes {
         sessions,
         ports: ports.collect(),
@@ -140,20 +145,31 @@ fn is_loopback(address: IpAddr) -> bool {
     }
 }
 
-type Listening = (Pid, IpAddr, u16);
+/// Without a process when the system doesn't say which one it is.
+type Listening = (Option<Pid>, IpAddr, u16);
 
 #[cfg(target_os = "linux")]
-fn listening() -> Vec<Listening> {
+fn listening() -> Result<Vec<Listening>> {
     use std::fs;
+    use std::io::ErrorKind;
 
     let mut sockets = HashMap::new();
     for file in ["/proc/net/tcp", "/proc/net/tcp6"] {
-        // Without IPv6, there is no second file.
-        let text = fs::read_to_string(file).unwrap_or_default();
+        let text = match fs::read_to_string(file) {
+            // Without IPv6, there is no second file.
+            Err(error) if file.ends_with('6') && error.kind() == ErrorKind::NotFound => continue,
+            text => text.context("the system doesn't say which ports are in use")?,
+        };
         sockets.extend(text.lines().filter_map(read_socket));
     }
+    let user = rustix::process::geteuid().as_raw();
+    let mut unseen: HashSet<u64> = sockets
+        .iter()
+        .filter(|(_, socket)| socket.user == user)
+        .map(|(inode, _)| *inode)
+        .collect();
     let mut found = Vec::new();
-    for process in fs::read_dir("/proc").into_iter().flatten().flatten() {
+    for process in fs::read_dir("/proc")?.flatten() {
         let Some(pid) = process.file_name().to_str().and_then(|n| n.parse().ok()) else {
             continue;
         };
@@ -168,19 +184,34 @@ fn listening() -> Vec<Listening> {
             };
             let socket = target.to_str().and_then(|target| {
                 let inode = target.strip_prefix("socket:[")?.strip_suffix(']')?;
-                sockets.get(&inode.parse::<u64>().ok()?)
+                let inode = inode.parse::<u64>().ok()?;
+                Some((inode, sockets.get(&inode)?))
             });
-            if let Some((address, port)) = socket {
-                found.push((Pid::from_u32(pid), *address, *port));
+            if let Some((inode, socket)) = socket {
+                unseen.remove(&inode);
+                found.push((Some(Pid::from_u32(pid)), socket.address, socket.port));
             }
         }
     }
-    found
+    // A program can forbid that others look into it.
+    found.extend(unseen.iter().filter_map(|inode| {
+        let socket = sockets.get(inode)?;
+        Some((None, socket.address, socket.port))
+    }));
+    Ok(found)
+}
+
+#[derive(Debug, PartialEq)]
+struct Socket {
+    address: IpAddr,
+    port: u16,
+    /// The number of the user that made it.
+    user: u32,
 }
 
 /// One line of `/proc/net/tcp`, when the socket listens.
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
-fn read_socket(line: &str) -> Option<(u64, (IpAddr, u16))> {
+fn read_socket(line: &str) -> Option<(u64, Socket)> {
     let parts: Vec<_> = line.split_ascii_whitespace().collect();
     if *parts.get(3)? != "0A" {
         return None;
@@ -198,19 +229,25 @@ fn read_socket(line: &str) -> Option<(u64, (IpAddr, u16))> {
         _ => return None,
     };
     let port = u16::from_str_radix(port, 16).ok()?;
-    Some((parts.get(9)?.parse().ok()?, (address, port)))
+    let user = parts.get(7)?.parse().ok()?;
+    let socket = Socket {
+        address,
+        port,
+        user,
+    };
+    Some((parts.get(9)?.parse().ok()?, socket))
 }
 
 #[cfg(not(target_os = "linux"))]
-fn listening() -> Vec<Listening> {
+fn listening() -> Result<Vec<Listening>> {
     let user = rustix::process::getuid().as_raw().to_string();
     let said = std::process::Command::new("/usr/sbin/lsof")
         .args(["-nP", "-iTCP", "-sTCP:LISTEN", "-a", "-u", &user, "-Fpn"])
         .stdin(std::process::Stdio::null())
         .stderr(std::process::Stdio::null())
-        .output();
-    said.map(|said| read_lsof(&String::from_utf8_lossy(&said.stdout)))
-        .unwrap_or_default()
+        .output()
+        .context("the system doesn't say which ports are in use")?;
+    Ok(read_lsof(&String::from_utf8_lossy(&said.stdout)))
 }
 
 /// What `lsof -Fpn` prints: a line with `p` for each process, and one with `n` for each address.
@@ -230,7 +267,7 @@ fn read_lsof(text: &str) -> Vec<Listening> {
                 // Such as `fe80::1%lo0`.
                 address => address.split('%').next().and_then(|a| a.parse().ok()),
             };
-            found.extend(address.map(|address| (pid, address, port)));
+            found.extend(address.map(|address| (Some(pid), address, port)));
         }
     }
     found
@@ -250,11 +287,16 @@ mod tests {
             )
         };
         let here = format!("{:08X}:0BB8", u32::from_ne_bytes([127, 0, 0, 1]));
-        let found = (4242, (Ipv4Addr::LOCALHOST.into(), 3000));
+        let socket = |address, port| Socket {
+            address,
+            port,
+            user: 1000,
+        };
+        let found = (4242, socket(Ipv4Addr::LOCALHOST.into(), 3000));
         assert_eq!(read_socket(&line(&here, "0A")), Some(found));
         assert_eq!(read_socket(&line(&here, "01")), None);
         let all = format!("{}:1F90", "0".repeat(32));
-        let found = (4242, (Ipv6Addr::UNSPECIFIED.into(), 8080));
+        let found = (4242, socket(Ipv6Addr::UNSPECIFIED.into(), 8080));
         assert_eq!(read_socket(&line(&all, "0A")), Some(found));
         assert_eq!(read_socket("  sl  local_address rem_address   st"), None);
         assert_eq!(read_socket(&line("xyz:0BB8", "0A")), None);
@@ -266,10 +308,39 @@ mod tests {
         let pid = Pid::from_u32;
         let any: IpAddr = Ipv4Addr::UNSPECIFIED.into();
         let found = read_lsof(text);
-        assert_eq!(found[0], (pid(71), Ipv4Addr::LOCALHOST.into(), 3000));
-        assert_eq!(found[1], (pid(71), Ipv6Addr::LOCALHOST.into(), 3000));
-        assert_eq!(found[2], (pid(82), any, 5173));
+        assert_eq!(found[0], (Some(pid(71)), Ipv4Addr::LOCALHOST.into(), 3000));
+        assert_eq!(found[1], (Some(pid(71)), Ipv6Addr::LOCALHOST.into(), 3000));
+        assert_eq!(found[2], (Some(pid(82)), any, 5173));
         assert_eq!(found.len(), 4);
+    }
+
+    /// Such as one with file capabilities, or one that an agent told to hide.
+    #[cfg(target_os = "linux")]
+    #[test]
+    fn a_program_that_can_not_be_looked_into_should_still_have_its_port() {
+        use std::io::{BufRead, BufReader};
+        use std::process::{Command, Stdio};
+
+        const HIDES: &str = "import ctypes, socket, sys
+assert ctypes.CDLL(None).prctl(4, 0, 0, 0, 0) == 0
+s = socket.create_server(('127.0.0.1', 0))
+print(s.getsockname()[1], flush=True)
+sys.stdin.read()";
+        let mut child = Command::new("python3")
+            .args(["-c", HIDES])
+            .stdin(Stdio::piped())
+            .stdout(Stdio::piped())
+            .spawn()
+            .unwrap();
+        let mut line = String::new();
+        BufReader::new(child.stdout.take().unwrap())
+            .read_line(&mut line)
+            .unwrap();
+        let port: u16 = line.trim().parse().unwrap();
+        let found = read(&Running::default()).unwrap();
+        drop(child.stdin.take());
+        child.wait().unwrap();
+        assert!(found.ports.iter().any(|one| one.port == port), "{port}");
     }
 
     #[test]

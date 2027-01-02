@@ -1,6 +1,6 @@
 import type { About, Row, Server, Session, Tailnet } from "@ade/client";
 import { describe, expect, it } from "vitest";
-import { addressProblem, addressWords, awayStatus, awayWords, countSessions, countWords, facts, forwardCommand, inTailnet, isDirect, menuWords, pathWords, usedWords, viaTailscale, wantWords, wayWords, seenWords, span, timeLeft } from "../src/server-words.ts";
+import { allWants, addressProblem, addressWords, awayStatus, awayWords, countSessions, countWords, facts, forwardCommand, inTailnet, isDirect, menuWords, pathWords, usedWords, viaTailscale, wantWords, wayWords, seenWords, span, timeLeft } from "../src/server-words.ts";
 
 const MINUTE = 60_000;
 const NOW = 100 * 1_440 * MINUTE;
@@ -35,19 +35,26 @@ describe("the words about a server", () => {
   it("say how a server is reached, and only what is known", () => {
     const addresses = ["http://hetzner-1.example.ts.net:41830", "http://100.64.0.1:41830", "http://100.127.3.4:1", "http://hetzner-1:41830", "http://100.128.0.1:1", "http://10.0.0.1:1", "http://x.ts.net.example.com:1"];
     expect(addresses.map(viaTailscale)).toEqual([true, true, true, false, false, false, false]);
-    expect([...addresses.slice(0, 4), undefined].map(wayWords)).toEqual(["hetzner-1, via Tailscale", "100.64.0.1, via Tailscale", "100.127.3.4, via Tailscale", "hetzner-1:41830", "No address yet"]);
+    expect([...addresses.slice(0, 4).map((one) => at(one)), at()].map(wayWords)).toEqual(["hetzner-1, via Tailscale", "100.64.0.1, via Tailscale", "100.127.3.4, via Tailscale", "hetzner-1:41830", "No address yet"]);
     const tailnet = (direct?: boolean | null): Tailnet => ({ state: "ready", machines: [{ name: "hetzner-1", address: "hetzner-1.example.ts.net", system: "Linux", online: true, ...(direct === undefined ? {} : { direct }) }] });
     expect([true, false, null, undefined].map((direct) => isDirect(at(addresses[0]!), tailnet(direct)))).toEqual([true, false, undefined, undefined]);
     expect([isDirect(at(addresses[3]!), tailnet(true)), isDirect(at(), tailnet(true)), inTailnet(addresses[0], undefined)]).toEqual([undefined, undefined, undefined]);
+    // Several addresses say nothing, until one of them has answered.
+    const both = at(addresses[0]!, addresses[3]!);
+    expect([wayWords(both), isDirect(both, tailnet(true))]).toEqual(["hetzner-1.example.ts.net:41830", undefined]);
+    expect([wayWords({ ...both, address: addresses[0]! }), isDirect({ ...both, address: addresses[0]! }, tailnet(true))]).toEqual(["hetzner-1, via Tailscale", true]);
+    expect([wayWords({ ...both, address: addresses[3]! }), isDirect({ ...both, address: addresses[3]! }, tailnet(true))]).toEqual(["hetzner-1:41830", undefined]);
     expect([pathWords(true, 38.2), pathWords(false, 90), pathWords(undefined, 38), pathWords(undefined, 0.2), pathWords(true, 0.2)]).toEqual(["Direct, 38 ms", "Through a relay, 90 ms", "38 ms", "Under 1 ms", "Direct, under 1 ms"]);
   });
   it("make a command that opens a port of it here", () => {
     const { machine } = at("http://hetzner-1.example.ts.net:41830");
     const command = (host: string | null) => forwardCommand(server({ machine: { ...machine!, host } }), 3000);
-    expect([null, "ade@hetzner-1", "ssh -p 2222 ade@hetzner-1", "x; rm -rf ~", "$(x)"].map(command)).toEqual([
+    expect([null, "ade@hetzner-1", "ssh -p 2222 ade@hetzner-1", "ssh -J a,b -i ~/.ssh/work ade@[2001:db8::1]", "x; rm -rf ~", "$(x)"].map(command)).toEqual([
       "ssh -N -L 3000:127.0.0.1:3000 hetzner-1.example.ts.net", "ssh -N -L 3000:127.0.0.1:3000 ade@hetzner-1", "ssh -N -L 3000:127.0.0.1:3000 -p 2222 ade@hetzner-1",
-      "ssh -N -L 3000:127.0.0.1:3000 hetzner-1.example.ts.net", "ssh -N -L 3000:127.0.0.1:3000 hetzner-1.example.ts.net",
+      "ssh -N -L 3000:127.0.0.1:3000 -J a,b -i '~/.ssh/work' 'ade@[2001:db8::1]'", undefined, undefined,
     ]);
+    // Nobody knows where ssh goes then.
+    for (const address of ["http://127.0.0.1:41830", "http://localhost:41830", "http://-Fconfig:41830"]) expect(forwardCommand(at(address), 3000), address).toBeUndefined();
   });
   it("say what an agent wants, in one line", () => {
     const ask = (title: string, detail = "") => wantWords({ type: "ask", title, detail } as Row);
@@ -55,6 +62,10 @@ describe("the words about a server", () => {
     // What is left out has a mark, and what can't be seen is made visible.
     expect([ask("Run a command", "ls\nrm -rf x"), ask("Run a command", "ls \u202Ex"), ask("Run a command", `echo ${"a".repeat(200)}`)?.length]).toEqual(["wants to run ls …", "wants to run ls <U+202E>x", "wants to run ".length + 91]);
     expect([wantWords({ type: "question", message: "Which port?" } as Row), wantWords(undefined), wantWords({ type: "text" } as Row), wantWords({ type: "ask" } as Row), wantWords({ type: "question", message: 1 } as never)]).toEqual(["asks: Which port?", undefined, undefined, undefined, undefined]);
+  });
+  it("say that more than one thing waits", () => {
+    const ask = (detail: string) => ({ type: "ask", title: "Run a command", detail }) as Row;
+    expect([allWants(undefined), allWants([]), allWants([ask("ls")]), allWants([ask("ls"), ask("rm -rf x"), ask("x")])]).toEqual([undefined, undefined, "wants to run ls", "wants to run ls, and 2 more"]);
   });
   it("say what an agent uses", () => {
     const mib = 1_048_576;

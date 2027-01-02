@@ -9,7 +9,7 @@ import { addressFor, hostName, isBusy, noTailnet, PORT, portOf, workHere } from 
 import { OpenPage } from "./open-page.tsx";
 import { shown, words } from "./page.tsx";
 import { useLooks } from "./server-looks.ts";
-import { addressProblem, countSessions, inTailnet, pathWords, serverName, viaTailscale } from "./server-words.ts";
+import { addressProblem, countSessions, inTailnet, pathWords, serverName, usedAddress, viaTailscale } from "./server-words.ts";
 import { space } from "./settings-pages.ts";
 import { useTailnet } from "./use-processes.ts";
 
@@ -297,10 +297,10 @@ function Ended({ wanted: { task }, job, name, close }: { wanted: Wanted; job: In
   const ms = useLooks(server ? [server] : []).get(server?.key ?? "")?.ms;
   const tailnet = useTailnet(server ? [server] : []);
   if (agents && server) return <AgentsStep server={server} close={close} />;
-  const found = inTailnet(server?.machine?.addresses[0], tailnet);
+  const found = inTailnet(server && usedAddress(server), tailnet);
   const title = task === "install" ? `${name} is connected` : task === "update" ? `${name} is up to date` : `ADE is removed from ${name}`;
   return (
-    <Dialog name="install" title={title} about={task === "remove" ? "It left the group of your computers, too" : "This app talks to it directly"} close={close}>
+    <Dialog name="install" title={title} about={task === "remove" ? "It left the group of your computers, too" : "This app talks to it without SSH"} close={close}>
       <ul className="facts" data-testid="install-state" data-state="done">
         {task === "remove" ? <Fact icon="check">The program, its service and its data are deleted there</Fact> : (
           <>

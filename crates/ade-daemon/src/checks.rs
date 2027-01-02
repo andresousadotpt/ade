@@ -47,12 +47,17 @@ pub struct Check {
 #[derive(Default)]
 pub struct Checks(Vec<(String, Check)>);
 
+/// What a shell says when a program can't run, or isn't there. Then no check ran.
+const NOT_A_PROGRAM: i64 = 126;
+const NOT_FOUND: i64 = 127;
+
 impl Checks {
     /// `exit_code` is the one of the whole command, when the program of the agent said it.
     pub fn ran(&mut self, row: i64, command: &str, exit_code: Option<i64>) {
         let Some(found) = find(command) else { return };
         let state = match exit_code {
             Some(0) if found.passes => State::Passed,
+            Some(NOT_A_PROGRAM | NOT_FOUND) => State::Unknown,
             Some(code) if code != 0 && found.fails => State::Failed,
             _ => State::Unknown,
         };
@@ -165,6 +170,11 @@ fn find(command: &str) -> Option<Found> {
     let mut kinds: Vec<_> = kinds.into_iter().flatten().collect();
     kinds.sort_unstable();
     kinds.dedup();
+    // The shell can end before the check, or not run it.
+    let unclear = unclear
+        || parts[..last]
+            .iter()
+            .any(|part| kind_of(&part.words).is_none() && can_end(&part.words));
     Some(Found {
         kinds,
         command: one_line(&parts),
@@ -172,6 +182,19 @@ fn find(command: &str) -> Option<Found> {
         passes: !unclear && only_and && must_run,
         fails: !unclear && only_and && only_checks,
     })
+}
+
+/// A command of the shell after which the rest may not run, or the exit code says something else.
+fn can_end(words: &[String]) -> bool {
+    match words.first().map(String::as_str) {
+        Some("exit" | "return" | "exec" | "trap" | "eval" | "kill") => true,
+        // `set -euo pipefail` only makes it more strict. `set -n` runs nothing.
+        Some("set") => words[1..].iter().any(|word| {
+            let strict = |letters: &str| letters.chars().all(|c| "euxo".contains(c));
+            word != "pipefail" && !word.strip_prefix('-').is_some_and(strict)
+        }),
+        _ => false,
+    }
 }
 
 fn one_line(parts: &[Part]) -> String {
@@ -553,6 +576,19 @@ mod tests {
         let list = checks.into_list();
         assert_eq!(list.len(), 1, "{command}");
         list[0].state
+    }
+
+    #[test]
+    fn a_shell_that_ends_before_the_check_should_say_nothing() {
+        for command in [
+            "exit 0; pnpm test",
+            "exit && pnpm test",
+            "exec true; pnpm test",
+            "trap 'exit 0' EXIT; pnpm test",
+            "set -n; pnpm test",
+        ] {
+            assert_eq!(state(command, 0), State::Unknown, "{command}");
+        }
     }
 
     #[test]

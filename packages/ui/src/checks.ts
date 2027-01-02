@@ -8,6 +8,8 @@ const NAMES: Record<Check["kinds"][number], string> = { tests: "Tests", types: "
 export function judge({ check, exitCode, problem, state }: CommandRow): { title: string; failed: boolean } | undefined {
   const kinds = Array.isArray(check?.kinds) ? check.kinds.filter((kind) => Object.hasOwn(NAMES, kind)) : [];
   if (!check || kinds.length === 0 || state !== "done" || problem !== undefined || exitCode === null) return undefined;
+  // The shell says with these that the program can't run, or isn't there.
+  if (exitCode === 126 || exitCode === 127) return undefined;
   const failed = exitCode !== 0;
   if (failed ? check.fails !== true : check.passes !== true) return undefined;
   return { title: checkWords({ kinds, state: failed ? "failed" : "passed", exitCode, changedSince: false }).title, failed };

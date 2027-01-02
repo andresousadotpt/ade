@@ -24,6 +24,8 @@ export type Server = {
   /** When the app was last connected to it, or home heard of it. */
   lastSeen: number | null;
   machine: Machine | undefined;
+  /** Which of its addresses answered. Only while the app is connected to it. */
+  address?: string;
 };
 
 export type FleetOptions = Omit<ClientOptions, "scope" | "requestFrame" | "nextTerminal" | "maxDelay"> & {
@@ -57,6 +59,8 @@ type Other = {
   /** When it was lost. */
   lostAt: number | undefined;
   timer: ReturnType<typeof setTimeout> | undefined;
+  /** Where the last pass came from. */
+  address?: string | undefined;
 };
 
 class Listeners {
@@ -145,7 +149,16 @@ export class Fleet {
     const { other, otherCache, dropped: ___, phone: ____, onSignedOut: _, cache: __, ...options } = this.#options;
     if (!other || this.#others.has(key)) return;
     const cache = otherCache?.(key);
-    const client = this.#client({ ...options, endpoint: (again) => other(known.id, again), scope: key, maxDelay: MAX_DELAY, ...(cache ? { cache } : {}) });
+    const endpoint = async (again: boolean) => {
+      const found = await other(known.id, again);
+      const mine = this.#others.get(key);
+      if (mine && mine.address !== found.address) {
+        mine.address = found.address;
+        this.requestFrame();
+      }
+      return found;
+    };
+    const client = this.#client({ ...options, endpoint, scope: key, maxDelay: MAX_DELAY, ...(cache ? { cache } : {}) });
     this.#others.set(key, { client, cache, known, everConnected: false, lostAt: undefined, timer: undefined });
     if (this.#started) client.start();
   }
@@ -311,7 +324,7 @@ export class Fleet {
         other.timer = setTimeout(this.requestFrame, AWAY + 10);
       }
       const justLost = other.lostAt !== undefined && Date.now() - other.lostAt < AWAY;
-      servers.push({ key, id: known.id, name: known.name, state: stateOf(client, other.everConnected, !justLost), lastSeen: other.known.lastSeen, machine: machines.get(known.id) });
+      servers.push({ key, id: known.id, name: known.name, state: stateOf(client, other.everConnected, !justLost), lastSeen: other.known.lastSeen, machine: machines.get(known.id), ...(client.connected && other.address !== undefined ? { address: other.address } : {}) });
     }
     const same = JSON.stringify([home, servers]) === JSON.stringify([this.#self, this.#servers]);
     if (same) return false;

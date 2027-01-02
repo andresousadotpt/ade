@@ -22,7 +22,7 @@ use crate::describe::visible_line;
 use crate::git::{self, Git, Place};
 use crate::helpers::Helping;
 use crate::images::Images;
-use crate::last_use::LastUses;
+use crate::last_use::{self, How, LastUses};
 use crate::links::Links;
 use crate::mcp::{self, Told, ToolCall, Tools};
 use crate::model::{
@@ -207,6 +207,16 @@ pub struct Known {
     pub icon: Option<String>,
     /// It stands in the file of `--agents`, which comes before what ADE installed.
     pub of_file: bool,
+}
+
+impl Known {
+    /// Tells it from another program with the same id.
+    pub fn print(&self) -> String {
+        match self.of_file {
+            true => last_use::print_of(&self.program),
+            false => last_use::INSTALLED.to_owned(),
+        }
+    }
 }
 
 pub struct Agents {
@@ -424,6 +434,13 @@ impl Agents {
 
     pub fn program(&self, id: &str) -> Option<Arc<Program>> {
         self.known(id).map(|known| known.program)
+    }
+
+    /// Notes how an agent went.
+    pub fn note_use(&self, id: &str, how: How) {
+        if let Some(known) = self.known(id) {
+            self.last_uses.note(id, &known.print(), how);
+        }
     }
 
     /// Whether an agent may get a text that other people wrote. An error is for the user to read.

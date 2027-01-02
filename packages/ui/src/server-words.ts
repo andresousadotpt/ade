@@ -98,6 +98,11 @@ function oneLine(text: string): string {
   const [line = "", ...more] = showHidden(text.trim()).text.split(/\r?\n/);
   return line.length > MOST_LETTERS ? `${line.slice(0, MOST_LETTERS).trimEnd()}…` : more.length > 0 ? `${line} …` : line;
 }
+/** The first of what waits in a session, and how many more there are. */
+export function allWants(rows: readonly Row[] | undefined): string | undefined {
+  const first = wantWords(rows?.[0]);
+  return first !== undefined && rows!.length > 1 ? `${first}, and ${rows!.length - 1} more` : first;
+}
 /** After the name of an agent: "wants to run pnpm db:migrate". Another server sent it, so nothing is sure to be there. */
 export function wantWords(row: Row | undefined): string | undefined {
   if (row?.type === "question") return typeof row.message === "string" && row.message.trim() ? `asks: ${oneLine(row.message)}` : undefined;
@@ -133,9 +138,14 @@ export function viaTailscale(address: string | undefined): boolean {
   const [first, second] = /^\d+(?:\.\d+){3}$/.test(host) ? host.split(".").map(Number) : [];
   return host.endsWith(".ts.net") || (first === 100 && second! >= 64 && second! <= 127);
 }
+/** The address that is in use. A server says its own ones, and only one of them answered. Undefined when nobody knows which. */
+export function usedAddress({ address, machine }: Pick<Server, "address" | "machine">): string | undefined {
+  return address ?? (machine?.addresses.length === 1 ? machine.addresses[0] : undefined);
+}
 /** "hetzner-1, via Tailscale", or the address. The whole one is on the page of the server. */
-export function wayWords(address: string | undefined): string {
-  if (address === undefined || !viaTailscale(address)) return addressWords(address);
+export function wayWords(server: Pick<Server, "address" | "machine">): string {
+  const address = usedAddress(server);
+  if (address === undefined || !viaTailscale(address)) return addressWords(address ?? server.machine?.addresses[0]);
   const host = hostOf(address);
   return `${host.endsWith(".ts.net") ? host.slice(0, host.indexOf(".")) : host}, via Tailscale`;
 }
@@ -143,12 +153,16 @@ export function wayWords(address: string | undefined): string {
 export const inTailnet = (address: string | undefined, tailnet: Tailnet | undefined): Tailnet["machines"][number] | undefined =>
   (viaTailscale(address) ? tailnet?.machines.find((one) => one.address.toLowerCase() === hostOf(address!)) : undefined);
 /** Whether the way to it has no relay. Undefined when Tailscale doesn't say it. */
-export const isDirect = ({ machine }: Server, tailnet: Tailnet | undefined): boolean | undefined => inTailnet(machine?.addresses[0], tailnet)?.direct ?? undefined;
-/** A port of that computer on this one, with the user's own ssh. */
-export function forwardCommand({ machine }: Server, port: number): string {
-  const host = (machine?.host ?? "").replace(/^ssh\s+/, "");
-  const to = /^[\w@.:+/ -]+$/.test(host) ? host : hostOf(machine?.addresses[0] ?? "");
-  return `ssh -N -L ${port}:127.0.0.1:${port} ${to}`;
+export const isDirect = (server: Server, tailnet: Tailnet | undefined): boolean | undefined => inTailnet(usedAddress(server), tailnet)?.direct ?? undefined;
+/** As a shell needs it. */
+const quoted = (word: string): string => (/^[\w@.:+/%=,-]+$/.test(word) ? word : `'${word}'`);
+/** A port of that computer on this one, with the user's own ssh. Undefined when ADE doesn't know where ssh should go. */
+export function forwardCommand(server: Server, port: number): string | undefined {
+  const own = server.machine?.host?.trim().replace(/^ssh\s+/, "");
+  const host = hostOf(usedAddress(server) ?? server.machine?.addresses[0] ?? "");
+  // With an address of this computer, something else carries the way there.
+  const fits = own ? /^[\w@.:+/%=,~[\] -]+$/.test(own) : host !== "" && !host.startsWith("-") && host !== "localhost" && !host.startsWith("127.");
+  return fits ? `ssh -N -L ${port}:127.0.0.1:${port} ${(own || host).split(/\s+/).map(quoted).join(" ")}` : undefined;
 }
 const msWords = (ms: number): string => (ms < 1 ? "under 1 ms" : `${Math.round(ms)} ms`);
 /** "Direct, 38 ms". */

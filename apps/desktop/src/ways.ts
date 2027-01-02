@@ -3,7 +3,7 @@ import type { Endpoint } from "./daemon.ts";
 
 // How the page gets to the user's other servers. Its own rules let it connect to this computer only.
 
-export type Way = Endpoint & { /** When the pass ends. */ until: number };
+export type Way = Endpoint & { /** When the pass ends. */ until: number; /** Where it leads. */ address: string };
 type Given = { pass: string; expiresAt: number; address: string };
 
 const CONNECT_TIMEOUT = 10_000;
@@ -81,7 +81,7 @@ export class Ways {
     let relay = this.#relays.get(machine);
     if (relay) relay.target = target;
     else this.#relays.set(machine, (relay = new Relay(target)));
-    return { url: await relay.url, token: pass, until: expiresAt };
+    return { url: await relay.url, token: pass, until: expiresAt, address };
   }
 
   close(machine: string): void {

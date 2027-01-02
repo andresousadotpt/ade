@@ -350,7 +350,7 @@ pub async fn agents(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure>
         .into_iter()
         .map(|(id, known)| {
             let sees_images = abilities.get(&id).map(|abilities| abilities.sees_images);
-            let (name, icon) = (&known.program.name, known.icon);
+            let (name, icon) = (&known.program.name, &known.icon);
             let asks = known.program.ask_mode.is_some();
             json!({
                 "id": id,
@@ -358,7 +358,7 @@ pub async fn agents(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure>
                 "icon": icon,
                 "seesImages": sees_images,
                 "asks": asks,
-                "last": last.get(&id),
+                "last": last.get(&id).filter(|last| last.program == known.print()),
             })
         })
         .collect();

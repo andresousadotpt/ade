@@ -178,6 +178,19 @@ describe("several servers", () => {
     expect(fleet.home.reconnects).toBe(0);
   }, 30_000);
 
+  it("says which address answered, for as long as it does", async () => {
+    let address = "http://hetzner-1.example.ts.net:41830";
+    const fleet = connect({ other: async () => ({ url: other.url, token: other.token, address }) });
+    await until(() => stateOf(fleet) === "ready" && fleet.servers()[1]!.address === address);
+    address = "http://192.0.2.7:41830";
+    other.drop();
+    await until(() => fleet.servers()[1]!.address === address);
+    await other.stop();
+    await until(() => stateOf(fleet) === "reconnecting");
+    expect(fleet.servers()[1]!.address).toBeUndefined();
+    other = await new FakeServer().start();
+  });
+
   it("says how each server is", async () => {
     let letIn = false;
     const fleet = connect({

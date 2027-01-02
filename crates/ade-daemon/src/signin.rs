@@ -320,7 +320,7 @@ impl SignIn {
     }
 
     fn note(&self, how: How) {
-        self.agents.last_uses.note(&self.claim.agent, how);
+        self.agents.note_use(&self.claim.agent, how);
     }
 
     // ---- Choosing ----

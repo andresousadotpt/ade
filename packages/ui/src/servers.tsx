@@ -19,7 +19,7 @@ import { ServerAgents } from "./server-agents.tsx";
 import { isOlder } from "./install-words.ts";
 import { runsHere } from "./role.ts";
 import { useLooks, type Look } from "./server-looks.ts";
-import { addressProblem, addressWords, awayWords, behindWords, clientsOf, countSessions, countWords, cpuWords, facts, isClient, keyWords, memoryWords, seenWords, serverName, span, STATES, usedWords, wantWords, wayWords, isDirect } from "./server-words.ts";
+import { addressProblem, addressWords, awayWords, behindWords, clientsOf, countSessions, countWords, cpuWords, facts, isClient, keyWords, memoryWords, seenWords, serverName, span, STATES, usedWords, allWants, wayWords, isDirect } from "./server-words.ts";
 import { Yes } from "./link-panel.tsx";
 import { countLinks, linkKey, linksOf, linkWords, projectWords, type LinkLook, type MapLink } from "./server-links.ts";
 import { MapPage } from "./server-map.tsx";
@@ -184,7 +184,7 @@ function ServerRow({ server, sessions, look, now, remove }: { server: Server; se
   const { words: state, tone } = STATES[server.state];
   const away = isAway(server);
   const name = serverName(server);
-  const about = server.key === "" ? look?.about.system ?? "" : wayWords(server.machine?.addresses[0]);
+  const about = server.key === "" ? look?.about.system ?? "" : wayWords(server);
   const newest = useOwnVersion();
   const load = server.state === "ready" ? (look && server.key !== "" && isOlder(look.about.version, newest) ? `ADE ${shown(look.about.version)} is older than this app` : look ? `CPU ${cpuWords(look.about)}, ${memoryWords(look.about)} memory` : "")
     : server.state === "reconnecting" ? "Connection lost, trying again"
@@ -214,21 +214,22 @@ const WANTS = { approval: "wants your approval", question: "has a question", val
 function WaitingRow({ session, server, now }: { session: Session; server: Server; now: number }) {
   const agent = useAgent(session.agent, session.id);
   const name = agent?.name ?? session.agent;
-  const { id, statusAt, waiting, link } = session;
-  const [row, setRow] = useState<Row>();
+  const { id, statusAt, waiting, lastSeq, link } = session;
+  const [rows, setRows] = useState<Row[]>();
+  useEffect(() => setRows(undefined), [id, statusAt, waiting]);
+  // Each new row can be another one that waits, or an answer.
   useEffect(() => {
-    setRow(undefined);
     if (link || (waiting !== "approval" && waiting !== "question")) return;
     let on = true;
     // Without it, the line says less.
-    client.of(id).openRow(id).then((next) => on && setRow(next), () => {});
+    client.of(id).openRows(id).then((next) => on && setRows(next), () => on && setRows(undefined));
     return () => {
       on = false;
     };
-  }, [id, statusAt, waiting, link !== undefined]);
+  }, [id, statusAt, waiting, lastSeq, link !== undefined]);
   return (
     <SessionLine
-      testId="waiting" session={session} title={`${shown(name)} ${link ? "wants to use this server" : waiting ? (wantWords(row) ?? WANTS[waiting]) : "needs you"}`} about={`${shown(session.title)}, ${shown(session.project)} on ${serverName(server)}`}
+      testId="waiting" session={session} title={`${shown(name)} ${link ? "wants to use this server" : waiting ? (allWants(rows) ?? WANTS[waiting]) : "needs you"}`} about={`${shown(session.title)}, ${shown(session.project)} on ${serverName(server)}`}
       icon={<AgentIcon name={name} icon={agent?.icon} />} state={span(session.statusAt, now)} tone="needs_you" button="Review"
     />
   );
@@ -267,7 +268,7 @@ function OneServer({ server, copies, servers, sessions, remove, install }: Visit
   const ready = server.state === "ready";
   const away = isAway(server);
   const old = !home && look !== undefined && isOlder(look.about.version, newest);
-  const about = home ? "The server of this app" : wayWords(server.machine?.addresses[0]);
+  const about = home ? "The server of this app" : wayWords(server);
   const problem = ready ? undefined
     : server.state === "refused" ? `The app on ${serverName(server)} has not let this app in. Open Servers there, choose that computer, and turn on this one in its Settings, under "Apps that can use it".`
     : `${awayWords(server)}. ${seenWords(server.lastSeen, now)}. What is saved here can still be read.`;

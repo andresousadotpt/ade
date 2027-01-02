@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 import { keysIn, mixedness, withNames } from "../src/key-rules.ts";
+import { workTime } from "./work-time.ts";
 
 // Every key here is made up. They are put together while the test runs, so that no scanner takes this file for a leak.
 
@@ -128,12 +129,8 @@ it("knows how mixed a text is", () => {
 it("is fast, also for a big text that nearly matches", () => {
   for (const part of ["eyJ", "-----BEGIN PRIVATE KEY-----", "token=", "token=ab1", "token=Zq8!kV2x", "a://b:c", "sk-ant-api03-", "password is ", "AAAA.", `${some(MIXED, 60)} `, "a", "a_KEY", "https://a:", "xoxb-1"]) {
     const text = part.repeat(Math.ceil(200_000 / part.length));
-    const before = performance.now();
-    keysIn([text]);
-    expect(performance.now() - before, part).toBeLessThan(1_000);
+    expect(workTime(() => keysIn([text])), part).toBeLessThan(1_000);
   }
   // A value that could be the end of a sentence, and then is not.
-  const before = performance.now();
-  keysIn([`postgres://ana:${some(MIXED, 20)}@db.example/${".".repeat(200_000)}x`]);
-  expect(performance.now() - before).toBeLessThan(1_000);
+  expect(workTime(() => keysIn([`postgres://ana:${some(MIXED, 20)}@db.example/${".".repeat(200_000)}x`]))).toBeLessThan(1_000);
 });

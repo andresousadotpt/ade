@@ -1,6 +1,7 @@
 import type { CommandRow, Helper, Option, Row, Server, Session } from "@ade/client";
 import { renderToStaticMarkup } from "react-dom/server";
 import { beforeEach, describe, expect, it, vi } from "vitest";
+import { workTime } from "./work-time.ts";
 
 // Attacks on the approval of a helper in the chat of its asker, and on its words. docs/helpers.md is the contract.
 
@@ -76,9 +77,7 @@ describe("the mark of a recommended answer", () => {
     expect(withoutMark("Keep it (Recommended) ")).toBe("Keep it");
     expect(withoutMark("(Recommended)")).toBe("(Recommended)");
     const long = `Keep${" ".repeat(250_000)}x`;
-    const began = performance.now();
-    expect(withoutMark(long)).toBe(long);
-    expect(performance.now() - began).toBeLessThan(200);
+    expect(workTime(() => expect(withoutMark(long)).toBe(long))).toBeLessThan(200);
   });
 });
 

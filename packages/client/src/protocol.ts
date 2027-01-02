@@ -799,6 +799,8 @@ export type CodeItem = {
   state: "open" | "closed" | "merged";
   draft: boolean;
   author: CodePerson;
+  /** 0: unknown. An older server doesn't say it. */
+  createdAt?: number;
   updatedAt: number;
   labels: string[];
   comments: number | null;
@@ -821,8 +823,10 @@ export type CodeChange = {
 };
 /** `text` is as it was written, with everything that a page would hide. */
 export type CodeDetail = CodeItem & { text: string; change: CodeChange | null };
-export type CodeComment = { id: string; author: CodePerson; text: string; at: number; path: string | null; line: number | null; resolved: boolean | null; thread: string };
-export type CodeCheck = { id: string; name: string; state: "waiting" | "running" | "passed" | "failed" | "warning" | "skipped"; url: string | null; group: string | null };
+export type CodeComment = { id: string; author: CodePerson; text: string; at: number; path: string | null; line: number | null; resolved: boolean | null; thread: string; /** The lines that it is about, as they were when it was written. */ code?: CodeLine[] };
+/** A line of a change, with its numbers before and after it. */
+export type CodeLine = { kind: "same" | "added" | "removed"; old: number | null; new: number | null; text: string };
+export type CodeCheck = { id: string; name: string; state: "waiting" | "running" | "passed" | "failed" | "warning" | "skipped"; url: string | null; group: string | null; /** In milliseconds. Null: it isn't over, or nobody says it. */ took?: number | null; /** What went wrong, in the words of the check, and the file that this is about. */ says?: string | null; file?: string | null };
 /** `partly`: the sign-in can't see all of them, or there are more. */
 export type CodeChecks = { checks: CodeCheck[]; partly: boolean };
 /** Which items: one of the user's lists, or the open ones of one project. */

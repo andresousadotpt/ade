@@ -10,6 +10,9 @@
 
 .issue-list { display: flex; flex: 0 1 480px; flex-direction: column; min-width: 260px; border-right: 1px solid var(--line); }
 .issue-search { display: flex; flex: none; align-items: center; gap: 12px; height: 48px; padding: 0 16px; border-bottom: 1px solid var(--line); color: var(--dim); }
+.issue-search label { display: flex; flex: 1; align-items: center; gap: 12px; min-width: 0; }
+.issue-search > .icon-button { margin-right: -4px; }
+.issue-list > .filter-line { margin: 0; padding: 6px 12px 6px 16px; border-bottom: 1px solid var(--line); }
 .issue-search input { flex: 1; min-width: 0; padding: 4px 0; border: 0; outline: 0; font: inherit; color: var(--text); background: none; }
 .issue-search:focus-within .i { color: var(--text); }
 .issue-rows { flex: 1; min-height: 0; overflow-y: auto; }
@@ -44,8 +47,8 @@
 .issue-part { margin-top: 20px; padding-top: 16px; border-top: 1px solid var(--line); }
 .issue-checks { display: grid; gap: 4px; margin: 0; padding: 0; list-style: none; }
 .issue-checks li { display: flex; align-items: center; gap: 10px; min-height: 26px; }
-.issue-checks .cut { flex: 1; }
-.issue-checks small { font-size: 13px; color: var(--dim); }
+.issue-checks > li > span.cut { flex: 1; }
+.issue-checks small { flex: none; max-width: 40%; font-size: 13px; color: var(--dim); }
 .issue-checks .icon-button { width: 24px; height: 24px; }
 .issue-said { margin-top: 14px; }
 .issue-said > header { display: flex; align-items: center; gap: 8px; font-size: 13px; color: var(--dim); }
@@ -55,16 +58,33 @@
 .issue-said > header label { display: flex; align-items: center; gap: 6px; user-select: none; }
 .issue-said input, .request-draft input { width: 14px; height: 14px; margin: 0; accent-color: var(--text); }
 .issue-said .issue-text { margin-top: 2px; }
-.issue-thread { margin-top: 10px; padding: 8px 14px 12px; border: 1px solid var(--border); border-radius: 10px; background: var(--raised); }
+.issue-thread { margin-top: 10px; padding: 4px 14px 12px; overflow: hidden; border: 1px solid var(--border); border-radius: 10px; background: var(--raised); }
 .issue-thread[data-resolved] { opacity: 0.65; }
 .issue-thread .issue-said { margin-top: 8px; }
-.issue-place { display: flex; align-items: center; gap: 6px; margin: 0; font-size: 13px; color: var(--dim); }
-.issue-place > span { min-width: 0; overflow-wrap: anywhere; }
+.code-lines { margin: -4px -14px 12px; padding: 8px 0; overflow-x: auto; outline-offset: -2px; font: 12px/20px var(--mono); background: var(--surface); user-select: text; }
+.code-line { display: flex; width: max-content; min-width: 100%; white-space: pre; }
+.code-line code { padding-right: 14px; font: inherit; color: var(--dim); }
+.code-number { flex: none; width: 34px; text-align: right; color: var(--dim); user-select: none; }
+.code-sign { flex: none; width: 32px; padding-left: 12px; user-select: none; }
+.code-line[data-kind="added"] { background: color-mix(in srgb, var(--ok) 16%, transparent); }
+.code-line[data-kind="removed"] { background: color-mix(in srgb, var(--error) 16%, transparent); }
+.code-line:not([data-kind="same"]) code { color: var(--text); }
+.code-line[data-kind="added"] .code-sign { color: var(--ok); }
+.code-line[data-kind="removed"] .code-sign { color: var(--error); }
 .issue-comment { margin-left: -10px; }
 
 .issue-task { display: grid; flex: none; gap: 6px; max-height: 60%; padding: 8px 24px 16px; overflow-y: auto; }
-.issue-task .task textarea { min-height: 44px; }
-.issue-rule { max-width: none; }
+.issue-task .task textarea { min-height: 40px; }
+.issue-task .choices { flex-wrap: nowrap; }
+.issue-task .choices > * { flex: 0 1 auto; min-width: 0; }
+.issue-task .choices > .primary { flex: none; }
+.issue-task .text-button { color: inherit; }
+.issue-task .text-button:hover { color: var(--text); }
+.issue-task { container-type: inline-size; }
+/* The line below says the same. */
+@container (max-width: 720px) { .issue-rule[data-short] { flex: none; } .issue-rule[data-short] > span { display: none; } }
+@container (max-width: 460px) { .issue-task .choices { flex-wrap: wrap; } }
+.issue-rule { max-width: none; white-space: nowrap; }
 .issue-rule:hover { color: var(--dim); background: none; }
 .comment-form { display: grid; gap: 8px; margin-top: 10px; }
 .comment-form textarea, .request-text { display: block; width: 100%; max-height: 240px; padding: 8px 12px; border: 1px solid var(--border); border-radius: 8px; outline: 0; resize: none; field-sizing: content; font: inherit; line-height: 20px; color: var(--text); background: var(--surface); }

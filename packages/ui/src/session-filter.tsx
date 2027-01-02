@@ -14,14 +14,20 @@ export const isFiltered = (filter: Filter): boolean => Object.values(filter).som
 /** The button that limits the list of sessions. A choice that is chosen already goes away with another click. */
 export function FilterMenu({ sessions, filter, change }: { sessions: Session[]; filter: Filter; change: (filter: Filter) => void }) {
   const servers = useServers();
-  const kinds: { kind: keyof Filter; title: string; choices: [value: string, name: string][] }[] = [
+  const kinds: FilterKind<keyof Filter>[] = [
     ...(servers.length > 1 ? [{ kind: "server" as const, title: "Server", choices: servers.map((server): [string, string] => [server.key, serverName(server)]) }] : []),
     { kind: "state", title: "State", choices: Object.entries(STATES) },
     { kind: "agent", title: "Agent", choices: sorted(sessions.map(({ agent }) => agent)).map((agent) => [agent, words(agentName(agent))]) },
     { kind: "project", title: "Project", choices: sorted(sessions.map(({ project }) => project)).map((project) => [project, words(project)]) },
   ];
+  return <Filters kinds={kinds} filter={filter} change={change} />;
+}
+
+export type FilterKind<K> = { kind: K; title: string; choices: [value: string, name: string][] };
+
+export function Filters<F extends Record<string, string | undefined>>({ kinds, filter, change }: { kinds: FilterKind<keyof F & string>[]; filter: F; change: (filter: F) => void }) {
   return (
-    <Menu button={<Icon name="filter" />} label="Filter" testId="filter" className={isFiltered(filter) ? "icon-button on" : "icon-button"}>
+    <Menu button={<Icon name="filter" />} label="Filter" testId="filter" className={Object.values(filter).some((value) => value !== undefined) ? "icon-button on" : "icon-button"}>
       {(close) => (
         <div role="menu" aria-label="Filter" className="menu-items">
           {kinds.map(({ kind, title, choices }) => (
@@ -47,10 +53,14 @@ export function FilterMenu({ sessions, filter, change }: { sessions: Session[]; 
 export function FilterLine({ filter: { server, state, agent, project }, clear }: { filter: Filter; clear: () => void }) {
   const on = useServers().find(({ key }) => key === server);
   const chosen = [on && serverName(on), state && STATES[state as keyof Groups], agent && words(agentName(agent)), project && words(project)].filter(Boolean);
+  return <OnlyLine words={chosen.join(", ")} all="Show all sessions" clear={clear} />;
+}
+
+export function OnlyLine({ words, all, clear }: { words: string; all: string; clear: () => void }) {
   return (
     <p className="filter-line">
-      <span className="cut">Only {chosen.join(", ")}</span>
-      <button type="button" className="icon-button" data-testid="filter-clear" aria-label="Show all sessions" title="Show all sessions" onClick={clear}><Icon name="close" size={14} /></button>
+      <span className="cut">Only {words}</span>
+      <button type="button" className="icon-button" data-testid="filter-clear" aria-label={all} title={all} onClick={clear}><Icon name="close" size={14} /></button>
     </p>
   );
 }

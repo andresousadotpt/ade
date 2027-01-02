@@ -65,7 +65,7 @@ export function makeOutside(ref: CodeRef, detail: CodeDetail, comments: readonly
     `${name} ${lastPart(ref.project)} ${ref.kind === "change" && ref.app === "gitlab" ? "!" : "#"}${ref.number}, ${who(detail.author)}`,
     [`Title: ${detail.title}`, change && `Branch: ${change.from}${change.fork ? " in another project" : ""}, into ${change.to}`, "", detail.text].filter((line) => line !== null).join("\n"),
   );
-  if (checks.length > 0) add("Checks that failed", checks.map(({ name, group, url }) => `- ${[group, name].filter(Boolean).join(": ")}${url ? ` (${url})` : ""}`).join("\n"));
+  if (checks.length > 0) add("Checks that failed", checks.map(({ name, group, url, says, file }) => `- ${[group, name, [says, file].filter(Boolean).join(", ")].filter(Boolean).join(": ")}${url ? ` (${url})` : ""}`).join("\n"));
   for (const { id, author, text, path, line } of comments) add(`${who(author)}${path === null ? "" : `, on ${path}${line === null ? "" : ` line ${line}`}`}`, text, id);
   return ready;
 }

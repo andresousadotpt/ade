@@ -56,6 +56,20 @@ export function searchItems(items: readonly Item[], query: string): Item[] {
   });
 }
 
+/** What the list is limited to. */
+export type ItemFilter = { kind?: Item["kind"] | undefined; project?: string | undefined; label?: string | undefined; session?: "with" | "without" | undefined };
+/** The name of a project in a filter. Two code hosts can have the same one. */
+export const projectKey = ({ address, project }: Pick<Item, "address" | "project">): string => `${address} ${project}`;
+
+export function filterItems(items: readonly Item[], filter: ItemFilter, sessions: readonly Session[]): Item[] {
+  const { kind, project, label, session } = filter;
+  const fits = (item: Item) => (
+    (kind === undefined || item.kind === kind) && (project === undefined || projectKey(item) === project) && (label === undefined || item.labels.includes(label))
+    && (session === undefined || (sessionsOf(sessions, item).length > 0) === (session === "with"))
+  );
+  return items.filter(fits);
+}
+
 /** The sessions that belong to an item. What the user has to look at is first. */
 export function sessionsOf(sessions: readonly Session[], ref: CodeRef): Session[] {
   const key = refKey(ref);
@@ -80,6 +94,14 @@ export function checksMark({ checks, partly }: CodeChecks, { app, change }: { ap
 export function sizeWords({ files, added, removed }: NonNullable<CodeDetail["change"]>): string {
   const lines = [added !== null && `+${added}`, removed !== null && `−${removed}`].filter(Boolean).join(" ");
   return [files !== null && (files === 1 ? "1 file" : `${files} files`), lines].filter(Boolean).join(", ");
+}
+
+/** How long a check took: "2 min 4 s" */
+export function tookWords(ms: number): string {
+  const all = Math.max(1, Math.round(ms / 1_000));
+  const [hours, minutes, seconds] = [Math.floor(all / 3_600), Math.floor(all / 60) % 60, all % 60];
+  const parts = hours > 0 ? [[hours, "h"], [minutes, "min"]] : [[minutes, "min"], [seconds, "s"]];
+  return parts.filter(([count]) => count !== 0).map(([count, unit]) => `${count} ${unit}`).join(" ");
 }
 
 /** "2 days ago". Nothing for an unknown time. */

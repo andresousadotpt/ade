@@ -108,7 +108,7 @@ type CodeItem = {
   kind: "issue" | "change"
   project: string; number: number; url: string; title: string
   state: "open" | "closed" | "merged"; draft: boolean
-  author: Person; updatedAt: number; labels: string[]; comments: number | null
+  author: Person; createdAt: number; updatedAt: number; labels: string[]; comments: number | null
 }
 type CodeDetail = CodeItem & {
   text: string                                  // as it was written, with everything that a page would hide
@@ -121,8 +121,9 @@ type CodeDetail = CodeItem & {
     approvals: { by: string[]; wanted: number | null; changes: string[] }
   } | null
 }
-type CodeComment = { id: string; author: Person; text: string; at: number; path: string | null; line: number | null; resolved: boolean | null; thread: string }
-type CodeCheck = { id: string; name: string; state: "waiting" | "running" | "passed" | "failed" | "warning" | "skipped"; url: string | null; group: string | null }
+type CodeComment = { id: string; author: Person; text: string; at: number; path: string | null; line: number | null; resolved: boolean | null; thread: string; code: CodeLine[] }
+type CodeLine = { kind: "same" | "added" | "removed"; old: number | null; new: number | null; text: string }
+type CodeCheck = { id: string; name: string; state: "waiting" | "running" | "passed" | "failed" | "warning" | "skipped"; url: string | null; group: string | null; took: number | null; says: string | null; file: string | null }
 // Every url is made from the address of the account, except that of a check, which can be anywhere. That one is https.
 ```
 
@@ -134,6 +135,9 @@ type CodeCheck = { id: string; name: string; state: "waiting" | "running" | "pas
 | `GET /code/accounts/:id/item?project=&kind=&number=` | `{item: CodeDetail}` |
 | `GET /code/accounts/:id/comments?project=&kind=&number=&page=` | `{comments: CodeComment[]; next}`, the oldest first. On GitHub, the comments on lines and the texts of reviews come after the others |
 | `GET /code/accounts/:id/checks?project=&number=&commit=` | Only GitHub needs the commit. `{checks: CodeCheck[]; partly: boolean}`. `partly`: the token can't see all of them, or there are more |
+
+- **`code`** has the lines that a comment of a review is about: the line itself and three before it, or up to 12 when the comment is about several. They are as they were when it was written. GitHub sends them along. For GitLab, ADE asks for the versions of the request, and for at most 3 of them per page. Without an answer, `code` is empty.
+- **`took`** is in milliseconds. **`says`** and **`file`** say what failed, without the log. On GitHub that is the title of the check or its first note to a line, for the first 3 checks that failed. On GitLab it is "1 of 212 failed" from the report of the tests, or GitLab's own reason.
 
 - **A page has up to 50**, and can have fewer also when more follow. `next` is the `page` to ask for. That there is more comes from the code host's own header, but never its address.
 - **Trust:** for GitHub, `OWNER`, `MEMBER` and `COLLABORATOR` are inside. For GitLab, members with the role Developer or more. What nobody says is `unknown`, and counts as outside. On GitHub, someone inside may have only the right to read. So nothing that changes something may depend on this alone.

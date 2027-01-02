@@ -495,7 +495,7 @@ fn pull(number: u64) -> Value {
     json!({
         "number": number, "title": format!("Change {number}"), "state": "open", "draft": false,
         "user": { "login": "mona" }, "author_association": "CONTRIBUTOR",
-        "updated_at": "2030-01-02T10:00:00Z", "labels": [{ "name": "bug" }],
+        "created_at": "2030-01-01T10:00:00Z", "updated_at": "2030-01-02T10:00:00Z", "labels": [{ "name": "bug" }],
         "head": { "ref": "fix", "sha": "a".repeat(40), "repo": { "full_name": "mona/api" } },
         "base": { "ref": "main", "repo": { "full_name": "acme/api" } },
         "html_url": "https://evil.example/", "merged_at": null,
@@ -529,7 +529,7 @@ async fn github_should_be_read_page_by_page() {
         "kind": "change", "project": "acme/api", "number": 12,
         "url": "https://github.com/acme/api/pull/12", "title": "Change 12", "state": "open",
         "draft": false, "author": { "login": "mona", "trust": "outside" },
-        "updatedAt": ENDS, "labels": ["bug"], "comments": null,
+        "createdAt": ENDS - 86_400_000, "updatedAt": ENDS, "labels": ["bug"], "comments": null,
     });
     let path = "/repos/acme/api/pulls?state=open&sort=updated&direction=desc&per_page=50&page=1";
     host.put(path, reply(200, &json!([pull(12)])));
@@ -657,7 +657,10 @@ async fn a_pull_request_should_be_read_with_everything_around_it() {
             &json!([comment(3, json!({ "body": "" })), comment(4, json!({}))]),
         ),
     );
-    let on_line = json!({ "path": "src/a.rs", "line": 7, "in_reply_to_id": 5 });
+    let on_line = json!({
+        "path": "src/a.rs", "line": 7, "in_reply_to_id": 5, "original_start_line": 6,
+        "diff_hunk": "@@ -5,3 +5,3 @@ fn main() {\n five\n six\n-seven\n+seven!",
+    });
     host.put(&at(lines, 1), list(comment(6, on_line)));
     let mut next = Some("1".to_owned());
     let mut all = Vec::new();
@@ -677,6 +680,16 @@ async fn a_pull_request_should_be_read_with_everything_around_it() {
         (&last["path"], &last["line"], &last["thread"]),
         (&json!("src/a.rs"), &json!(7), &json!("c5"))
     );
+    assert_eq!(all[0]["code"], json!([]));
+    assert_eq!(
+        last["code"],
+        json!([
+            { "kind": "same", "old": 5, "new": 5, "text": "five" },
+            { "kind": "same", "old": 6, "new": 6, "text": "six" },
+            { "kind": "removed", "old": 7, "new": null, "text": "seven" },
+            { "kind": "added", "old": null, "new": 7, "text": "seven!" },
+        ])
+    );
 }
 
 #[tokio::test]
@@ -692,6 +705,9 @@ async fn checks_should_say_when_some_are_missing() {
         json!({
             "id": id, "name": format!("run {id}"), "status": status, "conclusion": end,
             "html_url": "https://github.com/acme/api/runs/1", "app": { "name": "Actions" },
+            "started_at": "2030-01-02T10:00:00Z",
+            "completed_at": if end.is_null() { end } else { json!("2030-01-02T10:02:04Z") },
+            "output": { "title": null, "annotations_count": id },
         })
     };
     let runs = [
@@ -710,7 +726,38 @@ async fn checks_should_say_when_some_are_missing() {
         reply(200, &json!({ "total_count": 5, "check_runs": runs })),
     );
     host.put(&format!("{base}/status?per_page=100"), reply(200, &status));
+    // What went wrong is in the notes of the check that failed. The one about the workflow is of less use.
+    let note = |path: &str, title: &str, message: &str| json!({ "path": path, "annotation_level": "failure", "title": title, "message": message });
+    let notes = [
+        note(".github", "", "Process completed with exit code 1."),
+        note("tests/login.spec.ts", "", "1 of 212 failed\nand more"),
+    ];
+    let notes_at = "/repos/acme/api/check-runs/2/annotations?per_page=20";
+    host.put(notes_at, reply(200, &json!(notes)));
     let all = place.good(&account, &asked);
+    let about = |one: &Value| json!([one["took"], one["says"], one["file"]]);
+    let checks = all["checks"].as_array().unwrap();
+    let all_about: Vec<_> = checks.iter().map(about).collect();
+    assert_eq!(
+        all_about,
+        [
+            json!([124_000, null, null]),
+            json!([124_000, "1 of 212 failed", "tests/login.spec.ts"]),
+            json!([null, null, null]),
+            json!([null, null, null]),
+            json!([124_000, null, null]),
+            json!([null, null, null]),
+        ]
+    );
+    host.put(notes_at, reply(200, &json!([notes[0]])));
+    let only_job = place.good(&account, &asked)["checks"][1].clone();
+    assert_eq!(
+        about(&only_job),
+        json!([124_000, "Process completed with exit code 1.", null])
+    );
+    host.put(notes_at, reply(403, &json!({})));
+    let untold = place.good(&account, &asked)["checks"][1].clone();
+    assert_eq!(about(&untold), json!([124_000, null, null]));
     let states: Vec<_> = all["checks"]
         .as_array()
         .unwrap()
@@ -850,7 +897,10 @@ async fn gitlab_should_be_read_page_by_page() {
         one
     };
     let on_line = json!({
-        "resolvable": true, "resolved": true, "position": { "new_path": "a.rs", "new_line": 7 },
+        "resolvable": true, "resolved": true, "position": {
+            "position_type": "text", "old_path": "a.rs", "new_path": "a.rs", "new_line": 7,
+            "base_sha": "1", "start_sha": "2", "head_sha": "3",
+        },
     });
     let threads = json!([
         { "id": "t1", "notes": [note(1, 8, json!({})), note(2, 8, json!({ "system": true }))] },
@@ -863,7 +913,29 @@ async fn gitlab_should_be_read_page_by_page() {
         &members(ids),
         reply(200, &json!([member(8, 20), member(9, 40)])),
     );
+    let untold = place.good(&account, &format!("comments?{one}"))["comments"].clone();
+    assert_eq!(untold[1]["code"], json!([]), "GitLab doesn't say them");
+    // The lines are in the diff from when the comment was written, and not in the newest one.
+    let version =
+        |id: u64, head: &str| json!({ "id": id, "start_commit_sha": "2", "head_commit_sha": head });
+    let versions = format!("{base}/merge_requests/12/versions");
+    host.put(
+        &format!("{versions}?per_page=100"),
+        reply(200, &json!([version(72, "4"), version(71, "3")])),
+    );
+    let diff = json!({ "old_path": "a.rs", "new_path": "a.rs", "diff": "@@ -6,1 +6,2 @@\n six\n+seven\n" });
+    host.put(
+        &format!("{versions}/71"),
+        reply(200, &json!({ "diffs": [diff] })),
+    );
     let comments = place.good(&account, &format!("comments?{one}"))["comments"].clone();
+    assert_eq!(
+        comments[1]["code"],
+        json!([
+            { "kind": "same", "old": 6, "new": 6, "text": "six" },
+            { "kind": "added", "old": null, "new": 7, "text": "seven" },
+        ])
+    );
     let trust: Vec<_> = comments
         .as_array()
         .unwrap()
@@ -886,7 +958,9 @@ async fn gitlab_should_be_read_page_by_page() {
     let job = |status: &str, may_fail: bool| {
         json!({
             "id": 1, "name": "test", "status": status, "allow_failure": may_fail, "stage": "check",
-            "web_url": "https://gitlab.example/job/1",
+            "web_url": "https://gitlab.example/job/1", "duration": 41.5,
+            "finished_at": if status == "success" { json!("2030-01-02T10:00:00Z") } else { json!(null) },
+            "failure_reason": if status == "failed" { json!("script_failure") } else { json!(null) },
         })
     };
     let jobs = json!([
@@ -910,6 +984,20 @@ async fn gitlab_should_be_read_page_by_page() {
         ["passed", "failed", "warning", "skipped", "waiting"]
     );
     assert_eq!(checks["partly"], false);
+    assert_eq!(checks["checks"][0]["took"], 41_500);
+    assert_eq!(checks["checks"][0]["says"], json!(null));
+    assert_eq!(checks["checks"][1]["says"], "script failure");
+    assert_eq!(checks["checks"][1]["took"], json!(null));
+    let suites = json!({ "test_suites": [
+        { "build_ids": [1], "total_count": 212, "failed_count": 1, "error_count": 0 },
+        { "build_ids": [2, 3], "total_count": 5, "failed_count": 5 },
+    ] });
+    host.put(
+        "/api/v4/projects/9/pipelines/77/test_report_summary",
+        reply(200, &suites),
+    );
+    let checks = place.good(&account, "checks?project=acme/shop/web&number=12");
+    assert_eq!(checks["checks"][1]["says"], "1 of 212 failed");
     host.put(path, reply(403, &json!({})));
     let checks = place.good(&account, "checks?project=acme/shop/web&number=12");
     assert_eq!(checks, json!({ "checks": [], "partly": true }));

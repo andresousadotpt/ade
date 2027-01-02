@@ -5,6 +5,7 @@ use axum::http::header::LINK;
 use serde::{Deserialize, Serialize};
 use serde_json::Value;
 
+use super::diff::Line;
 use super::send::Problem;
 
 pub const PER_PAGE: usize = 50;
@@ -66,6 +67,8 @@ pub struct Item {
     pub state: &'static str,
     pub draft: bool,
     pub author: Person,
+    /// 0: unknown.
+    pub created_at: i64,
     pub updated_at: i64,
     pub labels: Vec<String>,
     pub comments: Option<u64>,
@@ -112,6 +115,8 @@ pub struct Comment {
     pub line: Option<u64>,
     pub resolved: Option<bool>,
     pub thread: String,
+    /// The lines that it is about, as they were when it was written.
+    pub code: Vec<Line>,
 }
 
 #[derive(Debug, Serialize)]
@@ -121,6 +126,12 @@ pub struct Check {
     pub state: &'static str,
     pub url: Option<String>,
     pub group: Option<String>,
+    /// How long it took, in milliseconds. None: it isn't over, or nobody says it.
+    pub took: Option<i64>,
+    /// What went wrong, in the words of the check.
+    pub says: Option<String>,
+    /// The file that this is about.
+    pub file: Option<String>,
 }
 
 /// What a pull request or merge request is made of.

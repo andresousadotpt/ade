@@ -197,12 +197,13 @@ export const readCodeProgram = checked<CodeProgram>("its programs", shape({ stat
 
 const person = shape({ login: text, trust: oneOf("inside", "outside", "unknown") });
 const codeProject = shape({ path: text, name: text, url: text, private: flag, archived: flag, branch: nullOr(text) });
-const codeItem = { kind: codeKind, project: text, number, url: text, title: text, state: oneOf("open", "closed", "merged"), draft: flag, author: person, updatedAt: number, labels: listOf(text), comments: nullOr(number) };
+const codeItem = { kind: codeKind, project: text, number, url: text, title: text, state: oneOf("open", "closed", "merged"), draft: flag, author: person, createdAt: optional(number), updatedAt: number, labels: listOf(text), comments: nullOr(number) };
 const codeChange = shape({
   from: text, to: text, commit: text, fork: flag, added: nullOr(number), removed: nullOr(number), files: nullOr(number), merge: oneOf("ready", "checking", "conflicts", "blocked", "no"),
   reason: nullOr(text), approvals: shape({ by: listOf(text), wanted: nullOr(number), changes: listOf(text) }),
 });
-const codeComment = shape({ id: text, author: person, text, at: number, path: nullOr(text), line: nullOr(number), resolved: nullOr(flag), thread: text });
+const codeLine = shape({ kind: oneOf("same", "added", "removed"), old: nullOr(number), new: nullOr(number), text });
+const codeComment = shape({ id: text, author: person, text, at: number, path: nullOr(text), line: nullOr(number), resolved: nullOr(flag), thread: text, code: optional(listOf(codeLine)) });
 const next = nullOr(text);
 export const readCodeProjects = checked<{ projects: CodeProject[]; next: string | null }>("a list of projects", shape({ projects: listOf(codeProject), next }));
 export const readCodeProject = checked<CodeProject>("a project", codeProject);
@@ -211,7 +212,7 @@ export const readCodeItem = checked<CodeItem>("an issue", shape(codeItem));
 export const readCodeDetail = checked<CodeDetail>("an issue", shape({ ...codeItem, text, change: nullOr(codeChange) }));
 export const readCodeComments = checked<{ comments: CodeComment[]; next: string | null }>("a list of comments", shape({ comments: distinct(codeComment), next }));
 export const readCodeComment = checked<CodeComment>("a comment", codeComment);
-export const readCodeChecks = checked<CodeChecks>("a list of checks", shape({ checks: distinct(shape({ id: text, name: text, state: oneOf("waiting", "running", "passed", "failed", "warning", "skipped"), url: nullOr(text), group: nullOr(text) })), partly: flag }));
+export const readCodeChecks = checked<CodeChecks>("a list of checks", shape({ checks: distinct(shape({ id: text, name: text, state: oneOf("waiting", "running", "passed", "failed", "warning", "skipped"), url: nullOr(text), group: nullOr(text), took: optional(nullOr(number)), says: optional(nullOr(text)), file: optional(nullOr(text)) })), partly: flag }));
 const commits = distinct(shape({ id: text, title: text }));
 export const readMore = checked<Pick<Push, "commits" | "more">>("the commits", shape({ commits, more: number }));
 export const readPushable = checked<Push>("its branch", shape({

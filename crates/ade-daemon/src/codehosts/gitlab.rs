@@ -2,9 +2,11 @@
 
 use std::collections::{BTreeMap, BTreeSet};
 
+use futures_util::future::join_all;
 use serde_json::{Value, json};
 
 use super::About;
+use super::diff::{At, Line, lines_of};
 use super::read::{
     Approvals, Change, Check, Comment, Detail, Item, ItemKind, MANY, Mine, NewChange, PER_PAGE,
     Page, Person, Place, Project, Trust, check_commit, flag, line, lines, link, list, need, next,
@@ -14,6 +16,8 @@ use super::send::{Host, Problem};
 
 /// For the comments on one page. A thread can have many.
 const MAX_NOTES: usize = 500;
+/// The diffs that are asked for, for the comments on one page. Each push makes a new one.
+const MAX_VERSIONS: usize = 3;
 /// Who has this role may change the project.
 const DEVELOPER: u64 = 30;
 
@@ -225,6 +229,7 @@ fn item(host: &Host<'_>, one: &Value, kind: ItemKind) -> Result<Item, Problem> {
             login: login(&one["author"]),
             trust: Trust::Unknown,
         },
+        created_at: when(&one["created_at"]),
         updated_at: when(&one["updated_at"]),
         labels: lines(one["labels"].as_array().into_iter().flatten(), MANY),
         comments: one["user_notes_count"].as_u64(),
@@ -383,18 +388,90 @@ pub async fn comments(
         .iter()
         .filter_map(|(_, note)| note["author"]["id"].as_u64())
         .collect();
-    let known = trust(host, place.project, users).await?;
+    let (known, versions) = tokio::join!(
+        trust(host, place.project, users),
+        versions(host, place, notes.iter().map(|(_, note)| &note["position"]))
+    );
+    let known = known?;
     let all = notes
         .into_iter()
         .map(|(thread, note)| -> Result<_, Problem> {
             let mut comment = comment(thread, note)?;
             comment.author.trust = trust_of(&known, &note["author"]);
+            comment.code = code(&versions, &note["position"]);
             Ok(comment)
         });
     Ok(Page {
         all: all.collect::<Result<_, _>>()?,
         next: next(&answer.headers, at),
     })
+}
+
+/// What a diff was made from: where it starts, and its last commit.
+type Between = [String; 2];
+
+fn between(start: &Value, head: &Value) -> Option<Between> {
+    Some([start.as_str()?.to_owned(), head.as_str()?.to_owned()])
+}
+
+fn place_between(position: &Value) -> Option<Between> {
+    between(&position["start_sha"], &position["head_sha"])
+}
+
+/// A comment doesn't have the lines that it is about. They are in the diff from when it was written. Without
+/// an answer, there are none.
+async fn versions(
+    host: &Host<'_>,
+    place: &Place<'_>,
+    positions: impl Iterator<Item = &Value>,
+) -> BTreeMap<Between, Value> {
+    let mut wanted = Vec::new();
+    for one in positions.filter(|one| one["position_type"] == "text") {
+        wanted.extend(place_between(one).filter(|one| !wanted.contains(one)));
+    }
+    if wanted.is_empty() {
+        return BTreeMap::new();
+    }
+    let path = format!(
+        "{}/merge_requests/{}/versions",
+        project(place.project),
+        place.number
+    );
+    let Ok(answer) = host.get(&format!("{path}?per_page=100")).await else {
+        return BTreeMap::new();
+    };
+    // The newest is first.
+    let all = list(&answer.body, MANY).unwrap_or_default().iter();
+    let asked = all.filter_map(|one| {
+        let of = between(&one["start_commit_sha"], &one["head_commit_sha"])?;
+        let id = one["id"].as_u64()?;
+        wanted.contains(&of).then_some((of, id))
+    });
+    let path = &path;
+    let found = asked.take(MAX_VERSIONS).map(|(of, id)| async move {
+        let answer = host.get(&format!("{path}/{id}")).await.ok()?;
+        Some((of, answer.body["diffs"].clone()))
+    });
+    join_all(found).await.into_iter().flatten().collect()
+}
+
+fn code(versions: &BTreeMap<Between, Value>, position: &Value) -> Vec<Line> {
+    let diffs = place_between(position).and_then(|of| versions.get(&of));
+    let of_file = diffs.and_then(Value::as_array).and_then(|all| {
+        all.iter().find(|one| {
+            one["new_path"] == position["new_path"] && one["old_path"] == position["old_path"]
+        })
+    });
+    let at = |of: &Value| {
+        let new = of["new_line"].as_u64().map(At::New);
+        new.or_else(|| of["old_line"].as_u64().map(At::Old))
+    };
+    match (of_file.and_then(|one| one["diff"].as_str()), at(position)) {
+        (Some(diff), Some(last)) => {
+            lines_of(diff, at(&position["line_range"]["start"]), Some(last))
+        }
+        _ => Vec::new(),
+    }
 }
 
 /// Nothing is known here about who wrote it.
@@ -414,6 +491,7 @@ fn comment(thread: String, note: &Value) -> Result<Comment, Problem> {
             .or_else(|| position["old_line"].as_u64()),
         resolved: flag(&note["resolvable"]).then(|| flag(&note["resolved"])),
         thread,
+        code: Vec::new(),
     })
 }
 
@@ -441,28 +519,68 @@ pub async fn checks(
         Err(Problem::NoRights | Problem::NotFound) => return Ok((Vec::new(), true)),
         Err(problem) => return Err(problem),
     };
-    let all = list(&answer.body, MANY)?
-        .iter()
-        .map(|job| -> Result<_, Problem> {
-            let id = need(job["id"].as_u64())?;
-            let may_fail = flag(&job["allow_failure"]);
-            Ok(Check {
-                id: id.to_string(),
-                name: need(line(&job["name"]))?,
-                state: match job["status"].as_str() {
-                    Some("success") => "passed",
-                    Some("failed" | "canceled") if may_fail => "warning",
-                    Some("failed" | "canceled") => "failed",
-                    Some("running" | "canceling") => "running",
-                    Some("skipped" | "manual") => "skipped",
-                    _ => "waiting",
-                },
-                url: link(&job["web_url"]),
-                group: line(&job["stage"]),
-            })
-        });
+    let jobs = list(&answer.body, MANY)?;
+    let failed = jobs.iter().any(|job| job["status"] == "failed");
+    let tests = match failed {
+        true => tests(host, &format!("{base}/pipelines/{pipeline}")).await,
+        false => BTreeMap::new(),
+    };
+    let all = jobs.iter().map(|job| -> Result<_, Problem> {
+        let id = need(job["id"].as_u64())?;
+        let reason = || {
+            let reason = line(&job["failure_reason"])?.replace('_', " ");
+            (!reason.is_empty()).then_some(reason)
+        };
+        let may_fail = flag(&job["allow_failure"]);
+        Ok(Check {
+            id: id.to_string(),
+            name: need(line(&job["name"]))?,
+            state: match job["status"].as_str() {
+                Some("success") => "passed",
+                Some("failed" | "canceled") if may_fail => "warning",
+                Some("failed" | "canceled") => "failed",
+                Some("running" | "canceling") => "running",
+                Some("skipped" | "manual") => "skipped",
+                _ => "waiting",
+            },
+            url: link(&job["web_url"]),
+            group: line(&job["stage"]),
+            took: job["finished_at"]
+                .as_str()
+                .and(job["duration"].as_f64())
+                .map(|seconds| (seconds * 1000.0) as i64),
+            says: match job["status"] == "failed" {
+                true => tests.get(&id).cloned().or_else(reason),
+                false => None,
+            },
+            file: None,
+        })
+    });
     let partly = next(&answer.headers, 1).is_some();
     Ok((all.collect::<Result<_, _>>()?, partly))
+}
+
+/// "1 of 212 failed", for each job whose tests GitLab knows. Without an answer, nothing is said.
+async fn tests(host: &Host<'_>, pipeline: &str) -> BTreeMap<u64, String> {
+    let path = format!("{pipeline}/test_report_summary");
+    let Ok(answer) = host.get(&path).await else {
+        return BTreeMap::new();
+    };
+    let suites = list(&answer.body["test_suites"], MANY).unwrap_or_default();
+    let of_job = |suite: &Value| {
+        // One that several jobs made together says nothing about one of them.
+        let [job] = suite["build_ids"].as_array()?.as_slice() else {
+            return None;
+        };
+        let bad = [&suite["failed_count"], &suite["error_count"]];
+        let bad = bad
+            .iter()
+            .filter_map(|one| one.as_u64())
+            .fold(0, u64::saturating_add);
+        let all = suite["total_count"].as_u64()?;
+        (bad > 0).then_some((job.as_u64()?, format!("{bad} of {all} failed")))
+    };
+    suites.iter().filter_map(of_job).collect()
 }
 
 #[cfg(test)]

@@ -2,17 +2,19 @@ import type { CodeAccount, CodeChange, CodeCheck, CodeComment, CodePerson } from
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
 import { accountName, hostName } from "./account-words.ts";
 import { AppIcon } from "./app-icon.tsx";
+import { CodeLines } from "./code-lines.tsx";
 import { CommentForm } from "./comment-form.tsx";
 import { getNow, subscribeNow } from "./clock.ts";
 import { Icon, type IconName } from "./icons.tsx";
-import { agoWords, itemName, openIn, sizeWords, type Item, type View } from "./issue-lists.ts";
+import { agoWords, itemName, lastPart, openIn, sizeWords, tookWords, type Item, type View } from "./issue-lists.ts";
 import { addComment, AGAIN, getIssues, loadItem, openedOf, reloadItem } from "./issue-store.ts";
 import { IssueTask } from "./issue-task.tsx";
 import { shown } from "./page.tsx";
 
 /** Text that someone wrote, as it was written: what a page would hide is here, too. */
 const Said = ({ text }: { text: string }) => <div className="issue-text">{shown(text.replace(/\r\n?/g, "\n").trim())}</div>;
-const MEMBER: Record<CodePerson["trust"], string> = { inside: "a project member", outside: "not a project member", unknown: "maybe not a project member" };
+const MEMBER: Record<CodePerson["trust"], string> = { inside: "project member", outside: "not a project member", unknown: "maybe not a project member" };
+const WHO: Record<CodePerson["trust"], string> = { inside: "who is a project member", outside: "who isn't a project member", unknown: "who is maybe not a project member" };
 
 /** A page of GitHub or GitLab, in the browser of the user. */
 export function OpenThere({ url, testId, children, className = "quiet-button with-icon" }: { url: string; testId: string; children: ReactNode; className?: string }) {
@@ -38,6 +40,8 @@ export function IssueDetail({ item, view, close }: { item: Item; view: View; clo
   }, []);
 
   const detail = opened?.detail;
+  const isOwn = account !== undefined && account.login.toLowerCase() === item.author.login.toLowerCase();
+  const state = [item.state !== "open" && (item.state === "merged" ? "Merged" : "Closed"), item.draft && "Draft"].filter(Boolean).map((words) => `${words}. `);
   const change = detail?.change;
   const comments = (opened?.comments ?? []).filter(({ text }) => text.trim() !== "");
   const talk = comments.filter(({ path }) => path === null);
@@ -60,11 +64,13 @@ export function IssueDetail({ item, view, close }: { item: Item; view: View; clo
       </header>
       <div className="issue-body" data-testid="issue-body">
         <h2>{shown(item.title)}</h2>
-        <p className="issue-who">
-          {[item.state !== "open" && (item.state === "merged" ? "Merged" : "Closed"), item.draft && "Draft"].filter(Boolean).map((words) => `${words}. `)}
-          By {shown(item.author.login)}{detail && `, who is ${MEMBER[detail.author.trust]}`}. Changed {agoWords(item.updatedAt, now)}
-        </p>
-        {change && <p className="issue-who"><span className="code-order">{shown(change.from)}</span> into <span className="code-order">{shown(change.to)}</span>{change.fork && ", from another project"}{sizeWords(change) && `, ${sizeWords(change)}`}</p>}
+        {(!isOwn || !change) && (
+          <p className="issue-who">
+            {!change && state}
+            {(item.createdAt ?? 0) > 0 ? `Opened ${agoWords(item.createdAt!, now)} by` : "By"} {shown(item.author.login)}{isOwn ? ", which is you" : detail && `, ${WHO[detail.author.trust]}`}
+          </p>
+        )}
+        {change && <p className="issue-who">{state}<span className="code-order">{shown(change.from)}</span> into <span className="code-order">{shown(change.to)}</span>{change.fork && ", from another project"}{sizeWords(change) && `, ${sizeWords(change)}`}</p>}
         {opened?.problem && <p className="settings-note" role="alert">{opened.problem} <button type="button" className="quiet-button" onClick={() => void reloadItem(item)}>Try again</button></p>}
         {!detail && !opened?.problem && <p className="issue-who">Loading</p>}
         {detail && detail.text.trim() !== "" && <Said text={detail.text} />}
@@ -73,7 +79,7 @@ export function IssueDetail({ item, view, close }: { item: Item; view: View; clo
         {change && <Merge change={change} app={item.app} />}
         {talk.length > 0 && (
           <section className="issue-part" aria-label="Comments">
-            <h3>Comments</h3>
+            {change && <h3>Comments</h3>}
             {talk.map((comment) => <div key={comment.id}><Comment comment={comment} {...one} />{answering === comment.id && form(comment.thread)}</div>)}
           </section>
         )}
@@ -82,7 +88,7 @@ export function IssueDetail({ item, view, close }: { item: Item; view: View; clo
             <h3>Review</h3>
             {review.map((thread) => (
               <div key={thread[0]!.id} className="issue-thread" data-resolved={thread[0]!.resolved === true || undefined}>
-                <p className="issue-place"><Icon name="file" size={13} /><span><span className="code-order">{shown(thread[0]!.path!)}</span>{thread[0]!.line !== null && `, line ${thread[0]!.line}`}{thread[0]!.resolved === true && ", resolved"}</span></p>
+                {(thread[0]!.code?.length ?? 0) > 0 && <CodeLines lines={thread[0]!.code!} />}
                 {thread.map((comment) => <div key={comment.id}><Comment comment={comment} {...one} />{answering === comment.id && form(comment.thread)}</div>)}
               </div>
             ))}
@@ -112,13 +118,23 @@ function Comment({ comment, now, isOn, tick, answer }: { comment: CodeComment; n
   return (
     <article className="issue-said" data-testid="issue-said" data-id={id}>
       <header>
-        <p>{shown(author.login)}, {MEMBER[author.trust]}{at > 0 && `, ${agoWords(at, now)}`}</p>
+        <p>
+          {shown(author.login)}, {MEMBER[author.trust]}{comment.path !== null && comment.thread === id && <>, on <span className="code-order">{shown(comment.path)}</span>{comment.line !== null && ` ${placeWords(comment)}`}</>}
+          {at > 0 && `, ${agoWords(at, now)}`}{comment.thread === id && comment.resolved === true && ", resolved"}
+        </p>
         {answer && <button type="button" className="quiet-button" data-testid="issue-answer" aria-label={`Answer ${shown(author.login)}`} onClick={() => answer(id)}>Answer</button>}
         <label title="The agent reads the comments with a tick"><input type="checkbox" data-testid="issue-tick" checked={isOn(comment)} onChange={(event) => tick(comment, event.currentTarget.checked)} />For the agent</label>
       </header>
       <Said text={text} />
     </article>
   );
+}
+
+/** "line 42". The lines above it are from when it was written, and it can be at another place by now. */
+function placeWords({ line, code }: CodeComment): string {
+  const last = code?.at(-1);
+  const was = last && (last.new ?? last.old);
+  return was !== undefined && was !== null && was !== line ? `line ${was}, now ${line}` : `line ${line}`;
 }
 
 const CHECKS: Record<CodeCheck["state"], { icon: IconName; tone: string; words: string }> = {
@@ -131,19 +147,25 @@ const SHOWN = 8;
 
 function Checks({ checks, partly, app }: { checks: CodeCheck[]; partly: boolean | undefined; app: Item["app"] }) {
   const [all, setAll] = useState(false);
+  /** Two checks can have the same name. */
+  const nameOf = ({ id, name, group }: CodeCheck) => (group !== null && checks.some((other) => other.id !== id && other.name === name) ? `${group}: ${name}` : name);
   const sorted = [...checks].sort((a, b) => ORDER.indexOf(a.state) - ORDER.indexOf(b.state));
   return (
     <section className="issue-part" aria-label="Checks">
       <h3>Checks</h3>
       <ul className="issue-checks">
-        {(all ? sorted : sorted.slice(0, SHOWN)).map(({ id, name, group, state, url }) => (
-          <li key={id} data-testid="issue-check" data-state={state}>
-            <span className={`status with-icon ${CHECKS[state].tone}`} title={CHECKS[state].words}><Icon name={CHECKS[state].icon} /></span>
-            <span className="cut code-order">{shown([group, name].filter(Boolean).join(": "))}</span>
-            <small>{CHECKS[state].words}</small>
-            {url !== null && <OpenThere url={url} testId="issue-check-open" className="icon-button">{""}</OpenThere>}
-          </li>
-        ))}
+        {(all ? sorted : sorted.slice(0, SHOWN)).map((check) => {
+          const { id, group, state, url, says, file, took } = check;
+          const words = [nameOf(check), says].filter(Boolean).join(": ");
+          return (
+            <li key={id} data-testid="issue-check" data-state={state}>
+              <span className={`status with-icon ${CHECKS[state].tone}`} role="img" aria-label={CHECKS[state].words} title={CHECKS[state].words}><Icon name={CHECKS[state].icon} /></span>
+              <span className="cut code-order" title={shown([group, words].filter(Boolean).join(": "))}>{shown(words)}</span>
+              {file ? <small className="cut code-order" title={shown(file)}>{shown(lastPart(file))}</small> : <small>{state === "passed" && took != null ? tookWords(took) : CHECKS[state].words}</small>}
+              {url !== null && <OpenThere url={url} testId="issue-check-open" className="icon-button">{""}</OpenThere>}
+            </li>
+          );
+        })}
       </ul>
       {sorted.length > SHOWN && <button type="button" className="quiet-button" aria-expanded={all} onClick={() => setAll(!all)}>{all ? "Show less" : `${sorted.length - SHOWN} more`}</button>}
       {checks.length === 0 && partly === false && <p className="issue-who">It has none.</p>}

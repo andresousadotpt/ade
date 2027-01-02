@@ -6,8 +6,9 @@ import { getNow, subscribeNow } from "./clock.ts";
 import { client, useConnected } from "./core.ts";
 import { Icon, type IconName } from "./icons.tsx";
 import { IssueDetail } from "./issue-detail.tsx";
-import { itemName, lastPart, MOST_FOLLOWED, refKey, searchItems, sessionsOf, viewKey, type Followed, type Item, type Mark, type View } from "./issue-lists.ts";
+import { filterItems, itemName, lastPart, MOST_FOLLOWED, projectKey, refKey, searchItems, sessionsOf, viewKey, type Followed, type Item, type ItemFilter, type Mark, type View } from "./issue-lists.ts";
 import { AGAIN, getIssues, issuesVersion, listOf, loadAccounts, loadAll, loadList, loadMarks, loadMore, markOf, subscribeIssues } from "./issue-store.ts";
+import { Filters, OnlyLine, type FilterKind } from "./session-filter.tsx";
 import { FollowDialog } from "./issue-projects.tsx";
 import { moveFocus, shown } from "./page.tsx";
 import { age, statusOf } from "./session-list.ts";
@@ -39,7 +40,10 @@ export default function Issues({ page }: { page: IssuesPage }) {
   const [choosing, setChoosing] = useState(false);
   const nav = useRef<HTMLElement>(null);
   const list = listOf(view);
-  const found = searchItems(list.items, query);
+  const sessions = useSyncExternalStore(client.subscribeSessions, client.sessions);
+  const [filter, setFilter] = useState<ItemFilter>({});
+  const isFiltered = Object.values(filter).some((value) => value !== undefined);
+  const found = filterItems(searchItems(list.items, query), filter, sessions);
   const good = accounts?.filter(({ state }) => state === "ok").map(({ id }) => id).join() ?? "";
   const chosen = followed?.map(viewKey).join() ?? "";
 
@@ -70,6 +74,7 @@ export default function Issues({ page }: { page: IssuesPage }) {
 
   const pick = (next: View) => {
     setQuery("");
+    setFilter({});
     showIssues({ view: next, open: undefined });
   };
   const one = typeof view === "string" ? LISTS.find(({ id }) => id === view)! : undefined;
@@ -103,17 +108,18 @@ export default function Issues({ page }: { page: IssuesPage }) {
       {accounts?.length === 0 ? <Nobody /> : (
         <>
           <section className="issue-list" aria-label={one?.name ?? shown((view as Followed).path)}>
-            <label className="issue-search">
+            <div className="issue-search"><label>
               <Icon name="search" />
               <input key={viewKey(view)} type="text" data-testid="issue-search" placeholder={one?.search ?? `Search ${shown(lastPart((view as Followed).path))}`} aria-label="Search what is in this list" spellCheck={false} onInput={(event) => setQuery(event.currentTarget.value)} />
-            </label>
+            </label><Filters kinds={filterKinds(list.items)} filter={filter} change={setFilter} /></div>
+            {isFiltered && <OnlyLine words={filterWords(list.items, filter)} all="Show all of this list" clear={() => setFilter({})} />}
             <div className="issue-rows" data-testid="issue-rows" aria-busy={list.loading} onKeyDown={(event) => moveFocus(event, [...event.currentTarget.querySelectorAll<HTMLElement>("button")])}>
               {[problem, ...list.problems].filter(Boolean).map((words) => <p key={words} className="settings-note" role="alert">{words} <button type="button" className="quiet-button" onClick={() => (problem ? void loadAccounts() : void loadList(view, 0))}>Try again</button></p>)}
               {found.map((item) => <ItemRow key={refKey(item)} item={item} view={view} open={open !== undefined && refKey(open) === refKey(item)} />)}
               {accounts && list.empty && list.items.length === 0 && <p className="note">Loading</p>}
               {!list.empty && !list.loading && list.problems.length === 0 && found.length === 0 && (
                 <p className="note" data-testid="issue-none">
-                  {query !== "" ? `Nothing in this list has these words.${list.more ? " Only what is loaded was searched." : ""}` : view === "all" && followed?.length === 0 ? "Choose the projects whose issues you want to see." : one?.none ?? "This project has nothing open."}
+                  {query !== "" || isFiltered ? `Nothing in this list ${isFiltered ? "fits" : "has these words"}.${list.more ? " Only what is loaded was searched." : ""}` : view === "all" && followed?.length === 0 ? "Choose the projects whose issues you want to see." : one?.none ?? "This project has nothing open."}
                 </p>
               )}
               {list.more && <button type="button" className="quiet-button issue-more" data-testid="issue-more" disabled={list.loading} onClick={() => void loadMore(view)}>{list.loading ? "Loading" : "Show more"}</button>}
@@ -126,6 +132,28 @@ export default function Issues({ page }: { page: IssuesPage }) {
       {choosing && accounts && <FollowDialog accounts={accounts} followed={followed ?? []} most={MOST_FOLLOWED} close={stop} />}
     </div>
   );
+}
+
+const KINDS = { issue: "Issues", change: "Requests" } as const;
+const WORK = { with: "With a session", without: "Without a session" } as const;
+
+/** Only what makes a difference in this list. */
+function filterKinds(items: readonly Item[]): FilterKind<keyof ItemFilter>[] {
+  const sorted = (choices: Map<string, string>) => [...choices].sort(([, a], [, b]) => a.localeCompare(b));
+  const projects = sorted(new Map(items.map((item) => [projectKey(item), shown(lastPart(item.project))])));
+  const labels = sorted(new Map(items.flatMap((item) => item.labels.map((label) => [label, shown(label)]))));
+  const kinds = new Set(items.map(({ kind }) => kind));
+  return [
+    { kind: "session", title: "Work", choices: Object.entries(WORK) },
+    ...(kinds.size > 1 ? [{ kind: "kind" as const, title: "Kind", choices: Object.entries(KINDS) }] : []),
+    ...(projects.length > 1 ? [{ kind: "project" as const, title: "Project", choices: projects }] : []),
+    ...(labels.length > 0 ? [{ kind: "label" as const, title: "Label", choices: labels }] : []),
+  ];
+}
+
+function filterWords(items: readonly Item[], { kind, project, label, session }: ItemFilter): string {
+  const of = items.find((item) => projectKey(item) === project);
+  return [session && WORK[session], kind && KINDS[kind], project !== undefined && shown(of ? lastPart(of.project) : lastPart(project)), label !== undefined && shown(label)].filter(Boolean).join(", ");
 }
 
 function Count({ view }: { view: View }) {

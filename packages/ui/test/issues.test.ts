@@ -1,6 +1,6 @@
 import type { CodeAccount, CodeCheck, CodeComment, CodeDetail, CodeProject, Session } from "@ade/client";
 import { describe, expect, it } from "vitest";
-import { agoWords, branchName, checksMark, firstFollowed, firstTask, isProject, mergeItems, numberName, projectAt, readFollowed, searchItems, sessionsOf, sourcesOf, type Item } from "../src/issue-lists.ts";
+import { agoWords, branchName, checksMark, filterItems, firstFollowed, firstTask, isProject, mergeItems, numberName, projectAt, projectKey, readFollowed, searchItems, sessionsOf, sourcesOf, tookWords, type Item } from "../src/issue-lists.ts";
 import { requestWords } from "../src/proposal-words.ts";
 import { cleanText, makeOutside, outsideWords, takenWords } from "../src/outside-text.ts";
 
@@ -36,6 +36,18 @@ describe("the lists", () => {
     expect(searchItems(all, "pagina !57")).toEqual([all[1]]);
     expect(searchItems(all, " ")).toHaveLength(2);
     expect(numberName(all[1]!)).toBe("MR !57");
+  });
+  it("should keep only what fits the filter", () => {
+    const all = [item(), item({ number: 2, labels: [] }), item({ number: 3, project: "acme/web", kind: "change" }), item({ number: 4, app: "gitlab", address: "https://git.acme.dev" })];
+    const sessions = [session("1", { items: [all[1]!] })];
+    const numbers = (filter: Parameters<typeof filterItems>[1]) => filterItems(all, filter, sessions).map(({ number }) => number);
+    expect(numbers({})).toEqual([311, 2, 3, 4]);
+    expect(numbers({ label: "bug" })).toEqual([311, 3, 4]);
+    expect(numbers({ kind: "change" })).toEqual([3]);
+    // Two code hosts can have a project with the same name.
+    expect(numbers({ project: projectKey(all[0]!) })).toEqual([311, 2]);
+    expect(numbers({ session: "with" })).toEqual([2]);
+    expect(numbers({ session: "without", label: "bug", kind: "issue" })).toEqual([311, 4]);
   });
   it("should know the sessions of an item, and what needs the user is first", () => {
     const items = [item()];
@@ -90,6 +102,7 @@ describe("what a request says about itself", () => {
     const at = (minutes: number) => agoWords(1, 1 + minutes * 60_000);
     expect([at(0), at(1), at(59), at(60), at(1_440 * 2), at(1_440 * 70), at(1_440 * 800)]).toEqual(["just now", "1 minute ago", "59 minutes ago", "1 hour ago", "2 days ago", "2 months ago", "2 years ago"]);
     expect(agoWords(0, 1)).toBe("");
+    expect([200, 41_400, 120_000, 124_000, 3_600_000, 3_725_000].map(tookWords)).toEqual(["1 s", "41 s", "2 min", "2 min 4 s", "1 h", "1 h 2 min"]);
   });
 });
 
@@ -149,5 +162,7 @@ describe("the text of other people", () => {
   it("should name the checks that failed", () => {
     const check: CodeCheck = { id: "1", name: "End-to-end", state: "failed", url: "https://ci.example/1", group: "CI" };
     expect(makeOutside(ref, detail("x"), [], [check]).outside.parts[1]).toEqual({ title: "Checks that failed", text: "- CI: End-to-end (https://ci.example/1)" });
+    const told = { ...check, says: "1 of 212 failed<!-- x -->", file: "tests/login.spec.ts" };
+    expect(makeOutside(ref, detail("x"), [], [told]).outside.parts[1]!.text).toBe("- CI: End-to-end: 1 of 212 failed, tests/login.spec.ts (https://ci.example/1)");
   });
 });

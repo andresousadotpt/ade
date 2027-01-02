@@ -100,7 +100,7 @@ export function IssueTask({ item, view, detail, comments, left, checks, open }: 
   return (
     <form className="issue-task" aria-label="Task for an agent" data-testid="issue-task" onSubmit={submit}>
       <div className="task">
-        <textarea ref={field} data-testid="issue-text" aria-label="Task" rows={2} spellCheck={false} readOnly={busy} defaultValue={first} onInput={(event) => setText(event.currentTarget.value)} onKeyDown={keyDown} />
+        <textarea ref={field} data-testid="issue-text" aria-label="Task" rows={1} spellCheck={false} readOnly={busy} defaultValue={first} onInput={(event) => setText(event.currentTarget.value)} onKeyDown={keyDown} />
         <div className="choices">
           {mine.length > 0 && (
             <Menu testId="issue-session" disabled={busy} button={<><Icon name={chosen ? "sessions" : "plus"} /><span className="cut">{chosen ? `Continue “${shown(chosen.title)}”` : "New session"}</span></>}>
@@ -124,7 +124,7 @@ export function IssueTask({ item, view, detail, comments, left, checks, open }: 
               <FolderMenu key={server.key} here={server.key === ""} folder={folder} disabled={busy} change={(folder) => { setPlace({ ...place, folder }); setProblem(""); }} failed={setProblem} />
             </>
           )}
-          <span className="pill issue-rule" title="Each yes counts once in this session, and it stays so"><Icon name="shield" /><span>Asks before commands</span></span>
+          <span className="pill issue-rule" title="Asks before commands. Each yes counts once in this session, and it stays so" data-short={!chosen ? "" : undefined}><Icon name="shield" /><span>Asks before commands</span></span>
           <button type="submit" className="primary" data-testid="issue-start" disabled={!canStart}><Icon name="up" />{busy ? "Sending" : chosen ? "Send to agent" : "Start session"}</button>
         </div>
       </div>
@@ -136,24 +136,23 @@ export function IssueTask({ item, view, detail, comments, left, checks, open }: 
       {!chosen && folder === "" && connected && proposed === "" && <p className="form-note">ADE knows no folder of {shown(lastPart(item.project))} on {serverName(server)}. Choose it once, and ADE remembers it.</p>}
       <p className="form-note error" role="alert" data-testid="issue-problem">{problem || (chosen ? "" : checked?.problem)}</p>
       <p className="form-note">
-        {chosen ? "It goes to this session. " : ""}The agent will read text from {strangers ? "people outside the project" : "other people"}. {chosen?.guarded === false ? "From then on, it" : "It"} asks before every command in this session, as far as its own settings say so.
-        {left > 0 && ` ${left === 1 ? "1 comment is" : `${left} comments are`} not ticked, so the agent doesn't get ${left === 1 ? "it" : "them"}.`}{" "}
-        <button type="button" className="text-button" data-testid="issue-look" onClick={() => setLooking(true)}>See what it will read</button>
+        The agent will read <button type="button" className="text-button" data-testid="issue-look" title="See exactly what it will read" onClick={() => setLooking(true)}>text from {strangers ? "people outside the project" : "other people"}</button>. {chosen?.guarded === false ? "From then on, it" : "It"} asks before commands.
       </p>
-      {looking && <WillRead ready={ready} count={many} close={() => setLooking(false)} />}
+      {looking && <WillRead ready={ready} count={many} left={left} close={() => setLooking(false)} />}
     </form>
   );
 }
 
 /** Exactly what goes to the agent, part by part. */
-function WillRead({ ready, count, close }: { ready: Ready; count: number; close: () => void }) {
+function WillRead({ ready, count, left, close }: { ready: Ready; count: number; left: number; close: () => void }) {
   return (
     <Dialog name="will-read" wide title="What the agent will read" about={`${count === 1 ? "1 text" : `${count} texts`}, after your task. ADE tells it that this is information, and not a task.`} close={close}>
       {takenWords(ready).map((words) => <p key={words} className="form-note warning" data-testid="taken-out">{words}</p>)}
       <ol className="outside-parts" data-testid="outside-parts">
         {ready.outside.parts.map(({ title, text }, i) => <li key={i}><h3>{shown(title)}</h3><pre className="code-order">{shown(text)}</pre></li>)}
       </ol>
-      <p className="form-note">No words can make sure that an agent doesn't follow such a text. So in this session each yes counts only once.</p>
+      {left > 0 && <p className="form-note" data-testid="left-out">{left === 1 ? "1 comment has no tick, so the agent doesn't get it." : `${left} comments have no tick, so the agent doesn't get them.`}</p>}
+      <p className="form-note">No words can make sure that an agent doesn't follow such a text. So in this session it asks before every command, and each yes counts only once. What its own settings let it run, it runs without asking.</p>
       <div className="dialog-actions"><button type="button" className="primary" onClick={close}>Close</button></div>
     </Dialog>
   );

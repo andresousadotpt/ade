@@ -1,9 +1,11 @@
 //! The API of GitHub. Only its REST part is used.
 
 use axum::http::{HeaderMap, HeaderName};
+use futures_util::future::join_all;
 use serde_json::{Value, json};
 
 use super::About;
+use super::diff::{At, Line, lines_of};
 use super::read::{
     Approvals, Change, Check, Comment, Detail, Item, ItemKind, MANY, Mine, NewChange, PER_PAGE,
     Page, Person, Place, Project, Trust, check_commit, flag, line, lines, link, list, need, next,
@@ -11,6 +13,8 @@ use super::read::{
 };
 use super::send::{Host, Problem};
 
+/// So many of the checks that failed are asked what went wrong.
+const EXPLAINED: usize = 3;
 const WEB: &str = "https://github.com";
 const SCOPES: HeaderName = HeaderName::from_static("x-oauth-scopes");
 const ENDS: HeaderName = HeaderName::from_static("github-authentication-token-expiration");
@@ -182,6 +186,7 @@ fn item(one: &Value, project: &str) -> Result<Item, Problem> {
         },
         draft: flag(&one["draft"]),
         author: person(one),
+        created_at: when(&one["created_at"]),
         updated_at: when(&one["updated_at"]),
         labels: lines(
             labels.into_iter().flatten().map(|label| &label["name"]),
@@ -333,7 +338,25 @@ fn comment(one: &Value, which: u8) -> Result<Comment, Problem> {
             .or_else(|| one["original_line"].as_u64()),
         resolved: None,
         thread: format!("{}{thread}", char::from(which)),
+        code: code(one),
     })
+}
+
+/// The part of the diff ends with the line that the comment is about. Its numbers are the first ones.
+fn code(one: &Value) -> Vec<Line> {
+    let Some(diff) = one["diff_hunk"].as_str() else {
+        return Vec::new();
+    };
+    // A comment on the whole file has the start of its diff.
+    if one["subject_type"] == "file" {
+        return Vec::new();
+    }
+    let first = one["original_start_line"].as_u64();
+    let first = first.map(|line| match one["start_side"].as_str() {
+        Some("LEFT") => At::Old(line),
+        _ => At::New(line),
+    });
+    lines_of(diff, first, None)
 }
 
 /// The checks of a commit, and whether some can be missing.
@@ -361,8 +384,12 @@ pub async fn checks(
                     state: run_state(one),
                     url: link(&one["html_url"]),
                     group: line(&one["app"]["name"]),
+                    took: took(&one["started_at"], &one["completed_at"]),
+                    says: says(&one["output"]["title"]).filter(|_| run_state(one) == "failed"),
+                    file: None,
                 });
             }
+            explain(host, project, runs, &mut all).await;
         }
         // A fine-grained token can't see them. The runs of Actions are most of them.
         Err(Problem::NoRights | Problem::NotFound) => {
@@ -376,6 +403,9 @@ pub async fn checks(
                     state: run_state(one),
                     url: link(&one["html_url"]),
                     group: Some("GitHub Actions".to_owned()),
+                    took: None,
+                    says: None,
+                    file: None,
                 });
             }
         }
@@ -396,6 +426,10 @@ pub async fn checks(
                     },
                     url: link(&one["target_url"]),
                     group: None,
+                    took: None,
+                    says: says(&one["description"])
+                        .filter(|_| !matches!(one["state"].as_str(), Some("success" | "pending"))),
+                    file: None,
                 });
             }
         }
@@ -403,6 +437,49 @@ pub async fn checks(
         Err(problem) => return Err(problem),
     }
     Ok((all, partly))
+}
+
+fn took(from: &Value, to: &Value) -> Option<i64> {
+    let (from, to) = (when(from), when(to));
+    (from > 0 && to >= from).then(|| to - from)
+}
+
+/// The first line of it, when it says something.
+fn says(value: &Value) -> Option<String> {
+    let first = value.as_str()?.trim().lines().next()?;
+    line(&first.into()).filter(|text| !text.is_empty())
+}
+
+/// Most checks of Actions only say what went wrong in a note to a line of a file. So these are asked for.
+/// `all` begins with the same checks as `runs`. Without an answer, nothing is said.
+async fn explain(host: &Host<'_>, project: &str, runs: &[Value], all: &mut [Check]) {
+    let asked = runs.iter().zip(all).filter(|(run, check)| {
+        let notes = run["output"]["annotations_count"].as_u64();
+        check.state == "failed" && check.says.is_none() && notes > Some(0)
+    });
+    join_all(asked.take(EXPLAINED).map(|(_, check)| async {
+        let path = format!(
+            "/repos/{project}/check-runs/{}/annotations?per_page=20",
+            check.id
+        );
+        let Ok(answer) = host.get(&path).await else {
+            return;
+        };
+        let notes = list(&answer.body, 20).unwrap_or_default();
+        // Each job that failed has one about its workflow, such as "Process completed with exit code 1."
+        let of_job = |note: &&Value| note["path"].as_str().is_none_or(|path| path == ".github");
+        let failed = || {
+            notes
+                .iter()
+                .filter(|note| note["annotation_level"] == "failure")
+        };
+        let Some(note) = failed().find(|note| !of_job(note)).or(failed().next()) else {
+            return;
+        };
+        check.says = says(&note["title"]).or_else(|| says(&note["message"]));
+        check.file = line(&note["path"]).filter(|_| !of_job(&note));
+    }))
+    .await;
 }
 
 fn run_state(one: &Value) -> &'static str {

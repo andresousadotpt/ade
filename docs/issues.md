@@ -31,9 +31,16 @@ A second agent did a [security review](#security-review) on the same day.
 - Each row knows its account. When two accounts see the same item, it is there once, with the first account.
 - A list shows the first 50 of each account. Its number then has a **+**. **Show more** gets the next ones.
 - **All issues** and the projects on the left are the ones that the user chose, at most 20. Until then, they are the 5 that were used last. The choice stays on this computer.
-- The search looks through what is loaded, and says so.
+- The search looks through what is loaded, and says so. So does the filter: with or without a session, issues or requests, a project, a label.
 - A row says what its session does: **Running 6m**, **Approve 14m**. In **Created by you**, the first 10 rows say what the checks do. That is asked when the row appears, and after 5 minutes.
 - When one account has a problem, its words are above the list, and the others stay.
+
+## One item
+
+- It says who opened it and when, and whether that person belongs to the project. An own request only has the line with its branch.
+- A check that failed says what failed, as far as GitHub or GitLab says it without the log. One that passed says how long it took.
+- A comment of a review shows the lines of code that it is about. When the line is at another place by now, both numbers are there.
+- The line below the task names whose text the agent will read. A click on it shows exactly that text, how many comments have no tick, and what ADE can't promise.
 
 ## Text from outside
 
@@ -47,7 +54,7 @@ type Outside = { item: CodeRef; parts: { id?: string; title: string; text: strin
 ```
 
 1. The app makes the parts. It takes out HTML comments and characters that nobody sees, and counts them. At most 50 parts and 64 KiB together. What doesn't fit is cut, and the app says so.
-2. **See what it will read** shows exactly these parts before they are sent, and how much was taken out.
+2. **text from people outside the project**, below the task, opens exactly these parts before they are sent, and says how much was taken out.
 3. The user ticks the comments. Those of members are ticked at first, and the others not.
 4. The server makes one text of them, after the one of the user:
 

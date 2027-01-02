@@ -4,6 +4,7 @@
 //! to the address of its account. Nothing that a code host says in an error is passed on, because it
 //! could repeat the token.
 
+mod diff;
 mod github;
 mod gitlab;
 mod http;

@@ -101,7 +101,7 @@ function SaveDialog({ all, year, now, colors, close }: { all: WholeYear; year: n
     <label className="year-choice"><span>{name}<small>{about}</small></span><input type="checkbox" role="switch" className="switch" data-testid={testId} checked={on} onChange={() => set(!on)} /></label>
   );
   return (
-    <Dialog name="year-picture" title="Save as image" about="The picture stays on this computer. This is what it shows" close={close}>
+    <Dialog name="year-picture" wide title="Save as image" about="The picture stays on this computer. This is what it shows" close={close}>
       <canvas ref={canvas} className="year-preview" role="img" aria-label={`The picture of ${year}`} />
       {choice("Names of projects", "Without them, it says only how many", "year-projects", projects, setProjects)}
       {choice("Names of servers", "Without them, it says only how many", "year-servers", servers, setServers)}

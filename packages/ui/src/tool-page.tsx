@@ -1,6 +1,5 @@
 import type { AppTool, MarketApp, Server, ToolApp, ToolApps, ToolRule, ToolVersion } from "@ade/client";
 import { useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
 import { newSessionWith } from "./app.ts";
 import { AppLogo } from "./app-logo.tsx";
 import { AppHead, Back, Examples, Information, pagesOf, type From } from "./app-parts.tsx";
@@ -50,11 +49,12 @@ export function ToolPage({ server, several, app, entry, from, projects, now, tro
   const chosen = open && "id" in open ? app.accounts.find(({ id }) => id === open.id) : undefined;
   const { place } = app;
   const pick = entry?.pick;
+  const logo = <AppLogo name={app.name} app={entry} />;
   return (
     <section className="settings-page" data-testid="tool-page" data-name={app.name} aria-label={shown(app.name)}>
       <div>
         <Back to={from} />
-        <AppHead logo={<AppLogo name={app.name} app={entry} />} name={app.name} about={several ? `On ${where}, ${placeText(place)}` : placeText(place)} state={toolAppState(app)}>
+        <AppHead logo={logo} name={app.name} about={several ? `On ${where}, ${placeText(place)}` : placeText(place)} state={toolAppState(app)}>
           <button type="button" className="secondary" data-testid="tool-rename-open" disabled={away} onClick={() => show({ dialog: "rename" })}>Rename</button>
           <button type="button" className="primary with-icon" data-testid="tool-account-add" disabled={away} onClick={() => show({ dialog: "add" })}><Icon name="plus" />Add account</button>
         </AppHead>
@@ -73,14 +73,12 @@ export function ToolPage({ server, several, app, entry, from, projects, now, tro
           ...(pick ? pagesOf(pick) : []),
         ]} />
       </div>
-      {/* Not in the page, whose styles are for its own parts. */}
-      {open && createPortal(
-        open.dialog === "add" ? <AddToolDialog servers={[server]} to={{ server, app }} close={close} finish={(_server, _made, said) => finish(said)} />
-          : open.dialog === "rename" ? <RenameToolDialog server={server} app={app} close={close} finish={finish} />
+      {open && (
+        open.dialog === "add" ? <AddToolDialog servers={[server]} to={{ server, app }} picture={logo} close={close} finish={(_server, _made, said) => finish(said)} />
+          : open.dialog === "rename" ? <RenameToolDialog server={server} app={app} picture={logo} close={close} finish={finish} />
           : !chosen ? null
-          : open.dialog === "renew" ? <RenewToolDialog key={chosen.id} server={server} app={app} account={chosen} close={close} finish={finish} />
-          : <ToolAccountDialog key={chosen.id} server={server} app={app} account={chosen} projects={projects} close={close} finish={finish} renew={() => show({ dialog: "renew", id: chosen.id })} />,
-        document.body,
+          : open.dialog === "renew" ? <RenewToolDialog key={chosen.id} server={server} app={app} picture={logo} account={chosen} close={close} finish={finish} />
+          : <ToolAccountDialog key={chosen.id} server={server} app={app} picture={logo} account={chosen} projects={projects} close={close} finish={finish} renew={() => show({ dialog: "renew", id: chosen.id })} />
       )}
     </section>
   );

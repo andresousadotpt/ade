@@ -39,10 +39,6 @@ img.app-icon.shipped { background: none; }
   .apps, .app-facts > div { grid-template-columns: minmax(0, 1fr); }
   .app-facts > div { gap: 0; }
 }
-.account-app { display: flex; align-items: center; gap: 12px; }
-.account-app p { margin: 0; }
-.account-app .app-icon { width: 32px; height: 32px; }
-.account-app .app-icon svg { width: 20px; height: 20px; }
 .account-facts code { margin-inline-end: 6px; font: 12px/20px var(--mono); }
 .account-facts .account-right { display: block; }
 .account-page { display: flex; align-items: center; gap: 8px; }

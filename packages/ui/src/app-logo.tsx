@@ -1,5 +1,6 @@
 import type { MarketApp } from "@ade/client";
 import { useEffect, useRef, useState } from "react";
+import { AgentIcon } from "./agent-icon.tsx";
 import { client } from "./core.ts";
 import { letterOf } from "./tool-words.ts";
 
@@ -85,3 +86,6 @@ export function AppLogo({ name, app }: { name: string; app: MarketApp | undefine
   if (file) return <img className="app-icon shipped" src={file} alt="" draggable={false} data-logo={app.pick!.logo} />;
   return app && !app.pick && hasPicture(app) ? <FoundLogo key={app.publisher} name={name} app={app} /> : <Letter name={name} />;
 }
+
+/** An agent, as large as the logo of an app. */
+export const AgentPicture = ({ name, icon }: { name: string; icon: string | null | undefined }) => <span className={`app-icon agent-picture${icon ? " drawn" : ""}`} aria-hidden="true">{icon ? <AgentIcon name={name} icon={icon} size={22} /> : letterOf(name)}</span>;

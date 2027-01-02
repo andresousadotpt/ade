@@ -60,7 +60,7 @@ export default function RequestDialog({ sessionId, proposal, close }: { sessionI
   }, []);
   const title = found?.open ? `Push to ${numberName({ ...found.open.item, app: found.ways[0]!.account.kind })}` : `Create a ${found?.ways[0] ? requestName(found.ways[0].account.kind) : "pull request"}`;
   return (
-    <Dialog name="request" title={title} about={session ? shown(session.title) : ""} close={close}>
+    <Dialog name="request" wide title={title} about={session ? shown(session.title) : ""} close={close}>
       {problem ? <p className="form-note error" role="alert">{problem}</p> : !found ? <p className="form-note">Looking at the branch</p>
         : <Form sessionId={sessionId} found={found} proposal={proposal} close={close} />}
     </Dialog>

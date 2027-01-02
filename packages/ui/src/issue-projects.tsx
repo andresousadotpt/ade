@@ -15,7 +15,7 @@ export function FollowDialog({ accounts, followed, most, close }: { accounts: Co
   const [query, setQuery] = useState("");
   const toggle = (project: Followed) => setChosen((old) => (old.some((one) => viewKey(one) === viewKey(project)) ? old.filter((one) => viewKey(one) !== viewKey(project)) : [...old, project]));
   return (
-    <Dialog name="issue-projects" title="Projects" about={`Their issues are in All issues. At most ${most}.`} close={close}>
+    <Dialog name="issue-projects" wide title="Projects" about={`Their issues are in All issues. At most ${most}.`} close={close}>
       <input type="text" className="value-field" data-testid="issue-projects-search" placeholder="Search projects" aria-label="Search projects" spellCheck={false} onInput={(event) => setQuery(event.currentTarget.value)} />
       <div className="follow-lists">
         {good.map((account) => <Of key={account.id} account={account} query={query} chosen={chosen} full={chosen.length >= most} toggle={toggle} />)}

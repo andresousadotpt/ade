@@ -88,6 +88,8 @@ try {
   check("so the token is chosen", await page.locator(`${id("account-how")}[data-value="token"] input`).isChecked());
   check("and gh can't be", await page.locator(`${id("account-how")}[data-value="program"] input`).isDisabled());
   await page.click(id("account-continue"));
+  const head = await page.locator(id("account-connect")).evaluate((dialog) => ({ logo: dialog.querySelector("header > .app-icon")?.getBoundingClientRect().width, wide: dialog.getBoundingClientRect().width, inside: dialog.parentElement === document.body }));
+  check("the dialog has the logo of GitHub, and is not inside the page", head.logo === 36 && head.wide === 440 && head.inside, JSON.stringify(head));
   check("the field has the focus, and hides its text", await page.locator(id("account-token")).evaluate((field) => field === document.activeElement && (field as HTMLInputElement).type === "password"));
   await page.click(id("account-connect-sure"));
   check("an empty one is not sent", (await textOf(page, id("account-problem"))) === "Paste a token first" && github.heard.length === 0);

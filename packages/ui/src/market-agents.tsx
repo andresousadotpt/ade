@@ -1,7 +1,6 @@
 import type { MarketAgent, MarketAgents, Server } from "@ade/client";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
-import { createPortal } from "react-dom";
-import { AgentIcon } from "./agent-icon.tsx";
+import { AgentPicture } from "./app-logo.tsx";
 import { openSignIn } from "./app.ts";
 import { client } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
@@ -12,7 +11,7 @@ import { agentNeedsUser, agentState, agentWarnings, hashText, hasAgent, openedAg
 import { ServerMenu } from "./new-session.tsx";
 import { PageView, shown, words } from "./page.tsx";
 import { isClient, serverName } from "./server-words.ts";
-import { letterOf, whereText } from "./tool-words.ts";
+import { whereText } from "./tool-words.ts";
 
 // Agents of the registry, from the mockup 02. Each server has its own.
 
@@ -45,8 +44,6 @@ function useMarketAgents(server: Server | undefined) {
   }, [key, load, look]);
   return { list: server && answers.get(server.key), problem, looking, look: () => { if (key !== undefined) look(key, true); }, load: () => { if (key !== undefined) void load(key); } };
 }
-
-const AgentPicture = ({ name, icon }: { name: string; icon: string | null | undefined }) => <span className={`app-icon agent-picture${icon ? " drawn" : ""}`} aria-hidden="true">{icon ? <AgentIcon name={name} icon={icon} size={22} /> : letterOf(name)}</span>;
 
 type Filter = "all" | "here" | "needs";
 const FILTERS: [Filter, string][] = [["all", "All"], ["here", "Installed"], ["needs", "Needs attention"]];
@@ -88,8 +85,7 @@ export function AgentsPage({ servers, now }: { servers: Server[]; now: number })
       {list && found.length + others.length === 0 && <p className="settings-note" data-testid="market-none">{query.trim() === "" ? "Nothing here." : "No agent has these words."}</p>}
       {list && list.leftOut > 0 && <p className="settings-note">{list.leftOut} {list.leftOut === 1 ? "entry" : "entries"} of the registry can't be read, so {list.leftOut === 1 ? "it is" : "they are"} not here.</p>}
       <ListNote list={list} now={now} looking={looking} look={look} />
-      {/* Not in the page, whose styles are for its own parts. */}
-      {open && createPortal(<AgentDialog key={open.id} server={server} seen={open} newest={list?.agents.find(({ id }) => id === open.id)} show={setOpen} canInstall={list!.canInstall && !away} close={() => setOpen(undefined)} finish={(done) => { setSaid(done); setOpen(undefined); }} load={load} />, document.body)}
+      {open && <AgentDialog key={open.id} server={server} seen={open} newest={list?.agents.find(({ id }) => id === open.id)} show={setOpen} canInstall={list!.canInstall && !away} close={() => setOpen(undefined)} finish={(done) => { setSaid(done); setOpen(undefined); }} load={load} />}
     </PageView>
   );
 }
@@ -135,6 +131,7 @@ function AgentDialog({ server, seen, newest, show, canInstall, close, finish, lo
   const isOver = useRef(false);
   useEffect(() => { isOver.current = false; return () => { isOver.current = true; }; }, []);
   const label = shown(name);
+  const picture = <AgentPicture name={name} icon={agent.icon} />;
   const where = whereText(server);
   const at = client.at(server.key);
   const run = (work: Promise<unknown>, then: () => void) => {
@@ -156,7 +153,7 @@ function AgentDialog({ server, seen, newest, show, canInstall, close, finish, lo
   const variables = shownWay ? Object.entries(shownWay.env) : [];
   if (asking) {
     return (
-      <Dialog name="market-agent-dialog" title={`Remove ${label}?`} about={`From ${where}`} close={() => { if (!busy) close(); }}>
+      <Dialog name="market-agent-dialog" title={`Remove ${label}?`} about={`From ${where}`} picture={picture} close={() => { if (!busy) close(); }}>
         <p>Its program goes. Your sessions with it stay, and you can read them. What it saved in your home folder, such as its sign-in, stays too.</p>
         {busy && <p className="status running"><span>Ends its sessions that do nothing, and removes it</span></p>}
         {problem && <p className="dialog-error" role="alert" data-testid="market-problem">{problem}</p>}
@@ -168,7 +165,7 @@ function AgentDialog({ server, seen, newest, show, canInstall, close, finish, lo
     );
   }
   return (
-    <Dialog name="market-agent-dialog" title={installed && !update ? label : `${update ? "Update" : "Install"} ${label}${can ? "?" : ""}`} about={`On ${where}`} close={close}>
+    <Dialog name="market-agent-dialog" title={installed && !update ? label : `${update ? "Update" : "Install"} ${label}${can ? "?" : ""}`} about={`On ${where}`} picture={picture} close={close}>
       {agentWarnings(agent).map((said) => <p key={said} className="key-note" data-testid="market-warning"><Icon name="alert" /><span className="code-order">{shown(said)}</span></p>)}
       {failed && !job && (
         <div className="market-failed" data-testid="market-failed" role="alert">

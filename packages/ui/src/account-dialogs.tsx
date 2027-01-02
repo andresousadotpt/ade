@@ -64,8 +64,6 @@ function Way({ name, checked, off = false, pick, title, aside, children, value }
   );
 }
 
-const Header = ({ kind, children }: { kind: CodeHostKind; children: ReactNode }) => <div className="account-app"><AppIcon app={kind} /><p>{children}</p></div>;
-
 /** What the user calls an account, next to others of the same app. */
 const NameField = ({ field, value, login }: { field: RefObject<HTMLInputElement | null>; value: string; login: string }) => (
   <label>Name for it, if you like<input ref={field} type="text" className="value-field" data-testid="account-name" defaultValue={value} maxLength={60} autoComplete="off" spellCheck={false} placeholder={`Work, for example. Otherwise ${shown(login)}`} /></label>
@@ -82,9 +80,9 @@ export function ConnectDialog({ app: { id: kind, name }, close, finish }: { app:
   const program = useProgram(kind, left);
   const address = kind === "github" ? "https://github.com" : wholeAddress(typed).replace(/\/+$/, "");
   const how = picked ?? (program?.state === "ready" && left === typed ? "program" : "token");
-  const about = step !== "how" ? place(address) : kind === "github" ? "github.com" : "gitlab.com or your own server";
+  const about = step === "token" ? "With a personal access token" : step === "program" ? `Through ${programName(kind)}, which keeps the sign-in` : kind === "github" ? "github.com" : "gitlab.com or your own server";
   return (
-    <Dialog name="account-connect" title={`Connect ${name}`} about={about} close={close}>
+    <Dialog name="account-connect" title={`Connect ${name}`} about={about} picture={<AppIcon app={kind} />} close={close}>
       {step === "how" ? (
         <form className="variable-form" onSubmit={(event) => { event.preventDefault(); if (address !== "") setStep(how); }}>
           {kind === "gitlab" && <label>GitLab address<input type="text" className="value-field" data-testid="account-address" defaultValue={typed} maxLength={300} autoComplete="off" spellCheck={false} onInput={(event) => { setTyped(event.currentTarget.value); setPicked(undefined); }} onBlur={() => setLeft(typed)} /></label>}
@@ -166,7 +164,6 @@ function Sure({ wanted, back, finish }: { wanted: CodeWanted; back: () => void; 
   };
   return (
     <form className="variable-form" onSubmit={submit}>
-      <Header kind={kind}>{how === "token" ? "With a personal access token" : `Through ${programName(kind)}, which keeps the sign-in`}</Header>
       {how === "token" && (
         <div>
           <label>Token<input ref={token} type="password" className="value-field" data-testid="account-token" maxLength={500} {...PRIVATE} onInput={changed} /></label>
@@ -210,7 +207,7 @@ export function RenewDialog({ account, close, finish }: { account: CodeAccount; 
     });
   };
   return (
-    <Dialog name="account-renew-dialog" title={`Renew ${shown(accountName(account))}`} about={place(address)} close={() => { if (!busy) close(); }}>
+    <Dialog name="account-renew-dialog" title={`Renew ${shown(accountName(account))}`} about={place(address)} picture={<AppIcon app={kind} />} close={() => { if (!busy) close(); }}>
       <form className="variable-form" onSubmit={submit}>
         <div>
           <label>New token<input ref={token} type="password" className="value-field" data-testid="account-token" maxLength={500} readOnly={busy} {...PRIVATE} onInput={() => setProblem("")} /></label>
@@ -254,8 +251,8 @@ export function AccountDialog({ account, now, close, renew, finish }: { account:
   };
   const shownState = stateWords(account, now);
   return (
-    <Dialog name="account-dialog" title={asked ? `Disconnect ${name}?` : name} about={place(address)} close={() => { if (!busy) close(); }}>
-      <Header kind={kind}>{how === "token" ? "With a personal access token" : `Through ${programName(kind)}`}{certificate ? ", and with a certificate that you gave" : ""}. <span className={`status ${shownState.tone}`}><span>{shownState.words}</span></span></Header>
+    <Dialog name="account-dialog" title={asked ? `Disconnect ${name}?` : name} about={place(address)} picture={<AppIcon app={kind} />} close={() => { if (!busy) close(); }}>
+      {!asked && <p>{how === "token" ? "With a personal access token" : `Through ${programName(kind)}`}{certificate ? ", and with a certificate that you gave" : ""}. <span className={`status ${shownState.tone}`}><span>{shownState.words}</span></span></p>}
       {!asked ? (
         <>
           {state === "ok" ? <Facts about={account} kind={kind} how={how} checked={false} /> : <p>{how === "token" ? `${hostName(kind)} doesn't take its token any more.` : `${programName(kind)} is not signed in any more. Sign in there, and ADE goes on.`}</p>}

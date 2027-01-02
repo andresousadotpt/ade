@@ -424,7 +424,7 @@ function ImportDialog({ book, first, close }: DialogProps) {
   };
   const { unread } = read;
   return (
-    <Dialog name="import-dialog" title={`Import ${ready.length} ${ready.length === 1 ? "variable" : "variables"}`} about={`From ${read.from}`} close={close}>
+    <Dialog name="import-dialog" wide title={`Import ${ready.length} ${ready.length === 1 ? "variable" : "variables"}`} about={`From ${read.from}`} close={close}>
       <PlaceMenus choices={book.choices} {...place} change={setPlace} disabled={busy} />
       <ul className="import-rows">
         {rows.map(({ name, kind, fixed, wrong, ticked, notes, warn }) => (

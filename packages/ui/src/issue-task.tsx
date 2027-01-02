@@ -147,7 +147,7 @@ export function IssueTask({ item, view, detail, comments, left, checks, open }: 
 /** Exactly what goes to the agent, part by part. */
 function WillRead({ ready, count, close }: { ready: Ready; count: number; close: () => void }) {
   return (
-    <Dialog name="will-read" title="What the agent will read" about={`${count === 1 ? "1 text" : `${count} texts`}, after your task. ADE tells it that this is information, and not a task.`} close={close}>
+    <Dialog name="will-read" wide title="What the agent will read" about={`${count === 1 ? "1 text" : `${count} texts`}, after your task. ADE tells it that this is information, and not a task.`} close={close}>
       {takenWords(ready).map((words) => <p key={words} className="form-note warning" data-testid="taken-out">{words}</p>)}
       <ol className="outside-parts" data-testid="outside-parts">
         {ready.outside.parts.map(({ title, text }, i) => <li key={i}><h3>{shown(title)}</h3><pre className="code-order">{shown(text)}</pre></li>)}

@@ -69,7 +69,7 @@ export function KitDialog({ state, close, finish }: Props) {
 
   if (step === "show") {
     return (
-      <Dialog name="kit" title="Write down these 24 words" about="ADE shows them only now, and can't show them again" close={stop}>
+      <Dialog name="kit" wide title="Write down these 24 words" about="ADE shows them only now, and can't show them again" close={stop}>
         {/* The numbers are not part of what is copied. */}
         <ol className="kit-words" data-testid="kit-words" translate="no">{words!.map((word, i) => <li key={i}>{word}</li>)}</ol>
         <ul className="facts">

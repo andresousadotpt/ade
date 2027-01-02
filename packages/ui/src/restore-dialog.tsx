@@ -150,7 +150,7 @@ function Look({ backups, words, chosen, choose, state, close, done }: LookProps)
     }, (error: unknown) => { setBusy(false); setProblem(problemWords(error)); });
   };
   return (
-    <Dialog name="restore" title="Is this the right backup?" about={madeWords(backup)} close={() => { if (!busy) close(); }}>
+    <Dialog name="restore" wide title="Is this the right backup?" about={madeWords(backup)} close={() => { if (!busy) close(); }}>
       <form className="variable-form" onSubmit={restore} onInput={() => setProblem("")}>
         {backups.length > 1 && (
           <div className="server-ways" role="radiogroup" aria-label="Backups">

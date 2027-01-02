@@ -1,12 +1,15 @@
 import type { AdeClient, SignInLink, SignInMethod, SignInState } from "@ade/client";
 import { useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent, type ReactNode } from "react";
 import { agentName, closeSignIn, finishSignIn, type SignInScreen } from "./app.ts";
+import { AgentPicture } from "./app-logo.tsx";
 import { isLong } from "./approval.ts";
 import { ClickGuard } from "./click-guard.ts";
 import { client } from "./core.ts";
+import { DialogHead } from "./dialog.tsx";
 import { showHidden } from "./hidden-characters.ts";
 import { codeParts, readLink, showCommand } from "./links.ts";
 import { TerminalScreen, type Connect } from "./terminal.tsx";
+import "./market.css";
 
 type Choose = Extract<SignInState, { step: "choose" }>;
 /** The method that the user started, the state in which that happened, and the number of the attempt. */
@@ -22,6 +25,7 @@ export default function SignIn({ agent, sessionId, server }: SignInScreen) {
   const from = client.at(server);
   const signIn = useSyncExternalStore(client.subscribeRequests, () => from.signIns.get(agent));
   const name = shown(useSyncExternalStore(client.subscribeAgents, () => agentName(agent, server)));
+  const icon = useSyncExternalStore(client.subscribeAgents, () => from.agents()?.find(({ id }) => id === agent)?.icon);
   const [picked, setPicked] = useState<string>();
   const [run, setRun] = useState<Run>();
   const dialog = useRef<HTMLDialogElement>(null);
@@ -129,13 +133,7 @@ export default function SignIn({ agent, sessionId, server }: SignInScreen) {
       ref={dialog} className={inTerminal ? "dialog wide" : "dialog"} data-testid="sign-in"
       data-step={state.step} aria-labelledby="sign-in-title" tabIndex={-1} onKeyDown={keyDown}
     >
-      <header>
-        <div>
-          <h2 id="sign-in-title">Sign in to {name}</h2>
-          <p>{about}</p>
-        </div>
-        <button type="button" className="quiet-button" aria-label="Close" data-testid="sign-in-close" onClick={closeSignIn}>×</button>
-      </header>
+      <DialogHead id="sign-in-title" title={`Sign in to ${name}`} about={about} name="sign-in" picture={<AgentPicture name={name} icon={icon} />} close={closeSignIn} />
       {body}
     </dialog>
   );

@@ -1,6 +1,5 @@
 import { serverOf } from "@ade/client";
 import { useEffect, useRef, useState, useSyncExternalStore } from "react";
-import { createPortal } from "react-dom";
 import { computer } from "./app.ts";
 import { client, useServers } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
@@ -30,8 +29,7 @@ export function RoleSwitch() {
     <>
       {problem && <span className="status needs_you"><span role="alert">{shown(problem)}</span></span>}
       <button type="button" className="secondary" data-testid="role-switch" aria-label={on ? "Stop running agents here" : "Run agents here"} disabled={busy} onClick={on ? () => setAsked(true) : turnOn}>{busy ? "Starting" : on ? "Turn off" : "Turn on"}</button>
-      {/* Not in the page, whose styles are for its own parts. */}
-      {asked && createPortal(<StopHere close={() => setAsked(false)} />, document.body)}
+      {asked && <StopHere close={() => setAsked(false)} />}
     </>
   );
 }

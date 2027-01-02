@@ -93,7 +93,7 @@ export function InstallServer({ wanted, close }: { wanted: Wanted; close: () => 
   }
   const failed = state === "failed";
   return (
-    <Dialog name="install" title={title} about={failed ? (steps.length > 1 ? "What was done until then stays there. Trying again does all of it once more" : "Nothing was changed there") : "SSH is used only for this"} close={() => { if (state !== "working") close(); }}>
+    <Dialog name="install" wide title={title} about={failed ? (steps.length > 1 ? "What was done until then stays there. Trying again does all of it once more" : "Nothing was changed there") : "SSH is used only for this"} close={() => { if (state !== "working") close(); }}>
       {failed ? <p className="dialog-error" role="alert" data-testid="install-problem">{shown(job.problem ?? "")}</p>
         : <p className="status running" role="status" data-testid="install-state" data-state={state}>{state === "looking" ? "Connecting, and looking what is there. Nothing is changed" : "Working"}</p>}
       {state === "working" && <Steps steps={steps} />}

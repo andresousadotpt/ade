@@ -134,7 +134,7 @@ export function ScheduleDialog({ at, servers, first, close, saved }: {
   const gaps = unfound !== undefined ? [{ what: "server" as const, words: unfound }] : (found?.missing ?? []);
   const nobody = setups?.length === 0 && !old;
   return (
-    <Dialog name="schedule-form" title={old ? "Edit this schedule" : "New schedule"} about="Starts a saved setup at set times, also when this app is closed" close={() => { if (!busy) close(); }}>
+    <Dialog name="schedule-form" wide title={old ? "Edit this schedule" : "New schedule"} about="Starts a saved setup at set times, also when this app is closed" close={() => { if (!busy) close(); }}>
       {nobody ? (
         <p className="form-note" data-testid="schedule-no-setup">A schedule needs a saved setup. Open a new session, fill in the form, and choose <b>Setups</b>, <b>Save as a setup</b>.</p>
       ) : (

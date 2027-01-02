@@ -111,7 +111,7 @@ export type FromMarket = { name: string; about: string; entries: Entry[]; warnin
 const withoutValues = (entries: Entry[]) => entries.map((entry) => ({ ...entry, fields: [] }));
 
 /** `to`: an app that is there already, and gets another account. */
-export function AddToolDialog({ servers, to, from, close, finish }: { servers: Server[]; to?: { server: Server; app: ToolApp }; from?: FromMarket; close: () => void; finish: (server: Server, made: MadeAccount, said: string) => void }) {
+export function AddToolDialog({ servers, to, from, picture, close, finish }: { servers: Server[]; to?: { server: Server; app: ToolApp }; from?: FromMarket; /** Its logo. */ picture?: ReactNode; close: () => void; finish: (server: Server, made: MadeAccount, said: string) => void }) {
   const [server, setServer] = useState(to?.server ?? servers[0]!);
   const [step, setStep] = useState<Step>(to ? { is: "command" in to.app.place ? "run" : to.app.accounts.some(({ how }) => how === "fields") ? "fields" : "browser", place: to.app.place } : from ? { is: "choose", entries: withoutValues(from.entries), left: [] } : { is: "where" });
   const values = useRef<Values>(new Map());
@@ -189,7 +189,7 @@ export function AddToolDialog({ servers, to, from, close, finish }: { servers: S
   const title = to ? `Add an account for ${shown(to.app.name)}` : step.is === "run" ? "Run this command?" : step.is === "give" ? "Choose its projects" : from ? `Connect ${shown(from.name)}` : "Add an app";
   const about = from && step.is === "choose" ? shown(from.about) : step.is === "where" || step.is === "choose" ? "By its address, as a program, or from a configuration" : step.is === "give" || !("place" in step) ? `On ${where}` : "url" in step.place ? `${shown(placeText(step.place))}${several ? `, for ${where}` : ""}` : `On ${where}`;
   return (
-    <Dialog name="tool-add" title={title} about={about} close={() => { if (!(work.busy && step.is === "run")) close(); }}>
+    <Dialog name="tool-add" title={title} about={about} picture={picture} close={() => { if (!(work.busy && step.is === "run")) close(); }}>
       {step.is === "where" && (
         <form className="variable-form" onSubmit={(event) => { event.preventDefault(); if (!work.busy) look(); }}>
           <label>Address, command or configuration
@@ -484,9 +484,9 @@ function AccountForm({ server, app, account, projects, button, saved, children }
 
 // An account that is there
 
-type OfAccount = { server: Server; app: ToolApp; account: ToolAccount; close: () => void; finish: (said: string) => void };
+type OfAccount = { server: Server; app: ToolApp; account: ToolAccount; /** Its logo. */ picture: ReactNode; close: () => void; finish: (said: string) => void };
 
-export function ToolAccountDialog({ server, app, account, projects, close, renew, finish }: OfAccount & { projects: ToolApps["projects"]; renew: () => void }) {
+export function ToolAccountDialog({ server, app, account, picture, projects, close, renew, finish }: OfAccount & { projects: ToolApps["projects"]; renew: () => void }) {
   const name = shown(toolAccountName(account, app.place));
   const where = whereText(server);
   const [asked, setAsked] = useState(false);
@@ -499,7 +499,7 @@ export function ToolAccountDialog({ server, app, account, projects, close, renew
   const remove = () => work.run(at(server).removeTool(account.id), () => finish(`${shown(app.name)}: ${name} is disconnected.`));
   const look = () => work.run(at(server).lookAtTool(account.id), () => finish("ADE read its tools again."));
   return (
-    <Dialog name="tool-account" title={asked ? `Disconnect ${name}?` : name} about={`${shown(app.name)}, on ${where}`} close={() => { if (!work.busy) close(); }}>
+    <Dialog name="tool-account" title={asked ? `Disconnect ${name}?` : name} about={`${shown(app.name)}, on ${where}`} picture={picture} close={() => { if (!work.busy) close(); }}>
       {asked ? (
         <>
           <p>{account.how === "none" && !program ? `ADE forgets it on ${where}.` : program ? `ADE stops the program for this account and deletes its variables on ${where}. What the program saved itself stays.` : `ADE deletes the sign-in on ${where}. The app itself can still know it, so end it on its own page too.`} Agents lose its tools at once.</p>
@@ -526,7 +526,7 @@ export function ToolAccountDialog({ server, app, account, projects, close, renew
   );
 }
 
-export function RenewToolDialog({ server, app, account, close, finish }: OfAccount) {
+export function RenewToolDialog({ server, app, account, picture, close, finish }: OfAccount) {
   const name = shown(toolAccountName(account, app.place));
   const where = whereText(server);
   const onWeb = "url" in app.place;
@@ -535,7 +535,7 @@ export function RenewToolDialog({ server, app, account, close, finish }: OfAccou
   const work = useWork();
   const done = () => finish(`${shown(app.name)}: ${name} has a new sign-in.`);
   return (
-    <Dialog name="tool-renew" title={`Renew ${name}`} about={`${shown(app.name)}, on ${where}`} close={() => { if (!work.busy) close(); }}>
+    <Dialog name="tool-renew" title={`Renew ${name}`} about={`${shown(app.name)}, on ${where}`} picture={picture} close={() => { if (!work.busy) close(); }}>
       {account.how === "browser" ? <BrowserStep server={server} wanted={{ account: account.id }} finish={done} leave={close} leaveWords="Cancel" /> : (
         <form className="variable-form" onSubmit={(event) => {
           event.preventDefault();
@@ -557,12 +557,12 @@ export function RenewToolDialog({ server, app, account, close, finish }: OfAccou
   );
 }
 
-export function RenameToolDialog({ server, app, close, finish }: Omit<OfAccount, "account">) {
+export function RenameToolDialog({ server, app, picture, close, finish }: Omit<OfAccount, "account">) {
   const field = useRef<HTMLInputElement>(null);
   const work = useWork();
   useEffect(() => field.current!.select(), []);
   return (
-    <Dialog name="tool-rename" title={`Rename ${shown(app.name)}`} about={shown(placeText(app.place))} close={close}>
+    <Dialog name="tool-rename" title={`Rename ${shown(app.name)}`} about={shown(placeText(app.place))} picture={picture} close={close}>
       <form className="variable-form" onSubmit={(event) => { event.preventDefault(); if (!work.busy) work.run(at(server).nameToolApp(app.id, field.current!.value), () => finish("Saved.")); }}>
         <label>Name<input ref={field} type="text" className="value-field" data-testid="tool-name" defaultValue={shown(app.name)} maxLength={60} autoComplete="off" spellCheck={false} /></label>
         <p className="form-note">Only in ADE. Agents see it from their next start.</p>

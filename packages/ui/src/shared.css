@@ -4,6 +4,7 @@
   --background: #0d0d0d; --surface: #141414; --raised: #1a1a1a; --control: #242424; --chip: #363636; --border: #2a2a2a; --line: #1f1f1f;
   --text: #fafafa; --dim: #a0a0a0; --strong: #f0f0f0;
   --ok: #4cc38a; --warning: #e2a336; --error: #f2777a; --info: #6ea8fe;
+  --alert: url("data:image/svg+xml,%3Csvg xmlns='http://www.w3.org/2000/svg' viewBox='0 0 24 24' fill='none' stroke='%23000' stroke-width='2' stroke-linecap='round'%3E%3Cpath d='M2 12a10 10 0 1 0 20 0a10 10 0 1 0-20 0M12 8v4M12 16h.01'/%3E%3C/svg%3E");
   --mono: ui-monospace, "SF Mono", Menlo, Consolas, monospace;
   color-scheme: dark;
   font: 14px/22px system-ui, sans-serif;
@@ -203,18 +204,28 @@ button.chip:hover { background: #444444; }
 .composer-bar { display: flex; justify-content: space-between; align-items: center; gap: 8px; min-width: 0; color: var(--warning); }
 .composer-bar > span { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 
-.dialog { width: 560px; max-width: calc(100% - 48px); max-height: calc(100% - 48px); padding: 20px; overflow-y: auto; border: 1px solid var(--border); border-radius: 12px; outline: 0; color: var(--text); background: var(--raised); -webkit-app-region: no-drag; }
+.dialog { width: 440px; max-width: calc(100% - 48px); max-height: calc(100% - 48px); padding: 20px; overflow-y: auto; border: 1px solid var(--border); border-radius: 12px; outline: 0; color: var(--text); background: var(--raised); -webkit-app-region: no-drag; }
 .dialog::backdrop { background: rgb(0 0 0 / 60%); }
 .dialog[open] { display: grid; gap: 14px; }
 .dialog p, .dialog h2 { margin: 0; overflow-wrap: anywhere; }
-.dialog header { display: flex; gap: 16px; justify-content: space-between; align-items: start; }
+.dialog header { display: flex; gap: 12px; align-items: center; }
+.dialog header > div { flex: 1; min-width: 0; }
+.dialog header > .icon-button { margin-right: -6px; }
 .dialog header p { color: var(--dim); }
-.dialog h2 { font-size: 16px; line-height: 24px; font-weight: 600; }
+.dialog h2 { font-size: 15px; line-height: 20px; font-weight: 600; }
 .quiet-button { padding: 3px 10px; border-radius: 8px; color: var(--dim); }
 .quiet-button:hover { color: var(--text); background: var(--control); }
-.dialog-actions { display: flex; justify-content: flex-end; gap: 8px; }
+.dialog-actions { display: flex; flex-wrap: wrap; justify-content: flex-end; gap: 8px; }
+.dialog-actions > button { white-space: nowrap; }
 .dialog-actions .apart { margin-right: auto; }
-.dialog-error { color: var(--error); white-space: pre-wrap; }
+/* The icon "alert" stands before the words, so that colour is never the only sign. */
+.dialog-error { display: flex; align-items: start; gap: 10px; white-space: pre-wrap; }
+.dialog-error::before { content: ""; flex: none; width: 16px; height: 16px; margin-top: 3px; background: var(--error); mask: var(--alert) center / contain no-repeat; }
+.dialog-error:empty { display: none; }
+/* Something goes on. It stands still: nothing in ADE moves without an end. */
+:is(.dialog, .phones) .status.running { display: flex; align-items: start; gap: 10px; color: inherit; }
+:is(.dialog, .phones) .status.running::before { width: 14px; height: 14px; margin: 4px 1px 0; border: 2px solid var(--info); border-right-color: transparent; background: none; }
+.dialog .value-field { background: #212121; }
 
 /* A value or a command from the agent, in the place of a question. */
 /* When the window is too low, all of it scrolls, and not each box in it. */

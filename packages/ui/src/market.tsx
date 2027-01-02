@@ -1,6 +1,5 @@
 import type { CodeAccount, MadeAccount, MarketApp, Server, ToolApp } from "@ade/client";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
-import { createPortal } from "react-dom";
 import { AccountDialog, ConnectDialog, RenewDialog } from "./account-dialogs.tsx";
 import { accountName, appState, needsYou, needsToken, place, programName, rightsWords, stateWords } from "./account-words.ts";
 import { closeMarket, computer, openMarket, type MarketPage } from "./app.ts";
@@ -139,7 +138,7 @@ export default function Market({ page }: { page: MarketPage }) {
         </PageView>
       )}
       {adding && ready.length > 0 && <AddToolDialog servers={ready} close={() => setAdding(false)} finish={made} />}
-      {taking && ready.length > 0 && <AddToolDialog key={taking.id} servers={ready} from={fromMarket(taking)} close={() => setTaking(undefined)} finish={made} />}
+      {taking && ready.length > 0 && <AddToolDialog key={taking.id} servers={ready} from={fromMarket(taking)} picture={<AppLogo name={taking.name} app={taking} />} close={() => setTaking(undefined)} finish={made} />}
       {connecting && (
         <ConnectDialog app={connecting} close={() => setConnecting(undefined)} finish={(account) => {
           say(connecting, `${shown(accountName(account))} is connected.`);
@@ -317,9 +316,8 @@ function AppPage({ app, from, accounts, now, trouble, done, connect, clear, say 
           ...pagesOf(app),
         ]} />
       </div>
-      {/* Not in the page, whose styles are for its own parts. */}
-      {open && chosen && createPortal(open.dialog === "renew" ? <RenewDialog key={chosen.id} account={chosen} close={close} finish={() => finish(`${shown(accountName(chosen))} has a new token.`)} />
-        : <AccountDialog key={chosen.id} account={chosen} now={now} close={close} renew={() => show({ dialog: "renew", id: chosen.id })} finish={finish} />, document.body)}
+      {open && chosen && (open.dialog === "renew" ? <RenewDialog key={chosen.id} account={chosen} close={close} finish={() => finish(`${shown(accountName(chosen))} has a new token.`)} />
+        : <AccountDialog key={chosen.id} account={chosen} now={now} close={close} renew={() => show({ dialog: "renew", id: chosen.id })} finish={finish} />)}
     </section>
   );
 }

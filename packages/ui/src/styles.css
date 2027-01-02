@@ -127,12 +127,13 @@
 .setup-needs > div { display: grid; grid-template-columns: repeat(auto-fill, minmax(200px, 1fr)); gap: 4px 12px; max-height: 160px; overflow-y: auto; }
 .choices .primary { display: flex; align-items: center; gap: 8px; margin-left: auto; }
 
+.dialog.medium { width: 560px; }
 .dialog.wide { width: 700px; }
 .sign-in-status { display: flex; flex-wrap: wrap; gap: 4px 12px; }
 .methods { display: grid; gap: 10px; }
 .methods:empty { display: none; }
 .method { display: flex; gap: 12px; padding: 10px 14px; border: 1px solid var(--border); border-radius: 10px; }
-.method:has(:checked) { border-color: #707070; background: var(--control); }
+.method:has(:checked) { border-color: #8e8e8e; background: #212121; }
 .method input { flex: none; width: 14px; height: 14px; margin: 4px 0 0; accent-color: var(--text); }
 .method > span { display: grid; gap: 2px; min-width: 0; overflow-wrap: anywhere; }
 .sign-in-terminal { position: relative; height: 340px; border-radius: 8px; overflow: hidden; background: var(--background); }

@@ -111,7 +111,7 @@ export default function Settings({ page }: { page: PageId }) {
         </PageView>
       )}
       {copies.removing && <RemoveCopy copies={copies} path={copies.removing} />}
-      {licence && <Dialog name="licence" title={licence.name} about="Licence" close={() => setLicence(undefined)}><pre className="licence">{licence.text}</pre></Dialog>}
+      {licence && <Dialog name="licence" wide title={licence.name} about="Licence" close={() => setLicence(undefined)}><pre className="licence">{licence.text}</pre></Dialog>}
     </div>
   );
 }

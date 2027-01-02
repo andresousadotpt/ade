@@ -68,7 +68,7 @@ The chat shows the permission above the field for messages, and **Ask again** en
 
 ## Apps and variables
 
-- **Apps:** the agent of this session gets only these, and its helpers, too. An app that the project may not use is missing. This is only about the apps of ADE: tool servers in the settings of the agent itself stay.
+- **Apps:** the agent of this session gets only these, and its helpers, too. An app that the project or this agent may not use is missing. This is only about the apps of ADE: tool servers in the settings of the agent itself stay.
 - **Variables:** the session starts only when each of these names has a value for this project. It gives the agent nothing: each use asks, as always.
 
 ## When something is missing
@@ -90,7 +90,7 @@ When the server of a setup left the group, or doesn't answer, the form says so.
 | `POST /setups` | `{id: string \| null, setup}` saves it. `{id}`. Wrong input is `400` with `{error}` |
 | `POST /setups/:id/remove` | `{ok: true}` |
 | `POST /setups/check` | `{setup}`, for this server. `{folder: string \| null, agent: string \| null, apps: string[] \| null, appNames: string[] \| null, missing}`. `appNames` is what these accounts are called here. `missing` is `{what: "project" \| "agent" \| "model" \| "app" \| "variable", words}[]`, and the words are for people |
-| `GET /setups/choices?path=` | `{apps: {id, name}[], variables: string[]}`: what a session in this folder may use |
+| `GET /setups/choices?path=` | `{apps: {id, name, agents}[], variables: string[]}`: what a session in this folder may use. `agents` has the ids of the agents that may use an app, or `null` for all |
 | `POST /setups/about` | `{folder, apps: string[] \| null}` gives `{project, apps}` as they go into a setup. `{session}` instead gives those of a session, with `options` and `text`, its first message |
 | `POST /sessions/setup` | As `POST /sessions`, with `{setup: string \| null, permission, apps: string[] \| null, variables: string[]}`. `apps` are ids of accounts here. A path of its own, so that an older server says no and doesn't ignore a part |
 | `POST /sessions/:id/ask-again` | `{ok: true}` |

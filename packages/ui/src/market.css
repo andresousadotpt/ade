@@ -23,10 +23,11 @@ img.app-icon.shipped { background: none; }
   & header .app-icon { width: 48px; height: 48px; border-radius: 10px; font-size: 22px; }
 }
 [data-testid="app-page"] header .app-icon svg { width: 30px; height: 30px; }
-.app-facts { margin: 0; padding: 6px 14px; border: 1px solid var(--border); border-radius: 12px; background: var(--raised); user-select: text; }
-.app-facts > div { display: grid; grid-template-columns: 180px minmax(0, 1fr); gap: 12px; padding: 6px 0; }
-.app-facts dt { color: var(--dim); }
-.app-facts dd { margin: 0; overflow-wrap: anywhere; }
+.app-columns { display: grid; grid-template-columns: minmax(0, 1fr) 224px; gap: 40px; }
+.app-columns > aside { padding-top: 31px; }
+.app-facts { display: grid; gap: 14px; margin: 0; user-select: text; }
+.app-facts dt { font-size: 12.5px; line-height: 18px; color: var(--dim); }
+.app-facts dd { margin: 0; line-height: 20px; overflow-wrap: anywhere; }
 .app-facts code { font: 12px/18px var(--mono); }
 .app-facts button { flex-direction: row-reverse; max-width: 100%; margin: 0; padding: 0; text-align: start; }
 .app-facts button .i { flex: none; }
@@ -36,12 +37,12 @@ img.app-icon.shipped { background: none; }
 .app-example p { white-space: normal; }
 .app-example .app-icon { width: 24px; height: 24px; border-radius: 6px; font-size: 12px; }
 @container (max-width: 760px) {
-  .apps, .app-facts > div { grid-template-columns: minmax(0, 1fr); }
-  .app-facts > div { gap: 0; }
+  .apps, .app-columns { grid-template-columns: minmax(0, 1fr); }
+  .app-columns { gap: 0; }
+  .app-columns > aside { padding-top: 0; }
 }
 .account-facts code { margin-inline-end: 6px; font: 12px/20px var(--mono); }
 .account-facts .account-right { display: block; }
-.account-page { display: flex; align-items: center; gap: 8px; }
 .account-name { display: flex; align-items: end; gap: 8px; }
 .account-name label { flex: 1; }
 
@@ -50,7 +51,8 @@ img.app-icon.shipped { background: none; }
 [data-testid="tool-page"] header > div p { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 [data-testid="tool-page"] header > button { flex: none; }
 .tool-note { margin: 0 0 6px; }
-.tool-rules .segments { background: var(--raised); }
+.tool-rules .segments { background: var(--surface); }
+.tool-rules .segments label:has(:checked) { background: #3d3d3d; }
 .tool-alert:empty { display: none; }
 .tool-rules { margin: 0; padding: 0; list-style: none; }
 .tool-rules > li { border-bottom: 1px solid var(--line); content-visibility: auto; contain-intrinsic-size: auto 53px; }
@@ -77,6 +79,8 @@ img.app-icon.shipped { background: none; }
 .tool-field > label { flex: 1; min-width: 0; }
 .tool-field > button { flex: none; margin-bottom: 4px; }
 .tool-servers { display: grid; gap: 6px; }
+.tool-steps { display: grid; gap: 10px; margin: 0; padding-inline-start: 20px; }
+.tool-steps button { display: flex; margin-inline-start: -10px; }
 .tool-choices { max-height: 50vh; overflow-y: auto; }
 .tool-choices small { overflow-wrap: anywhere; }
 .tool-projects { display: grid; justify-items: start; gap: 8px; min-width: 0; margin: 0; padding: 0; border: 0; }
@@ -86,9 +90,12 @@ img.app-icon.shipped { background: none; }
 
 /* The lists of the registries, from the mockups 01 and 02. */
 .market-search { display: grid; gap: 14px; margin-bottom: 22px; }
-.market-search > label { display: flex; align-items: center; gap: 12px; height: 36px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); background: var(--surface); }
-.market-search > label:focus-within { border-color: var(--text); }
-.market-search > label > input { flex: 1; min-width: 0; padding: 4px 0; border: 0; outline: 0; font: inherit; color: var(--text); background: none; }
+[data-testid="market"] > .settings-page > div { max-width: 800px; }
+.market-field { display: flex; gap: 8px; }
+.market-field > button { flex: none; height: 32px; }
+.market-field > label { flex: 1; display: flex; align-items: center; gap: 12px; height: 32px; padding: 0 12px; border: 1px solid var(--border); border-radius: 8px; color: var(--dim); background: var(--control); }
+.market-field > label:focus-within { border-color: var(--text); }
+.market-field > label > input { flex: 1; min-width: 0; padding: 4px 0; border: 0; outline: 0; font: inherit; color: var(--text); background: none; }
 .market-filters { display: flex; flex-wrap: wrap; gap: 4px; }
 .market-filters label { padding: 3px 10px; border-radius: 6px; color: var(--dim); cursor: pointer; }
 .market-filters label:hover { color: var(--text); }

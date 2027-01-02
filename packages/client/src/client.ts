@@ -1,10 +1,10 @@
 import type { Cache } from "./cache.ts";
-import { knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
+import { knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readAsked, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { CopiesSpace, Problem, Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { CopiesSpace, Problem, Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, AskedTool, ToolPlace, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -1200,6 +1200,8 @@ export class AdeClient {
   toolApps = async (): Promise<ToolApps> => readToolApps(await this.#look("/tools"));
   /** Runs when one of them changed. */
   onTools = (listener: Listener) => subscribeTo(this.#toolListeners, listener);
+  /** What an address says about itself. Nothing is saved. */
+  askTool = async (place: ToolPlace): Promise<AskedTool> => readAsked(await this.#post("/tools/ask", { place }));
   /** Asks the app for its tools, and saves it when that works. */
   addTool = async (wanted: NewTool): Promise<MadeAccount> => readMade(await this.#post("/tools", wanted));
   startToolSignIn = async (wanted: ToolSignIn): Promise<StartedSignIn> => readStarted(await this.#post("/tools/sign-in", wanted));
@@ -1211,6 +1213,8 @@ export class AdeClient {
   /** Nothing: it is called like its app again. */
   nameToolAccount = (account: string, name: string): Promise<unknown> => this.#toolAccount(account, "name", { name });
   giveTool = (account: string, projects: string[]): Promise<unknown> => this.#toolAccount(account, "projects", { projects });
+  /** Null is all agents. */
+  giveToolTo = (account: string, agents: string[] | null): Promise<unknown> => this.#toolAccount(account, "agents", { agents });
   lookAtTool = (account: string): Promise<unknown> => this.#toolAccount(account, "look");
   removeTool = (account: string): Promise<unknown> => this.#toolAccount(account, "remove");
   nameToolApp = (app: string, name: string): Promise<unknown> => this.#post(`/tools/apps/${encodeURIComponent(app)}/name`, { name });

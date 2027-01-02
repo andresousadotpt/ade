@@ -176,7 +176,19 @@ struct Account {
     left_out: i64,
     looked_at: i64,
     used_at: Option<i64>,
+    /// The agent that used it last, and its project.
+    used_by: Option<(String, String)>,
+    /// The agents that may use it, by their ids. Nothing for all of them, also those to come.
+    agents: Option<Vec<String>>,
     added_at: i64,
+}
+
+/// Who wants to use an account: the agent of a session in its project.
+#[derive(Debug, Clone, Copy)]
+pub struct Who<'a> {
+    pub project: Option<&'a str>,
+    /// Nothing when there is no agent yet.
+    pub agent: Option<&'a str>,
 }
 
 /// From the one that lets the most through.
@@ -771,6 +783,8 @@ impl Connected {
             left_out: left_out as i64,
             looked_at: now_ms(),
             used_at: None,
+            used_by: None,
+            agents: None,
             added_at: now_ms(),
         };
         let sealed = match account.how {
@@ -927,6 +941,44 @@ impl Connected {
             },
         };
         signin::find(&address, &asks).await
+    }
+
+    /// What an address says about itself without a sign-in: its name and version when it says them,
+    /// how many tools it has, how one signs in, and its name here when it is connected already.
+    /// Saves nothing.
+    async fn ask_about(&self, place: &Place) -> Result<Result<serde_json::Value, Refusal>> {
+        let all = self.all().await?;
+        let known = all.apps.iter().find(|app| app.place == *place);
+        let app = AppRow {
+            id: String::new(),
+            name: String::new(),
+            place: place.clone(),
+            about: About::default(),
+            added_at: 0,
+        };
+        let id = crate::random_id();
+        let met = self.meet(&app, &id, &Hidden::default()).await;
+        self.let_go(&id);
+        let mut said = match met {
+            Ok((about, tools, _)) => serde_json::json!({
+                "how": How::None,
+                "name": about.name,
+                "version": about.version,
+                "tools": tools.len(),
+            }),
+            Err(Problem::SignIn(_)) => match self.sign_in_place(place).await {
+                Ok(wanted) => serde_json::json!({
+                    "how": How::Browser,
+                    "server": wanted.server.gets(),
+                }),
+                Err(_) => serde_json::json!({ "how": How::Fields }),
+            },
+            Err(problem) => return Ok(Err(problem.into())),
+        };
+        if let Some(app) = known {
+            said["connected"] = app.name.as_str().into();
+        }
+        Ok(Ok(said))
     }
 
     /// Begins a sign-in. Gives its id, the address for the browser, the state, and who gets the
@@ -1178,6 +1230,18 @@ impl Connected {
         .await
     }
 
+    /// Says which agents may use an account. Nothing for all of them.
+    async fn give_to(&self, id: &str, agents: Option<Vec<String>>) -> Result<bool> {
+        let id = id.to_owned();
+        let agents = agents.map(|agents| serde_json::to_string(&agents));
+        let agents = agents.transpose()?;
+        self.save(move |conn| {
+            let sql = "UPDATE tool_accounts SET agents = ?2 WHERE id = ?1";
+            Ok(conn.execute(sql, params![id, agents])? > 0)
+        })
+        .await
+    }
+
     /// Says what tools may do. Refused when one of them is not what the user saw.
     async fn rule(&self, app: &str, rules: Vec<NewRule>) -> Result<Result<(), Refusal>> {
         let _one = self.changing.lock().await;
@@ -1256,10 +1320,15 @@ impl All {
         Some((app, account))
     }
 
-    /// Whether the agents of a project may use this account.
-    fn is_for(&self, account: &str, project: Option<&str>) -> bool {
-        let projects = self.projects.get(account).into_iter().flatten();
+    /// Whether the agents of this project may use an account, whichever they are.
+    fn is_for_project(&self, account: &Account, project: Option<&str>) -> bool {
+        let projects = self.projects.get(&account.id).into_iter().flatten();
         { projects }.any(|one| one == PROJECT_ALL || Some(one.as_str()) == project)
+    }
+
+    /// Whether this agent may use an account in this project.
+    fn is_for(&self, account: &Account, who: Who<'_>) -> bool {
+        self.is_for_project(account, who.project) && account.takes(who.agent)
     }
 
     fn rule(&self, app: &AppRow, tool: &Tool) -> (Rule, Option<News>) {
@@ -1271,6 +1340,17 @@ impl All {
     fn stamp(&self, app: &AppRow, tool: &Tool) -> String {
         let ruled = self.rules.get(&(app.id.clone(), tool.name.clone()));
         ruled.map_or_else(String::new, |ruled| ruled.stamp.clone())
+    }
+}
+
+impl Account {
+    /// Whether this agent may use it. Without an agent, whether there can be one.
+    fn takes(&self, agent: Option<&str>) -> bool {
+        match (&self.agents, agent) {
+            (None, _) => true,
+            (Some(agents), Some(agent)) => agents.iter().any(|one| one == agent),
+            (Some(agents), None) => !agents.is_empty(),
+        }
     }
 }
 
@@ -1286,7 +1366,7 @@ fn read(conn: &Connection, only: Option<&str>) -> Result<All> {
         .collect::<Result<_>>()?;
     let mut accounts = conn.prepare_cached(
         "SELECT id, app, given_name, how, fields, state, wants, tools, left_out, looked_at,
-                used_at, added_at
+                used_at, used_agent, used_project, agents, added_at
          FROM tool_accounts WHERE ?1 IS NULL OR id = ?1 ORDER BY added_at, id",
     )?;
     let accounts = accounts.query_and_then([only], read_account)?;
@@ -1346,6 +1426,11 @@ fn read_account(row: &Row<'_>) -> Result<Account> {
         left_out: row.get("left_out")?,
         looked_at: row.get("looked_at")?,
         used_at: row.get("used_at")?,
+        used_by: { row.get::<_, Option<String>>("used_agent")? }
+            .zip(row.get::<_, Option<String>>("used_project")?),
+        agents: { row.get::<_, Option<String>>("agents")? }
+            .map(|agents| serde_json::from_str(&agents))
+            .transpose()?,
         added_at: row.get("added_at")?,
     })
 }
@@ -1597,12 +1682,12 @@ fn check_fields(fields: &[(String, Secret)], on_web: bool) -> Result<(), String>
 // ---- For agents ----
 
 impl Connected {
-    /// The accounts that the agents of a project may use, each with a name for its tools. `own` is
+    /// The accounts that an agent may use in a project, each with a name for its tools. `own` is
     /// the name of ADE's tools in this session. No project can guess its end.
     /// With `only`, no others.
     pub async fn for_project(
         self: &Arc<Self>,
-        project: Option<&str>,
+        who: Who<'_>,
         own: &str,
         only: Option<&[String]>,
     ) -> Vec<Entry> {
@@ -1617,7 +1702,7 @@ impl Connected {
         let mut entries: Vec<Entry> = Vec::new();
         for (app, account) in all.accounts.iter().filter_map(|one| all.account(&one.id)) {
             let is_left = only.is_some_and(|only| !only.contains(&account.id));
-            if is_left || !all.is_for(&account.id, project) {
+            if is_left || !all.is_for(account, who) {
                 continue;
             }
             let start = slug(&app.name, account.given_name.as_deref());
@@ -1663,12 +1748,12 @@ impl Connected {
         })
     }
 
-    /// The accounts here that a setup means, each with its name here, and a line for each that a
-    /// project can't use.
+    /// The accounts here that a setup means, each with its name here, and a line for each that its
+    /// agent can't use in its project.
     pub async fn find(
         &self,
         wanted: &[SetupApp],
-        project: Option<&str>,
+        who: Who<'_>,
     ) -> Result<(Vec<(String, String)>, Vec<String>)> {
         let all = self.all().await?;
         let (mut found, mut missing) = (Vec::new(), Vec::new());
@@ -1682,10 +1767,10 @@ impl Connected {
                 accounts.find(is_same)
             });
             match same {
-                Some((app, account)) if all.is_for(&account.id, project) => {
+                Some((app, account)) if all.is_for(account, who) => {
                     found.push((account.id.clone(), shown_name(app, account)));
                 }
-                Some((app, account)) => missing.push(not_for(app, account)),
+                Some((app, account)) => missing.push(all.not_for(app, account, who)),
                 None => {
                     let (app, account) = (visible_line(&one.app), one.account.as_deref());
                     let account = account.map(|name| format!(" ({})", visible_line(name)));
@@ -1697,33 +1782,45 @@ impl Connected {
         Ok((found, missing))
     }
 
-    /// The accounts that a project may use, as the user calls them.
+    /// The accounts that a project may use, as the user calls them, and which agents may.
     pub async fn names(&self, project: Option<&str>) -> Result<Vec<serde_json::Value>> {
         let all = self.all().await?;
         let accounts = all.accounts.iter().filter_map(|one| all.account(&one.id));
-        let accounts = accounts.filter(|(_, account)| all.is_for(&account.id, project));
-        let named = accounts
-            .map(|(app, one)| serde_json::json!({ "id": one.id, "name": shown_name(app, one) }));
+        let accounts = accounts.filter(|(_, account)| all.is_for_project(account, project));
+        let named = accounts.map(|(app, one)| {
+            serde_json::json!({
+                "id": one.id,
+                "name": shown_name(app, one),
+                "agents": one.agents,
+            })
+        });
         Ok(named.collect())
     }
 
-    /// A line for each of these accounts that a project can't use.
-    pub async fn gone(&self, ids: &[String], project: Option<&str>) -> Result<Vec<String>> {
+    /// A line for each of these accounts that an agent can't use in a project.
+    pub async fn gone(&self, ids: &[String], who: Who<'_>) -> Result<Vec<String>> {
         if ids.is_empty() {
             return Ok(Vec::new());
         }
         let all = self.all().await?;
         let line = |id: &String| match all.account(id) {
             None => Some("One of the apps is not connected any more".to_owned()),
-            Some((_, account)) if all.is_for(&account.id, project) => None,
-            Some((app, account)) => Some(not_for(app, account)),
+            Some((_, account)) if all.is_for(account, who) => None,
+            Some((app, account)) => Some(all.not_for(app, account, who)),
         };
         Ok(ids.iter().filter_map(line).collect())
     }
 }
 
-fn not_for(app: &AppRow, account: &Account) -> String {
-    format!("This project may not use {}", shown_name(app, account))
+impl All {
+    fn not_for(&self, app: &AppRow, account: &Account, who: Who<'_>) -> String {
+        let what = if self.is_for_project(account, who.project) {
+            "agent"
+        } else {
+            "project"
+        };
+        format!("This {what} may not use {}", shown_name(app, account))
+    }
 }
 
 /// How the user calls an account.

@@ -94,13 +94,29 @@ try {
   await until("the internet needs https", async () => (await problem()).includes("https"));
   await shot(page, "1-add");
   await page.fill(id("tool-where"), open.url);
-  await page.keyboard.press("Enter");
+  await page.keyboard.press("Tab");
+  await until("the address says what it is before anything is saved", async () => (await textOf(page, id("tool-found"))).includes("Pretend Issues"));
+  check("with its name, and how one signs in", (await page.locator(id("tool-found-name")).inputValue()) === "Pretend Issues" && (await page.locator(id("tool-found")).getAttribute("data-how")) === "none");
+  await shot(page, "1-found");
+  await page.click(id("tool-continue"));
   await give("acme-api");
   check("it says what agents can do", (await textOf(page, id("tool-made"))).includes("4 allowed") || /\d+ allowed, \d+ ask you first/.test(await textOf(page, id("tool-made"))), await textOf(page, id("tool-made")));
   await shot(page, "2-projects");
   await page.click(id("tool-save"));
   await isHere("Pretend Issues is connected.");
-  check("its account says for whom it is", (await textOf(page, id("tool-account-row"))).includes("For acme-api"), await textOf(page, id("tool-account-row")));
+  const access = async () => (await page.locator(id("tool-access-row")).allTextContents()).join("|");
+  check("it says who can use it", (await access()).startsWith("1 projectacme-api") && (await access()).includes("All agents"), await access());
+  await page.locator(id("tool-access-open")).last().click();
+  await page.click(id("tool-agents-some"), { force: true });
+  await page.click(`${id("tool-agent")}[data-name="Pretend agent"] input`);
+  await shot(page, "2-agents");
+  await page.click(id("tool-save"));
+  await until("only this agent can use it", async () => (await access()).includes("1 agentPretend agent"));
+  await page.locator(id("tool-access-open")).first().click();
+  await page.click(`${id("tool-project")}[data-name="storefront"] input`);
+  await page.click(id("tool-save"));
+  await until("and two projects", async () => (await access()).startsWith("2 projects"));
+  check("the facts say how one signs in, and that nobody used it", (await textOf(page, id("tool-sign-in"))) === "None" && (await textOf(page, id("tool-used"))) === "Never");
   const tool = (name: string) => `${id("tool")}[data-name="${name}"]`;
   check("a tool that only reads is allowed, and others ask", (await count(page, `${tool("list_issues")}[data-rule="allow"]`)) === 1 && (await count(page, `${tool("create_issue")}[data-rule="ask"]`)) === 1);
   check("a hidden character in its words is shown", (await textOf(page, tool("delete_issue"))).includes("<U+202E>"));
@@ -155,7 +171,12 @@ try {
 
   // With the browser
   await page.click(id("app-back"));
-  await add(browser.url);
+  await page.click(id("tool-add-open"));
+  await page.fill(id("tool-where"), browser.url);
+  await page.keyboard.press("Tab");
+  await until("it says that one signs in with the browser", async () => (await page.locator(id("tool-found")).getAttribute("data-how").catch(() => "")) === "browser");
+  await shot(page, "7-found");
+  await page.click(id("tool-continue"));
   await until("it says where the sign-in is", async () => (await textOf(page, id("tool-sign-in-server"))) === browser.place.replace("/mcp", ""));
   await shot(page, "8-browser");
   await page.click(id("tool-open-browser"));
@@ -192,13 +213,15 @@ try {
   await page.keyboard.press("Escape");
   await until("the account says so", async () => (await textOf(page, private_)).includes("Sign-in ended"));
   await page.click(id("app-back"));
-  await until("the list and the number too", async () => (await row(browser.place).textContent())?.includes("Private: sign-in ended") === true && (await textOf(page, id("market-apps"))).includes("1 needs you"));
+  const ended = page.locator(id("tool-app")).filter({ hasText: "Sign-in ended" });
+  await until("the list and the number too", async () => (await ended.count()) === 1 && (await textOf(page, id("market-apps"))).includes("1 needs you"));
   await shot(page, "10-apps");
-  await row(browser.place).locator(id("tool-app-open")).click();
   await browser.control({ noRefresh: false });
-  await page.click(`${private_} ${id("tool-renew")}`);
+  await ended.locator(id("tool-app-renew")).click();
   await until("it can be renewed", async () => (await count(page, id("tool-copy-link"))) === 1);
   await visit();
+  await until("the list says that it is over", async () => (await textOf(page, id("market-done"))).includes("has a new sign-in") && (await ended.count()) === 0);
+  await row(browser.place).locator(id("tool-app-open")).click();
   await until("it is connected again", async () => (await textOf(page, private_)).includes("Connected"));
 
   // A program
@@ -242,6 +265,10 @@ try {
 
   // Two accounts for which the app says something else about the same tool
   await page.click(id("rail-market"));
+  await row(open.place).locator(id("tool-app-open")).click();
+  await until("the facts say who used it last", async () => /^(?:Just now|\d min ago) by Pretend agent in acme-api$/.test(await textOf(page, id("tool-used"))));
+  await shot(page, "14-used");
+  await page.click(id("app-back"));
   const two = await pretend("--auth=header");
   for (const number of ["1", "2"]) {
     await add(JSON.stringify({ url: two.url, headers: { "X-Key": ["made", "up", "key", number].join("-") } }));
@@ -295,7 +322,7 @@ try {
   await home(page, "POST", "/shared/items", { item: `machine/${me}`, content: { name: "This Mac", addresses: [`http://127.0.0.1:${door}`] } });
   const { invitation } = await home<{ invitation: string }>(page, "POST", "/shared/invite", {});
   await hetzner.ask("POST", "/shared/join", { invitation, name: "hetzner-1", control: true });
-  await until("each app says where it is", async () => /This (?:Mac|computer), /.test((await row(open.place).textContent()) ?? ""), 30_000);
+  await until("each app says where it is", async () => /This (?:Mac|computer)\. /.test((await row(open.place).textContent()) ?? ""), 30_000);
   await page.click(id("tool-add-open"));
   await until("there is a choice of servers", async () => (await count(page, id("tool-server"))) === 2);
   await page.click(`${id("tool-server")}[data-name="hetzner-1"]`);

@@ -419,7 +419,7 @@ pub async fn start_chosen(app: Arc<App>, new: NewChosen) -> Result<Json<Value>, 
         begun,
         variables,
     } = new;
-    crate::setups::check_choices(&app, &session.folder, &begun, &variables).await?;
+    crate::setups::check_choices(&app, &session.folder, &session.agent, &begun, &variables).await?;
     start_with(app, session, None, begun).await
 }
 

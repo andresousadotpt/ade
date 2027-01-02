@@ -1,7 +1,7 @@
 import type { ToolAccount, ToolApp } from "@ade/client";
 import { describe, expect, it } from "vitest";
-import { readEntry, showsPlace, wholeValue, type Entry } from "../src/tool-entry.ts";
-import { commandText, letterOf, placeText, projectsText, rulesText, toolAccountName, toolAppState } from "../src/tool-words.ts";
+import { addressIn, readEntry, showsPlace, wholeValue, type Entry } from "../src/tool-entry.ts";
+import { commandText, letterOf, accessOf, placeText, rulesText, signInText, usedText, toolAccountName, toolAppState } from "../src/tool-words.ts";
 
 const entriesOf = (text: string): Entry[] => {
   const read = readEntry(text);
@@ -112,9 +112,31 @@ describe("the words for connected apps", () => {
     expect(toolAppState(app([{ state: "ended" }, { state: "rights" }]))).toEqual({ words: "2 accounts need you", tone: "needs_you" });
     expect(toolAppState(app([{}], ["new", null]))).toEqual({ words: "1 tool to look at", tone: "info" });
   });
-  it("say which projects have it", () => {
+  it("say who can use it", () => {
     const names = new Map([["/a", "acme-api"], ["/b", "storefront"]]);
-    expect([["*"], [], ["/a", "/b"], ["/a", "/c"], ["1", "2", "3", "4"]].map((keys) => projectsText(keys, names))).toEqual(["all projects", "no project yet", "acme-api, storefront", "acme-api, a project that is gone", "4 projects"]);
+    const agents = new Map([["codex", "Codex"]]);
+    const of = (one: Partial<ToolAccount>) => accessOf({ ...account, ...one }, names, agents);
+    expect([["*"], [], ["/a"], ["/a", "/c"]].map((projects) => of({ projects }).project.name)).toEqual(["All projects", "No project yet", "1 project", "2 projects"]);
+    expect(of({ projects: ["/a", "/c"] }).project.about).toBe("acme-api, a project that is gone");
+    // Nobody must read "no agent" as "all agents", and an older server doesn't know it.
+    expect([null, [], ["codex", "x"], undefined].map((one) => accessOf({ ...account, ...(one === undefined ? {} : { agents: one }) }, names, agents).agent?.name)).toEqual(["All agents", "No agent", "2 agents", undefined]);
+    expect(of({ agents: ["codex", "x"] }).agent?.about).toBe("Codex, an agent that is gone");
+  });
+  it("say how one signs in, and who used it last", () => {
+    const names = new Map([["/a", "acme-api"]]);
+    const agents = new Map([["codex", "Codex"]]);
+    expect(signInText(app([{}, { how: "fields" }, {}]))).toBe("Browser (OAuth), Token or header");
+    const now = 10 * 60_000;
+    expect(usedText(app([{}]), now, names, agents)).toBe("Never");
+    const used = { usedAt: 6 * 60_000, usedBy: { agent: "codex", project: "/a" } };
+    expect(usedText(app([used]), now, names, agents)).toBe("4 min ago by Codex in acme-api");
+    expect(usedText(app([{ ...used, name: "Work" }, { usedAt: 1 }]), now, names, agents)).toBe("4 min ago by Codex in acme-api, with Work");
+    expect(usedText(app([{ usedAt: 6 * 60_000, usedBy: null }]), now, names, agents)).toBe("4 min ago");
+  });
+  it("finds the address that can be asked at once", () => {
+    expect(addressIn(" https://mcp.example.com/mcp ")).toEqual({ url: "https://mcp.example.com/mcp" });
+    // Words that somebody types are no address yet, and the values of a configuration are for the user to look at first.
+    for (const text of ["", "mcp", "npx -y x", '{"url":"https://a.example/mcp","headers":{"A":"b"}}']) expect(addressIn(text), text).toBeUndefined();
   });
   it("count the rules, and find a letter", () => {
     expect(rulesText(app([], [null, null]).tools)).toBe("2 ask you first");

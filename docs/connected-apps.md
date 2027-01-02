@@ -1,6 +1,6 @@
 # Connected apps: contract
 
-An app can give tools to agents. It does that with a **tool server**, as the Model Context Protocol (MCP) says. You connect it once in **Marketplace**, and the agents of the projects that you choose can use it. This page adds to [apps.md](apps.md) and [variables.md](variables.md). Mockups 03 and 04, and reports [02](research/02-connections.md) and [03](research/03-registries.md).
+An app can give tools to agents. It does that with a **tool server**, as the Model Context Protocol (MCP) says. You connect it once in **Marketplace**, and the agents and projects that you choose can use it. This page adds to [apps.md](apps.md) and [variables.md](variables.md). Mockups 03 and 04, and reports [02](research/02-connections.md) and [03](research/03-registries.md).
 
 ## Status
 
@@ -9,10 +9,10 @@ Built, and tested with a pretend tool server and a pretend agent. **Not tested:*
 ## What it is, in short
 
 - An app is added in three ways: by its address, as a program on the server, or from a configuration that you paste.
-- Each app can have several accounts. Each account has its own sign-in, its own projects and its own state.
+- Each app can have several accounts. Each account has its own sign-in, its own projects and agents, and its own state.
 - ADE stands between the agent and the app. The agent talks to ADE, and ADE talks to the app. **ADE gives no agent a token, a key or the address of a sign-in.** What an app or a program does with its key is its own matter.
 - Each tool is **Allow**, **Ask** or **Block**. ADE holds that rule itself, whatever the agent does.
-- A project has no app until you choose one for it. Nothing in the files of a project can add an app to ADE, change a rule or choose an account.
+- A project has no app until you choose one for it. Then every agent there has it, also one that you install later, until you choose only some. Nothing in the files of a project can add an app to ADE, change a rule or choose an account.
 
 ## Where it lives
 
@@ -21,7 +21,7 @@ Each server has its own apps, because its agents use them there. An app on anoth
 | Table | Content |
 | --- | --- |
 | `tool_apps` | The name, the address or the program with its arguments, what it said about itself, and when it was added |
-| `tool_accounts` | The app, the name that you gave it, how it signs in, its state, its tools as it listed them last, and one sealed text with everything secret |
+| `tool_accounts` | The app, the name that you gave it, how it signs in, its state, its tools as it listed them last, the agents that may use it (nothing for all), which agent used it last and in which project, and one sealed text with everything secret |
 | `tool_rules` | For each tool of an app: `allow`, `ask` or `block`, the fingerprints of the versions that you saw, and a stamp that is new with each change |
 | `tool_projects` | Which accounts the agents of a project may use. `*` is every project |
 
@@ -31,19 +31,19 @@ Backups and the settings that servers share don't have them. You connect the app
 
 ## Adding an app
 
-**By address.** `https` to any place, or `http` to this computer only (`127.0.0.1`, `[::1]` or `localhost`). No user name in it. **While an app on this computer doesn't run, any other program here can take its port, and then gets its key.** The dialog says so. ADE asks the address without a sign-in first. There are three answers:
+**By address.** `https` to any place, or `http` to this computer only (`127.0.0.1`, `[::1]` or `localhost`). No user name in it. **While an app on this computer doesn't run, any other program here can take its port, and then gets its key.** The dialog says so. ADE asks the address without a sign-in first, as soon as you paste it or leave the field. While you type, it asks nothing. Nothing is saved by that. The dialog shows the name and the version when the app says them without a sign-in, how one signs in, and a field for the name. There are three answers:
 
 - It works. Then it is connected.
 - It wants a sign-in and says how: **Sign in with the browser**.
 - It wants a sign-in and doesn't say how: paste a token, or a header that it needs.
 
-**A program on the server.** A command with its arguments, and the variables that it needs. It runs as you, with everything that you can do, so the dialog shows the whole command before, with the name of the server. ADE runs exactly this, without a shell. It gets the variables of its account and a small usual environment, and nothing of ADE. Its folder is an empty one of its own, not a project. It starts when somebody needs it, serves all sessions, and ends after 10 minutes without a call. **Disconnect** and **Renew** end it at once, also in the middle of a call. What it started in a process group of its own can stay, and ADE doesn't find it. To change the command, add the app again: then the question comes again.
+**A program on the server.** A command with its arguments, and the variables that it needs. It runs as you, with everything that you can do, so the dialog shows the whole command before, with the name of the server, and the name of the app when the registry or a configuration has one. ADE runs exactly this, without a shell. It gets the variables of its account and a small usual environment, and nothing of ADE. Its folder is an empty one of its own, not a project. It starts when somebody needs it, serves all sessions, and ends after 10 minutes without a call. **Disconnect** and **Reconnect** end it at once, also in the middle of a call. What it started in a process group of its own can stay, and ADE doesn't find it. To change the command, add the app again: then the question comes again.
 
 The address and the command are no secrets: everybody who sees the app sees them. When there seems to be a key in one, or the address has a `?`, the dialog says so before.
 
 **A pasted configuration.** The JSON that many apps and editors use: `mcpServers`, `servers`, `context_servers` or `mcp`, or one entry alone. ADE only reads it into the fields of the dialog, and everything else is the same as above. With several in it, you choose one, and the dialog says which can't be used. A value such as `${API_KEY}` or `${input:key}` is a question to you. It is not taken from anywhere. **A value that came with the configuration can change what a harmless command does.** So each one has **Show**, and one that is an address or a path is shown at once, unless it has a password in it. Names that say where `npx`, `uvx`, `docker` and others get a program from are refused, such as `UV_INDEX_URL`. That list is never complete. In an address or a command, you write the value yourself before.
 
-The last step asks for the name of the account and its projects. Until then, no project has the app.
+The last step asks for the name of the account and its projects. Until then, no project has the app. **Available to** on the page of the app changes the projects and the agents later.
 
 An app at the same address, or with the same command, gets another account and no second entry.
 
@@ -55,7 +55,7 @@ This is OAuth 2.1 as the MCP standard of 2026-07-28 says.
 
 1. The app answers 401. ADE reads where its description is (`resource_metadata`, or the two well-known addresses), and the description names the sign-in server. The description must be for this very address or a part of it.
 2. ADE reads the description of the sign-in server. Its `issuer` must be exactly the one that was asked. Without PKCE with S256, ADE refuses.
-3. ADE needs a name there. It takes the client id that you typed. Without one, it registers itself, when the server offers that. Otherwise it asks you for one, and shows the address to return to. What was made at one sign-in server is never used at another one.
+3. ADE needs a name there. It takes the client id that you typed. Without one, it registers itself, when the server offers that. Otherwise it asks you for one, and shows the address to return to. What was made at one sign-in server is never used at another one. For Google, which wants a client from everybody, the dialog has three steps with a link to each page. ADE knows it by the address that gets the sign-in, `oauth2.googleapis.com`, and not by what the app says.
 4. The dialog shows the name of the page that opens, taken from its address. The app chooses this page, and who gets the sign-in in the end. When these are two places, the dialog names both. ADE can only be sure that the answer comes from the right server when that server sends `iss`, and many don't. **Open the browser** opens its page, and **Copy link** is for a browser that ADE can't open. ADE opens only `https` by itself.
 5. The browser comes back to this computer: `http://127.0.0.1:<port>/tools/signed-in`. This address needs no token of ADE, because a browser has none. So it takes only an answer with a `state` that a dialog waits for right now, once, and it shows one fixed sentence. The app then gives the answer to the server where the account will be. That works for servers on other machines too.
 6. That server compares `state`, and `iss` when it is there or was promised. Then it changes the code for tokens, with the proof of PKCE that never left it, and with `resource`.
@@ -64,17 +64,19 @@ All addresses of a sign-in are `https`. `http` is fine only on this computer, an
 
 A sign-in ends after 10 minutes without an answer, and when you close the dialog.
 
-**Renewing.** ADE uses the refresh token shortly before the end, and after a 401. Only one of these runs at a time for an account. The new tokens are on the disk before they are used, because the old refresh token can be worth nothing by then. A renewal goes on to its end, also when the agent that caused it has gone. When the sign-in server says that it is over, the account says **Sign-in ended** and has **Renew**. When only the network fails, nothing changes.
+**Renewing.** ADE uses the refresh token shortly before the end, and after a 401. Only one of these runs at a time for an account. The new tokens are on the disk before they are used, because the old refresh token can be worth nothing by then. A renewal goes on to its end, also when the agent that caused it has gone. When the sign-in server says that it is over, the account says **Sign-in ended** and has **Reconnect**, also in the list of apps. It is not "Expired", because the app can also have taken it back. When only the network fails, nothing changes.
 
-**More rights.** An app can answer 403 with `insufficient_scope`. The agent hears that the sign-in may not do this, and the account says it with **Renew**. The next sign-in then asks for these rights too. ADE takes only text that can be the name of a right, and nothing that is secret in this account. ADE never asks for more by itself.
+**More rights.** An app can answer 403 with `insufficient_scope`. The agent hears that the sign-in may not do this, and the account says it with **Reconnect**. The next sign-in then asks for these rights too. ADE takes only text that can be the name of a right, and nothing that is secret in this account. ADE never asks for more by itself.
 
 **Disconnect** deletes the sealed text here. ADE says so, and that the access at the service itself ends on its own page there.
 
 ## What an agent gets
 
-- Each account that the project may use becomes one entry of `mcpServers`, next to the tools of ADE: `http://127.0.0.1:<port>/mcp/<name>`, with the token of this agent process. It is the same token as for ADE's own tools, and it ends with the process.
+- Each account that this agent may use in this project becomes one entry of `mcpServers`, next to the tools of ADE: `http://127.0.0.1:<port>/mcp/<name>`, with the token of this agent process. It is the same token as for ADE's own tools, and it ends with the process.
 - The name is made from the app and the account, such as `linear_work_a1b2c3`. The end is the one of this session, so no project can guess it.
-- Agents get the accounts when they start. A new one comes with the next start of the agent. Taking one away, or changing a rule, counts at once.
+- Agents get the accounts when they start. A new one comes with the next start of the agent. Taking one away from a project or an agent, or changing a rule, counts at once: ADE looks at it again before each call, and once more after your answer.
+- A helper is an agent of its own. It gets what its own agent may use, and not what its asker may use. **That is no wall between agents:** they can hand each other what an app said, in a file or in a message.
+- An agent is known by its id. One that you remove and install again keeps its right, and so does another one that you give the same id in `agents.json`.
 - `tools/list` has all tools that aren't blocked, from the list that ADE saved. ADE asks for a new list when an agent starts and the old one is older than an hour, and when you press **Look again**.
 - Only tools. Prompts, resources, questions from the app and requests to the model are not passed on, and ADE says so to the app at the start.
 
@@ -117,6 +119,7 @@ For the app on a desktop, also on other servers of the group. Not for phones and
 | Request | What it does |
 | --- | --- |
 | `GET /tools` | `{ apps, projects, back }`: all apps with their accounts, tools and rules, the projects of this server, and the address where a browser comes back. Nothing secret |
+| `POST /tools/ask` | `{ place }`, only an address. Gives `{ how, name?, version?, tools?, server?, connected? }`: `how` is `none`, `fields` or `browser`, `server` gets a sign-in with the browser, and `connected` is its name here when it is connected already. Saves nothing |
 | `POST /tools` | `{ place, name?, givenName?, fields }`. `fields` has the headers or the variables, as pairs of a name and a value. Connects, reads the tools, and saves. Gives `{ app, account }` |
 | `POST /tools/sign-in` | `{ place, name?, givenName? }` or `{ account }`, with `back`, `clientId?`, `clientSecret?` and `server?`: who the user saw when they typed the client. Gives `{ id, url, state, server }`. `server` gets the sign-in in the end, and the page of `url` can be at another place |
 | `POST /tools/sign-in/{id}` | `{ state, code, iss? }`. Ends the sign-in. Gives `{ app, account }` |
@@ -124,6 +127,7 @@ For the app on a desktop, also on other servers of the group. Not for phones and
 | `POST /tools/accounts/{id}/renew` | `{ fields }`. All of them, and not only the new ones. Gives `{ app, account }` |
 | `POST /tools/accounts/{id}/name` | `{ name }`. An empty one takes the name away |
 | `POST /tools/accounts/{id}/projects` | `{ projects }`: keys of projects, or `["*"]` |
+| `POST /tools/accounts/{id}/agents` | `{ agents }`: ids of agents, or `null` for all of them |
 | `POST /tools/accounts/{id}/look` | Reads the tools again |
 | `POST /tools/accounts/{id}/remove` | Disconnects it. The app goes with its last account |
 | `POST /tools/apps/{id}/rules` | `{ rules: [{ tool, rule, prints }] }`. `prints` are the fingerprints that the user saw, one for each version in the accounts. When there is another one by now, it is refused |

@@ -200,6 +200,7 @@ CREATE TABLE IF NOT EXISTS tool_apps (
 );
 -- Their accounts. fields has the names of the headers or variables, and sealed has everything
 -- secret together with what it is for, encrypted. wants has the rights that the app asked for.
+-- agents has the ids of the agents that may use it, as JSON. Nothing is every agent.
 CREATE TABLE IF NOT EXISTS tool_accounts (
     id         TEXT PRIMARY KEY,
     app        TEXT NOT NULL,
@@ -213,7 +214,10 @@ CREATE TABLE IF NOT EXISTS tool_accounts (
     looked_at  INTEGER NOT NULL,
     used_at    INTEGER,
     added_at   INTEGER NOT NULL,
-    sealed     BLOB
+    sealed     BLOB,
+    used_agent   TEXT,
+    used_project TEXT,
+    agents       TEXT
 );
 -- What a tool may do. prints has the versions of it that the user saw, and stamp is new with each
 -- change.
@@ -355,6 +359,9 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("live", "project_key", "TEXT"),
     ("live", "tool_server", "TEXT"),
     ("live", "commands", "TEXT"),
+    ("tool_accounts", "used_agent", "TEXT"),
+    ("tool_accounts", "used_project", "TEXT"),
+    ("tool_accounts", "agents", "TEXT"),
 ];
 
 /// A session and its number in the database.

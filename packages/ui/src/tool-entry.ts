@@ -147,3 +147,10 @@ export function wholeValue({ name, before, after }: Pick<EntryField, "name" | "b
   const value = before + typed.trim() + after;
   return name.toLowerCase() === "authorization" && !value.includes(" ") ? `Bearer ${value}` : value;
 }
+
+/** The address in what somebody pasted, when nothing else is in it. ADE can ask this one before the user goes on. */
+export function addressIn(text: string): { url: string } | undefined {
+  const read = readEntry(text);
+  const only = "problem" in read || read.left.length > 0 || read.entries.length !== 1 ? undefined : read.entries[0]!;
+  return only && "url" in only.place && only.fields.length === 0 ? only.place : undefined;
+}

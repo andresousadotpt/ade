@@ -91,10 +91,10 @@ export function AgentsPage({ servers, now }: { servers: Server[]; now: number })
 }
 
 /** What both lists have above them. */
-export function MarketSearch<F extends string>({ count, change, filters, filter, pick, children }: { count: string; change: (query: string) => void; filters: [F, string][]; filter: F; pick: (filter: F) => void; children?: ReactNode }) {
+export function MarketSearch<F extends string>({ count, change, filters, filter, pick, action, children }: { count: string; change: (query: string) => void; filters: [F, string][]; filter: F; pick: (filter: F) => void; /** Beside the field. */ action?: ReactNode; children?: ReactNode }) {
   return (
     <div className="market-search">
-      <label><Icon name="search" /><input type="text" data-testid="market-search" placeholder={count} aria-label={count} spellCheck={false} autoComplete="off" maxLength={100} onInput={(event) => change(event.currentTarget.value)} /></label>
+      <div className="market-field"><label><Icon name="search" /><input type="text" data-testid="market-search" placeholder={count} aria-label={count} spellCheck={false} autoComplete="off" maxLength={100} onInput={(event) => change(event.currentTarget.value)} /></label>{action}</div>
       {children}
       <div className="market-filters" role="radiogroup" aria-label="What is shown">{filters.map(([id, name]) => <label key={id}><input type="radio" name="market-filter" data-testid={`market-filter-${id}`} checked={filter === id} onChange={() => pick(id)} />{name}</label>)}</div>
     </div>

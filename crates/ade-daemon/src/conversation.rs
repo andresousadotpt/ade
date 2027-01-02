@@ -26,7 +26,7 @@ use tokio::time::Instant;
 use crate::acp::{self, Broken, Message, Settings, Steered, ToolContent, Update};
 use crate::agents::{Agents, Command, FULL, lock, short_title};
 use crate::comments;
-use crate::connected::Entry;
+use crate::connected::{Entry, Who};
 use crate::describe::visible_line;
 use crate::helpers;
 use crate::mcp::{self, Access};
@@ -1156,10 +1156,14 @@ impl Conversation {
         // Otherwise a link could lead on to what it does not allow.
         if can.mcp_capabilities.http && !self.is_linked() {
             let apps = &agents.connected;
-            let only = agents.session(&self.id).and_then(|one| one.begun.apps);
-            let apps = apps
-                .for_project(project_key.as_deref(), &tool_server, only.as_deref())
-                .await;
+            let session = agents.session(&self.id);
+            let who = Who {
+                project: project_key.as_deref(),
+                // The id of no agent, should the session be gone.
+                agent: Some(session.as_ref().map_or("", |one| one.agent.as_str())),
+            };
+            let only = session.as_ref().and_then(|one| one.begun.apps.clone());
+            let apps = apps.for_project(who, &tool_server, only.as_deref()).await;
             let opened = agents.tools.open(&self.id, &tool_server, apps.clone());
             let (access, entries) = opened.map_err(|error| End::Failed(error.to_string()))?;
             let agent = self.agent()?;

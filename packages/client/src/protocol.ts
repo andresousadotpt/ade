@@ -334,7 +334,8 @@ export type FoundSetup = { folder: string | null; agent: string | null; apps: st
 /** `options` and `text` only for a session. */
 export type AboutSetup = { project: SetupProject; apps: SetupApp[] | null; options?: Record<string, string>; text?: string };
 /** What the agents of a project may use. */
-export type SetupChoices = { apps: { id: string; name: string }[]; variables: string[] };
+/** `agents`: the ones that may use the app, when these are not all. */
+export type SetupChoices = { apps: { id: string; name: string; agents?: string[] | null }[]; variables: string[] };
 /** 0 is Monday. `at` is "07:00". Hours count from midnight. */
 export type Times = { kind: "days"; days: number[]; at: string } | { kind: "hours"; every: number; minute: number };
 /** What may run without asking, letter for letter. With names, it is a command that gets these secrets. */
@@ -685,7 +686,13 @@ export type ToolAccount = {
   addedAt: number;
   /** Keys of projects, or `*` for all. */
   projects: string[];
+  /** Ids of agents. Null is all of them. An older server doesn't know it. */
+  agents?: string[] | null;
+  /** Who used it last: the id of the agent, and the key of its project. */
+  usedBy?: { agent: string; project: string } | null;
 };
+/** What an address says before it is connected. `server`: who gets a sign-in with the browser. `connected`: its name here. */
+export type AskedTool = { how: ToolAccount["how"]; name?: string; version?: string; tools?: number; server?: string; connected?: string };
 export type ToolApp = {
   id: string;
   name: string;

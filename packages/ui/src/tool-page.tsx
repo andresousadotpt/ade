@@ -2,20 +2,21 @@ import type { AppTool, MarketApp, Server, ToolApp, ToolApps, ToolRule, ToolVersi
 import { useState, type ReactNode } from "react";
 import { newSessionWith } from "./app.ts";
 import { AppLogo } from "./app-logo.tsx";
-import { AppHead, Back, Examples, Information, pagesOf, type From } from "./app-parts.tsx";
+import { AppHead, Back, Columns, Examples, pagesOf, type From } from "./app-parts.tsx";
 import { client } from "./core.ts";
 import { Icon } from "./icons.tsx";
 import { categoryName } from "./market-words.ts";
 import { SectionView, shown, words, type Row } from "./page.tsx";
 import { serverName } from "./server-words.ts";
+import { AccessDialog, accessRows, useAgentNames, type Part } from "./tool-access.tsx";
 import { AddToolDialog, RenameToolDialog, RenewToolDialog, ToolAccountDialog } from "./tool-dialogs.tsx";
-import { commandText, needsUser, placeText, projectsText, toolAccountName, toolAccountState, toolAppState, toolsText, whereText, withNews } from "./tool-words.ts";
-import { projectNames, whenWords } from "./variables.ts";
+import { commandText, needsUser, placeText, signInText, toolAccountName, toolAccountState, toolAppState, toolsText, usedText, whereText, withNews } from "./tool-words.ts";
+import { projectNames } from "./variables.ts";
 
 // The page of a connected app, from the mockup 03.
 
 const RULES: [ToolRule, string][] = [["allow", "Allow"], ["ask", "Ask"], ["block", "Block"]];
-type Open = { dialog: "add" | "rename" } | { dialog: "account" | "renew"; id: string };
+type Open = { dialog: "add" | "rename" } | { dialog: "account" | "renew"; id: string } | { dialog: "access"; id: string; parts: Part[] };
 type Of = { server: Server; /** There are others. */ several: boolean; app: ToolApp; /** What the marketplace says about it. */ entry: MarketApp | undefined; from: From; projects: ToolApps["projects"]; now: number; trouble: ReactNode; done: string; say: (said: string) => void };
 
 export function ToolPage({ server, several, app, entry, from, projects, now, trouble, done, say }: Of) {
@@ -31,21 +32,26 @@ export function ToolPage({ server, several, app, entry, from, projects, now, tro
     setOpen(next);
   };
   const names = projectNames(projects);
+  const agents = useAgentNames(server.key);
   const where = whereText(server);
   const rows = app.accounts.map((account): Row => {
-    const { id, how, usedAt } = account;
+    const { id, how, addedAt } = account;
     const name = toolAccountName(account, app.place);
     return {
-      id, name, about: [`For ${projectsText(account.projects, names)}`, toolsText(account), usedAt === null ? "never used" : `used ${whenWords(usedAt, now)}`].join(", "),
+      id, name, about: [toolsText(account), `connected ${new Date(addedAt).toLocaleDateString("en-GB", { day: "numeric", month: "long" })}`].join(", "),
       icon: <Icon name="person" />, state: toolAccountState(account), testId: "tool-account-row", dataName: account.name ?? "",
       control: (
         <>
-          {needsUser(account) && how !== "none" && <button type="button" className="secondary" data-testid="tool-renew" disabled={away} aria-label={`Renew ${shown(name)}`} onClick={() => show({ dialog: "renew", id })}>Renew</button>}
+          {needsUser(account) && how !== "none" && <button type="button" className="secondary" data-testid="tool-renew" disabled={away} aria-label={`Reconnect ${shown(name)}`} onClick={() => show({ dialog: "renew", id })}>Reconnect</button>}
           <button type="button" className="secondary" data-testid="tool-account-open" disabled={away} aria-label={`Details of ${shown(name)}`} onClick={() => show({ dialog: "account", id })}>Details</button>
         </>
       ),
     };
   });
+  const access = accessRows(app, names, agents).map(({ account, parts, icon, ...row }): Row => ({
+    ...row, icon: <Icon name={icon} />, testId: "tool-access-row", dataName: account.name ?? "",
+    control: <button type="button" className="secondary" data-testid="tool-access-open" disabled={away} aria-label={`Change who can use it: ${shown(row.name)}`} onClick={() => show({ dialog: "access", id: account.id, parts })}>Change</button>,
+  }));
   const chosen = open && "id" in open ? app.accounts.find(({ id }) => id === open.id) : undefined;
   const { place } = app;
   const pick = entry?.pick;
@@ -54,31 +60,36 @@ export function ToolPage({ server, several, app, entry, from, projects, now, tro
     <section className="settings-page" data-testid="tool-page" data-name={app.name} aria-label={shown(app.name)}>
       <div>
         <Back to={from} />
-        <AppHead logo={logo} name={app.name} about={several ? `On ${where}, ${placeText(place)}` : placeText(place)} state={toolAppState(app)}>
+        <AppHead logo={logo} name={app.name} about={`${several ? `On ${where}. ` : ""}${entry?.about || placeText(place)}`} state={toolAppState(app)}>
           <button type="button" className="secondary" data-testid="tool-rename-open" disabled={away} onClick={() => show({ dialog: "rename" })}>Rename</button>
           <button type="button" className="primary with-icon" data-testid="tool-account-add" disabled={away} onClick={() => show({ dialog: "add" })}><Icon name="plus" />Add account</button>
         </AppHead>
-            {away && <p className="settings-note" role="status">{serverName(server)} is away. This is what it said last, and nothing can be changed now.</p>}
-            <SectionView section={{ title: "Accounts", rows, note: <>{trouble}<p className="settings-note" role="status" data-testid="tool-done">{done}</p></> }} />
-            {pick && <Examples app={entry!} pick={pick} start={away ? undefined : (text) => newSessionWith(server.key, text)} />}
-            <Rules server={server} app={app} away={away} />
-        <Information facts={[
+        <Columns facts={[
           pick != null && ["Developer", pick.developer],
           pick != null && ["Category", categoryName(pick.category)],
           several && ["Server", serverName(server)],
           "url" in place ? ["Address", shown(place.url)] : ["Command", <code>{shown(commandText(place.command, place.args))}</code>],
+          ["Sign-in", signInText(app), "tool-sign-in"],
+          ["Last used", usedText(app, now, names, agents), "tool-used"],
           ["It says that it is", shown(`${app.says || "Nothing"}${app.version ? ` ${app.version}` : ""}`)],
           ["Checked by", "Nobody. Only you decided that you trust it"],
           ["Sign-ins are kept", `Encrypted on ${where}. ADE gives them to no agent and to no other server`],
           ...(pick ? pagesOf(pick) : []),
-        ]} />
+        ]}>
+            {away && <p className="settings-note" role="status">{serverName(server)} is away. This is what it said last, and nothing can be changed now.</p>}
+            <SectionView section={{ title: "Accounts", rows, note: <>{trouble}<p className="settings-note" role="status" data-testid="tool-done">{done}</p></> }} />
+            <SectionView section={{ title: "Available to", rows: access }} />
+            {pick && <Examples app={entry!} pick={pick} start={away ? undefined : (text) => newSessionWith(server.key, text)} />}
+            <Rules server={server} app={app} away={away} />
+        </Columns>
       </div>
       {open && (
         open.dialog === "add" ? <AddToolDialog servers={[server]} to={{ server, app }} picture={logo} close={close} finish={(_server, _made, said) => finish(said)} />
           : open.dialog === "rename" ? <RenameToolDialog server={server} app={app} picture={logo} close={close} finish={finish} />
           : !chosen ? null
+          : open.dialog === "access" ? <AccessDialog key={chosen.id} server={server} app={app} picture={logo} account={chosen} projects={projects} parts={open.parts} close={close} finish={finish} />
           : open.dialog === "renew" ? <RenewToolDialog key={chosen.id} server={server} app={app} picture={logo} account={chosen} close={close} finish={finish} />
-          : <ToolAccountDialog key={chosen.id} server={server} app={app} picture={logo} account={chosen} projects={projects} close={close} finish={finish} renew={() => show({ dialog: "renew", id: chosen.id })} />
+          : <ToolAccountDialog key={chosen.id} server={server} app={app} picture={logo} account={chosen} close={close} finish={finish} renew={() => show({ dialog: "renew", id: chosen.id })} />
       )}
     </section>
   );

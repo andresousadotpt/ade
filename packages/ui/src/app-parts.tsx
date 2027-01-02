@@ -53,16 +53,17 @@ export function Examples({ app, pick, start }: { app: MarketApp; pick: MarketPic
 
 export type Fact = [name: string, value: ReactNode, testId?: string];
 
-export function Information({ facts }: { facts: (Fact | false | undefined)[] }) {
-  return (
-    <section>
-      <h2>Information</h2>
+/** What you change stands at the left, and the facts at the right. On a narrow page they come after it. */
+export const Columns = ({ facts, children }: { facts: (Fact | false | undefined)[]; children: ReactNode }) => (
+  <div className="app-columns">
+    <div>{children}</div>
+    <aside aria-label="Information">
       <dl className="app-facts" data-testid="app-facts">
         {facts.filter((fact) => fact !== undefined && fact !== false).map(([name, value, testId]) => <div key={name}><dt>{name}</dt><dd className="code-order" data-testid={testId}>{value}</dd></div>)}
       </dl>
-    </section>
-  );
-}
+    </aside>
+  </div>
+);
 
 export const WebLink = ({ url, testId }: { url: string; testId: string }) => <OpenThere url={url} testId={testId}>{shown(webText(url))}</OpenThere>;
 

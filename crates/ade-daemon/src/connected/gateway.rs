@@ -12,7 +12,7 @@ use tokio::time::{Instant, timeout_at};
 use super::talk::{Fail, made_visible};
 use super::wire::Address;
 use super::{
-    Account, All, AppRow, Connected, Hidden, Place, Problem, Question, Rule, Said, shown_name,
+    Account, All, AppRow, Connected, Hidden, Place, Problem, Question, Rule, Said, Who, shown_name,
 };
 use crate::agents::{Agents, Command};
 use crate::describe::{is_hidden, shorten, visible_text};
@@ -27,7 +27,7 @@ const MAX_WORDS: usize = 2_000;
 /// How often ADE writes down that an account is in use.
 const USED_MS: i64 = 60 * 1000;
 
-const GONE: &str = "The user has taken this app away from this project";
+const GONE: &str = "The user has taken this app away from this project or this agent";
 const NO_TOOL: &str = "This tool is not available";
 const STOPPING: &str = "ADE is stopping";
 
@@ -84,11 +84,14 @@ impl Connected {
             log(format_args!("cannot read a connected app: {error:#}"));
             "ADE cannot read this app. Try again".to_owned()
         })?;
-        let project = agents.project_of(session);
-        if all.is_for(&entry.account, project.as_deref()) && all.account(&entry.account).is_some() {
-            Ok(all)
-        } else {
-            Err(GONE.to_owned())
+        let (agent, project) = agents.who(session).ok_or(GONE)?;
+        let who = Who {
+            project: project.as_deref(),
+            agent: Some(&agent),
+        };
+        match all.account(&entry.account) {
+            Some((_, account)) if all.is_for(account, who) => Ok(all),
+            _ => Err(GONE.to_owned()),
         }
     }
 
@@ -233,7 +236,7 @@ impl Connected {
             log(format_args!("cannot call a connected app: {error:#}"));
             "ADE cannot use this app now".to_owned()
         })?;
-        self.note_use(account);
+        self.note_use(account, agents.who(session));
         let mut filter = Filter::new(hidden.values());
         match result {
             Ok(Said::Result(result)) => read_result(&result, &mut filter),
@@ -247,16 +250,22 @@ impl Connected {
         }
     }
 
-    fn note_use(&self, account: &Account) {
+    fn note_use(&self, account: &Account, who: Option<(String, Option<String>)>) {
         let now = now_ms();
-        if account.used_at.is_some_and(|used| now - used < USED_MS) {
+        let by = who.and_then(|(agent, project)| Some((agent, project?)));
+        let is_new = account.used_at.is_none_or(|used| now - used >= USED_MS);
+        if !is_new && account.used_by == by {
             return;
         }
         let id = account.id.clone();
+        let (agent, project) = by.unzip();
         // Nobody waits for it, and it is nothing that an app has to hear at once.
         let noted = self.store.write(move |conn| {
-            let sql = "UPDATE tool_accounts SET used_at = ?2 WHERE id = ?1";
-            conn.execute(sql, params![id, now])?;
+            conn.execute(
+                "UPDATE tool_accounts SET used_at = ?2, used_agent = ?3, used_project = ?4
+                 WHERE id = ?1",
+                params![id, now, agent, project],
+            )?;
             Ok(())
         });
         if let Err(error) = noted {

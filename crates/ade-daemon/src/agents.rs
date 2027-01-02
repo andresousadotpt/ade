@@ -399,6 +399,14 @@ impl Agents {
         all.entry(id.to_owned()).or_insert(known);
     }
 
+    /// The agent of a session by its id, and the key of its project.
+    pub fn who(&self, session: &str) -> Option<(String, Option<String>)> {
+        let sessions = self.store.sessions();
+        let sessions = sessions.borrow();
+        let entry = sessions.get(session)?;
+        Some((entry.session.agent.clone(), entry.project_key.clone()))
+    }
+
     /// The project of a session, by its key.
     pub fn project_of(&self, session: &str) -> Option<String> {
         let sessions = self.store.sessions();

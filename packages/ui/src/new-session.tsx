@@ -125,6 +125,7 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
   const from = info?.branch == null ? "the current commit" : words(info.branch);
   const canEdit = info?.git === true && copy && agent?.asks === true;
   const choices = useChoices(server.key, info ? folder : undefined);
+  const apps = choices?.apps.filter(({ agents }) => !agents || agents.includes(fields.agent)) ?? [];
   const model = options.find(({ category }) => category === "model");
   const form = (
       <form className="new-session" aria-label={first && "First task"} onSubmit={submit}>
@@ -149,7 +150,7 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
           <div className="choices">
             <AttachButtons draft={DRAFT} disabled={starting} />
             {canEdit && <PermissionMenu chosen={fields.permission} disabled={starting} pick={(permission) => change({ permission })} />}
-            {choices && choices.apps.length > 0 && <AppsMenu apps={choices.apps} chosen={fields.apps} disabled={starting} pick={(apps) => change({ apps })} />}
+            {apps.length > 0 && <AppsMenu apps={apps} chosen={fields.apps} disabled={starting} pick={(apps) => change({ apps })} />}
             <span className="space" />
             <ModelPicker
               testId="new-session-agent" end leave={first} agents={agents} agent={agent} name={agent?.name ?? noAgent(agents)} options={options} disabled={starting} server={server.key} signIn={{ disabled: !connected, open: (agent) => openSignIn(agent, { server: server.key }) }}

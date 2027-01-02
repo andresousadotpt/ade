@@ -132,7 +132,7 @@ try {
   // A GitLab of one's own
   await page.click(id("app-back"));
   const line = await textOf(page, appRow("github"));
-  check("the list says which account needs the user", line.includes("Robot: ends in 5 days") && (await textOf(page, id("market-apps"))).includes("1 needs you"), line);
+  check("the list says which account needs the user", line.includes("Ends in 5 days") && (await page.locator(id("app-renew")).getAttribute("aria-label")) === "Renew Robot of GitHub" && (await textOf(page, id("market-apps"))).includes("1 needs you"), line);
   await page.click(`${appRow("gitlab")} ${id("app-connect")}`);
   await page.fill(id("account-address"), gitlab.origin);
   check("it waits for the whole address", (await textOf(page, `${id("account-how")}[data-value="program"]`)).includes("when the address is complete"));

@@ -7,6 +7,7 @@ import { Dialog } from "./dialog.tsx";
 import { AppIcon } from "./app-icon.tsx";
 import type { App } from "./apps.ts";
 import { Icon } from "./icons.tsx";
+import { OpenPage } from "./open-page.tsx";
 import { shown, words } from "./page.tsx";
 import "./servers.css";
 import "./market.css";
@@ -16,15 +17,6 @@ import { PRIVATE } from "./value-field.tsx";
 
 const here = computer === "This Mac" ? computer : "this computer";
 
-function OpenPage({ address, testId, children }: { address: string; testId: string; children: string }) {
-  const [failed, setFailed] = useState(false);
-  const open = () => {
-    setFailed(false);
-    window.ade!.openLink(address).then((opened) => setFailed(!opened), () => setFailed(true));
-  };
-  return <button type="button" className="quiet-button apart account-page" data-testid={testId} data-address={address} onClick={open}><Icon name="link" />{failed ? "The page could not be opened" : children}</button>;
-}
-
 /** Who it is, when it ends, and what it may do. */
 function Facts({ about, kind, how, checked }: { about: CodeAbout; kind: CodeHostKind; how: "token" | "program"; /** Just now, and not only when it was connected. */ checked: boolean }) {
   const { login, name, rights } = about;
@@ -33,7 +25,7 @@ function Facts({ about, kind, how, checked }: { about: CodeAbout; kind: CodeHost
   return (
     <ul className="facts account-facts" data-testid="account-facts">
       <li className="good"><Icon name="check" /><span>{checked ? "It works, signed in" : "Signed in"} as <strong className="code-order">{shown(login)}</strong>{name !== login && <span className="code-order"> ({shown(name)})</span>}</span></li>
-      {how === "token" && <li><Icon name="clock" /><span>{endWords(about, kind)}</span></li>}
+      {how === "token" && <li><Icon name="clock" /><span>{endWords(about, kind)}</span>{about.endsAt !== null && <small>Reminds you 7 days before</small>}</li>}
       {!may ? <li className="warn"><Icon name="alert" /><span>{hostName(kind)} doesn't say what this {how === "token" ? "token" : "sign-in"} may do. {how === "token" ? "You see it on the page where you made it." : "It can be everything that you can do there."}</span></li> : (
         <>
           {may.reads.length > 0 && <li><Icon name="file" /><span>It can read: {may.reads.map(code)}</span></li>}
@@ -88,7 +80,7 @@ export function ConnectDialog({ app: { id: kind, name }, close, finish }: { app:
           {kind === "gitlab" && <label>GitLab address<input type="text" className="value-field" data-testid="account-address" defaultValue={typed} maxLength={300} autoComplete="off" spellCheck={false} onInput={(event) => { setTyped(event.currentTarget.value); setPicked(undefined); }} onBlur={() => setLeft(typed)} /></label>}
           <div className="server-ways" role="radiogroup" aria-label="How to sign in">
             <Way name="how" value="program" checked={how === "program"} off={program?.state !== "ready" || left !== typed} pick={() => setPicked("program")} title={`Use your ${name} CLI sign-in`} aside={program?.state === "ready" ? "Recommended" : undefined}>{left === typed ? programWords(program, kind) : `ADE looks for ${programName(kind)} when the address is complete`}</Way>
-            <Way name="how" value="token" checked={how === "token"} pick={() => setPicked("token")} title="Paste an access token">You choose on {name} what it may do</Way>
+            <Way name="how" value="token" checked={how === "token"} pick={() => setPicked("token")} title="Paste an access token" aside={program !== undefined && program.state !== "ready" ? "Quickest here" : undefined}>You choose on {name} what it may do</Way>
           </div>
           <div className="dialog-actions">
             <button type="button" className="refuse" onClick={close}>Cancel</button>
@@ -180,8 +172,8 @@ function Sure({ wanted, back, finish }: { wanted: CodeWanted; back: () => void; 
       {about && <NameField field={called} value="" login={about.login} />}
       <p className="dialog-error" role="alert" data-testid="account-problem">{shown(problem)}</p>
       <div className="dialog-actions">
-        {how === "token" ? <OpenPage address={newTokenPage(kind, address)} testId="account-create">Create a token</OpenPage> : null}
-        <button type="button" className={how === "token" ? "refuse" : "refuse apart"} disabled={busy && about !== undefined} onClick={back}>Back</button>
+        <button type="button" className="refuse apart" disabled={busy && about !== undefined} onClick={back}>Back</button>
+        {how === "token" && <OpenPage address={newTokenPage(kind, address)} testId="account-create">Create a token</OpenPage>}
         <button type="submit" className="primary" data-testid="account-connect-sure" disabled={busy}>{about ? (busy ? "Connecting" : "Connect") : "Check"}</button>
       </div>
     </form>
@@ -215,8 +207,8 @@ export function RenewDialog({ account, close, finish }: { account: CodeAccount; 
         </div>
         <p className="dialog-error" role="alert" data-testid="account-problem">{shown(problem)}</p>
         <div className="dialog-actions">
+          <button type="button" className="refuse apart" disabled={busy} onClick={close}>Cancel</button>
           <OpenPage address={newTokenPage(kind, address)} testId="account-create">Create a token</OpenPage>
-          <button type="button" className="refuse" disabled={busy} onClick={close}>Cancel</button>
           <button type="submit" className="primary" data-testid="account-renew-sure" disabled={busy}>{busy ? "Checking" : "Renew"}</button>
         </div>
       </form>

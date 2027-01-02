@@ -11,7 +11,7 @@
 .settings-group button:hover { color: var(--text); }
 .settings-group button[aria-current] { color: var(--text); background: var(--control); }
 .settings-group button > span { flex: 1; }
-.settings-group small { font-size: 12.5px; }
+.settings-group small { font-size: 12.5px; color: var(--dim); }
 
 /* A scroll bar must not move the page to the side. */
 .settings-page { flex: 1; min-width: 0; padding: 0 24px; overflow-y: auto; scrollbar-gutter: stable both-edges; }

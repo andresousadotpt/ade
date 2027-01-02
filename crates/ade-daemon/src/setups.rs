@@ -15,6 +15,7 @@ use serde_json::{Value, json};
 
 use crate::App;
 use crate::agents::{Agents, EDITS_NEED_ASKING, check_folder};
+use crate::connected::Who;
 use crate::describe::visible_line;
 use crate::http::{Failure, Folder, read_private_up_to};
 use crate::model::{Begun, Environment, Permission};
@@ -439,7 +440,11 @@ pub async fn find(app: &Arc<App>, setup: &Setup, is_phone: bool) -> Result<Found
     let (apps, app_names) = match &setup.apps {
         None => (None, None),
         Some(wanted) => {
-            let (found, lines) = agents.connected.find(wanted, key.as_deref()).await?;
+            let who = Who {
+                project: key.as_deref(),
+                agent: agent.as_deref(),
+            };
+            let (found, lines) = agents.connected.find(wanted, who).await?;
             gone.extend(lines.into_iter().map(|line| missing(What::App, line)));
             let (ids, names) = found.into_iter().unzip();
             (Some(ids), Some(names))
@@ -509,6 +514,7 @@ async fn find_folder(
 pub async fn check_choices(
     app: &Arc<App>,
     folder: &str,
+    agent: &str,
     begun: &Begun,
     variables: &[String],
 ) -> Result<(), Failure> {
@@ -522,7 +528,11 @@ pub async fn check_choices(
     }
     let folder = check_folder(folder).map_err(bad)?;
     let key = project::key(Path::new(&folder));
-    let mut missing = app.agents.connected.gone(apps, key.as_deref()).await?;
+    let who = Who {
+        project: key.as_deref(),
+        agent: Some(agent),
+    };
+    let mut missing = app.agents.connected.gone(apps, who).await?;
     missing.extend(without_value(app, key, variables).await?);
     if missing.is_empty() {
         Ok(())

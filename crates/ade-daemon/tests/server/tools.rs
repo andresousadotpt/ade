@@ -338,6 +338,99 @@ async fn each_account_should_be_an_app_of_its_own_for_its_projects() {
 }
 
 #[tokio::test]
+async fn an_account_should_be_only_for_its_agents() {
+    let pretend = Pretend::start(&[]);
+    let home = Home::new(&[]);
+    let (_, id) = connect(&home, json!({ "place": pretend.place() }));
+    let allow = |agents: Value| {
+        let path = format!("/tools/accounts/{id}/agents");
+        home.server.try_post(&path, &json!({ "agents": agents }))
+    };
+    let first = account(&home);
+    assert_eq!(
+        (&first["agents"], &first["usedBy"]),
+        (&json!(null), &json!(null))
+    );
+
+    // Who used it is saved with the time.
+    let mut chat = home.start("apps").await;
+    chat.hears("[{").await;
+    chat.is("done").await;
+    chat.call("list_issues", json!({})).await;
+    chat.is("done").await;
+    let by = json!({ "agent": "fake", "project": home.project() });
+    let end = Instant::now() + PATIENCE;
+    while account(&home)["usedBy"] != by {
+        assert!(Instant::now() < end, "{}", account(&home));
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+
+    // Taking it away counts at once, also for an agent that knows it.
+    no_content(&allow(json!([])));
+    chat.call("list_issues", json!({})).await;
+    chat.hears("this project or this agent").await;
+    chat.is("done").await;
+    assert_eq!(pretend.calls("list_issues"), 1);
+    let mut chat = home.start("apps").await;
+    chat.hears("[]").await;
+    chat.is("done").await;
+
+    // A session that names it doesn't start.
+    let wanted = json!({
+        "agent": "fake", "folder": home.project(), "text": "hello", "apps": [id],
+        "permission": "ask", "variables": [],
+    });
+    let refused = home.server.try_post("/sessions/setup", &wanted);
+    assert!(
+        refused.body.contains("This agent may not use"),
+        "{}",
+        refused.body
+    );
+
+    assert_eq!(allow(json!(["nobody"])).status, 400);
+    assert_eq!(account(&home)["agents"], json!([]));
+    no_content(&allow(json!(["fake"])));
+    let mut chat = home.start("apps").await;
+    chat.hears("[{").await;
+    chat.is("done").await;
+    no_content(&allow(json!(null)));
+    assert_eq!(account(&home)["agents"], json!(null));
+}
+
+#[tokio::test]
+async fn an_address_should_say_what_it_is_before_it_is_connected() {
+    let home = Home::new(&[]);
+    let ask = |place: Value| {
+        home.server
+            .try_post("/tools/ask", &json!({ "place": place }))
+    };
+    let open = Pretend::start(&[]);
+    let said = ask(open.place()).json();
+    assert_eq!(said["how"], "none");
+    assert_eq!(said["name"], "Pretend Issues");
+    assert!(said["tools"].as_u64().unwrap() > 0, "{said}");
+    let closed = Pretend::start(&["--auth=header"]);
+    assert_eq!(ask(closed.place()).json(), json!({ "how": "fields" }));
+    let browser = Pretend::start(&["--auth=oauth"]);
+    let server = format!("127.0.0.1:{}", browser.port);
+    assert_eq!(
+        ask(browser.place()).json(),
+        json!({ "how": "browser", "server": server })
+    );
+    // A program would start, and nobody has seen its command.
+    for bad in [
+        json!({ "command": "touch", "args": ["made-up"] }),
+        json!({ "url": "http://mcp.example.com/mcp" }),
+        json!({ "url": "https://user:made-up@mcp.example.com/mcp" }),
+    ] {
+        assert_eq!(ask(bad).status, 400);
+    }
+    assert_eq!(list(&home)["apps"], json!([]));
+    connect(&home, json!({ "place": open.place(), "name": "Issues" }));
+    assert_eq!(ask(open.place()).json()["connected"], "Issues");
+}
+
+#[tokio::test]
 async fn a_key_should_go_to_its_app_and_nowhere_else() {
     let pretend = Pretend::start(&["--auth=token"]);
     let home = Home::new(&[]);

@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
+import type { Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, AskedTool, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -88,7 +88,7 @@ export const readFoundSetup = checked<FoundSetup>("a setup", shape({
   folder: nullOr(text), agent: nullOr(text), apps: nullOr(listOf(text)), appNames: nullOr(listOf(text)), missing: listOf(shape({ what: oneOf("project", "agent", "model", "app", "variable"), words: text })),
 }));
 export const readAboutSetup = checked<AboutSetup>("a setup", shape({ project: setupProject, apps: setupApps, options: optional(words), text: optional(text) }));
-export const readSetupChoices = checked<SetupChoices>("the choices", shape({ apps: distinct(shape({ id: text, name: text })), variables: listOf(text) }));
+export const readSetupChoices = checked<SetupChoices>("the choices", shape({ apps: distinct(shape({ id: text, name: text, agents: optional(nullOr(listOf(text))) })), variables: listOf(text) }));
 const allowed = shape({ command: text, names: listOf(text) });
 const run = shape({
   id: number, planned: number, byHand: flag, state: oneOf("working", "nothing_new", "news", "needs_you", "failed", "skipped", "missed"), ms: nullOr(number), session: nullOr(text), note: text, count: number,
@@ -219,10 +219,12 @@ const appTool = shape({ name: text, rule: oneOf("allow", "ask", "block"), news: 
 const toolAccount = shape({
   id: text, name: nullOr(text), how: oneOf("none", "fields", "browser"), fields: listOf(text), state: oneOf("ok", "ended", "rights"), wants: nullOr(text),
   tools: number, leftOut: number, lookedAt: number, usedAt: nullOr(number), addedAt: number, projects: listOf(text),
+  agents: optional(nullOr(listOf(text))), usedBy: optional(nullOr(shape({ agent: text, project: text }))),
 });
 const named = (one: Check): Check => (value) => listOf(one)(value) && new Set((value as { name: string }[]).map(({ name }) => name)).size === (value as unknown[]).length;
 const toolApp = shape({ id: text, name: text, place: toolPlace, version: text, says: text, addedAt: number, accounts: distinct(toolAccount), tools: named(appTool) });
 export const readToolApps = checked<ToolApps>("its apps", shape({ apps: distinct(toolApp), projects: listOf(project), back: text }));
+export const readAsked = checked<AskedTool>("this app", shape({ how: oneOf("none", "fields", "browser"), name: optional(text), version: optional(text), tools: optional(number), server: optional(text), connected: optional(text) }));
 export const readMade = checked<MadeAccount>("an account", shape({ app: text, account: text }));
 const started = checked<Omit<StartedSignIn, "opens">>("a sign-in", shape({ id: text, url: text, state: text, server: text }));
 /** The name of the page comes from its address, and not from who sent it. */

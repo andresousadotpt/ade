@@ -1,11 +1,11 @@
-import type { CodeAccount, MadeAccount, MarketApp, Server, ToolApp } from "@ade/client";
+import type { CodeAccount, MadeAccount, MarketApp, Server, ToolAccount, ToolApp } from "@ade/client";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AccountDialog, ConnectDialog, RenewDialog } from "./account-dialogs.tsx";
 import { accountName, appState, needsYou, needsToken, place, programName, rightsWords, stateWords } from "./account-words.ts";
 import { closeMarket, computer, openMarket, type MarketPage } from "./app.ts";
 import { AppIcon } from "./app-icon.tsx";
 import { AppLogo } from "./app-logo.tsx";
-import { AppHead, Back, Information, isList, pagesOf, type From } from "./app-parts.tsx";
+import { AppHead, Back, Columns, isList, pagesOf, type From } from "./app-parts.tsx";
 import { APPS, type App } from "./apps.ts";
 import { getNow, subscribeNow } from "./clock.ts";
 import { client, useConnected, useServers } from "./core.ts";
@@ -15,9 +15,9 @@ import { connectedAs, EntryPage, EntryRow, fromMarket, ListNote, useMarketApps }
 import { appTexts, CATEGORIES, categoryName, entryFinder, searchMarket } from "./market-words.ts";
 import { moveFocus, PageView, SectionView, shown, words, type Row } from "./page.tsx";
 import { serverName } from "./server-words.ts";
-import { AddToolDialog } from "./tool-dialogs.tsx";
+import { AddToolDialog, RenewToolDialog } from "./tool-dialogs.tsx";
 import { ToolPage } from "./tool-page.tsx";
-import { needsUser, placeText, toolAppState } from "./tool-words.ts";
+import { needsUser, placeText, toolAccountName, toolAccountState, toolAppState } from "./tool-words.ts";
 import { useToolApps, type ServerApps } from "./use-tool-apps.ts";
 import "./market.css";
 
@@ -63,6 +63,12 @@ export default function Market({ page }: { page: MarketPage }) {
   const connected = useToolApps(servers);
   const ready = servers.filter(({ state }) => state === "ready");
   const [adding, setAdding] = useState(false);
+  /** An account whose sign-in ended, from the list. */
+  const [renewing, setRenewing] = useState<Renewing>();
+  const over = (said: string) => {
+    setDone({ app: "apps", said });
+    setRenewing(undefined);
+  };
   /** An app of the registry that is being connected. */
   const [taking, setTaking] = useState<MarketApp>();
   const market = useMarketApps();
@@ -130,15 +136,17 @@ export default function Market({ page }: { page: MarketPage }) {
         : toolApp && at ? <ToolPage key={`${at.server.key} ${toolApp.id}`} server={at.server} several={servers.length > 1} app={toolApp} entry={find(toolApp.place)} from={from} projects={at.projects} now={now} trouble={unread} done={done?.app === toolApp.id ? done.said : ""} say={(said) => setDone({ app: toolApp.id, said })} /> : (
         <PageView
           key={from === "apps" ? "" : from.category} back={from === "apps" ? undefined : <Back to="apps" />}
-          name={from === "apps" ? "Apps" : categoryName(from.category)} about="Connect the services that you work with. Each one can have several accounts." testId="market-page" action={ready.length > 0 && <button type="button" className="secondary with-icon" data-testid="tool-add-open" onClick={() => { setDone(undefined); setAdding(true); }}><Icon name="plus" />Add an app</button>}>
+          name={from === "apps" ? "Apps" : categoryName(from.category)} about="Connect the services that you work with. Each one can have several accounts." testId="market-page">
           {trouble}
           {unread}
           {done?.app === "apps" && <p className="settings-note" role="status" data-testid="market-done">{done.said}</p>}
-          <AppLists accounts={accounts} connected={connected.all} find={find} category={from === "apps" ? undefined : from.category} several={servers.length > 1} market={market} now={now} connect={connect} take={ready.length > 0 ? (one) => { setDone(undefined); setTaking(one); } : undefined} />
+          <AppLists accounts={accounts} connected={connected.all} find={find} category={from === "apps" ? undefined : from.category} several={servers.length > 1} market={market} now={now} connect={connect} take={ready.length > 0 ? (one) => { setDone(undefined); setTaking(one); } : undefined} add={ready.length > 0 && <button type="button" className="primary with-icon" data-testid="tool-add-open" onClick={() => { setDone(undefined); setAdding(true); }}><Icon name="plus" />Add an app</button>} renew={(next) => { setDone(undefined); setRenewing(next); }} />
         </PageView>
       )}
       {adding && ready.length > 0 && <AddToolDialog servers={ready} close={() => setAdding(false)} finish={made} />}
       {taking && ready.length > 0 && <AddToolDialog key={taking.id} servers={ready} from={fromMarket(taking)} picture={<AppLogo name={taking.name} app={taking} />} close={() => setTaking(undefined)} finish={made} />}
+      {renewing && ("code" in renewing ? <RenewDialog account={renewing.code} close={() => setRenewing(undefined)} finish={() => { load(); over(`${shown(accountName(renewing.code))} has a new token.`); }} />
+        : <RenewToolDialog server={renewing.server} app={renewing.app} account={renewing.account} picture={<AppLogo name={renewing.app.name} app={find(renewing.app.place)} />} close={() => setRenewing(undefined)} finish={over} />)}
       {connecting && (
         <ConnectDialog app={connecting} close={() => setConnecting(undefined)} finish={(account) => {
           say(connecting, `${shown(accountName(account))} is connected.`);
@@ -152,9 +160,11 @@ export default function Market({ page }: { page: MarketPage }) {
 
 const connectedFrom = (app: MarketApp | undefined, all: ServerApps[]) => (app ? connectedAs(app, all) : []);
 
-type Lists = { accounts: CodeAccount[] | undefined; connected: ServerApps[]; find: ReturnType<typeof entryFinder>; /** Only this one. */ category: string | undefined; several: boolean; market: ReturnType<typeof useMarketApps>; now: number; connect: (app: App) => void; take: ((app: MarketApp) => void) | undefined };
+type Lists = { accounts: CodeAccount[] | undefined; connected: ServerApps[]; find: ReturnType<typeof entryFinder>; /** Only this one. */ category: string | undefined; several: boolean; market: ReturnType<typeof useMarketApps>; now: number; connect: (app: App) => void; take: ((app: MarketApp) => void) | undefined; add: ReactNode; renew: (what: Renewing) => void };
+/** What gets a new sign-in. */
+type Renewing = { server: Server; app: ToolApp; account: ToolAccount } | { code: CodeAccount };
 /** What is connected, what ADE has chosen, and what a search found. */
-function AppLists({ accounts, connected, find, category, several, market: { list, problem, looking, look }, now, connect, take }: Lists) {
+function AppLists({ accounts, connected, find, category, several, market: { list, problem, looking, look }, now, connect, take, add, renew }: Lists) {
   const [query, setQuery] = useState("");
   const [filter, setFilter] = useState<Filter>("all");
   const [asked, setAsked] = useState<{ query: string; ids?: string[]; problem?: string }>();
@@ -182,21 +192,21 @@ function AppLists({ accounts, connected, find, category, several, market: { list
   };
   const row = (app: MarketApp) => <EntryRow key={app.id} app={app} connect={take && app.pick && app.looksLike === null && !app.hidden ? () => take(app) : undefined} />;
   const many = mine.length + shownTools.length;
-  const freeRow = (app: App) => <AppRow key={app.id} app={app} accounts={accounts && []} now={now} connect={() => connect(app)} />;
+  const freeRow = (app: App) => <AppRow key={app.id} app={app} accounts={accounts && []} now={now} connect={() => connect(app)} renew={() => {}} />;
   const groups = CATEGORIES.map(([id, name]) => ({ id, name, rows: [...(id === OWN_CATEGORY ? free.map(freeRow) : []), ...picks.filter(({ pick }) => pick!.category === id).map(row)] }));
   /** Under their categories, until the user looks for something. */
   const grouped = text === "" && category === undefined;
   const busy = answer !== undefined && !answer.ids && answer.problem === undefined;
   return (
     <>
-      <MarketSearch count={category !== undefined ? `Search ${categoryName(category)}` : list ? `Search ${list.apps.length + APPS.length} apps` : "Search apps"} change={(next) => { setQuery(next); setAll(false); }} filters={FILTERS} filter={filter} pick={setFilter} />
+      <MarketSearch count={category !== undefined ? `Search ${categoryName(category)}` : list ? `Search ${list.apps.length + APPS.length} apps` : "Search apps"} change={(next) => { setQuery(next); setAll(false); }} filters={FILTERS} filter={filter} pick={setFilter} action={add} />
       {problem && <p className="settings-note" role="alert">{problem}</p>}
       {many > 0 && (
         <section data-testid="market-connected">
           <h2>Connected <small>{many}</small></h2>
           <ul className="apps">
-            {mine.map((app) => <AppRow key={app.id} app={app} accounts={accountsOf(app)} now={now} connect={() => connect(app)} />)}
-            {shownTools.map(({ server, app, entry }) => <ToolRow key={`${server.key} ${app.id}`} server={server} several={several} app={app} entry={entry} />)}
+            {mine.map((app) => <AppRow key={app.id} app={app} accounts={accountsOf(app)} now={now} connect={() => connect(app)} renew={(code) => renew({ code })} />)}
+            {shownTools.map(({ server, app, entry }) => <ToolRow key={`${server.key} ${app.id}`} server={server} several={several} app={app} entry={entry} renew={(account) => renew({ server, app, account })} />)}
           </ul>
         </section>
       )}
@@ -232,25 +242,32 @@ function AppLists({ accounts, connected, find, category, several, market: { list
   );
 }
 
-function AppRow({ app, accounts, now, connect }: { app: App; accounts: CodeAccount[] | undefined; now: number; connect: () => void }) {
-  const state = accounts && appState(accounts, now);
+/** The one thing that waits for the user, when a new sign-in is all that it needs. */
+const onlyOne = <T,>(waiting: T[], can: (one: T) => boolean): T | undefined => (waiting.length === 1 && can(waiting[0]!) ? waiting[0] : undefined);
+
+function AppRow({ app, accounts, now, connect, renew }: { app: App; accounts: CodeAccount[] | undefined; now: number; connect: () => void; renew: (account: CodeAccount) => void }) {
+  const waits = onlyOne((accounts ?? []).filter((account) => needsYou(account, now)), (account) => needsToken(account, now));
+  const state = waits ? stateWords(waits, now) : accounts && appState(accounts, now);
   return (
     <li data-testid="app" data-name={app.id}>
       <AppIcon app={app.id} />
       <button type="button" className="app-name" data-testid="app-open" onClick={() => openMarket(app.id)}><span>{app.name}</span><small>{app.about}</small></button>
       {state ? <span className={`status ${state.tone}`}><span className="code-order">{shown(state.words)}</span></span>
         : accounts && <button type="button" className="secondary with-icon" data-testid="app-connect" aria-label={`Connect ${app.name}`} onClick={connect}><Icon name="plus" />Connect</button>}
+      {waits && <button type="button" className="secondary" data-testid="app-renew" aria-label={`Renew ${shown(accountName(waits))} of ${app.name}`} onClick={() => renew(waits)}>Renew</button>}
     </li>
   );
 }
 
-function ToolRow({ server, several, app, entry }: { server: Server; several: boolean; app: ToolApp; entry: MarketApp | undefined }) {
-  const state = toolAppState(app);
+function ToolRow({ server, several, app, entry, renew }: { server: Server; several: boolean; app: ToolApp; entry: MarketApp | undefined; renew: (account: ToolAccount) => void }) {
+  const waits = server.state === "ready" ? onlyOne(app.accounts.filter(needsUser), ({ how }) => how !== "none") : undefined;
+  const state = waits ? toolAccountState(waits) : toolAppState(app);
   return (
     <li data-testid="tool-app" data-name={app.name}>
       <AppLogo name={app.name} app={entry} />
-      <button type="button" className="app-name" data-testid="tool-app-open" onClick={() => openMarket({ server: server.key, app: app.id })}><span className="code-order">{shown(app.name)}</span><small className="code-order">{several ? `${serverName(server)}, ` : ""}{shown(placeText(app.place))}</small></button>
+      <button type="button" className="app-name" data-testid="tool-app-open" onClick={() => openMarket({ server: server.key, app: app.id })}><span className="code-order">{shown(app.name)}</span><small className="code-order">{several ? `${serverName(server)}. ` : ""}{shown(entry?.about || placeText(app.place))}</small></button>
       <span className={`status ${state.tone}`}><span className="code-order">{shown(state.words)}</span></span>
+      {waits && <button type="button" className="secondary" data-testid="tool-app-renew" aria-label={`Reconnect ${shown(toolAccountName(waits, app.place))} of ${shown(app.name)}`} onClick={() => renew(waits)}>Reconnect</button>}
     </li>
   );
 }
@@ -294,6 +311,15 @@ function AppPage({ app, from, accounts, now, trouble, done, connect, clear, say 
         <AppHead logo={<AppIcon app={app.id} />} name={app.name} about={app.about} state={accounts && (appState(accounts, now) ?? { words: "Not connected", tone: "info" })}>
           {accounts && <button type="button" className="primary with-icon" data-testid="account-add" onClick={connect}><Icon name="plus" />{accounts.length === 0 ? "Connect" : "Add account"}</button>}
         </AppHead>
+        <Columns facts={[
+          ["Developer", app.name],
+          ["Category", categoryName(OWN_CATEGORY)],
+          ["Connected by", "ADE itself, without another program"],
+          ["Address", app.address],
+          ["Sign-in", app.signIn],
+          ["Accounts are kept", `Encrypted on ${computer === "This Mac" ? computer : "this computer"}. ADE gives their tokens to no agent and no other server`],
+          ...pagesOf(app),
+        ]}>
             <SectionView
               section={{
                 title: "Accounts", rows,
@@ -306,15 +332,7 @@ function AppPage({ app, from, accounts, now, trouble, done, connect, clear, say 
                 ),
               }}
             />
-        <Information facts={[
-          ["Developer", app.name],
-          ["Category", categoryName(OWN_CATEGORY)],
-          ["Connected by", "ADE itself, without another program"],
-          ["Address", app.address],
-          ["Sign-in", app.signIn],
-          ["Accounts are kept", `Encrypted on ${computer === "This Mac" ? computer : "this computer"}. ADE gives their tokens to no agent and no other server`],
-          ...pagesOf(app),
-        ]} />
+        </Columns>
       </div>
       {open && chosen && (open.dialog === "renew" ? <RenewDialog key={chosen.id} account={chosen} close={close} finish={() => finish(`${shown(accountName(chosen))} has a new token.`)} />
         : <AccountDialog key={chosen.id} account={chosen} now={now} close={close} renew={() => show({ dialog: "renew", id: chosen.id })} finish={finish} />)}

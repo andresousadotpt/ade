@@ -1,6 +1,7 @@
-import { CodeError, type MadeAccount, type Server, type StartedSignIn, type ToolAccount, type ToolApp, type ToolApps, type ToolPlace } from "@ade/client";
+import { CodeError, type MadeAccount, type Server, type StartedSignIn, type ToolAccount, type ToolApp, type ToolApps, type ToolPlace, type AskedTool } from "@ade/client";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode, type RefObject } from "react";
 import { client } from "./core.ts";
+import { OpenPage } from "./open-page.tsx";
 import { copyText } from "./copy.ts";
 import { Dialog } from "./dialog.tsx";
 import { Icon } from "./icons.tsx";
@@ -9,10 +10,11 @@ import { shown, words } from "./page.tsx";
 import { serverName } from "./server-words.ts";
 import "./servers.css";
 import "./market.css";
-import { readEntry, showsPlace, wholeValue, type Entry, type EntryField } from "./tool-entry.ts";
-import { ALL, commandText, hasQuery, placeText, rulesText, toolAccountName, toolAccountState, whereText } from "./tool-words.ts";
+import { addressIn, readEntry, showsPlace, wholeValue, type Entry, type EntryField } from "./tool-entry.ts";
+import { AccountForm } from "./tool-access.tsx";
+import { commandText, hasQuery, placeText, rulesText, toolAccountName, toolAccountState, whereText } from "./tool-words.ts";
+import { Problem, useWork } from "./tool-work.tsx";
 import { PRIVATE } from "./value-field.tsx";
-import { projectNames } from "./variables.ts";
 
 // Connecting an app by its address, as a program or from a configuration, from the mockup 04. Then its accounts.
 // A value is only in its field and in `values`, and never in a state.
@@ -74,37 +76,41 @@ function collect(form: HTMLFormElement, rows: FieldRow[]): { fields: [string, st
   return { fields };
 }
 
-/** One thing at a time. What comes back after the dialog went away, or after something else began, counts no more. */
-function useWork() {
-  const [busy, setBusy] = useState(false);
-  const [problem, setProblem] = useState<{ words: string; printed: string }>({ words: "", printed: "" });
-  const turn = useRef(0);
-  useEffect(() => () => void turn.current++, []);
-  const say = (said: string) => setProblem({ words: said, printed: "" });
-  const run = <T,>(work: Promise<T>, then: (answer: T) => void, failed?: (error: unknown) => boolean) => {
-    const mine = ++turn.current;
-    say("");
-    setBusy(true);
-    work.then((answer) => { if (mine === turn.current) { setBusy(false); then(answer); } }, (error: unknown) => {
-      if (mine !== turn.current) return;
-      setBusy(false);
-      if (!failed?.(error)) setProblem({ words: words(error), printed: error instanceof CodeError ? error.printed : "" });
-    });
-  };
-  const forget = () => { turn.current++; setBusy(false); say(""); };
-  return { busy, problem, say, run, forget };
-}
-
-const Problem = ({ of: { words: said, printed } }: { of: { words: string; printed: string } }) => (
-  <div role="alert" className="tool-alert">
-    {said && <p className="dialog-error" data-testid="tool-problem">{shown(said)}</p>}
-    {printed && <><p className="form-note">The last that it printed:</p><pre className="tool-printed code-order" data-testid="tool-printed" tabIndex={0}>{shown(printed)}</pre></>}
-  </div>
-);
-
 // Connecting
 
-type Step = { is: "where" } | { is: "choose"; entries: Entry[]; left: string[] } | { is: "fields" | "run" | "browser"; place: ToolPlace } | { is: "give"; made: MadeAccount };
+/** What an address said about itself, or why it said nothing. */
+type Found = { url: string; said: AskedTool } | { url: string; problem: string };
+/** Asks an address that somebody pasted or left. Nothing is saved, and while someone types, nobody is asked. */
+function useFound(server: Server) {
+  const [found, setFound] = useState<Found | { url: string }>();
+  const turn = useRef(0);
+  useEffect(() => () => void turn.current++, []);
+  const forget = () => { turn.current++; setFound(undefined); };
+  const look = (text: string, again = false) => {
+    const url = addressIn(text)?.url;
+    if (url === undefined || (!again && found?.url === url)) return;
+    const mine = ++turn.current;
+    setFound({ url });
+    at(server).askTool({ url }).then((said) => { if (mine === turn.current) setFound({ url, said }); }, (error: unknown) => {
+      // An older server can't be asked before. Then it says everything after "Continue".
+      if (mine === turn.current) setFound(error instanceof CodeError ? { url, problem: words(error) } : undefined);
+    });
+  };
+  return { found, look, forget };
+}
+const SIGN_INS: Record<AskedTool["how"], [icon: string, words: string, more: string]> = { browser: ["lock", "You sign in with your browser", "OAuth"], fields: ["key", "It wants a token or a header", ""], none: ["check", "It needs no sign-in", ""] };
+
+function FoundView({ said }: { said: AskedTool }) {
+  const [icon, signIn, more] = SIGN_INS[said.how];
+  return (
+    <ul className="facts" data-testid="tool-found" data-how={said.how}>
+      <li className="good"><Icon name="check" /><span>{said.connected === undefined ? "There is an app" : <>This is <strong className="code-order">{shown(said.connected)}</strong>, which is connected already. It gets another account</>}</span>{said.name && <small className="code-order">{shown(`${said.name} ${said.version ?? ""}`.trim())}</small>}</li>
+      <li><Icon name={icon as "lock"} /><span>{signIn}{said.server !== undefined && <small className="tool-field-about code-order">{shown(said.server)} gets it</small>}</span>{more && <small>{more}</small>}</li>
+    </ul>
+  );
+}
+
+type Step = { is: "where" } | { is: "choose"; entries: Entry[]; left: string[] } | { is: "fields" | "browser"; place: ToolPlace } | { is: "run"; place: ToolPlace; /** As the registry or a configuration calls it. */ name?: string } | { is: "give"; made: MadeAccount };
 
 /** An app from the registry, which the user has seen. */
 export type FromMarket = { name: string; about: string; entries: Entry[]; warnings: string[] };
@@ -122,6 +128,10 @@ export function AddToolDialog({ servers, to, from, picture, close, finish }: { s
   /** With their values, while the user chooses one. */
   const found = useRef<Entry[]>(from?.entries ?? []);
   const work = useWork();
+  const { found: asked, look: ask, forget } = useFound(server);
+  /** The name that the user gives it, before it is connected. */
+  const called = useRef<HTMLInputElement>(null);
+  const [named, setNamed] = useState(from?.name);
   const several = servers.length > 1;
   const where = whereText(server);
   useEffect(() => {
@@ -129,6 +139,7 @@ export function AddToolDialog({ servers, to, from, picture, close, finish }: { s
       // Not as a part of the page, where it would stay.
       typed.current!.value = text.current;
       typed.current!.focus();
+      ask(text.current, true);
     }
     else if (step.is === "fields") document.querySelector<HTMLInputElement>('[data-testid="tool-add"] [data-testid="tool-field-value"]')?.focus();
   }, [step.is]);
@@ -143,7 +154,7 @@ export function AddToolDialog({ servers, to, from, picture, close, finish }: { s
     values.current.clear();
     setStep({ is: "give", made: account });
   };
-  const add = (place: ToolPlace, fields: [string, string][]) => work.run(at(server).addTool({ place, fields, ...(from ? { name: from.name } : {}) }), made, (error) => {
+  const add = (place: ToolPlace, fields: [string, string][], name = named) => work.run(at(server).addTool({ place, fields, ...(name ? { name } : {}) }), made, (error) => {
     if (!(error instanceof CodeError) || error.code !== "sign_in" || fields.length > 0) return false;
     if (error.browser) setStep({ is: "browser", place });
     else {
@@ -156,7 +167,7 @@ export function AddToolDialog({ servers, to, from, picture, close, finish }: { s
     const next = entry.fields.map((field): FieldRow => ({ ...rowOf(field), given: field.value !== undefined }));
     values.current = new Map(entry.fields.flatMap(({ value }, i) => (value === undefined ? [] : [[next[i]!.key, value]])));
     setRows(next);
-    if ("command" in entry.place) setStep({ is: "run", place: entry.place });
+    if ("command" in entry.place) setStep({ is: "run", place: entry.place, ...(from ? { name: from.name } : entry.name !== entry.place.command ? { name: entry.name } : {}) });
     else if (next.length > 0) setStep({ is: "fields", place: entry.place });
     else {
       if (!from) setStep({ is: "where" });
@@ -170,6 +181,18 @@ export function AddToolDialog({ servers, to, from, picture, close, finish }: { s
     const read = readEntry(text.current);
     if ("problem" in read) return work.say(read.problem);
     work.say("");
+    const url = addressIn(text.current)?.url;
+    const said = asked && "said" in asked && asked.url === url ? asked.said : undefined;
+    if (said) {
+      // Another account doesn't change the name of the app.
+      const name = called.current?.value.trim() || undefined;
+      setNamed(name);
+      if (said.how === "none") return add({ url: url! }, [], name);
+      if (said.how === "fields") setRows([plain("Authorization")]);
+      return setStep({ is: said.how, place: { url: url! } });
+    }
+    setNamed(from?.name);
+    forget();
     if (read.entries.length === 1 && read.left.length === 0) take(read.entries[0]!);
     // The values stay out of the state.
     else {
@@ -187,24 +210,29 @@ export function AddToolDialog({ servers, to, from, picture, close, finish }: { s
   };
   const leave = to ? close : back;
   const title = to ? `Add an account for ${shown(to.app.name)}` : step.is === "run" ? "Run this command?" : step.is === "give" ? "Choose its projects" : from ? `Connect ${shown(from.name)}` : "Add an app";
-  const about = from && step.is === "choose" ? shown(from.about) : step.is === "where" || step.is === "choose" ? "By its address, as a program, or from a configuration" : step.is === "give" || !("place" in step) ? `On ${where}` : "url" in step.place ? `${shown(placeText(step.place))}${several ? `, for ${where}` : ""}` : `On ${where}`;
+  const about = from && step.is === "choose" ? shown(from.about) : step.is === "where" || step.is === "choose" ? "By its address, as a program, or from a configuration" : step.is === "give" || !("place" in step) ? `On ${where}` : "url" in step.place ? `${shown(placeText(step.place))}${several ? `, for ${where}` : ""}` : `${step.is === "run" && step.name ? `${shown(step.name)}, on` : "On"} ${where}`;
+  const said = step.is === "where" && asked && "said" in asked ? asked.said : undefined;
   return (
     <Dialog name="tool-add" title={title} about={about} picture={picture} close={() => { if (!(work.busy && step.is === "run")) close(); }}>
       {step.is === "where" && (
         <form className="variable-form" onSubmit={(event) => { event.preventDefault(); if (!work.busy) look(); }}>
           <label>Address, command or configuration
             <textarea
-              ref={typed} className="value-field" data-testid="tool-where" rows={4} readOnly={work.busy} {...PRIVATE} placeholder={"https://mcp.example.com/mcp\nnpx -y @acme/postgres-mcp\n{ \"mcpServers\": … }"}
+              ref={typed} className="value-field" data-testid="tool-where" rows={said ? 1 : 4} readOnly={work.busy} {...PRIVATE} onBlur={(event) => { /* A button must not move while it is pressed. */ if (!event.relatedTarget?.matches("button:active")) ask(event.currentTarget.value); }}
+              onInput={(event) => { forget(); work.say(""); if ((event.nativeEvent as InputEvent).inputType === "insertFromPaste") ask(event.currentTarget.value, true); }}
+              placeholder={"https://mcp.example.com/mcp\nnpx -y @acme/postgres-mcp\n{ \"mcpServers\": … }"}
               onKeyDown={(event) => { if (event.key === "Enter" && !event.shiftKey && !event.nativeEvent.isComposing && !/^\s*[{["]/.test(event.currentTarget.value)) { event.preventDefault(); event.currentTarget.form!.requestSubmit(); } }}
             />
-            <span className="form-note">ADE asks an address what it offers. A program starts only after you said yes to the whole command.</span>
+            <span className="form-note">ADE asks an address what it offers, as soon as you paste it. A program starts only after you said yes to the whole command.</span>
           </label>
-          {several && <ServerChoice servers={servers} chosen={server} busy={work.busy} choose={setServer} />}
-          {work.busy && <p className="status running" data-testid="tool-busy"><span>Asking this address</span></p>}
-          <Problem of={work.problem} />
+          {several && <ServerChoice servers={servers} chosen={server} busy={work.busy} choose={(next) => { forget(); setServer(next); }} />}
+          {said && <FoundView said={said} />}
+          {said && said.connected === undefined && <label>Name<input key={asked!.url} ref={called} type="text" className="value-field" data-testid="tool-found-name" defaultValue={said.name ?? ""} placeholder="The one that it gives itself" maxLength={60} autoComplete="off" spellCheck={false} /></label>}
+          {(work.busy || (asked && !("said" in asked) && !("problem" in asked))) && <p className="status running" data-testid="tool-busy"><span>Asking this address</span></p>}
+          <Problem of={work.problem.words === "" && asked && "problem" in asked ? { words: asked.problem, printed: "" } : work.problem} />
           <div className="dialog-actions">
             <button type="button" className="refuse" onClick={close}>Cancel</button>
-            <button type="submit" className="primary" data-testid="tool-continue" disabled={work.busy}>Continue</button>
+            <button type="submit" className="primary" data-testid="tool-continue" disabled={work.busy}>{said?.how === "browser" ? "Continue to sign-in" : said?.how === "none" ? "Connect" : "Continue"}</button>
           </div>
         </form>
       )}
@@ -258,7 +286,7 @@ export function AddToolDialog({ servers, to, from, picture, close, finish }: { s
       )}
       {step.is === "browser" && (
         <BrowserStep
-          server={server} wanted={{ place: step.place, ...(from ? { name: from.name } : {}) }} finish={made} leave={leave} leaveWords={to ? "Cancel" : "Back"}
+          server={server} wanted={{ place: step.place, ...(named ? { name: named } : {}) }} finish={made} leave={leave} leaveWords={to ? "Cancel" : "Back"}
           token={() => { setRows([plain("Authorization")]); setStep({ is: "fields", place: step.place }); }}
         />
       )}
@@ -288,6 +316,20 @@ function PlaceNote({ place }: { place: ToolPlace }) {
   const what = "url" in place ? "address" : "command";
   return <p className="key-note" data-testid="tool-place-note"><Icon name="alert" /><span>{key ? `There seems to be a key in this ${what}.` : "This address has values after the “?”."} ADE keeps and shows the {what} as it is. {"url" in place ? "If the app also takes a header, use that for a key." : "Put a key into a variable, if the program can read it there."}</span></p>;
 }
+
+/** Where Google takes the client of everybody. */
+const GOOGLE = "oauth2.googleapis.com";
+const GOOGLE_STEPS: [words: string, name: string, address: string][] = [
+  ["Turn on the interface of this app, in a project of yours.", "Open the library", "https://console.cloud.google.com/apis/library"],
+  ["Say who may sign in, and add yourself as a test user.", "Open the audience", "https://console.cloud.google.com/auth/audience"],
+  ["Create a client of the kind “Desktop app”, and tick that an agent uses it. Then write its id and its secret here.", "Create a client", "https://console.cloud.google.com/auth/clients/create"],
+];
+const GoogleSteps = () => (
+  <>
+    <p>Google wants a client that belongs to you. You do this once for all apps of Google.</p>
+    <ol className="tool-steps" data-testid="tool-google">{GOOGLE_STEPS.map(([said, name, address]) => <li key={address}><span>{said}</span><OpenPage address={address} testId="tool-google-page">{name}</OpenPage></li>)}</ol>
+  </>
+);
 
 const ENDS = { denied: "You said no there, or the page did", failed: "The sign-in did not work there", over: "Nobody came back from the browser in time" };
 
@@ -373,7 +415,8 @@ function BrowserStep({ server, wanted, finish, leave, leaveWords, token }: {
         if (clientId === "") return setProblem("Write the client id first");
         void begin({ clientId, ...(gets !== undefined ? { server: gets } : {}), ...(secret.current!.value.trim() ? { clientSecret: secret.current!.value.trim() } : {}) });
       }}>
-        <p>This app wants to know ADE first. Make a client for it in your account there, and write its id here.{gets !== undefined && <> <strong className="code-order" data-testid="tool-client-server">{shown(gets)}</strong> gets what you write, so check that you know this name.</>} It asks for the address to return to:</p>
+        {gets === GOOGLE ? <GoogleSteps /> : <p>This app wants to know ADE first. Make a client for it in your account there, and write its id here.</p>}
+        <p>{gets !== undefined && <> <strong className="code-order" data-testid="tool-client-server">{shown(gets)}</strong> gets what you write, so check that you know this name.</>} {gets === GOOGLE ? "If it asks for the address to return to, it is this one:" : "It asks for the address to return to:"}</p>
         <div className="terminal-line">
           <code data-testid="tool-back">{back}</code>
           <button type="button" className="secondary" onClick={() => setCopied(copyText(back) ? "back" : "")}>{copied === "back" ? "Copied" : "Copy"}</button>
@@ -434,51 +477,8 @@ function GiveStep({ server, made, close, finish }: { server: Server; made: MadeA
         <li className="good"><Icon name="check" /><span><strong className="code-order">{shown(app.name)}</strong> is connected</span>{app.version && <small className="code-order">{shown(`${app.says} ${app.version}`)}</small>}</li>
         <li><Icon name="shield" /><span>{account.tools === 1 ? "1 tool" : `${account.tools} tools`}{app.tools.length > 0 ? `: ${rulesText(app.tools)}` : ""}</span></li>
       </ul>
-      <AccountForm server={server} app={app} account={account} projects={known.projects} button="Done" saved={() => finish(`${shown(app.name)} is connected.`)} />
+      <AccountForm server={server} app={app} account={account} projects={known.projects} parts={["name", "projects"]} button="Done" saved={() => finish(`${shown(app.name)} is connected.`)} />
     </>
-  );
-}
-
-/** What the user calls an account, and the projects whose agents may use it. */
-function AccountForm({ server, app, account, projects, button, saved, children }: { server: Server; app: ToolApp; account: ToolAccount; projects: ToolApps["projects"]; button: string; saved: () => void; children?: ReactNode }) {
-  const called = useRef<HTMLInputElement>(null);
-  const [all, setAll] = useState(account.projects.includes(ALL));
-  const [chosen, setChosen] = useState<ReadonlySet<string>>(() => new Set(account.projects.filter((key) => key !== ALL)));
-  const work = useWork();
-  const names = projectNames(projects);
-  const gone = [...chosen].filter((key) => !names.has(key));
-  const turn = (key: string) => {
-    const next = new Set(chosen);
-    if (!next.delete(key)) next.add(key);
-    setChosen(next);
-  };
-  const save = async () => {
-    const name = called.current!.value.trim();
-    if (name !== (account.name ?? "")) await at(server).nameToolAccount(account.id, name);
-    const next = all ? [ALL] : [...chosen];
-    if (next.length !== account.projects.length || next.some((key) => !account.projects.includes(key))) await at(server).giveTool(account.id, next);
-  };
-  return (
-    <form className="variable-form" onSubmit={(event) => { event.preventDefault(); if (!work.busy) work.run(save(), saved); }}>
-      <label>Name for this account, if you like<input ref={called} type="text" className="value-field" data-testid="tool-account-name" defaultValue={account.name ?? ""} maxLength={60} autoComplete="off" spellCheck={false} placeholder={`Work, for example. Otherwise “${toolAccountName({ ...account, name: null }, app.place)}”`} /></label>
-      <fieldset className="tool-projects">
-        <legend>Agents in these projects can use it</legend>
-        <div className="segments" role="radiogroup" aria-label="Projects">
-          <label><input type="radio" name="tool-projects" data-testid="tool-projects-some" checked={!all} onChange={() => setAll(false)} />Only some</label>
-          <label><input type="radio" name="tool-projects" data-testid="tool-projects-all" checked={all} onChange={() => setAll(true)} />All, also new ones</label>
-        </div>
-        {!all && (projects.length + gone.length === 0 ? <p className="form-note">There is no project on this server yet. Choose it here after your first session.</p> : (
-          <ul className="import-rows server-ticks">
-            {[...projects.map(({ key }) => key), ...gone].map((key) => (
-              <li key={key} data-testid="tool-project" data-name={names.get(key)}><label><input type="checkbox" checked={chosen.has(key)} onChange={() => turn(key)} /><span className="code-order">{names.get(key) ?? "A project that is gone"}</span></label></li>
-            ))}
-          </ul>
-        ))}
-        <p className="form-note">An agent gets a new app when it starts the next time. Taking one away counts at once.</p>
-      </fieldset>
-      <Problem of={work.problem} />
-      <div className="dialog-actions">{children}<button type="submit" className="primary" data-testid="tool-save" disabled={work.busy}>{work.busy ? "Saving" : button}</button></div>
-    </form>
   );
 }
 
@@ -486,7 +486,7 @@ function AccountForm({ server, app, account, projects, button, saved, children }
 
 type OfAccount = { server: Server; app: ToolApp; account: ToolAccount; /** Its logo. */ picture: ReactNode; close: () => void; finish: (said: string) => void };
 
-export function ToolAccountDialog({ server, app, account, picture, projects, close, renew, finish }: OfAccount & { projects: ToolApps["projects"]; renew: () => void }) {
+export function ToolAccountDialog({ server, app, account, picture, close, renew, finish }: OfAccount & { renew: () => void }) {
   const name = shown(toolAccountName(account, app.place));
   const where = whereText(server);
   const [asked, setAsked] = useState(false);
@@ -512,13 +512,13 @@ export function ToolAccountDialog({ server, app, account, picture, projects, clo
       ) : (
         <>
           <p><span className={`status ${state.tone}`}><span>{state.words}</span></span></p>
-          {account.state === "ended" && <p>{account.how === "none" ? "This app wants a sign-in now. Disconnect this account and add a new one." : "The app doesn't take this sign-in any more. Renew it, and agents can go on."}</p>}
-          {account.state === "rights" && <p>An agent asked for something that this sign-in may not do. The app wants: <code className="code-order">{shown(account.wants ?? "more rights")}</code>. {account.how === "browser" ? "Renew it only if agents should be able to do that." : "Use a token with these rights if agents should be able to do that."}</p>}
+          {account.state === "ended" && <p>{account.how === "none" ? "This app wants a sign-in now. Disconnect this account and add a new one." : "The app doesn't take this sign-in any more. Reconnect it, and agents can go on."}</p>}
+          {account.state === "rights" && <p>An agent asked for something that this sign-in may not do. The app wants: <code className="code-order">{shown(account.wants ?? "more rights")}</code>. {account.how === "browser" ? "Reconnect it only if agents should be able to do that." : "Use a token with these rights if agents should be able to do that."}</p>}
           <Problem of={work.problem} />
-          <AccountForm server={server} app={app} account={account} projects={projects} button="Save" saved={() => finish("Saved.")}>
+          <AccountForm server={server} app={app} account={account} projects={[]} parts={["name"]} button="Save" saved={() => finish("Saved.")}>
             <button type="button" className="secondary error apart" data-testid="tool-remove" disabled={work.busy} onClick={() => setAsked(true)}>Disconnect</button>
             <button type="button" className="secondary" data-testid="tool-look" disabled={work.busy} onClick={look}>{work.busy ? "Looking" : "Look again"}</button>
-            {account.how !== "none" && <button type="button" className="secondary" data-testid="tool-renew-open" disabled={work.busy} onClick={renew}>Renew</button>}
+            {account.how !== "none" && <button type="button" className="secondary" data-testid="tool-renew-open" disabled={work.busy} onClick={renew}>Reconnect</button>}
           </AccountForm>
         </>
       )}
@@ -535,7 +535,7 @@ export function RenewToolDialog({ server, app, account, picture, close, finish }
   const work = useWork();
   const done = () => finish(`${shown(app.name)}: ${name} has a new sign-in.`);
   return (
-    <Dialog name="tool-renew" title={`Renew ${name}`} about={`${shown(app.name)}, on ${where}`} picture={picture} close={() => { if (!work.busy) close(); }}>
+    <Dialog name="tool-renew" title={`Reconnect ${name}`} about={`${shown(app.name)}, on ${where}`} picture={picture} close={() => { if (!work.busy) close(); }}>
       {account.how === "browser" ? <BrowserStep server={server} wanted={{ account: account.id }} finish={done} leave={close} leaveWords="Cancel" /> : (
         <form className="variable-form" onSubmit={(event) => {
           event.preventDefault();
@@ -549,7 +549,7 @@ export function RenewToolDialog({ server, app, account, picture, close, finish }
           <Problem of={work.problem} />
           <div className="dialog-actions">
             <button type="button" className="refuse" disabled={work.busy} onClick={close}>Cancel</button>
-            <button type="submit" className="primary" data-testid="tool-renew-sure" disabled={work.busy}>{work.busy ? "Checking" : "Renew"}</button>
+            <button type="submit" className="primary" data-testid="tool-renew-sure" disabled={work.busy}>{work.busy ? "Checking" : "Reconnect"}</button>
           </div>
         </form>
       )}

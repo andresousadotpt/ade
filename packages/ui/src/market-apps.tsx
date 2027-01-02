@@ -2,7 +2,7 @@ import type { MarketApp, MarketApps, Server, ToolApp } from "@ade/client";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { newSessionWith, openMarket } from "./app.ts";
 import { AppLogo } from "./app-logo.tsx";
-import { AppHead, Back, Examples, Information, pagesOf, WebLink, type From } from "./app-parts.tsx";
+import { AppHead, Back, Columns, Examples, pagesOf, WebLink, type From } from "./app-parts.tsx";
 import { client, useConnected } from "./core.ts";
 import { Icon } from "./icons.tsx";
 import { appWarnings, categoryName, entriesOf, isSameApp, listWords } from "./market-words.ts";
@@ -92,6 +92,16 @@ export function EntryPage({ app, from, servers, here, connect }: { app: MarketAp
         <AppHead logo={<AppLogo name={app.name} app={app} />} name={app.name} about={app.about} state={here.length > 0 ? { words: "Connected", tone: "allowed" } : { words: "Not connected", tone: "info" }}>
           {canConnect && <button type="button" className={`${here.length > 0 ? "secondary" : "primary"} with-icon`} data-testid="market-connect" onClick={connect}><Icon name="plus" />Connect</button>}
         </AppHead>
+        <Columns facts={[
+          app.pick !== null && ["Developer", app.pick.developer],
+          app.pick !== null && ["Category", categoryName(app.pick.category)],
+          ["Publisher", shown(app.publisher), "market-publisher"],
+          ["Checked", `The registry knows that this name belongs to ${shown(app.publisher)}. Nobody checked what the app does`],
+          ["Version", shown(app.version)],
+          ["Name in the registry", shown(app.id)],
+          ...pagesOf(app.pick ?? { website: app.website, privacy: null, terms: null }),
+          app.repository !== null && app.repository !== app.website && ["Its code", <WebLink url={app.repository} testId="market-repository" />],
+        ]}>
             {appWarnings(app).map((said) => <p key={said} className="key-note market-warning" data-testid="market-warning"><Icon name="alert" /><span className="code-order">{shown(said)}</span></p>)}
             {here.length > 0 && (
               <SectionView
@@ -118,16 +128,7 @@ export function EntryPage({ app, from, servers, here, connect }: { app: MarketAp
                 <ul className="market-asks">{asks.map(({ name, about, required }) => <li key={name} data-testid="market-ask" data-name={name}><code className="code-order">{shown(name)}</code> <small>{required ? "needed" : "not needed"}</small>{about && <p className="code-order">{shown(about)}</p>}</li>)}</ul>
               </section>
             )}
-        <Information facts={[
-          app.pick !== null && ["Developer", app.pick.developer],
-          app.pick !== null && ["Category", categoryName(app.pick.category)],
-          ["Publisher", shown(app.publisher), "market-publisher"],
-          ["Checked", `The registry knows that this name belongs to ${shown(app.publisher)}. Nobody checked what the app does`],
-          ["Version", shown(app.version)],
-          ["Name in the registry", shown(app.id)],
-          ...pagesOf(app.pick ?? { website: app.website, privacy: null, terms: null }),
-          app.repository !== null && app.repository !== app.website && ["Its code", <WebLink url={app.repository} testId="market-repository" />],
-        ]} />
+        </Columns>
       </div>
     </section>
   );

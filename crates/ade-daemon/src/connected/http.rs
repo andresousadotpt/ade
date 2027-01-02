@@ -27,6 +27,7 @@ use crate::variables::projects;
 
 const MAX_BODY: usize = 2 * 1024 * 1024;
 const MAX_PROJECTS: usize = 1_000;
+const MAX_AGENTS: usize = 200;
 /// Where the browser comes back to.
 pub const SIGNED_IN: &str = "/tools/signed-in";
 
@@ -34,12 +35,14 @@ pub const SIGNED_IN: &str = "/tools/signed-in";
 pub fn routes() -> Router<Arc<App>> {
     Router::new()
         .route("/tools", get(list).post(add))
+        .route("/tools/ask", post(ask))
         .route("/tools/sign-in", post(sign_in))
         .route("/tools/sign-in/{id}", post(finish))
         .route("/tools/sign-in/{id}/cancel", post(cancel))
         .route("/tools/accounts/{id}/renew", post(renew))
         .route("/tools/accounts/{id}/name", post(name))
         .route("/tools/accounts/{id}/projects", post(give))
+        .route("/tools/accounts/{id}/agents", post(give_to))
         .route("/tools/accounts/{id}/look", post(look))
         .route("/tools/accounts/{id}/remove", post(remove))
         .route("/tools/apps/{id}/rules", post(rule))
@@ -242,12 +245,34 @@ fn shown_account(all: &All, account: &Account) -> Value {
         "leftOut": account.left_out,
         "lookedAt": account.looked_at,
         "usedAt": account.used_at,
+        "usedBy": account.used_by.as_ref().map(|(agent, project)| {
+            json!({ "agent": agent, "project": project })
+        }),
+        "agents": account.agents,
         "addedAt": account.added_at,
         "projects": all.projects.get(&account.id).map_or(&[][..], Vec::as_slice),
     })
 }
 
 // ---- Connecting ----
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct Ask {
+    place: Place,
+}
+
+/// What an app says about itself, before it is connected. Only for an address: a program would
+/// start, and the user has to see its command first.
+async fn ask(State(app): State<Arc<App>>, body: Body) -> Result<Json<Value>, Wrong> {
+    let place = read::<Ask>(body).await?.place.clean()?;
+    if matches!(place, Place::Program { .. }) {
+        return Err(bad("ADE asks only an address").into());
+    }
+    let connected = Arc::clone(&app.agents.connected);
+    let met = finished(&app, async move { connected.ask_about(&place).await }).await?;
+    Ok(Json(met))
+}
 
 #[derive(Deserialize)]
 #[serde(rename_all = "camelCase", deny_unknown_fields)]
@@ -581,6 +606,38 @@ async fn give(
         return Err(bad("This server doesn't know this project").into());
     }
     changed(app.agents.connected.give(&id, projects).await?)
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct GiveTo {
+    /// Nothing for all of them, also those that come later.
+    agents: Option<Vec<String>>,
+}
+
+async fn give_to(
+    State(app): State<Arc<App>>,
+    Path(id): Path<String>,
+    body: Body,
+) -> Result<StatusCode, Wrong> {
+    let GiveTo { agents } = read(body).await?;
+    if let Some(agents) = &agents {
+        if agents.len() > MAX_AGENTS {
+            return Err(bad("These are too many agents").into());
+        }
+        let all = app.agents.connected.all().await?;
+        let before = all
+            .account(&id)
+            .and_then(|(_, account)| account.agents.as_ref());
+        let is_known = |agent: &String| {
+            before.is_some_and(|before| before.contains(agent))
+                || app.agents.program(agent).is_some()
+        };
+        if !agents.iter().all(is_known) {
+            return Err(bad("This server doesn't know this agent").into());
+        }
+    }
+    changed(app.agents.connected.give_to(&id, agents).await?)
 }
 
 async fn look(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<StatusCode, Wrong> {

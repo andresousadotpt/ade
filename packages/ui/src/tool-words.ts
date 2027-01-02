@@ -1,6 +1,7 @@
 import type { AppTool, Server, ToolAccount, ToolApp, ToolPlace, ToolRule } from "@ade/client";
 import { withoutHidden } from "./hidden-characters.ts";
 import { serverName } from "./server-words.ts";
+import { whenWords } from "./variables.ts";
 
 // What the app says about connected apps. See docs/connected-apps.md.
 
@@ -24,17 +25,38 @@ export function toolAccountName({ name, how }: Pick<ToolAccount, "name" | "how">
 export const toolAccountState = ({ state }: ToolAccount): State => ({ ok: { words: "Connected", tone: "allowed" as const }, ended: { words: "Sign-in ended", tone: "needs_you" as const }, rights: { words: "Wants more rights", tone: "needs_you" as const } })[state];
 export const needsUser = (account: ToolAccount): boolean => account.state !== "ok";
 
-/** "acme-api, storefront". `names`: of the projects, by their keys. */
-export function projectsText(projects: string[], names: ReadonlyMap<string, string>): string {
-  if (projects.includes(ALL)) return "all projects";
-  if (projects.length === 0) return "no project yet";
-  return projects.length > 3 ? `${projects.length} projects` : projects.map((key) => names.get(key) ?? "a project that is gone").join(", ");
-}
-
 const tools = (count: number) => (count === 1 ? "1 tool" : `${count} tools`);
 export const toolsText = ({ tools: count, leftOut }: ToolAccount): string => `${tools(count)}${leftOut > 0 ? `, and ${leftOut} that ADE can't give to agents` : ""}`;
 
 export const withNews = ({ tools: all }: ToolApp): AppTool[] => all.filter(({ news }) => news !== null);
+
+const some = (count: number, one: string) => (count === 1 ? `1 ${one}` : `${count} ${one}s`);
+type Words = { name: string; about: string };
+/** Who may use an account: "2 projects" with their names, and "All agents". An older server says nothing about agents. */
+export function accessOf({ projects, agents }: ToolAccount, projectNames: ReadonlyMap<string, string>, agentNames: ReadonlyMap<string, string>): { project: Words; agent: (Words & { few: boolean }) | undefined } {
+  const named = (ids: string[], names: ReadonlyMap<string, string>, gone: string) => ids.map((id) => names.get(id) ?? gone).join(", ");
+  const project = projects.includes(ALL) ? { name: "All projects", about: "Including projects that come later" }
+    : projects.length === 0 ? { name: "No project yet", about: "No agent can use it before you choose one" }
+    : { name: some(projects.length, "project"), about: named(projects, projectNames, "a project that is gone") };
+  const agent = agents === undefined ? undefined : agents === null ? { name: "All agents", about: "Including agents that you install later", few: false }
+    : agents.length === 0 ? { name: "No agent", about: "No agent can use it before you choose one", few: false }
+    : { name: some(agents.length, "agent"), about: named(agents, agentNames, "an agent that is gone"), few: true };
+  return { project, agent };
+}
+
+/** "Browser (OAuth)". One app can have accounts of several kinds. */
+export function signInText({ accounts, place }: ToolApp): string {
+  const words = { browser: "Browser (OAuth)", fields: "url" in place ? "Token or header" : "Variables of the program", none: "None" };
+  return [...new Set(accounts.map(({ how }) => words[how]))].join(", ");
+}
+/** "4 min ago by Codex in acme-api", of the account that was used last. */
+export function usedText({ accounts }: ToolApp, now: number, projectNames: ReadonlyMap<string, string>, agentNames: ReadonlyMap<string, string>): string {
+  const last = accounts.reduce<ToolAccount | undefined>((best, one) => (one.usedAt !== null && one.usedAt > (best?.usedAt ?? 0) ? one : best), undefined);
+  if (!last) return "Never";
+  const by = last.usedBy ? ` by ${agentNames.get(last.usedBy.agent) ?? "an agent that is gone"} in ${projectNames.get(last.usedBy.project) ?? "a project that is gone"}` : "";
+  const words = whenWords(last.usedAt!, now);
+  return `${words.charAt(0).toUpperCase()}${words.slice(1)}${by}${accounts.length > 1 && last.name !== null ? `, with ${last.name}` : ""}`;
+}
 
 /** One line for an app in the list. */
 export function toolAppState(app: ToolApp): State {

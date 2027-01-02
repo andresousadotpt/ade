@@ -1,6 +1,6 @@
 import type { Processes, ProjectFolder, Server, Session } from "@ade/client";
 import { useEffect, useState } from "react";
-import { newSessionOn, openMarket } from "./app.ts";
+import { newSessionOn, openCommands, openMarket } from "./app.ts";
 import { CopyButton } from "./copy-button.tsx";
 import { client } from "./core.ts";
 import { Icon } from "./icons.tsx";
@@ -47,7 +47,12 @@ export function Projects({ server, sessions }: { server: Server; /** Its own. */
               <RowView key={path} row={{
                 id: path, testId: "server-project", dataName: name, name, about: path, icon: <Icon name="project" />,
                 ...(count > 0 ? { state: { words: count === 1 ? "1 open session" : `${count} open sessions`, tone: "info" } } : {}),
-                control: <button type="button" className="secondary" data-testid="project-session" disabled={!ready} aria-label={`New session in ${shown(name)}`} onClick={() => newSessionOn(server.key, path)}>New session</button>,
+                control: (
+                  <>
+                    <button type="button" className="secondary" data-testid="project-commands" disabled={!ready} aria-label={`Commands of ${shown(name)}`} onClick={() => openCommands({ server: server.key, of: { folder: path } })}>Commands</button>
+                    <button type="button" className="secondary" data-testid="project-session" disabled={!ready} aria-label={`New session in ${shown(name)}`} onClick={() => newSessionOn(server.key, path)}>New session</button>
+                  </>
+                ),
               }} />
             );
           })}

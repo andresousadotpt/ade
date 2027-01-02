@@ -50,6 +50,7 @@ mod problems;
 mod process;
 mod processes;
 mod project;
+mod project_commands;
 mod projects;
 mod push;
 mod questions;

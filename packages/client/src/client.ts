@@ -1,11 +1,11 @@
 import type { Cache } from "./cache.ts";
-import { readUsed, readCleaned, readCleanup, readProcesses, readTailnet, knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readOffered, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readAsked, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
+import { readUsed, readCleaned, readCleanup, readProcesses, readTailnet, knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readOffered, readFolder, readOptions, readGroup, readLinks, readPage, readProjectCommands, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readAsked, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { NamesOf } from "./names.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { Used, Cleaned, Cleanup, Processes, CopiesSpace, Problem, Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Named, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, AskedTool, ToolPlace, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { Used, Cleaned, Cleanup, Processes, CopiesSpace, Problem, Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Named, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectCommand, ProjectCommands, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, AskedTool, ToolPlace, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type AskRow, type CardRow, type QuestionRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -1042,6 +1042,15 @@ export class AdeClient {
 
   /** The projects with a session there, the last used first. A phone asks, because it can't look for folders. */
   projects = async (): Promise<ProjectFolder[]> => readProjects((await this.#look<{ projects: unknown }>("/projects")).projects);
+
+  /** The commands of a project, by one of its folders or of its sessions. */
+  commandsOf = async (of: { folder: string } | { session: string }): Promise<ProjectCommands> =>
+    readProjectCommands(await this.#look(`/commands?${"session" in of ? `session=${encodeURIComponent(this.#out(of.session))}` : `folder=${encodeURIComponent(of.folder)}`}`));
+  /** Only for one that the user wrote here. Without an id, it is new. */
+  saveCommand = (folder: string, command: Pick<ProjectCommand, "name" | "command" | "when"> & { id?: string }): Promise<{ id: string }> => this.#post("/commands", { folder, ...command });
+  removeCommand = (folder: string, id: string): Promise<unknown> => this.#post(`/commands/${encodeURIComponent(id)}/remove`, { folder });
+  /** Whether a command of the repository may run. The id stands for everything that it says. */
+  allowCommand = (folder: string, id: string, allow: boolean): Promise<unknown> => this.#post(`/commands/${encodeURIComponent(id)}/allow`, { folder, allow });
 
   // Notifications. Only a phone may ask.
 

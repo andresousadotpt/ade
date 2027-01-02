@@ -198,6 +198,30 @@
 .tab button:last-child:hover { color: var(--text); }
 .where { flex: none; display: flex; gap: 14px; margin: 0; padding: 14px 16px 0; font: 12px/20px var(--mono); color: var(--dim); white-space: nowrap; overflow: hidden; }
 .where span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.command-row { flex: none; display: flex; flex-wrap: wrap; gap: 8px; max-height: 92px; padding: 10px 16px 2px; overflow-y: auto; }
+.command-row > button { display: flex; align-items: center; gap: 8px; }
+.command-items { width: 320px; }
+.command-items .form-note { padding: 6px 10px; }
+.command-items button > .status { flex: none; }
+.command-items small { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-family: var(--mono); font-size: 12px; }
+
+.command-group { display: grid; gap: 8px; justify-items: start; }
+.command-group h3 { margin: 0; font-size: 13px; line-height: 18px; font-weight: 600; }
+.command-group > ul { display: grid; width: 100%; margin: 0; padding: 0; border: 1px solid var(--border); border-radius: 12px; list-style: none; }
+.command-group > ul:empty { display: none; }
+.command-group li { display: flex; align-items: center; gap: 8px; padding: 8px 12px 8px 14px; }
+.command-group li + li { border-top: 1px solid var(--line); }
+.command-group li > div { flex: 1; min-width: 0; }
+.command-group li small { margin-left: 6px; color: var(--dim); }
+.command-group li > button { flex: none; }
+.command-group pre { max-height: 120px; margin: 2px 0 0; overflow: auto; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dim); user-select: text; }
+.command-group > .command-form { width: 100%; }
+.command-form > div:first-child { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: end; }
+.command-when { display: grid; gap: 4px; }
+.choice-field { display: flex; align-items: center; gap: 8px; text-align: start; }
+.choice-field > .cut { flex: 1; }
+.choice-field > .i { flex: none; color: var(--dim); }
+
 .screens { position: relative; flex: 1; min-height: 0; background: var(--surface); }
 /* Not "terminal": xterm.js uses that class for its own element. */
 .pty { position: absolute; inset: 0; contain: strict; }

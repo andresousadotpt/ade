@@ -37,7 +37,7 @@ use crate::schedules::Alone;
 use crate::store::{self, Cut, NewSession, Store, Work};
 use crate::transcript::{Thinking, Transcript};
 use crate::variables::Variables;
-use crate::{branch, environment, files, log, project, rules, side, worktrees};
+use crate::{branch, environment, files, log, project, project_commands, rules, side, worktrees};
 
 /// How many agents may run at the same time.
 const MAX_PROCESSES: usize = 4;
@@ -148,6 +148,8 @@ pub enum Command {
     Settle {
         reply: Reply,
     },
+    /// Runs the commands that clean up, after the user has settled it. Not when it works again.
+    CleanUp,
     /// Ends the agent of a run of a schedule, with everything that is still open. An error when it
     /// works.
     EndRun {
@@ -606,7 +608,20 @@ impl Agents {
             chosen: task.options,
             model,
             copy: None,
+            prepare: false,
         };
+        // The code of a helper comes from an agent, and nobody has looked at it.
+        if task.worktree
+            && task.begin.is_none()
+            && let Some(key) = &new.project_key
+        {
+            let known = project_commands::of(self, key).await?;
+            new.prepare = known.problem.is_some()
+                || known
+                    .into_those(project_commands::When::NewCopy)
+                    .next()
+                    .is_some();
+        }
         let copy = if task.worktree {
             let folder = Path::new(&new.folder);
             let made = worktrees::make(

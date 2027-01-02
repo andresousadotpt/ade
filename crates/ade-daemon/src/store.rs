@@ -40,7 +40,7 @@ use crate::restart::{COPIED, STOPPED};
 use crate::transcript::row_id;
 use crate::turns::{self, LastTurn};
 use crate::usage::Used;
-use crate::{schedules, shared, usage};
+use crate::{project_commands, schedules, shared, usage};
 
 pub const DB_FILE: &str = "ade.sqlite3";
 
@@ -125,6 +125,8 @@ CREATE TABLE IF NOT EXISTS outputs (
 -- how often in a row ADE went on with it after a restart, and tried_at when it last did. cut is when
 -- a turn did its last thing that the end of a server cut off, until that goes on or says that it
 -- waits. process is the number of the last agent process and its start, in seconds.
+-- prepare: empty while the commands for a new copy still have to run, then what the agent hears of
+-- them, and nothing when it has.
 -- own_title: ADE made the title out of the task, and the agent can give a better one.
 CREATE TABLE IF NOT EXISTS live (
     session       INTEGER PRIMARY KEY,
@@ -144,7 +146,8 @@ CREATE TABLE IF NOT EXISTS live (
     tries         INTEGER NOT NULL DEFAULT 0,
     tried_at      INTEGER NOT NULL DEFAULT 0,
     cut           INTEGER NOT NULL DEFAULT 0,
-    process       TEXT
+    process       TEXT,
+    prepare       TEXT
 );
 -- Which file this was, so that a copy is known as one. ended_at is when a server last ended by itself.
 CREATE TABLE IF NOT EXISTS last_server (
@@ -396,6 +399,7 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("live", "tried_at", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "cut", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "process", "TEXT"),
+    ("live", "prepare", "TEXT"),
     ("abilities", "continues", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "rev", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "digest", "TEXT"),
@@ -485,6 +489,9 @@ pub struct Work {
     /// The process of its agent, with its start.
     pub process: Option<String>,
     pub stage: Option<Stage>,
+    /// The commands for the new copy have run, and this is what the agent hears of them. Nothing in
+    /// it when it has heard.
+    pub prepared: Option<Option<String>>,
     /// The turn ends with the last of these events.
     pub turn_ends: bool,
     /// What the turn used, or what came after the last one.
@@ -599,6 +606,7 @@ impl Work {
             && self.tries.is_none()
             && !self.rests
             && self.process.is_none()
+            && self.prepared.is_none()
             && self.stage.is_none()
             && self.used.is_none()
             && self.abilities.is_none()
@@ -638,6 +646,8 @@ pub struct NewSession {
     pub side: bool,
     pub schedule: Option<OfSchedule>,
     pub begun: Begun,
+    /// The commands for a new copy run before its first message.
+    pub prepare: bool,
 }
 
 /// What the server must know to continue a session with a real agent.
@@ -649,6 +659,8 @@ pub struct LiveSession {
     pub digest: Option<String>,
     pub offers: Option<Vec<Offer>>,
     pub chosen: Chosen,
+    /// Empty while the commands for the new copy still have to run, and then what the agent hears.
+    pub prepare: Option<String>,
 }
 
 struct Append {
@@ -739,6 +751,7 @@ impl Store {
         conn.execute_batch(backup::SCHEMA)?;
         conn.execute_batch(schedules::SCHEMA)?;
         conn.execute_batch(usage::SCHEMA)?;
+        conn.execute_batch(project_commands::SCHEMA)?;
         add_new_columns(&mut conn)?;
 
         let mut sessions = load_sessions(&conn)?;
@@ -1179,6 +1192,10 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
                 tx.prepare_cached("UPDATE live SET process = ?2 WHERE session = ?1")?
                     .execute(params![entry.num, process])?;
             }
+            if let Some(prepared) = &job.work.prepared {
+                tx.prepare_cached("UPDATE live SET prepare = ?2 WHERE session = ?1")?
+                    .execute(params![entry.num, prepared])?;
+            }
             if let Some(stage) = job.work.stage {
                 tx.prepare_cached("UPDATE live SET stage = ?2 WHERE session = ?1")?
                     .execute(params![entry.num, stage as i64])?;
@@ -1299,8 +1316,8 @@ fn create_session(
         .optional()?;
     let num = used.max().max(gone).unwrap_or(0) + 1;
     conn.execute(
-        "INSERT INTO live (session, folder, base, chosen, project_key, tool_server, own_title)
-         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7)",
+        "INSERT INTO live (session, folder, base, chosen, project_key, tool_server, own_title, prepare)
+         VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8)",
         params![
             num,
             new.folder,
@@ -1309,6 +1326,7 @@ fn create_session(
             new.project_key,
             new.tool_server,
             new.own_title,
+            new.prepare.then_some(""),
         ],
     )?;
     if let Some(copy) = &new.copy {
@@ -2547,6 +2565,7 @@ pub fn read_live(conn: &Connection, num: i64) -> Result<Option<LiveSession>> {
                 digest: row.get("digest")?,
                 offers: serde_json::from_str(&json(row, "offers")?).ok(),
                 chosen: serde_json::from_str(&json(row, "chosen")?).unwrap_or_default(),
+                prepare: row.get("prepare")?,
             })
         })
         .optional()?)

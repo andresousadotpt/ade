@@ -20,6 +20,7 @@ use crate::model::{
     Status, Step, ToolOf, Waiting,
 };
 use crate::questions::{self, Question};
+use crate::run::Done;
 use crate::store::Work;
 
 /// The longest `detail` in an event or a row. The full text is saved as the row's output.
@@ -424,6 +425,37 @@ impl Transcript {
             this.add(body);
             this.own.retain(|row| row.row_id != row_id);
         });
+    }
+
+    /// ADE itself does something before or after the work of the agent. Gives the row.
+    pub fn begin_step(&mut self, verb: &str, target: &str) -> String {
+        self.close_text();
+        let row_id = row_id("step");
+        self.add(EventBody::ToolStart {
+            row_id: row_id.clone(),
+            verb: verb.to_owned(),
+            target: target.to_owned(),
+            app: None,
+            compaction: None,
+            thought: false,
+        });
+        row_id
+    }
+
+    pub fn end_step(&mut self, row_id: String, done: &Done, how: &str) {
+        let ok = done.exit_code == Some(0);
+        self.add(EventBody::ToolEnd {
+            row_id: row_id.clone(),
+            ok,
+            result: if ok { "" } else { how }.to_owned(),
+            exit_code: done.exit_code.map(i64::from),
+            ms: done.ms.and_then(|ms| i64::try_from(ms).ok()),
+            preview: preview(&done.output),
+            output_bytes: done.output.len() as i64,
+            images: Vec::new(),
+            compaction: None,
+        });
+        self.output(row_id, done.output.clone());
     }
 
     /// The output of a command, which may have changed files.

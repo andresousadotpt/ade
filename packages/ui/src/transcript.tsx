@@ -231,14 +231,14 @@ function SignInButton({ view, row }: { view: SessionView; row: NoticeRow }) {
 }
 
 /** By the server's own words for what a tool does. */
-const TOOLS: Record<string, IconName> = { Read: "file", Edit: "edit", Write: "edit", Delete: "remove", Move: "move", Search: "search", Run: "terminal", Think: "think", Fetch: "web" };
+const TOOLS: Record<string, IconName> = { Read: "file", Edit: "edit", Write: "edit", Delete: "remove", Move: "move", Search: "search", Run: "terminal", Think: "think", Fetch: "web", Prepare: "terminal", "Clean up": "terminal" };
 
 /** What these work on is one file. */
 const FILES = new Set(["Read", "Edit", "Write"]);
 /** What a step did, when it is over. */
-const DID: Record<string, string> = { Edit: "Edited", Write: "Wrote", Delete: "Deleted", Move: "Moved", Search: "Searched", Run: "Ran", Think: "Thought", Fetch: "Fetched", Use: "Used" };
+const DID: Record<string, string> = { Edit: "Edited", Write: "Wrote", Delete: "Deleted", Move: "Moved", Search: "Searched", Run: "Ran", Think: "Thought", Fetch: "Fetched", Use: "Used", Prepare: "Prepared", "Clean up": "Cleaned up" };
 /** How long these took is worth a word. */
-const TIMED = new Set(["Run", "Fetch", "Use"]);
+const TIMED = new Set(["Run", "Fetch", "Use", "Prepare", "Clean up"]);
 /** An approval stands close below the tool that waits for it. */
 const NEAR = 20;
 

@@ -29,7 +29,7 @@ use zeroize::Zeroizing;
 
 use crate::agents::{Command, Task, folder_state, project_of};
 use crate::connected;
-use crate::conversation::{Approval, NotTaken, SecretAnswer, Taken};
+use crate::conversation::{Approval, NotTaken, SecretAnswer, Taken, cleans_up};
 use crate::copies;
 use crate::last_use;
 use crate::lines::Line;
@@ -47,8 +47,8 @@ use crate::store::Work;
 use crate::variables::{self, Kind, New, Refusal};
 use crate::ws::Visitor;
 use crate::{
-    App, branch, changes, content, files, find, images, log, mcp, memory, named, side, store,
-    terminal, turns, ws,
+    App, branch, changes, content, files, find, images, log, mcp, memory, named, project_commands,
+    side, store, terminal, turns, ws,
 };
 
 const ORIGINS: [&str; 2] = ["app://ade", "http://localhost:5173"];
@@ -124,6 +124,7 @@ fn routes() -> Router<Arc<App>> {
         .merge(connected::routes())
         .merge(crate::market::routes())
         .merge(crate::setups::routes())
+        .merge(crate::project_commands::routes())
         .merge(crate::schedules::routes())
         .merge(crate::usage::routes())
         .merge(crate::clean::routes())
@@ -592,13 +593,18 @@ pub async fn settle(
         return Err(not_found("session"));
     }
     let is_done = |session: Session| session.status == Status::Done;
+    let was_settled = app.agents.session(&id).is_some_and(|one| one.settled);
     if settled && request.0.only_done && !app.agents.session(&id).is_some_and(is_done) {
         return Err(Failure(
             StatusCode::CONFLICT,
             "something in this session still waits for you on the computer".to_owned(),
         ));
     }
-    if settled && let Err(problem) = app.agents.settle(&id).await {
+    // A settled one has nothing open, and can still clean up.
+    if settled
+        && !was_settled
+        && let Err(problem) = app.agents.settle(&id).await
+    {
         return Err(Failure(StatusCode::CONFLICT, problem));
     }
     let work = Work {
@@ -617,8 +623,14 @@ pub async fn settle(
             if settled {
                 // Nobody has to wait for its end.
                 let agents = Arc::clone(&app.agents);
-                app.tasks
-                    .spawn(async move { side::stop(&agents, &id).await });
+                let cleans_up = !was_settled && cleans_up(&session);
+                app.tasks.spawn(async move {
+                    side::stop(&agents, &id).await;
+                    if cleans_up && let Err(error) = project_commands::clean_up(&agents, &id).await
+                    {
+                        log(format_args!("{id}: cannot clean up: {error:#}"));
+                    }
+                });
             }
             Ok(Json(json!({ "session": session })))
         }

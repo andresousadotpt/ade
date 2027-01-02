@@ -19,6 +19,7 @@ import { openFormOf } from "./setups.ts";
 import { startKnowing } from "./cut-offs.ts";
 import { startSync } from "./synced.ts";
 import { showTextSize } from "./text-size.ts";
+import { CommandMenu } from "./command-menu.tsx";
 import { ToolLogo } from "./tool-logo.tsx";
 import { forgetTools, rememberTool, toolOf, type Tool } from "./tools.ts";
 
@@ -35,6 +36,7 @@ entry.openFile = (sessionId, path, line) => openFile(sessionId, path, line);
 entry.openSession = (sessionId) => openSession(sessionId);
 entry.saveSetup = (sessionId) => void saveSetup(sessionId);
 entry.openRequest = (request) => openRequest(request);
+entry.commands = (sessionId) => createElement(CommandMenu, { key: sessionId, sessionId });
 entry.openSchedule = (server, id) => showSchedules({ view: "all", open: { server, id } });
 entry.addAgent = () => openMarket("agents");
 entry.toolLogo = (sessionId, account, name) => createElement(ToolLogo, { server: serverOf(sessionId), account, name });
@@ -54,6 +56,8 @@ export type UsagePage = { server: string | undefined; year: number | undefined; 
 export type SchedulesPage = { view: "all" | "needs_you" | "paused" | { server: string }; open: { server: string; id: string } | undefined };
 /** The dialog that makes a pull request of a session. `proposal`: the row with the words of the agent. */
 export type RequestScreen = { sessionId: string; proposal?: string };
+/** The commands of a project, by one of its folders or sessions. `server`: its key. */
+export type CommandsScreen = { server: string; of: { folder: string } | { session: string } };
 export type Screen = {
   signIn: SignInScreen | undefined;
   /** The agent of the last sign-in from the form that succeeded. */
@@ -81,6 +85,8 @@ export type Screen = {
   /** The open page of Usage, in the same place. Never together with the five above. */
   usage: UsagePage | undefined;
   request: RequestScreen | undefined;
+  /** The dialog with the commands of a project. */
+  commands: CommandsScreen | undefined;
   /** The dialog that adds a server, and where it begins. It stays when the page under it changes. */
   adding: AddStep | undefined;
   /** The file that is open in the files of each session. */
@@ -95,7 +101,7 @@ export type Screen = {
 export type AddStep = "choose" | "install" | "join";
 export type OpenFile = { path: string; /** Where to start reading. */ line: number | undefined };
 /** `sessionId` is the session that it belongs to, or a server as `ownerOf()` says it. */
-export type Shell = { id: number; sessionId: string; flood: boolean };
+export type Shell = { id: number; sessionId: string; flood: boolean; /** The button that it was opened for. */ command?: string };
 /** For each session, and for the connection. */
 const MAX_TERMINALS = { session: 4, all: 16 };
 const LAST_SESSION = "ade:last-session";
@@ -105,7 +111,7 @@ const LAST_SESSION = "ade:last-session";
 /** No page stands in front of the session. */
 const NO_PAGE = { settings: undefined, servers: undefined, market: undefined, issues: undefined, schedules: undefined, usage: undefined } as const;
 
-let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, settings: undefined, servers: undefined, market: undefined, marketServer: undefined, issues: undefined, schedules: undefined, usage: undefined, request: undefined, adding: undefined, files: {}, pageTurn: 0, terminals: [], front: {} };
+let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, settings: undefined, servers: undefined, market: undefined, marketServer: undefined, issues: undefined, schedules: undefined, usage: undefined, request: undefined, commands: undefined, adding: undefined, files: {}, pageTurn: 0, terminals: [], front: {} };
 let nextScreen = screen;
 const screenListeners = new Set<() => void>();
 export const getScreen = (): Screen => screen;
@@ -197,6 +203,8 @@ export const toggleUsage = (): void => (nextScreen.usage ? closeUsage() : showUs
 
 /** Shows what would be pushed and made. Nothing of it happens before a click in there. */
 export const openRequest = (request: RequestScreen): void => withPart("Request", () => change({ request }));
+export const openCommands = (commands: CommandsScreen): void => withPart("Commands", () => change({ commands }));
+export const closeCommands = (): void => change({ commands: undefined });
 export const closeRequest = (): void => change({ request: undefined });
 
 export const openAdd = (step: AddStep): void => withPart("AddServer", () => change({ adding: step }));
@@ -246,7 +254,7 @@ export const closeNewSession = (): void => change({ creating: false });
  * Panels are not needed for the first screen, so they load when the page has nothing to do.
  * React's lazy() is no help: it holds a panel back for 300 ms when it appears for the first time.
  */
-export const panels: { SideChat?: ComponentType<{ sessionId: string }>; Browser?: ComponentType<{ sessionId: string }>; Agents?: ComponentType<{ sessionId: string }>; Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<SignInScreen>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId }>; Servers?: ComponentType<{ page: ServersPage }>; Market?: ComponentType<{ page: MarketPage }>; Issues?: ComponentType<{ page: IssuesPage }>; Schedules?: ComponentType<{ page: SchedulesPage }>; Usage?: ComponentType<{ page: UsagePage }>; Request?: ComponentType<RequestScreen & { close: () => void }>; FindBar?: ComponentType<{ sessionId: string; asked: number }>; FirstRun?: ComponentType<{ screen: FirstScreen }>; AddServer?: ComponentType<{ first: AddStep; close: () => void }> } = {};
+export const panels: { SideChat?: ComponentType<{ sessionId: string }>; Browser?: ComponentType<{ sessionId: string }>; Agents?: ComponentType<{ sessionId: string }>; Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<SignInScreen>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId }>; Servers?: ComponentType<{ page: ServersPage }>; Market?: ComponentType<{ page: MarketPage }>; Issues?: ComponentType<{ page: IssuesPage }>; Schedules?: ComponentType<{ page: SchedulesPage }>; Usage?: ComponentType<{ page: UsagePage }>; Request?: ComponentType<RequestScreen & { close: () => void }>; Commands?: ComponentType<CommandsScreen & { close: () => void }>; FindBar?: ComponentType<{ sessionId: string; asked: number }>; FirstRun?: ComponentType<{ screen: FirstScreen }>; AddServer?: ComponentType<{ first: AddStep; close: () => void }> } = {};
 let loading: Promise<void> | undefined;
 export function loadPanels(): Promise<void> {
   loading ??= Promise.all([import("./agents.tsx"), import("./diff.tsx"), import("./terminals.tsx"), import("./sign-in.tsx"), import("./side-chat.tsx")]).then(([agents, diff, terminals, signIn, sideChat]) => {
@@ -267,6 +275,7 @@ function withPanels(open: () => void): void {
 /** These load only when they are opened. */
 const parts = {
   AddServer: async () => { panels.AddServer = (await import("./add-server.tsx")).AddServer; },
+  Commands: async () => { panels.Commands = (await import("./commands-dialog.tsx")).default; },
   FirstRun: async () => { panels.FirstRun = (await import("./first-run.tsx")).default; },
   Browser: async () => { panels.Browser = (await import("./browser.tsx")).default; },
   Files: async () => { panels.Files = (await import("./files.tsx")).default; },
@@ -350,11 +359,17 @@ export const openFlood = (): void => withPanels(() => {
 export const isFull = ({ terminals }: Screen, sessionId: string | undefined): boolean =>
   terminals.length >= MAX_TERMINALS.all || terminals.filter((t) => t.sessionId === sessionId).length >= MAX_TERMINALS.session;
 
-export function addTerminal(flood: boolean, sessionId = nextScreen.sessionId): void {
+/** Runs a button of the project in a new tab. */
+export const runCommand = (sessionId: string, command: string): void => withPanels(() => {
+  if (sessionId !== nextScreen.sessionId) return;
+  addTerminal(false, sessionId, command);
+  showTool("terminal");
+});
+export function addTerminal(flood: boolean, sessionId = nextScreen.sessionId, command?: string): void {
   const { terminals, front } = nextScreen;
   if (sessionId === undefined || isFull(nextScreen, sessionId)) return;
   const id = client.of(sessionId).terminals.nextId();
-  change({ terminals: [...terminals, { id, sessionId, flood }], front: { ...front, [sessionId]: id } });
+  change({ terminals: [...terminals, { id, sessionId, flood, ...(command === undefined ? {} : { command }) }], front: { ...front, [sessionId]: id } });
 }
 export const pickTerminal = (sessionId: string, id: number): void => change({ front: { ...nextScreen.front, [sessionId]: id } });
 export function closeTerminal({ id, sessionId }: Shell): void {

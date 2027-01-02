@@ -35,6 +35,7 @@ use crate::named::{self, Named};
 use crate::outside::Outside;
 use crate::phones::{self, Closing, Presence};
 use crate::problems::Problem;
+use crate::project_commands::{self, Button};
 use crate::signin::{self, SignIn};
 use crate::store::{self, Pull};
 use crate::term::{Mode, Output, Screen, Terminal};
@@ -156,6 +157,8 @@ enum FromApp {
         mode: Mode,
         /// The shell starts in the folder of this session.
         session_id: Option<String>,
+        /// The id of a button of its project, which is typed into the shell.
+        command: Option<String>,
     },
     TermInput {
         term_id: u32,
@@ -933,13 +936,32 @@ async fn read_loop(
                 rows,
                 mode,
                 session_id,
+                command,
             } => {
                 if mode == Mode::Flood && !app.bench {
                     Some(term_error(term_id, "flood needs a server with --bench"))
                 } else {
-                    let opened = match shell(app, mode, session_id) {
+                    let button = match (&session_id, &command) {
+                        (Some(session), Some(id)) => {
+                            project_commands::button(&app.agents, session, id)
+                                .await
+                                .map(Some)
+                        }
+                        (None, Some(_)) => Err("a command needs a session".to_owned()),
+                        (_, None) => Ok(None),
+                    };
+                    let shell = match &button {
+                        Ok(button) => shell(app, mode, session_id, button.as_ref()),
+                        Err(error) => Err(error.clone()),
+                    };
+                    let opened = match shell {
                         Ok((command, place)) => {
                             let opened = terminals.open(term_id, None, command, cols, rows).await;
+                            if let (Ok(Some(button)), Ok(_)) = (&button, &opened) {
+                                // The shell reads it when it is ready.
+                                let line = format!("{}\r", button.command);
+                                let _ = terminals.with(term_id, |open| open.input(&line));
+                            }
                             if let (Some(place), Ok(screen)) = (place, &opened) {
                                 place.opened(screen);
                             }
@@ -983,6 +1005,7 @@ fn shell(
     app: &App,
     mode: Mode,
     session_id: Option<String>,
+    button: Option<&Button>,
 ) -> Result<(CommandBuilder, Option<Arc<Place>>), String> {
     if app.client {
         return Err(http::ONLY_CONTROLS.to_owned());
@@ -997,8 +1020,13 @@ fn shell(
         }
         let noted = app.agents.in_use.terminal(Path::new(&folder));
         place = Some(noted.ok_or("ADE is deleting the folder of this session")?);
-        command.env("PWD", &folder);
+        let folder = Path::new(&folder);
+        let folder = button.map_or(folder, |_| project_commands::top_of(folder));
+        command.env("PWD", folder);
         command.cwd(folder);
+        if let Some(button) = button {
+            command.env(project_commands::PROJECT, &button.project);
+        }
     }
     Ok((command, place))
 }

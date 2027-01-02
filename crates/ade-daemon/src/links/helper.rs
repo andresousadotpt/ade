@@ -345,6 +345,7 @@ async fn make(
         side: false,
         schedule: None,
         begun: Begun::default(),
+        prepare: false,
     };
     let work = Work {
         create: Some(new),

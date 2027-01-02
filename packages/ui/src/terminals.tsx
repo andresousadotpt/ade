@@ -5,6 +5,7 @@ import { client, useServer, useSession } from "./core.ts";
 import { Icon } from "./icons.tsx";
 import { shortPath } from "./links.ts";
 import { serverName } from "./server-words.ts";
+import { CommandRow } from "./command-menu.tsx";
 import Terminal, { focusTerminal } from "./terminal.tsx";
 
 /** The terminals of every session and server. Only the one in front of this one is on screen. */
@@ -32,6 +33,7 @@ export default function Terminals({ sessionId, shown }: { sessionId: string | un
         <button type="button" className="icon-button" aria-label="New terminal" title="New terminal" data-testid="new-terminal" disabled={isFull(screen, sessionId)} onClick={() => addTerminal(false, sessionId)}><Icon name="plus" /></button>
       </header>
       <p className="where" data-testid="shell-where">{serverName(server)}<span className="code-order">{folder ? shortPath(folder) : "~"}</span></p>
+      {shown && folder && server?.state === "ready" && sessionId !== undefined && <CommandRow sessionId={sessionId} full={isFull(screen, sessionId)} />}
       <div className="screens">
         {screen.terminals.map((shell) => <Terminal key={shell.id} shell={shell} shown={shown && shell.id === front && shell.sessionId === sessionId} />)}
       </div>

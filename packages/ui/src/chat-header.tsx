@@ -24,6 +24,7 @@ export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: s
       <h1>{showHidden(title).text}</h1>
       <p>{serverName(server)}, <span className="code-order">{showHidden(branch ?? project).text}</span>{session.setup && <span data-testid="session-setup" title="The saved setup that it began with">, {showHidden(session.setup).text}</span>}</p>
       {session.guarded && <span className="guarded" data-testid="guarded" title="This session has text that other people wrote. Each yes counts once"><Icon name="shield" /><span>Asks before commands</span></span>}
+      {session.live && folder && !session.link && entry.commands?.(id)}
       <Menu button={<Icon name="more" />} label="More" testId="more" className="icon-button">
         {(close) => (
           <div role="menu" aria-label="Session" className="menu-items">

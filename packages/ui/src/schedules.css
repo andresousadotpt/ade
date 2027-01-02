@@ -26,9 +26,6 @@
 
 .schedule-field { display: grid; gap: 4px; min-width: 0; justify-items: start; }
 .schedule-field > .schedule-choice { width: 100%; }
-.schedule-choice { display: flex; align-items: center; gap: 8px; text-align: start; }
-.schedule-choice > .cut { flex: 1; }
-.schedule-choice > .i { flex: none; color: var(--dim); }
 .schedule-two { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; }
 .dialog .schedule-text { max-height: 96px; padding: 8px 12px; overflow-y: auto; border-radius: 8px; white-space: pre-wrap; color: var(--dim); background: var(--background); user-select: text; }
 .schedule-when { display: flex; flex-wrap: wrap; align-items: center; gap: 8px 12px; }

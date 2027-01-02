@@ -1,7 +1,7 @@
 import type { SavedSetup, Server } from "@ade/client";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
 import { pickOption } from "./agent-choices.ts";
-import { closeNewSession, getScreen, isMac, openAdd, openMarket, openSession, openSignIn, subscribeScreen } from "./app.ts";
+import { closeNewSession, getScreen, isMac, openAdd, openCommands, openMarket, openSession, openSignIn, subscribeScreen } from "./app.ts";
 import { AttachButtons, Attached, useAttachments } from "./attach.tsx";
 import { attach, detach, readyToSend, uploadAgain } from "./attachments.ts";
 import { useBegin } from "./begin.ts";
@@ -14,10 +14,12 @@ import { imagesIn } from "./image-files.ts";
 import { checkKeys } from "./key-check.ts";
 import { Menu } from "./menu.tsx";
 import { ModelPicker } from "./model-picker.tsx";
+import { firstWords } from "./project-commands.ts";
 import { readEdits } from "./shared-values.ts";
 import { useSetting } from "./synced.ts";
 import { ServerMenu } from "./server-menu.tsx";
 import { awayWords, serverName } from "./server-words.ts";
+import { useCommands } from "./use-commands.ts";
 import { AppsMenu, Gaps, PermissionMenu, SetupDialog, SetupMenu } from "./setup-menus.tsx";
 import { gapsAfter, justSaved, lookAgain, moreOf, pickSetup, takeOpening, useChoices, useSetup, useSetups } from "./setups.ts";
 
@@ -195,6 +197,7 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
         {always && fields.permission === "edits" && <p className="form-note" data-testid="always-asks">This agent asks before each edit. You chose that for all servers in Settings.</p>}
         {signedIn !== undefined && signedIn.agent === fields.agent && signedIn.server === server.key && <p className="status with-icon allowed" data-testid="signed-in"><Icon name="check" size={14} />Signed in</p>}
         {info?.git && info.dirty && copy && <p className="form-note warning" data-testid="left-behind">This folder has changes that are not committed. They stay there, and the separate copy doesn't have them.</p>}
+        {info?.git && copy && <FirstCommands server={server.key} folder={folder} />}
         {agents?.length === 0 && <p className="form-note warning" data-testid="no-agents">{serverName(server)} has no agents yet. <button type="button" className="text-button" onClick={() => openMarket("agents")}>Get one from the Marketplace</button></p>}
         <p className="form-note error" role="alert" data-testid="new-session-error">{error || checked?.problem}</p>
         <p className="form-note">{connected ? `The agent works with the rights of your account${server.key === "" ? "" : ` on ${serverName(server)}`}. What it does without asking also depends on its own settings.` : awayWords(server)}</p>
@@ -217,6 +220,15 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
       )}
     </section>
   );
+}
+
+/** What runs in the new copy before the agent starts, and what needs a yes for that. */
+function FirstCommands({ server, folder }: { server: string; folder: string }) {
+  const { known } = useCommands(server, { folder });
+  const told = known && firstWords(known.commands);
+  const open = <button type="button" className="text-button" data-testid="first-commands-open" onClick={() => openCommands({ server, of: { folder } })}>Look at them</button>;
+  if (known?.problem) return <p className="form-note warning" data-testid="first-commands">The commands of this project can't be used. {words(known.problem)}. {open}</p>;
+  return told ? <p className={told.asks ? "form-note warning" : "form-note"} data-testid="first-commands">{words([told.runs, told.asks].filter(Boolean).join(" "))} {open}</p> : null;
 }
 
 /** The browser owns the text. The form is drawn again only when the field becomes empty or stops being so. */

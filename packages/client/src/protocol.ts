@@ -387,6 +387,12 @@ export type Schedules = { checkedAt: number | null; now: number; schedules: Sche
 export type NewGuarded = NewSession & { title: string; outside: Outside };
 /** A project that has a session on that server. */
 export type ProjectFolder = { path: string; name: string };
+/** When a command of a project runs: with a click, in each new copy, or after a session is settled. */
+export type CommandTime = "button" | "new_copy" | "settle";
+/** `shared`: it is in the file of the repository, and needs a yes before it runs. */
+export type ProjectCommand = { id: string; name: string; command: string; when: CommandTime; shared: boolean; allowed: boolean };
+/** `path`: the folder of the project itself. `problem`: why the file can't be used. */
+export type ProjectCommands = { project: string; path: string; commands: ProjectCommand[]; problem: string | null };
 /** The public key for notifications, and whether this phone gets them. */
 export type PushState = { key: string; on: boolean };
 /** What Git knows about a folder. */
@@ -511,7 +517,7 @@ export type ClientMessage =
   | { type: "sign_in_cancel"; agent: string }
   | { type: "sign_in_close"; agent: string }
   | { type: "sign_out"; agent: string }
-  | { type: "term_open"; termId: number; cols: number; rows: number; mode: TermMode; sessionId?: string }
+  | { type: "term_open"; termId: number; cols: number; rows: number; mode: TermMode; sessionId?: string; /** The id of a button of the project, which the server types into the shell. */ command?: string }
   | { type: "term_input"; termId: number; data: string }
   | { type: "term_resize"; termId: number; cols: number; rows: number }
   | { type: "term_ack"; termId: number; bytes: number }

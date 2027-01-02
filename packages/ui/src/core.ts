@@ -26,6 +26,8 @@ export type Entry = {
   saveSetup?: (sessionId: string) => void;
   /** Opens the dialog that makes a pull request of the session. A phone has none. */
   openRequest?: (request: { sessionId: string; proposal?: string }) => void;
+  /** The button for the commands of the project of a session. */
+  commands?: (sessionId: string) => ReactNode;
   /** Shows a file of the session. The path is relative to its folder. */
   openFile?: (sessionId: string, path: string, line?: number) => void;
   /** The logo of a connected app, by the account on the server of the session. A phone shows none. */

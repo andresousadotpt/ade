@@ -70,11 +70,11 @@ export function TerminalScreen({ from, connect }: { from: AdeClient; connect: Co
   return <div ref={holder} className="pty-screen" />;
 }
 
-export default function Terminal({ shell: { id, sessionId, flood }, shown }: { shell: Shell; shown: boolean }) {
+export default function Terminal({ shell: { id, sessionId, flood, command }, shown }: { shell: Shell; shown: boolean }) {
   const connect: Connect = (cols, rows, handlers) => {
     // A made-up session has no folder, and the shell then starts where it always did.
     const folder = client.sessions().find((s) => s.id === sessionId)?.folder;
-    client.of(sessionId).terminals.open(id, flood ? "flood" : "shell", folder ? sessionId : undefined, cols, rows, handlers);
+    client.of(sessionId).terminals.open(id, flood ? "flood" : "shell", folder ? sessionId : undefined, cols, rows, handlers, command);
     return id;
   };
   return (

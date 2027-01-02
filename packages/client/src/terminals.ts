@@ -8,7 +8,7 @@ export type TerminalHandlers = {
 };
 
 /** Without a mode it belongs to a sign-in, which opens and ends it with its own messages. */
-type Entry = { handlers: TerminalHandlers; mode: TermMode | undefined; sessionId: string | undefined; cols: number; rows: number; opened: boolean; exited: boolean; command: string | null };
+type Entry = { handlers: TerminalHandlers; mode: TermMode | undefined; sessionId: string | undefined; cols: number; rows: number; opened: boolean; exited: boolean; command: string | null; /** The button that it was opened for, until the server has it. */ button: string | undefined };
 
 export class Terminals {
   #send: (message: ClientMessage) => boolean;
@@ -24,21 +24,25 @@ export class Terminals {
 
   nextId = (): number => this.#next++;
 
-  /** With a session, the shell starts in its folder. */
-  open(termId: number, mode: TermMode, sessionId: string | undefined, cols: number, rows: number, handlers: TerminalHandlers): void {
-    const entry: Entry = { handlers, mode, sessionId, cols, rows, opened: false, exited: false, command: null };
+  /** With a session, the shell starts in its folder. `button`: a command of its project, which runs in it once. */
+  open(termId: number, mode: TermMode, sessionId: string | undefined, cols: number, rows: number, handlers: TerminalHandlers, button?: string): void {
+    const entry: Entry = { handlers, mode, sessionId, cols, rows, opened: false, exited: false, command: null, button };
     this.#entries.set(termId, entry);
     entry.opened = this.#start(termId, entry, mode);
   }
 
-  #start(termId: number, { sessionId, cols, rows }: Entry, mode: TermMode): boolean {
-    return this.#send({ type: "term_open", termId, cols, rows, mode, ...(sessionId === undefined ? {} : { sessionId }) });
+  #start(termId: number, entry: Entry, mode: TermMode): boolean {
+    const { sessionId, cols, rows, button } = entry;
+    const sent = this.#send({ type: "term_open", termId, cols, rows, mode, ...(sessionId === undefined ? {} : { sessionId }), ...(button === undefined ? {} : { command: button }) });
+    // After a lost connection, nothing runs again by itself.
+    if (sent) entry.button = undefined;
+    return sent;
   }
 
   /** For a terminal that the server opens as a part of a sign-in. Returns its number. */
   adopt(cols: number, rows: number, handlers: TerminalHandlers): number {
     const termId = this.nextId();
-    this.#entries.set(termId, { handlers, mode: undefined, sessionId: undefined, cols, rows, opened: true, exited: false, command: null });
+    this.#entries.set(termId, { handlers, mode: undefined, sessionId: undefined, cols, rows, opened: true, exited: false, command: null, button: undefined });
     return termId;
   }
 

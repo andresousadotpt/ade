@@ -26,7 +26,7 @@ const plain = ({ name, server, project, agent, options, model, worktree, permiss
 
 function Choice<T extends string | number | null>({ testId, label, text, options, value, pick, disabled }: { testId: string; label: string; text: string; options: readonly { value: T; name: string; about?: string }[]; value: T | undefined; pick: (value: T) => void; disabled: boolean }) {
   return (
-    <Menu testId={testId} className="value-field schedule-choice" disabled={disabled} button={<><span className="cut">{text}</span><Icon name="down" size={14} /></>}>
+    <Menu testId={testId} className="value-field choice-field schedule-choice" disabled={disabled} button={<><span className="cut">{text}</span><Icon name="down" size={14} /></>}>
       {(close) => (
         <div role="menu" aria-label={label} className="menu-items">
           {options.map((option) => (
@@ -238,7 +238,7 @@ function CommandRow({ one: { command, names }, secrets, set }: { one: Allowed; s
     <div className="schedule-command-row">
       <input type="text" className="value-field" data-testid="schedule-command" aria-label="Command" placeholder="pnpm test" spellCheck={false} autoComplete="off" maxLength={4_000} value={command} onChange={(event) => set({ command: event.target.value, names })} />
       {all.length > 0 && (
-        <Menu testId="schedule-secrets" className="value-field schedule-choice" button={<><Icon name="key" size={14} /><span className="cut">{names.length === 0 ? "No secrets" : names.length === 1 ? shown(names[0]!) : many(names.length, "secret")}</span></>}>
+        <Menu testId="schedule-secrets" className="value-field choice-field schedule-choice" button={<><Icon name="key" size={14} /><span className="cut">{names.length === 0 ? "No secrets" : names.length === 1 ? shown(names[0]!) : many(names.length, "secret")}</span></>}>
           {() => (
             <div role="menu" aria-label="Secrets that it gets" className="menu-items">
               {all.map((name) => (

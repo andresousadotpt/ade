@@ -128,6 +128,7 @@ async fn begin(
         side: true,
         schedule: None,
         begun: Begun::default(),
+        prepare: false,
     };
     let id = format!("live-{}", crate::random_id());
     let mut transcript = Transcript::default();

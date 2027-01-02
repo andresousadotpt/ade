@@ -30,6 +30,7 @@ mod phone_settle_attacks;
 mod phones;
 mod ports;
 mod problems;
+mod project_commands;
 mod push;
 mod questions;
 mod removing_attacks;

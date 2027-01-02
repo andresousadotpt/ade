@@ -6,8 +6,10 @@
 //! A message that arrives while the agent works waits in the queue. Only a turn that ended well
 //! leads to the next one. Everything else pauses the queue, until the user acts.
 
+mod prepare;
 mod requests;
 
+pub use prepare::cleans_up;
 pub use requests::{
     Approval, MAX_PROPOSED, MAX_REQUEST_TITLE, News, NotTaken, SecretAnswer, Taken, shown_id,
 };
@@ -223,6 +225,8 @@ pub struct Conversation {
     told_refused: bool,
     /// What the user chose, such as the model.
     chosen: Chosen,
+    /// Empty while the commands for the new copy still have to run. Then what the agent hears of them.
+    prepare: Option<String>,
     /// The commands that the agent announced last, since this started.
     announced: Option<Vec<AgentCommand>>,
     /// The title that the agent gave last, since this started.
@@ -281,6 +285,7 @@ impl Conversation {
             from_link: None,
             guard: None,
             chosen: Chosen::new(),
+            prepare: None,
             look,
         }
     }
@@ -290,6 +295,7 @@ impl Conversation {
             Some(live) => {
                 self.main_chosen.clone_from(&live.chosen);
                 self.chosen = live.chosen;
+                self.prepare = live.prepare;
             }
             None => log(format_args!("{}: cannot read its settings", self.id)),
         }
@@ -436,6 +442,7 @@ impl Conversation {
                     let _ = reply.send(settled);
                     Ok(())
                 }
+                Ok(Next::Command(Command::CleanUp)) => self.clean_up().await,
                 Ok(Next::Command(Command::EndRun { reply })) => {
                     let _ = reply.send(self.end_run().await);
                     Ok(())
@@ -1085,6 +1092,7 @@ impl Conversation {
     async fn work(&mut self, said: &Said, received: std::time::Instant) -> Result<End, End> {
         self.wait_for_start().await?;
         self.check_folder()?;
+        self.prepare().await?;
         self.hear_main().await?;
         let guarded = self.is_guarded();
         if guarded {
@@ -1114,7 +1122,10 @@ impl Conversation {
             )));
         }
 
-        let prompt = self.blocks(said).await?;
+        let mut prompt = self.blocks(said).await?;
+        if let (Some(text), Some(blocks)) = (&self.prepare, prompt.as_array_mut()) {
+            blocks.push(json!({ "type": "text", "text": text }));
+        }
         let params = json!({ "sessionId": self.agent()?.session, "prompt": prompt });
         // First, so that no agent gets a message twice after a crash. An agent that ran already has
         // this from the commit of its message, because one more would take time.
@@ -1160,6 +1171,9 @@ impl Conversation {
                             Ok(prompted) => {
                                 self.worked = true;
                                 // The agent forgets a message that it refused.
+                                if prompted.stop_reason != "refusal" {
+                                    self.has_heard();
+                                }
                                 if let Some(heard) = self.told_to.take()
                                     && prompted.stop_reason != "refusal"
                                 {
@@ -2255,7 +2269,8 @@ impl Conversation {
                 self.transcript.stop_compacting();
                 self.save();
             }
-            Command::Release => {}
+            // After a new message, it is not over any more.
+            Command::Release | Command::CleanUp => {}
         }
         Ok(())
     }

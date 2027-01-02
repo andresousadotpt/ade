@@ -962,6 +962,7 @@ async fn session_for(
         side: false,
         schedule: None,
         begun: Begun::default(),
+        prepare: false,
     };
     let work = Work {
         create: Some(new),

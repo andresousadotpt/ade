@@ -255,7 +255,11 @@ impl Conversation {
         loop {
             tokio::select! {
                 biased;
-                done = &mut done => return done.map_err(|_| End::Closing),
+                done = &mut done => return match done {
+                    // The end of the server stopped it, and not the user. So the next one runs it again.
+                    Ok(done) if done.stopped && self.agents.stop.is_cancelled() => Err(End::Closing),
+                    done => done.map_err(|_| End::Closing),
+                },
                 next = self.next(None) => match next? {
                     Next::Command(Command::Stop) => stop.cancel(),
                     Next::Command(command) => self.obey(command).await?,

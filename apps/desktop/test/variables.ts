@@ -653,9 +653,13 @@ async function serverChecks(): Promise<void> {
   await idle();
   // The separate copy in which the agent works.
   const copy = dirname(files(data).find((path) => path.endsWith("/readme.txt"))!);
+  // ADE looks at the files after each turn.
   writeFileSync(join(copy, "config.ts"), `export const key = "${key}";\n`);
+  await say("text Look at the files");
   await until("the app says which file has it", async () => (await textOf(page, id("exposed"))).startsWith("config.ts has the value of STRIPE_SECRET_KEY in it"), 15_000);
+  await idle();
   rmSync(join(copy, "config.ts"));
+  await say("text Look again");
   await until("and it goes with the file", async () => (await count(page, id("exposed"))) === 0, 15_000);
 
   // The program `ade` in the user's own shell

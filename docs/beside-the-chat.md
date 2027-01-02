@@ -69,7 +69,7 @@ A page that runs on the server of the session, such as `http://localhost:3000`.
 
 The page is in a part of Chromium of its own, with its own storage. For another server, all its requests go to a small proxy in the app, on `127.0.0.1` with a random password. The proxy sends what is for a computer's own names (`localhost`, `*.localhost`, `127.*`, `[::1]`, `0.0.0.0`) to the server of the session, and the rest to the web, from this computer. So `localhost` in the page is that server, and never this computer.
 
-A page of another server can't reach programs on this one. The proxy looks up each name of the web itself, and refuses what leads to this computer, also by its address in the network.
+A page of another server can't reach programs on this one. The proxy looks up each name of the web itself, and refuses what leads to this computer, also by its address in the network. Containers and virtual machines on this computer have addresses of their own. Those count as other computers.
 
 On the server it is `GET /port/:port` with `Upgrade: ade-port`. After `101`, every byte goes to that port on `127.0.0.1`, or on `[::1]` when nobody answers there.
 
@@ -92,7 +92,9 @@ What is in the page comes from others.
 
 - It has its own process, a sandbox, no Node, no preload script, and no way to talk to ADE. The app makes it only for an address of the server and with a part of storage that the app itself gave out, whatever the page of ADE asks for.
 - Its storage is in memory and belongs to one session. It ends with the app. Your sign-ins in other browsers are not there.
-- No camera, microphone, screen, place, notifications, clipboard, USB, full screen or other rights. No downloads, no new windows and no dialogs that block. It can't go to `file:`, `app:` or other addresses, also not through a redirect. It can't keep you from leaving.
+- No camera, microphone, screen, place, notifications, USB, full screen or other rights. It can't read the clipboard. No downloads, no new windows, no video in a window of its own, no questions for a folder or a file to save, no printing and no dialogs that block. It can't go to `file:`, `app:` or other addresses, also not through a redirect. It can't keep you from leaving.
+- Programs on the web that ask who you are with a certificate get none.
+- It ends when it writes 10,000 messages or titles in a second, because they would fill the memory of ADE.
 - Its address is plain text. The field always shows where the page is, and the page can't change it to something else.
 - It can't take the cursor from ADE. Once you click into it, keys belong to it, also those of ADE.
 
@@ -100,6 +102,8 @@ What is in the page comes from others.
 
 - A page can send what it has to the web, and ask other computers in your network, as in any browser.
 - A page can look like ADE inside of its own frame.
+- A page can put text into the clipboard, as **Copy** buttons do, also without a click. Look at what you paste into a terminal. Electron has no way to switch this off.
+- A page with a service worker can still open the window of the system for printing.
 - A page on this computer can send requests to other programs on this computer, as in any browser. ADE's own server answers only with its token.
 - The side chat reads the same files as the agent. What it read goes to the same company.
 - ADE can't stop an agent that doesn't ask. Its own settings say what those are.

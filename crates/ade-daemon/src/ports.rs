@@ -75,6 +75,18 @@ impl Ports {
     }
 }
 
+/// A tunnel in the list, as long as this is there.
+struct Place {
+    tunnel: Arc<Tunnel>,
+    app: Arc<App>,
+}
+
+impl Drop for Place {
+    fn drop(&mut self) {
+        self.app.ports.remove(&self.tunnel);
+    }
+}
+
 /// `GET /port/{port}` with `Upgrade: ade-port`. After the answer 101, every byte goes to that port.
 pub async fn open(
     State(app): State<Arc<App>>,
@@ -95,10 +107,17 @@ pub async fn open(
         let text = "this port belongs to ADE itself";
         return Err(Failure(StatusCode::FORBIDDEN, text.to_owned()));
     }
-    // Before the connection to the port, so that a flood can't open more than these.
-    let tunnel = app.ports.add();
-    let Some(near) = connect(port).await else {
-        app.ports.remove(&tunnel);
+    // Before the connection to the port, so that a flood can't open more than these. The place is free
+    // again when the app gives up, which ends this function.
+    let place = Place {
+        tunnel: app.ports.add(),
+        app: Arc::clone(&app),
+    };
+    let near = tokio::select! {
+        near = connect(port) => near,
+        () = place.tunnel.end.cancelled() => None,
+    };
+    let Some(near) = near else {
         let text = format!("nothing answers on port {port}");
         return Err(Failure(StatusCode::BAD_GATEWAY, text));
     };
@@ -108,10 +127,11 @@ pub async fn open(
     let right = line.map(|Extension(line)| line.right());
     let (cut, tasks) = (app.cut_signal(), app.tasks.clone());
     tasks.spawn(async move {
+        let tunnel = &place.tunnel;
         let carry = async {
             // An error means that the app is gone. The port notices it, because `near` closes.
             if let Ok(far) = upgrade.await {
-                let _ = carry(TokioIo::new(far), near, &tunnel).await;
+                let _ = carry(TokioIo::new(far), near, tunnel).await;
             }
         };
         tokio::select! {
@@ -126,7 +146,6 @@ pub async fn open(
             } => {}
             () = carry => {}
         }
-        app.ports.remove(&tunnel);
     });
     Ok((
         StatusCode::SWITCHING_PROTOCOLS,

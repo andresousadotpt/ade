@@ -20,6 +20,9 @@ type Went = Event & { url: string; isMainFrame?: boolean };
 /** The page went somewhere else before this one was there, or the app itself said no. */
 const NO_FAULT = [-3, -20];
 
+/** `about:blank` and the like are no place. The app brings the page back from there. */
+const isHere = (address: string) => "here" in (readPageAddress(address) ?? {});
+
 /** A page that runs on the server of the session. From the mockup 12. */
 export default function Browser({ sessionId }: { sessionId: string }) {
   // A link in the chat begins again, also when it leads to the same page.
@@ -58,7 +61,7 @@ function Page({ sessionId }: { sessionId: string }) {
     if (!page) return;
     setState("loads");
     const went = ({ url, isMainFrame }: Went) => {
-      if (isMainFrame === false) return;
+      if (isMainFrame === false || !isHere(url)) return;
       setAt(url);
       places.set(sessionId, url);
       setOutside(undefined);
@@ -69,7 +72,7 @@ function Page({ sessionId }: { sessionId: string }) {
       "did-navigate": went,
       "did-navigate-in-page": went,
       "did-fail-load": ({ errorCode, isMainFrame, validatedURL }: Gone) => {
-        if (!isMainFrame || NO_FAULT.includes(errorCode)) return;
+        if (!isMainFrame || NO_FAULT.includes(errorCode) || (validatedURL && !isHere(validatedURL))) return;
         if (validatedURL) setAt(validatedURL);
         setState("failed");
       },

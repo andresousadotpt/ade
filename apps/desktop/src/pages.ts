@@ -10,6 +10,15 @@ import type { Way, Ways } from "./ways.ts";
 /** A pass that ends so soon is not used any more. */
 const SOON = 60_000;
 
+/** Chromium asks nobody before it opens these. The names are its own. */
+const NO_FEATURES = "FileSystemAccess,FileSystemAccessLocal";
+/** Everything that a page does, but no `print()`, which opens a window of the system. */
+const SANDBOX = "sandbox allow-downloads allow-forms allow-orientation-lock allow-pointer-lock allow-popups allow-popups-to-escape-sandbox allow-presentation allow-same-origin allow-scripts allow-storage-access-by-user-activation allow-top-navigation";
+/** Messages for the console and titles in a second. A page with more of them would fill the memory of ADE. */
+const MOST_WORDS = 10_000;
+/** Electron tells the page of ADE about these, and it uses none of them. */
+const UNUSED = ["console-message", "page-title-updated", "page-favicon-updated", "update-target-url", "did-change-theme-color"] as const;
+
 /** The id of a session on another server begins with the id of its machine. */
 const machineOf = (sessionId: string) => sessionId.slice(0, Math.max(0, sessionId.indexOf("~")));
 
@@ -29,6 +38,11 @@ export class Pages {
       if (!found) return;
       event.preventDefault();
       answer(found.proxy.user, found.proxy.password);
+    });
+    // Otherwise Electron sends the first one that fits, and a page would know who the user is.
+    app.on("select-client-certificate", (event, _contents, _url, _list, answer) => {
+      event.preventDefault();
+      answer();
     });
   }
 
@@ -117,6 +131,7 @@ export class Pages {
       webviewTag: false,
       plugins: false,
       disableDialogs: true,
+      disableBlinkFeatures: NO_FEATURES,
       navigateOnDragDrop: false,
       spellcheck: false,
       enableWebSQL: false,
@@ -146,6 +161,31 @@ export class Pages {
     // A page must not be able to hold the user by asking whether to leave.
     contents.on("will-prevent-unload", (event) => event.preventDefault());
     contents.on("will-attach-webview", (event) => event.preventDefault());
+    // No event before it says that a page goes to `about:blank`, or tries `about:srcdoc`.
+    let last: string | undefined;
+    const back = () => {
+      if (last !== undefined) void contents.loadURL(last).catch(() => {});
+    };
+    contents.on("did-navigate", (_event, address) => {
+      if (mayShow(address)) last = address;
+      else back();
+    });
+    contents.on("did-fail-load", (_event, _code, _words, address, isMainFrame) => {
+      if (isMainFrame && address.startsWith("about:")) back();
+    });
+    // After this, Electron adds listeners of its own, which send each of these on.
+    setImmediate(() => {
+      if (contents.isDestroyed()) return;
+      for (const name of UNUSED) contents.removeAllListeners(name as "console-message");
+      let [words, since] = [0, 0];
+      const count = () => {
+        const now = Date.now();
+        if (now - since > 1_000) [words, since] = [0, now];
+        if (++words === MOST_WORDS) contents.forcefullyCrashRenderer();
+      };
+      contents.on("console-message", count);
+      contents.on("page-title-updated", count);
+    });
   }
 }
 
@@ -160,6 +200,20 @@ function restrict(part: Session): void {
   part.setCertificateVerifyProc(({ hostname }, answer) => answer(isLoopback(hostname) ? 0 : -3));
   // Also for what no event is there for, such as going back.
   part.webRequest.onBeforeRequest(({ url, resourceType }, answer) => answer({ cancel: resourceType === "mainFrame" && !mayShow(url) }));
+  part.webRequest.onHeadersReceived(({ resourceType, responseHeaders }, answer) => {
+    if (resourceType !== "mainFrame" && resourceType !== "subFrame") return answer({});
+    const headers = { ...responseHeaders };
+    const add = (name: string, value: string) => {
+      const same = Object.keys(headers).filter((other) => other.toLowerCase() === name);
+      const before = same.flatMap((other) => headers[other]!);
+      for (const other of same) delete headers[other];
+      // Ours is the last one, which counts when both say something.
+      headers[name] = [...before, value];
+    };
+    add("content-security-policy", SANDBOX);
+    add("permissions-policy", "picture-in-picture=()");
+    answer({ responseHeaders: headers });
+  });
   // An ordinary browser, without the names and versions of this app.
   part.setUserAgent(part.getUserAgent().replace(/ (?!Mozilla|AppleWebKit|Chrome|Safari)[\w@/.-]+\/[\w.-]+/g, ""));
 }

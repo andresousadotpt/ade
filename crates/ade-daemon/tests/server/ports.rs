@@ -235,3 +235,89 @@ fn a_server_that_stops_should_not_wait_for_a_way() {
     assert!(waits.join().unwrap());
     assert!(server.child.wait().unwrap().success());
 }
+
+/// A program that is busy: it takes no connection any more, and the system doesn't answer for it.
+async fn busy() -> (u16, Vec<tokio::net::TcpStream>, tokio::net::TcpListener) {
+    let socket = tokio::net::TcpSocket::new_v4().unwrap();
+    socket.bind("127.0.0.1:0".parse().unwrap()).unwrap();
+    let listener = socket.listen(0).unwrap();
+    let address = listener.local_addr().unwrap();
+    let mut waits = Vec::new();
+    while let Ok(stream) = tokio::time::timeout(
+        std::time::Duration::from_millis(300),
+        tokio::net::TcpStream::connect(address),
+    )
+    .await
+    {
+        waits.push(stream.unwrap());
+    }
+    (address.port(), waits, listener)
+}
+
+/// Asks for a way, and doesn't wait for the answer.
+fn begin(door: u16, port: u16) -> TcpStream {
+    let mut stream = TcpStream::connect(("127.0.0.1", door)).unwrap();
+    let request = format!(
+        "GET /port/{port} HTTP/1.1\r\nHost: 127.0.0.1\r\nConnection: upgrade\r\nUpgrade: {KIND}\r\nAuthorization: Bearer {TOKEN}\r\n\r\n"
+    );
+    stream.write_all(request.as_bytes()).unwrap();
+    stream
+}
+
+/// How many connections to this port wait for an answer now.
+fn waiting(port: u16) -> usize {
+    let all = std::fs::read_to_string("/proc/net/tcp").unwrap();
+    let to = format!("0100007F:{port:04X}");
+    let waits = |line: &&str| {
+        let mut parts = line.split_whitespace().skip(2);
+        parts.next() == Some(to.as_str()) && parts.next() == Some("02")
+    };
+    all.lines().filter(waits).count()
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn an_app_that_gives_up_should_leave_no_place_behind() {
+    let folder = tempfile::tempdir().unwrap();
+    let server = Server::start(folder.path());
+    let (port, _waits, _listener) = busy().await;
+    let works = program("127.0.0.1", echo);
+    let (_, mut first) = way(server.port, works, TOKEN);
+    says(&mut first, "hello");
+    let gives_up: Vec<_> = (0..63).map(|_| begin(server.port, port)).collect();
+    let end = std::time::Instant::now() + PATIENCE;
+    while waiting(port) < 63 && std::time::Instant::now() < end {
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    drop(gives_up);
+    while waiting(port) > 0 && std::time::Instant::now() < end {
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    assert_eq!(waiting(port), 0);
+    // Only one is open now, so there is room for another one.
+    let (status, mut second) = way(server.port, works, TOKEN);
+    assert_eq!(status, 101);
+    says(&mut second, "hello");
+    first.write_all(b"still here").unwrap();
+    assert!(
+        !is_over(&mut first),
+        "a way that works was ended for ones that are gone"
+    );
+}
+
+#[cfg(target_os = "linux")]
+#[tokio::test]
+async fn a_flood_should_open_no_more_than_there_are_places() {
+    let folder = tempfile::tempdir().unwrap();
+    let server = Server::start(folder.path());
+    let (port, _waits, _listener) = busy().await;
+    let _all: Vec<_> = (0..200).map(|_| begin(server.port, port)).collect();
+    let end = std::time::Instant::now() + std::time::Duration::from_secs(2);
+    let mut most = 0;
+    while std::time::Instant::now() < end {
+        most = most.max(waiting(port));
+        thread::sleep(std::time::Duration::from_millis(20));
+    }
+    // One that has to go can still be there for a moment.
+    assert!(most <= 72, "{most} connections at once");
+}

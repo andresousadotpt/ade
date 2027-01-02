@@ -7,7 +7,7 @@ import { connect } from "node:net";
 import { networkInterfaces } from "node:os";
 import { join } from "node:path";
 import type { ElectronApplication } from "playwright-core";
-import { isThisComputer, PageProxy } from "../src/page-proxy.ts";
+import { isThisComputer, nearSide, PageProxy } from "../src/page-proxy.ts";
 import { built, check, finish, folder, launch, shot, until } from "./harness.ts";
 import { agentsFile, home, Other, project } from "./other-server.ts";
 
@@ -83,11 +83,12 @@ try {
   check("and keeps its password for itself", asked.at(-1)?.headers["proxy-authorization"] === undefined, asked.at(-1)?.headers);
   for (const wrong of ["", "Basic eA==", pass.slice(0, -4), pass.toUpperCase()]) check(`it needs its password, not "${wrong.slice(0, 8)}"`, (await through(`${here}/orders`, { "Proxy-Authorization": wrong })).status === 407);
   const own = Object.values(networkInterfaces()).flat().flatMap((one) => (one && one.family === "IPv4" && !one.internal ? [one.address] : []));
-  const all = await listen(program, "0.0.0.0");
-  open.push(all);
   const before = went.length;
-  for (const address of own.slice(0, 2)) check("an address of this computer is not the web", isThisComputer(address) && (await through(`http://${address}:${all.port}/orders`)).status === 0);
-  check("also not written in another way", (await Promise.all(["[::ffff:127.0.0.1]", "[::ffff:7f00:1]"].map((host) => through(`http://${host}:${all.port}/orders`)))).every(({ status }) => status === 0));
+  for (const address of own.slice(0, 2)) check("an address of this computer is not the web", (await isThisComputer(address)) && (await through(`http://${address}:${site.port}/orders`)).status === 0);
+  // `networkInterfaces` leaves out some, such as a network for containers that rests.
+  for (const address of [...own.slice(0, 2), "127.0.0.1", "::1"]) check("the system itself says which addresses are its own", (await nearSide(address)) === address, [address, await nearSide(address)]);
+  for (const address of ["192.0.2.1", "2001:db8::1", "::ffff:192.0.2.1"]) check(`${address} is another computer`, !(await isThisComputer(address)) && (await nearSide(address)) !== address);
+  check("also not written in another way", (await Promise.all(["[::ffff:127.0.0.1]", "[::ffff:7f00:1]"].map((host) => through(`http://${host}:${site.port}/orders`)))).every(({ status }) => status === 0));
   check("none of them went to the server either", went.length === before, went);
   for (const host of ["127.0.0.1", "127.1", "0x7f.0.0.1", "app.localhost", "localhost."]) check(`${host} is the server of the session`, (await through(`http://${host}:${site.port}/orders`)).text.includes("July"));
 
@@ -274,10 +275,8 @@ try {
   check("the password of the way stays out of it", !asked.some(({ headers }) => headers["proxy-authorization"] !== undefined || /Basic/.test(headers.authorization ?? "")));
   const owner = await app.evaluate(({ webContents }) => webContents.getAllWebContents().find((one) => one.getType() === "webview")!.session.resolveProxy("http://localhost:1/"));
   check("everything goes through the way", /^PROXY 127\.0\.0\.1:\d+$/.test(owner), owner);
-  if (own[0] !== undefined) {
-    const seen = asked.length;
-    check("a page there can't reach this computer", (await view(`fetch("http://${own[0]}:${all.port}/orders", { mode: "no-cors" }).then(() => "worked", () => "no")`)) === "no" && asked.length === seen);
-  }
+  const seen = asked.length;
+  check("a page there can't reach this computer", (await view(`fetch("http://[::ffff:127.0.0.1]:${site.port}/orders", { mode: "no-cors" }).then(() => "worked", () => "no")`)) === "no" && asked.length === seen);
   // Both are on this computer in the test, so only a server that is gone tells which way the page took.
   await hetzner.stop();
   await view("location.reload(); 0");

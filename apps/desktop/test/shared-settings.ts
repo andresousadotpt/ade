@@ -141,7 +141,7 @@ try {
   await write("app/text-size", "small");
   await until("the other value is here", async () => (await here("app/text-size"))?.content === "small", 30_000);
   await openSettings("computer");
-  check("nothing is synced before the user says so", (await textOf(page, setting("sync"))).includes("0 of 5 synced") && (await page.evaluate(() => localStorage.getItem("ade:text-size"))) === null);
+  check("nothing is synced before the user says so", (await textOf(page, setting("sync"))).includes("0 of 6 synced") && (await page.evaluate(() => localStorage.getItem("ade:text-size"))) === null);
   await shot(page, "5-this-computer");
   await page.click(id("sync-choose"));
   const one = (name: string) => `${id("sync-one")}[data-name="${name}"]`;
@@ -157,7 +157,7 @@ try {
   await until("a change on the other one comes here", async () => (await textOf(page, setting("notifications"))).includes("On"), 30_000);
   await page.click(id("rail-servers"));
   await page.click(id("servers-shared"));
-  await until("the page Shared settings counts them too", async () => (await textOf(page, setting("kept-here"))).includes("1 of 5 synced"));
+  await until("the page Shared settings counts them too", async () => (await textOf(page, setting("kept-here"))).includes("1 of 6 synced"));
 
   // Two changes at the same time
   network.late(3_000);

@@ -258,7 +258,8 @@ impl State {
         others.filter(counts).collect()
     }
 
-    fn came_through(&self) -> BTreeMap<String, BTreeSet<String>> {
+    /// For each machine: those who would never have come in without it, as this computer sees it.
+    pub(super) fn came_through(&self) -> BTreeMap<String, BTreeSet<String>> {
         self.log
             .came_through(&self.me.id, |machine| self.believes(machine))
     }

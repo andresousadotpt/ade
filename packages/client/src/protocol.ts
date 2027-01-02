@@ -556,6 +556,8 @@ export type Machine = {
   missing: number | null;
   /** The names of the settings in these, at most 100. */
   behind?: string[] | null;
+  /** The computers without which it would never have come into the group. */
+  through?: string[];
   problem: string | null;
   /** It runs no agents, and only controls other computers. */
   client?: boolean;

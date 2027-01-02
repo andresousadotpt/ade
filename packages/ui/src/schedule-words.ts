@@ -30,7 +30,8 @@ export const appsWords = ({ apps }: Setup): string => (apps === null ? "All apps
 export const endWords = (at: number | null): string => (at === null ? "Never" : new Date(at).toLocaleDateString("en-GB", { day: "numeric", month: "long", year: "numeric" }));
 
 const WEEK = "0,1,2,3,4";
-const sorted = (days: readonly number[]) => [...new Set(days)].sort((a, b) => a - b);
+/** Another server can say a day that no week has. */
+const sorted = (days: readonly number[]) => [...new Set(days)].filter((day) => DAYS[day] !== undefined).sort((a, b) => a - b);
 /** In the list: "weekdays", "daily", "Mondays", "every 2 hours". */
 export function shortTimes(when: Times): string {
   if (when.kind === "hours") return when.every === 1 ? "every hour" : `every ${when.every} hours`;
@@ -107,4 +108,5 @@ export function weekWords({ week: { runs, quiet, ms } }: Scheduled): string {
   return `${many(runs, "run")} in the last 7 days.${calm} ${runs === 1 ? "It" : "They"} worked for ${took(ms)}${runs === 1 ? "" : " in total"}.`;
 }
 export const limitWords = ({ minutes, dayRuns, dayMinutes }: Pick<Scheduled, "minutes" | "dayRuns" | "dayMinutes">): string =>
-  `A run may take ${many(minutes, "minute")}. At most ${many(dayRuns, "run")} and ${many(dayMinutes, "minute")} of work in a day. It pauses by itself after 3 runs in a row that failed or needed you.`;
+  `A run may take ${many(minutes, "minute")}. At most ${many(dayRuns, "run")} and ${many(dayMinutes, "minute")} of work in a day.`;
+export const PAUSES_ITSELF = "It pauses by itself after 3 runs in a row that failed or needed you.";

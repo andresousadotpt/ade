@@ -2,7 +2,7 @@ import { readSchedules, type Agent, type Scheduled, type Session, type Shared, t
 import { describe, expect, it } from "vitest";
 import { codeHostOf } from "../src/backup-names.ts";
 import { behindOf, oldRulesWords } from "../src/behind-words.ts";
-import { activeOf, appsOf, changedIn, firstFit, isDone, movedSchedule, onlyHere, secretsOf, readCutOffs, readKnown, stepsLeft, stepsOf, usedAgents, type CutOff } from "../src/cut-off-words.ts";
+import { activeOf, appsOf, changedIn, firstFit, isDone, movedSchedule, onlyHere, secretsOf, isTrusted, keptSchedules, mergedCutOff, moreAgents, moreApps, readCutOff, readKnown, taskWords, stepsLeft, stepsOf, usedAgents, type CutOff } from "../src/cut-off-words.ts";
 import { couldWords } from "../src/server-links.ts";
 
 // What follows when a computer goes, as docs/removing.md says it.
@@ -10,7 +10,7 @@ import { couldWords } from "../src/server-links.ts";
 const setup = { name: "Fix CI", server: { machine: "h", name: "hetzner-1" }, project: { name: "acme-api", path: "/work/acme-api", machine: "h", roots: ["1"], inside: "" }, agent: { id: "a", name: "Agent" }, options: { model: "b" }, model: "B", worktree: true, permission: "edits", text: "Look at CI", apps: null, variables: ["TOKEN"] } as const;
 const schedule = { id: "s1", name: "New failures", setup, when: { kind: "hours", every: 2, minute: 0 }, zone: "Europe/Lisbon", missed: "skip", commands: [{ command: "pnpm test", names: ["TOKEN"] }], minutes: 30, dayRuns: 12, dayMinutes: 120, ends: 9, agent: "a", paused: null, next: 5, last: null, working: false, week: { runs: 1, quiet: 1, ms: 1 } } as unknown as Scheduled;
 const schedulesIn = (value: unknown) => readSchedules({ checkedAt: null, now: 0, schedules: value }).schedules;
-const list: CutOff = { id: "k", name: "hetzner-1", at: 1, tailscale: false, links: 0, agents: [], apps: [], secrets: [], unnamed: 0, schedules: [], lost: { sessions: 0, files: 0 }, done: [] };
+const list: CutOff = { id: "k", me: "here", name: "hetzner-1", at: 1, tailscale: false, links: 0, agents: [], apps: [], more: 0, secrets: [], unnamed: 0, schedules: [], leftOut: 0, lost: { sessions: 0, files: 0 }, done: [] };
 const joined = (names: string[]) => names.join(", ");
 
 describe("a schedule that goes to another server", () => {
@@ -22,11 +22,11 @@ describe("a schedule that goes to another server", () => {
   });
   it("brings no rights from a lost one", () => {
     const moved = movedSchedule(schedule, true);
-    expect([moved.commands, moved.setup.permission]).toEqual([[], "ask"]);
+    expect([moved.commands, moved.setup.permission, moved.setup.apps]).toEqual([[], "ask", []]);
   });
   it("goes to a server that has all of it, and not to this computer when there is another", () => {
     const servers = ["", "h", "m"].map((key) => ({ key }));
-    const fits = (...all: [string, string[]][]) => new Map(all);
+    const fits = (...all: [string, string[]][]) => new Map(all.map(([key, missing]) => [key, { missing, folder: null, agent: null }]));
     expect(firstFit(servers, fits(["", []], ["h", ["no agent"]], ["m", []]))).toBe("m");
     expect(firstFit(servers, fits(["", []], ["h", ["no agent"]]))).toBe("");
     expect(firstFit(servers, fits(["h", ["no agent"]]))).toBeNull();
@@ -61,8 +61,37 @@ describe("what to cut off", () => {
     const key = ["made", "up"].join("-");
     const app = (id: string, place: object, ...accounts: object[]) => ({ id, name: id, place, accounts }) as unknown as ToolApp;
     const apps = appsOf([app("web", { url: `https://mcp.example.com/mcp?key=${key}#${key}` }, { how: "token", name: "work" }), app("program", { command: "npx" }, { how: "token", name: null }), app("open", { url: "https://open.example.com" }, { how: "none", name: null })]);
-    expect(apps).toEqual([{ id: "web", name: "web", url: "https://mcp.example.com/mcp", accounts: ["work"] }, { id: "program", name: "program", url: null, accounts: [""] }]);
+    expect(apps).toEqual([{ id: "web", name: "web", url: "https://mcp.example.com", accounts: ["work"] }, { id: "program", name: "program", url: null, accounts: [""] }]);
     expect(JSON.stringify(apps)).not.toContain(key);
+    // An address of the Marketplace is public.
+    const url = "https://mcp.example.com/mcp";
+    expect(appsOf([app("web", { url }, { how: "token", name: "work" }), app("odd", { url: "no address" }, { how: "token", name: null })], (one) => one === url).map((one) => one.url)).toEqual([url, null]);
+  });
+  it("has room for a list, whatever a server says", () => {
+    const long = "x".repeat(1_000_000);
+    const agents = Array.from({ length: 40 }, (_, i) => ({ id: `a${i}`, name: long, icon: long, last: { how: "answered" } })) as unknown as Agent[];
+    const apps = Array.from({ length: 40 }, (_, i) => ({ id: `p${i}`, name: long, place: { command: "npx" }, accounts: Array.from({ length: 40 }, () => ({ how: "token", name: long })) })) as unknown as ToolApp[];
+    expect([moreAgents(agents), moreApps(apps), moreAgents(undefined)]).toEqual([10, 10, 0]);
+    expect(JSON.stringify([usedAgents(agents), appsOf(apps)]).length).toBeLessThan(60_000);
+    // A very long schedule doesn't push out the others, and the list says that one is missing.
+    const kept = keptSchedules([{ ...schedule, id: "long", name: long }, schedule]);
+    expect([kept.leftOut, kept.schedules.map(({ id, commands, setup: { apps: own } }) => [id, commands, own])]).toEqual([1, [["s1", [], []]]]);
+    expect(stepsOf({ ...list, more: 10 }, joined).map(({ name }) => name)).toEqual(["Stop trusting it", "10 more agents and apps"]);
+  });
+  it("is made again while the computer is trusted, and keeps what was done", () => {
+    const github = { id: "g", name: "GitHub", url: null, accounts: ["work"] };
+    const before: CutOff = { ...list, links: 2, apps: [github], secrets: ["A"], done: ["agent a"], schedules: [schedule] };
+    const now: CutOff = { ...list, at: 2, apps: [{ ...github, accounts: ["home"] }, { ...github, id: "s", name: "Sentry" }], secrets: ["B"] };
+    expect(mergedCutOff(before, now)).toEqual({ ...now, links: 2, secrets: ["B", "A"], done: ["agent a"] });
+  });
+  it("doesn't say that it is done when this computer was the one that left", () => {
+    const shared = (me: string, ...ids: string[]) => ({ me, machines: ids.map((id) => ({ id })) }) as unknown as Shared;
+    expect([isTrusted(list, undefined), isTrusted(list, shared("here", "here", "k")), isTrusted(list, shared("here", "here")), isTrusted(list, shared("new", "new"))]).toEqual([true, true, false, undefined]);
+    const [trust] = stepsOf(list, joined);
+    expect([isDone(trust!, list, undefined), isDone(trust!, { ...list, done: ["trust"] }, undefined)]).toEqual([false, true]);
+  });
+  it("says how much of a task is not in the line", () => {
+    expect([taskWords("\n Look at CI \n\n\nand say\nwhat is new"), taskWords("Look"), taskWords(" \n")]).toEqual([{ first: "Look at CI", more: "and 2 more lines" }, { first: "Look", more: "" }, { first: "It has no task", more: "" }]);
   });
   it("keeps the name of a secret, and nothing of a plain value", () => {
     const variable = (name: string, kind: string, value: string | null) => ({ id: name, name, kind, value, project: null }) as unknown as Variable;
@@ -74,13 +103,14 @@ describe("what to cut off", () => {
   });
   it("comes back as it was saved, whatever somebody wrote there", () => {
     const full: CutOff = { ...list, tailscale: true, links: 2, agents: [{ id: "a", name: "Agent", icon: null }], apps: [{ id: "g", name: "GitHub", url: null, accounts: ["work"] }], secrets: ["A"], unnamed: 1, schedules: [schedule], lost: { sessions: 1, files: 2 }, done: ["agent a"] };
-    expect(readCutOffs(JSON.stringify([full]), schedulesIn)).toEqual([full]);
-    for (const odd of [null, "", "{", "3", "{}", '"x"', '[1,null,{},{"id":3},{"id":""}]']) expect(readCutOffs(odd, schedulesIn), String(odd)).toEqual([]);
-    const [half] = readCutOffs(JSON.stringify([{ id: "k", links: -1, agents: [{ id: 3 }], apps: "x", secrets: ["A", 1], schedules: [{ name: "x" }], lost: [], done: {}, tailscale: "yes" }]), schedulesIn);
-    expect(half).toEqual({ ...list, name: "A computer", at: 0 });
-    const known = { h: { schedules: [schedule], apps: [], secrets: [{ id: "1", name: "TOKEN" }] }, x: 3, y: { schedules: "no", apps: [{}], secrets: [{ id: 1 }] } };
-    expect([...readKnown(JSON.stringify(known), schedulesIn)]).toEqual([["h", known.h], ["y", { schedules: [], apps: [], secrets: [] }]]);
-    expect(readKnown("[1]", schedulesIn).size).toBe(0);
+    expect(readCutOff(JSON.stringify(full), schedulesIn)).toEqual(full);
+    for (const odd of [null, "", "{", "3", "{}", '"x"', "null", "[]", '{"id":3}', '{"id":""}']) expect(readCutOff(odd, schedulesIn), String(odd)).toBeUndefined();
+    const half = readCutOff(JSON.stringify({ id: "k", links: -1, agents: [{ id: 3 }], apps: "x", secrets: ["A", 1], schedules: [{ name: "x" }], lost: [], done: {}, tailscale: "yes" }), schedulesIn);
+    expect(half).toEqual({ ...list, me: "", name: "A computer", at: 0 });
+    const known = { schedules: [schedule], leftOut: 1, apps: [], more: 2, secrets: [{ id: "1", name: "TOKEN" }] };
+    expect(readKnown(JSON.stringify(known), schedulesIn)).toEqual(known);
+    expect(readKnown('{"schedules":"no","apps":[{}],"secrets":[{"id":1}],"more":-1}', schedulesIn)).toEqual({ schedules: [], leftOut: 0, apps: [], more: 0, secrets: [] });
+    for (const odd of ["[1]", "3", null]) expect(readKnown(odd, schedulesIn)).toBeUndefined();
   });
 });
 

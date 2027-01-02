@@ -138,13 +138,20 @@ const KEEP: Partial<Record<Level, string>> = { none: "Don't allow", read: "Keep 
 export function Yes({ wants, from, to, servers, done }: { wants: WaitingAccess; from: Server; to: Server; servers: Server[]; done: () => Promise<void> }) {
   const [problem, setProblem] = useState("");
   const [busy, setBusy] = useState(false);
-  const [cutting, setCutting] = useState(false);
+  /** The one that was clicked. The question can change below it. */
+  const [cutting, setCutting] = useState<Server>();
   // One that only controls others can ask for it, too.
   const by = [...servers, ...clientsOf(servers, client.shared())].find(({ id }) => id === wants.by);
+  const shared = client.shared();
+  const own = wants.by === shared?.me;
+  const where = by ? serverName(by) : "a computer that is not in the list";
+  // Another server says here who asked. It could name one that it wants to be rid of, so this computer looks at its own copy.
+  const copy = shared?.items?.find(({ item }) => item === `access/${to.id}/${wants.from}`);
+  const isKnown = to.key === "" || [copy, ...(copy?.others ?? [])].some((one) => one?.by === wants.by);
   const ready = to.state === "ready";
   const box = useRef<HTMLElement>(null);
   // It can turn into another question at any moment.
-  const counts = useClickGuard(box, "button", JSON.stringify([wants.from, wants.by, wants.level, wants.projects, wants.now]), true);
+  const counts = useClickGuard(box, "button", JSON.stringify([wants.from, wants.by, wants.level, wants.projects, wants.now, isKnown]), true);
   const answer = (access: Access) => (event: MouseEvent) => {
     if (!counts(event.nativeEvent)) return;
     setBusy(true);
@@ -152,24 +159,22 @@ export function Yes({ wants, from, to, servers, done }: { wants: WaitingAccess; 
     client.at(to.key).setLink(to.id!, wants.from, access).then(done, (error: unknown) => setProblem(words(error))).finally(() => setBusy(false));
   };
   const [name, there] = [serverName(from), serverName(to)];
-  const own = wants.by === client.shared()?.me;
-  const where = by ? serverName(by) : "a computer that is not in the list";
   return (
     <section ref={box} className="link-yes" data-testid="link-yes">
       <h3>Give {name} more access?</h3>
-      <p className="form-note">This change was made on {own ? "this computer" : where}{!own && <>, key <span className="code-order">{keyWords(wants.by)}</span></>}</p>
+      <p className="form-note">{isKnown ? "This change was made on " : `${there} says that this change was made on `}{own ? "this computer" : where}{!own && <>, key <span className="code-order">{keyWords(wants.by)}</span></>}{!isKnown && ". This computer doesn't know of it"}</p>
       <ul className="facts">
         <li className={wants.level === "full" || wants.level === "auto" ? "bad" : "warn"}><Icon name="alert" /><span>{couldWords(wants, name, there)}</span></li>
         <li><Icon name="link" /><span><b>{ruleName(wants.level)}</b>, {projectWords(wants).replace(/^All/, "all")}. {wants.now.level === "none" ? "Now it may do nothing." : `Until you say yes: ${ruleName(wants.now.level)}, ${projectWords(wants.now).replace(/^All/, "all")}.`} Key of {name}: <span className="code-order">{keyWords(wants.from)}</span></span></li>
-        {!own && <li><Icon name="shield" /><span>If you didn't make this change, {where} may be hacked.</span></li>}
+        {(!own || !isKnown) && <li><Icon name="shield" /><span>If you didn't make this change, {isKnown ? where : "one of your computers"} may be hacked.</span></li>}
       </ul>
       <p className="form-note error" role="alert">{problem}</p>
       <div>
-        {by && !own && by.id !== to.id && <button type="button" className="quiet-button apart" data-testid="link-yes-cut" disabled={busy} onClick={(event) => { if (counts(event.nativeEvent)) setCutting(true); }}>Cut off {where}</button>}
+        {by && isKnown && !own && by.id !== to.id && <button type="button" className="quiet-button apart" data-testid="link-yes-cut" disabled={busy} onClick={(event) => { if (counts(event.nativeEvent)) setCutting(by); }}>Cut off {where}</button>}
         <button type="button" className="secondary" data-testid="link-yes-sure" disabled={!ready || busy} onClick={answer({ level: wants.level, projects: wants.projects })}>Allow</button>
         <button type="button" className="primary" data-testid="link-yes-no" disabled={!ready || busy} onClick={answer(wants.now)}>{KEEP[wants.now.level] ?? "Keep it as it is"}</button>
       </div>
-      {cutting && by && <RemoveServer server={by} servers={servers} lost close={() => setCutting(false)} />}
+      {cutting && <RemoveServer server={cutting} servers={servers} lost close={() => setCutting(undefined)} />}
     </section>
   );
 }

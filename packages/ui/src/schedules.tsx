@@ -8,7 +8,7 @@ import { Dialog } from "./dialog.tsx";
 import { Icon } from "./icons.tsx";
 import { moveFocus, shown, words } from "./page.tsx";
 import { ScheduleDialog } from "./schedule-dialog.tsx";
-import { aboutRun, appsWords, endWords, foldRuns, headWords, limitWords, many, markOf, momentWords, needsYou, nextWords, RESULTS, shortTimes, spanWords, weekWords, type Line } from "./schedule-words.ts";
+import { aboutRun, appsWords, endWords, foldRuns, headWords, limitWords, many, markOf, momentWords, needsYou, nextWords, PAUSES_ITSELF, RESULTS, shortTimes, spanWords, weekWords, type Line } from "./schedule-words.ts";
 import { isClient, serverName, span, STATES } from "./server-words.ts";
 import { useRuns, useSchedules, type Answer, type At } from "./use-schedules.ts";
 import "./settings.css";
@@ -210,7 +210,7 @@ function Detail({ at: { server, one }, waits, edit, load, close }: { at: At; wai
           </ul>
         )}
       </div>
-      <footer className="schedule-limits">{limitWords(one)}{one.missed === "once" ? " After missed times it runs once." : ""}</footer>
+      <footer className="schedule-limits">{limitWords(one)} {PAUSES_ITSELF}{one.missed === "once" ? " After missed times it runs once." : ""}</footer>
       {allowing && <AllowDialog one={one} run={allowing} close={() => setAllowing(undefined)} allow={() => at.allowInSchedule(one.id, allowing.id).then(load)} />}
     </section>
   );

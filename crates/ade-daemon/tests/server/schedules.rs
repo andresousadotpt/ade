@@ -458,7 +458,12 @@ async fn three_bad_runs_in_a_row_should_pause_it() {
         (&one["paused"], &one["next"]),
         (&Value::Null, &json!(MONDAY + 10 * HOUR))
     );
-    timed.act(&id, "pause", json!({ "paused": true }));
+    // Of two apps that pause it at once, only one did it.
+    let pause = |paused: bool| {
+        let answer = timed.act(&id, "pause", json!({ "paused": paused }));
+        answer.body.contains("\"changed\":true")
+    };
+    assert_eq!([false, true, true].map(pause), [false, true, false]);
     timed.set(10 * HOUR);
     let one = timed.one(&id);
     assert_eq!(

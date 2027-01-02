@@ -119,7 +119,7 @@ The history keeps the last 500 lines of a schedule. Deleting a schedule deletes 
 | `GET /schedules` | `{checkedAt, now, schedules: Scheduled[]}`. The timer looked at the clock last at `checkedAt`, and `null` means that it has nothing to do |
 | `POST /schedules` | `{id: string \| null, schedule: Schedule}` saves it. `{id}`. Wrong input, or something missing on this server, is `400` with `{error}` |
 | `POST /schedules/next` | `{when, zone}`. `{next: number[]}`, the next 3 times |
-| `POST /schedules/:id/pause` | `{paused: boolean}` |
+| `POST /schedules/:id/pause` | `{paused: boolean}`. `{ok: true, changed: boolean}`: `changed` is false when it was so already |
 | `POST /schedules/:id/run` | `{ok: true}`. `409` when one still works |
 | `POST /schedules/:id/allow` | `{run: number}`. Puts the command of this run into the list |
 | `POST /schedules/:id/remove` | `{ok: true}`. Stops a run that works |

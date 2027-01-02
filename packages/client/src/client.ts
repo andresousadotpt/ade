@@ -108,6 +108,11 @@ export class MoreCommits extends Error {
     this.more = more;
   }
 }
+/** The server read it and said no. After every other error, nobody knows whether it was done. */
+export const wasRefused = (error: unknown): boolean => {
+  const { status } = error as { status?: unknown };
+  return typeof status === "number" && status >= 400 && status < 500;
+};
 /** An error with a word for the app, such as `certificate`. Its message can be shown. */
 export class CodeError extends Error {
   readonly code: string;
@@ -965,7 +970,8 @@ export class AdeClient {
   /** Gives its id. */
   saveSchedule = async (id: string | null, schedule: Schedule): Promise<string> => (await this.#post<{ id: string }>("/schedules", { id, schedule })).id;
   nextTimes = async (when: Times, zone: string): Promise<number[]> => readNext((await this.#post<{ next: unknown }>("/schedules/next", { when, zone })).next);
-  pauseSchedule = (id: string, paused: boolean): Promise<unknown> => this.#post(`/schedules/${encodeURIComponent(id)}/pause`, { paused });
+  /** `changed`: it was not so before. An older server doesn't say it. */
+  pauseSchedule = (id: string, paused: boolean): Promise<{ changed?: boolean }> => this.#post(`/schedules/${encodeURIComponent(id)}/pause`, { paused });
   runNow = (id: string): Promise<unknown> => this.#post(`/schedules/${encodeURIComponent(id)}/run`);
   /** What ended this run may happen without asking from now on. */
   allowInSchedule = (id: string, run: number): Promise<unknown> => this.#post(`/schedules/${encodeURIComponent(id)}/allow`, { run });
@@ -1310,7 +1316,7 @@ export class AdeClient {
   async #answer<T>(response: Response): Promise<T> {
     const body = (await response.json().catch(() => ({}))) as T & { error?: string; code?: unknown; browser?: unknown; server?: unknown; printed?: unknown };
     const problem = body.error || `The server answered with an error (${response.status})`;
-    if (!response.ok) throw typeof body.code === "string" ? new CodeError(problem, body.code, body) : new Error(problem);
+    if (!response.ok) throw Object.assign(typeof body.code === "string" ? new CodeError(problem, body.code, body) : new Error(problem), { status: response.status });
     return body;
   }
 

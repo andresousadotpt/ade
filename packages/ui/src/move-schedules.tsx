@@ -1,34 +1,49 @@
-import type { Scheduled, Server } from "@ade/client";
+import { wasRefused, type Schedule, type Scheduled, type Server } from "@ade/client";
 import { useEffect, useRef, useState, type ReactNode } from "react";
 import { AgentIcon } from "./agent-icon.tsx";
+import { nameWithKey } from "./backup-names.ts";
 import { client, useServers } from "./core.ts";
-import { firstFit, movedSchedule, type Fits } from "./cut-off-words.ts";
+import { firstFit, movedSchedule, taskWords, type Fit, type Fits } from "./cut-off-words.ts";
 import { Dialog } from "./dialog.tsx";
 import { Icon } from "./icons.tsx";
 import { Menu } from "./menu.tsx";
 import { shown, words } from "./page.tsx";
-import { many, timesWords } from "./schedule-words.ts";
-import { isClient, serverName } from "./server-words.ts";
+import { limitWords, many, timesWords } from "./schedule-words.ts";
+import { isClient } from "./server-words.ts";
 
 // Takes the schedules of a computer that goes to other servers, from the mockups 30 and 36. Everything that one may do
 // stands in its row, because its text and its commands come from the old server. docs/removing.md is the contract.
 
 const HERE = Intl.DateTimeFormat().resolvedOptions().timeZone;
 
-/** What each server lacks for each schedule. */
+/** What each server has and lacks for each schedule. Each is asked once. */
 function useFits(schedules: readonly Scheduled[], servers: readonly Server[], lost: boolean): ReadonlyMap<string, Fits> {
   const [all, setAll] = useState<ReadonlyMap<string, Fits>>(new Map());
-  const keys = servers.map(({ key }) => key).join("\n");
-  const ids = schedules.map(({ id }) => id).join("\n");
+  const asked = useRef(new Set<string>());
+  const on = useRef(true);
   useEffect(() => {
-    let on = true;
-    const put = (id: string, key: string, missing: string[]) => { if (on) setAll((now) => new Map(now).set(id, new Map(now.get(id)).set(key, missing))); };
-    for (const one of schedules) for (const { key } of servers) {
-      client.at(key).checkSetup(movedSchedule(one, lost).setup).then(({ missing }) => put(one.id, key, missing.map((gap) => gap.words)), (error: unknown) => put(one.id, key, [words(error)]));
+    on.current = true;
+    return () => void (on.current = false);
+  }, []);
+  const pairs = schedules.flatMap((one) => servers.map(({ key }) => ({ one, key, pair: `${key} ${one.id}` })));
+  useEffect(() => {
+    const put = (id: string, key: string, fit: Fit) => { if (on.current) setAll((now) => new Map(now).set(id, new Map(now.get(id)).set(key, fit))); };
+    for (const { one, key, pair } of pairs) {
+      if (asked.current.has(pair)) continue;
+      asked.current.add(pair);
+      client.at(key).checkSetup(movedSchedule(one, lost).setup).then(
+        ({ missing, folder, agent }) => put(one.id, key, { missing: missing.map((gap) => gap.words), folder, agent }),
+        (error: unknown) => put(one.id, key, { missing: [words(error)], folder: null, agent: null }));
     }
-    return () => void (on = false);
-  }, [keys, ids]);
+  }, [pairs.map(({ pair }) => pair).join("\n")]);
   return all;
+}
+
+/** A schedule that was sent to another server, and nobody knows whether it arrived. `before`: what was there already. */
+type Sent = { key: string; before: ReadonlySet<string> };
+async function hasArrived({ key, before }: Sent, { name, setup }: Schedule): Promise<boolean> {
+  const { schedules } = await client.at(key).schedules();
+  return schedules.some((one) => !before.has(one.id) && one.name === name && one.setup.text === setup.text);
 }
 
 export function MoveSchedules({ from, schedules, lost, more, first = false, left, done, close }: {
@@ -40,7 +55,7 @@ export function MoveSchedules({ from, schedules, lost, more, first = false, left
   more?: ReactNode;
   /** Something has to be done before, so nothing can be moved yet. */
   first?: boolean;
-  /** These are on another server, or paused, or the user leaves them. */
+  /** Called after each one: these are on another server, or paused, or the user leaves them. */
   left: (ids: string[]) => void;
   /** None is left. */
   done: () => void;
@@ -62,58 +77,93 @@ export function MoveSchedules({ from, schedules, lost, more, first = false, left
   };
   const gapsOf = (id: string): string[] => {
     const target = targetOf(id);
-    return target === null ? [] : (fitsOf(id).get(target) ?? []);
+    return target === null ? [] : (fitsOf(id).get(target)?.missing ?? []);
   };
   const going = schedules.filter(({ id }) => targetOf(id) !== null);
   const name = shown(from.name);
+  /** Two servers can have the same name. */
+  const nameOf = (server: Server | undefined) => (server ? shown(nameWithKey(server.id ?? "", server.name, servers)) : "the other server");
 
-  const moveOne = async (one: Scheduled, target: string) => {
+  /** Those that this dialog stopped, or may have. */
+  const stopped = useRef(new Set<string>());
+  const sent = useRef(new Map<string, Sent>());
+  /** So that it never runs twice. Another app can have moved it while this dialog was open. */
+  const stopOld = async (one: Scheduled) => {
     const old = client.at(from.key);
-    // Never both at once. When the other one doesn't take it, this one goes on.
-    if (!lost) await old.pauseSchedule(one.id, true);
+    if (!stopped.current.has(one.id)) {
+      const elsewhere = new Error(`${shown(one.name)} was not moved. It is paused on ${name} by now, or gone from there. Somebody can have moved it already. To go on without it, choose "Don't move"`);
+      const now = (await old.schedules()).schedules.find(({ id }) => id === one.id);
+      if (!now || now.paused !== null) throw elsewhere;
+      stopped.current.add(one.id);
+      try {
+        if ((await old.pauseSchedule(one.id, true)).changed !== false) return;
+      } catch (error) {
+        throw new Error(`${shown(one.name)} was not moved. ${words(error)}. It may be paused on ${name} now`);
+      }
+      stopped.current.delete(one.id);
+      throw elsewhere;
+    }
+    await old.pauseSchedule(one.id, true);
+  };
+  const moveOne = async (one: Scheduled, target: string) => {
+    const moved = movedSchedule(one, lost);
+    const earlier = sent.current.get(one.id);
+    if (earlier && await hasArrived(earlier, moved)) return;
+    const before = new Set((await client.at(target).schedules()).schedules.map(({ id }) => id));
+    if (!lost) await stopOld(one);
     try {
-      await client.at(target).saveSchedule(null, movedSchedule(one, lost));
+      await client.at(target).saveSchedule(null, moved);
     } catch (error) {
-      const back = lost || await old.pauseSchedule(one.id, false).then(() => true, () => false);
-      throw new Error(`${shown(one.name)} could not be moved. ${words(error)}${back ? "" : `. It is paused on ${name}`}`);
+      if (wasRefused(error)) {
+        // It is not there, so the old one goes on.
+        const back = lost || await client.at(from.key).pauseSchedule(one.id, false).then(() => stopped.current.delete(one.id), () => false);
+        throw new Error(`${shown(one.name)} could not be moved. ${words(error)}${back ? "" : `. It is paused on ${name}`}`);
+      }
+      const now: Sent = { key: target, before };
+      sent.current.set(one.id, now);
+      if (await hasArrived(now, moved).catch(() => false)) return;
+      throw new Error(`Nobody knows whether ${shown(one.name)} arrived on ${nameOf(servers.find(({ key }) => key === target))}. ${words(error)}.${lost ? "" : ` It stays paused on ${name}, so that it never runs twice.`} Move looks again`);
     }
   };
-  const run = (what: "move" | "pause", work: (one: Scheduled) => Promise<unknown>) => {
+  /** `work` says whether this one is done with. */
+  const run = (what: "move" | "pause", work: (one: Scheduled) => Promise<boolean>) => {
     setBusy(what);
     setProblem("");
     void (async () => {
-      const ready: string[] = [];
+      let rest = 0;
       try {
         for (const one of schedules) {
-          await work(one);
-          ready.push(one.id);
+          // At once: the app can end in the middle.
+          if (await work(one)) left([one.id]);
+          else rest++;
         }
-        left(ready);
-        done();
+        if (rest === 0) return done();
       } catch (error) {
-        left(ready);
         setProblem(words(error));
-        setBusy(undefined);
       }
+      setBusy(undefined);
     })();
   };
   const move = () => run("move", async (one) => {
     const target = targetOf(one.id);
     if (target !== null) await moveOne(one, target);
+    // Nobody else has it any more, so it stays in the list until the user says that it can go.
+    else if (lost) return chosen.get(one.id) === null;
     // The user wants it to end with that server, and a retired one would go on with it.
-    else if (!lost) await client.at(from.key).pauseSchedule(one.id, true);
+    else await client.at(from.key).pauseSchedule(one.id, true);
+    return true;
   });
-  const stop = () => (lost ? (left(schedules.map(({ id }) => id)), done()) : run("pause", (one) => client.at(from.key).pauseSchedule(one.id, true)));
+  const stop = () => (lost ? (left(schedules.map(({ id }) => id)), done()) : run("pause", async (one) => (await client.at(from.key).pauseSchedule(one.id, true), true)));
   const both = schedules.length === 1 ? "it" : schedules.length === 2 ? "both" : "all";
   return (
     <Dialog name="move-schedules" title="Move its schedules" about={`${many(schedules.length, "schedule")} ${lost ? "ran" : schedules.length === 1 ? "runs" : "run"} on ${name}`} close={() => { if (!busy) close(); }}>
       <ul className="import-rows move-rows" data-testid="move-rows">
-        {schedules.map((one) => <MoveRow key={one.id} one={one} servers={servers} lost={lost} target={targetOf(one.id)} gaps={gapsOf(one.id)} none={servers.length === 0 ? undefined : noneWords(fitsOf(one.id), servers)} disabled={busy !== undefined} pick={(key) => setChosen(new Map(chosen).set(one.id, key))} />)}
+        {schedules.map((one) => <MoveRow key={one.id} one={one} servers={servers} nameOf={nameOf} lost={lost} target={targetOf(one.id)} fit={fitsOf(one.id).get(targetOf(one.id) ?? "none")} none={servers.length === 0 ? undefined : noneWords(fitsOf(one.id), servers, nameOf)} disabled={busy !== undefined} pick={(key) => setChosen(new Map(chosen).set(one.id, key))} />)}
       </ul>
       <ul className="facts">
         {lost ? <li className="warn"><Icon name="alert" /><span>If {name} is still running somewhere, it may run these, too.</span></li>
           : <li><Icon name="pause" /><span>On {name} they are paused first, so that none runs twice, and those that you don't move, too. Their history stays there.</span></li>}
-        {lost && <li><Icon name="shield" /><span>No rights come along, because {name} could have changed them: no commands without asking, and no edits without asking. You can add them under Edit.</span></li>}
+        {lost && <li><Icon name="shield" /><span>No rights come along, because {name} could have changed them: no apps, no commands without asking, and no edits without asking. You can add them under Edit.</span></li>}
         {servers.length === 0 && <li className="warn"><Icon name="alert" /><span>No other server is connected.</span></li>}
         {more}
       </ul>
@@ -128,16 +178,22 @@ export function MoveSchedules({ from, schedules, lost, more, first = false, left
   );
 }
 
-/** Why no server can take it, of the first one that could be asked. */
-function noneWords(fits: Fits, servers: readonly Server[]): string | undefined {
-  if (servers.some(({ key }) => fits.get(key) === undefined || fits.get(key)!.length === 0)) return undefined;
-  const [first] = servers;
-  return `No other server has everything for it. ${serverName(first)}: ${fits.get(first!.key)!.join(". ")}`;
+type NameOf = (server: Server | undefined) => string;
+/** Why no server can take it, of the one that lacks the least. */
+function noneWords(fits: Fits, servers: readonly Server[], nameOf: NameOf): string | undefined {
+  const [first] = servers.map((server) => ({ server, missing: fits.get(server.key)?.missing ?? [] })).sort((a, b) => a.missing.length - b.missing.length);
+  return first && first.missing.length > 0 ? `No other server has everything for it. ${nameOf(first.server)}: ${first.missing.join(". ")}` : undefined;
 }
 
-function MoveRow({ one, servers, lost, target, gaps, none, disabled, pick }: { one: Scheduled; servers: readonly Server[]; lost: boolean; target: string | null; gaps: string[]; none: string | undefined; disabled: boolean; pick: (key: string | null) => void }) {
+/** The apps by their names, because what their tools may do is on the page of each app. */
+const appWords = ({ apps }: Scheduled["setup"]): string => (apps === null ? "all apps of the project there" : apps.map(({ app, account }) => `${shown(app)}${account ? ` (${shown(account)})` : ""}`).join(", "));
+
+function MoveRow({ one, servers, nameOf, lost, target, fit, none, disabled, pick }: { one: Scheduled; servers: readonly Server[]; nameOf: NameOf; lost: boolean; target: string | null; /** What the chosen one says. */ fit: Fit | undefined; none: string | undefined; disabled: boolean; pick: (key: string | null) => void }) {
   const { setup, commands } = one;
   const server = servers.find(({ key }) => key === target);
+  const gaps = fit?.missing ?? [];
+  const task = taskWords(setup.text);
+  const agent = server && client.server(server.key)?.agents()?.find(({ id }) => id === fit?.agent);
   return (
     <li data-testid="move-row" data-name={one.name}>
       <AgentIcon name={setup.agent.name} icon={undefined} />
@@ -145,17 +201,20 @@ function MoveRow({ one, servers, lost, target, gaps, none, disabled, pick }: { o
         <p className="cut">{shown(one.name)}</p>
         <small>{timesWords(one.when, one.zone, HERE)}, {shown(setup.agent.name)} in {shown(setup.project.name)}</small>
         <details>
-          <summary className="cut" data-testid="move-see">{shown(setup.text).trim().split("\n")[0] || "It has no task"}</summary>
+          <summary data-testid="move-see"><span className="cut">{shown(task.first)}</span>{task.more && <span className="move-more"> {task.more}</span>}</summary>
           <p className="move-text" data-testid="move-text" tabIndex={0} role="group" aria-label="The task">{shown(setup.text)}</p>
         </details>
+        {fit?.folder && <small data-testid="move-where">There: {agent ? shown(agent.name) : shown(fit.agent ?? setup.agent.name)} in <code className="code-order">{shown(fit.folder)}</code></small>}
+        <small data-testid="move-limits">{limitWords(one)}</small>
+        {!lost && setup.apps?.length !== 0 && <small data-testid="move-apps">Uses {appWords(setup)}</small>}
         {!lost && setup.permission === "edits" && <small data-testid="move-edits">Edits files in its copy without asking</small>}
         {!lost && commands.length > 0 && <small data-testid="move-commands">Runs without asking: {commands.map(({ command, names }) => <code key={JSON.stringify([command, names])} className="code-order">{shown(command)}{names.length > 0 && ` with ${names.map(shown).join(", ")}`}</code>)}</small>}
         {(gaps.length > 0 || (target === null && none)) && <small className="warning" data-testid="move-gaps">{gaps.length > 0 ? shown(gaps.join(". ")) : shown(none!)}</small>}
       </div>
-      <Menu testId="move-to" label={`Where ${shown(one.name)} goes`} className="secondary" disabled={disabled} end button={<span className="cut">{server ? serverName(server) : "Don't move"}</span>}>
+      <Menu testId="move-to" label={`Where ${shown(one.name)} goes`} className="secondary" disabled={disabled} end button={<span className="cut">{server ? nameOf(server) : "Don't move"}</span>}>
         {(close) => (
           <div role="menu" aria-label="Servers" className="menu-items">
-            {[...servers.map(({ key, name }) => ({ key: key as string | null, name: shown(name) })), { key: null, name: "Don't move" }].map(({ key, name }) => (
+            {[...servers.map((one) => ({ key: one.key as string | null, name: nameOf(one) })), { key: null, name: "Don't move" }].map(({ key, name }) => (
               <button key={String(key)} type="button" role="menuitemradio" aria-checked={key === target} data-testid="move-choice" data-name={name} onClick={() => { close(); pick(key); }}><span>{name}</span>{key === target && <Icon name="check" />}</button>
             ))}
           </div>

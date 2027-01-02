@@ -29,6 +29,7 @@ mod phones;
 mod problems;
 mod push;
 mod questions;
+mod removing_attacks;
 mod role;
 mod role_attacks;
 mod role_attacks_again;

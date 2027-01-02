@@ -80,13 +80,14 @@ try {
     const setup = { name, server: null, project: where, agent: { id: "pretend", name: "Agent at home" }, options: {}, model: null, worktree: true, permission: "edits", text, apps: null, variables: [] };
     await other.ask("POST", "/schedules", { id: null, schedule: { name, setup, when: { kind: "hours", every: 2, minute: 0 }, zone: "Europe/Lisbon", missed: "skip", commands: [{ command: "pnpm test", names: [] }], minutes: 30, dayRuns: 12, dayMinutes: 120, ends: null } });
   };
+  const keptKeys = (begins: string) => page.evaluate((start) => Object.keys(localStorage).filter((key) => key.startsWith(start)).length, begins);
   const planned = async (other: Other) => (await other.ask<{ schedules: Scheduled[] }>("GET", "/schedules")).schedules;
   await hetzner.ask("POST", "/sessions", { agent: "pretend", folder: alone, text: "Say hello" });
   await plan(hetzner, "New failures on main", join(folder, "hetzner-1-work", "acme-api"), "Look at the newest failures\nand say what is new");
   await plan(hetzner, "Look at storefront", alone, "Look at the shop");
   await plan(lab, "Click through checkout", join(folder, "homelab-work", "acme-api"), "Click through the checkout");
   await lab.ask("POST", "/variables", { variables: [{ name: "STAGING_KEY", value: ["made", "up", "key"].join("-"), kind: "secret", project: null, environment: "development" }] });
-  await until("the app knows what runs on the one that gets lost", async () => page.evaluate(() => ["Click through checkout", "STAGING_KEY"].every((known) => (localStorage.getItem("ade:last-known") ?? "").includes(known))));
+  await until("the app knows what runs on the one that gets lost", async () => page.evaluate(() => ["Click through checkout", "STAGING_KEY"].every((known) => Object.entries(localStorage).some(([key, text]) => key.startsWith("ade:last-known/") && text.includes(known)))));
   const keys = new Map((await shared()).machines.map(({ id, name }) => [name, id]));
 
   // Retire one
@@ -105,7 +106,7 @@ try {
   await until("it finds a server that has everything", async () => (await textOf(page, `${row("New failures on main")} ${id("move-to")}`)) === "mac-mini" || (await textOf(page, `${row("New failures on main")} ${id("move-to")}`)) === "homelab");
   await until("and says when none has", async () => (await textOf(page, `${row("Look at storefront")} ${id("move-gaps")}`)).startsWith("No other server has everything for it"));
   const first = await textOf(page, row("New failures on main"));
-  check("a row says all that a schedule may do", first.includes("Edits files in its copy without asking") && first.includes("Runs without asking: pnpm test") && first.includes("and say what is new"), first);
+  check("a row says all that a schedule may do", first.includes("Edits files in its copy without asking") && first.includes("Runs without asking: pnpm test") && first.includes("and say what is new") && first.includes("and 1 more line") && first.includes("Uses all apps of the project there") && first.includes("A run may take 30 minutes. At most 12 runs") && first.includes("There: Agent of "), first);
   await page.click(`${row("New failures on main")} ${id("move-to")}`);
   await page.click(named("move-choice", "mac-mini"));
   await shot(page, "3-move");
@@ -123,7 +124,7 @@ try {
   await shot(page, "4-retire");
   await page.click(id("remove-server-sure"));
   await until("it is gone", async () => (await count(page, named("server", "hetzner-1"))) === 0 && !(await shared()).machines.some(({ name }) => name === "hetzner-1"));
-  check("and the app forgets what it knew of it", !(await page.evaluate(() => localStorage.getItem("ade:last-known") ?? "")).includes("storefront"));
+  check("and the app forgets what it knew of it", !(await page.evaluate(() => Object.entries(localStorage).filter(([key]) => key.startsWith("ade:last-known/")).join())).includes("storefront"));
 
   // Lose another one
   await lab.stop();
@@ -174,7 +175,7 @@ try {
   await page.click(`${id("cut-off-schedules")}:not([disabled])`);
   await until("its schedule can go to the last one", async () => (await textOf(page, `${row("Click through checkout")} ${id("move-to")}`)) === "mac-mini" && !(await page.locator(id("move-now")).isDisabled()));
   const lost = await textOf(page, id("move-schedules"));
-  check("it says that no rights come along", lost.includes("No rights come along") && lost.includes("it may run these, too") && !lost.includes("pnpm test"), lost);
+  check("it says that no rights come along", lost.includes("No rights come along") && lost.includes("no apps") && !lost.includes("Uses all apps") && lost.includes("it may run these, too") && !lost.includes("pnpm test"), lost);
   await shot(page, "10-move-lost");
   await page.click(id("move-now"));
   await page.locator(id("cut-off-later")).waitFor();
@@ -182,8 +183,8 @@ try {
   check("it runs there now, and asks for everything", safe?.setup.permission === "ask" && safe.commands.length === 0 && safe.setup.text === "Click through the checkout", safe);
   await page.click(`${id("cut-off-step")}[data-kind="variables"] ${id("cut-off-done")}`);
   await page.click(id("cut-off-finish"));
-  await until("nothing of it is left", async () => (await count(page, id("cut-off-open"))) === 0 && (await page.evaluate(() => localStorage.getItem("ade:cut-offs"))) === null);
-  check("and nothing of it is known any more", (await page.evaluate(() => Object.keys(JSON.parse(localStorage.getItem("ade:last-known") ?? "{}")).length)) === 1);
+  await until("nothing of it is left", async () => (await count(page, id("cut-off-open"))) === 0 && (await keptKeys("ade:cut-off/")) === 0);
+  check("and nothing of it is known any more", (await keptKeys("ade:last-known/")) === 1);
   check("no errors on the page", errors.length === 0, errors);
 } catch (error) {
   check("the run reached its end", false, error instanceof Error ? error.stack : error);

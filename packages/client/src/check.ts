@@ -94,7 +94,8 @@ const run = shape({
   id: number, planned: number, byHand: flag, state: oneOf("working", "nothing_new", "news", "needs_you", "failed", "skipped", "missed"), ms: nullOr(number), session: nullOr(text), note: text, count: number,
   wanted: nullOr(allowed),
 });
-const days = shape({ kind: oneOf("days"), days: listOf(number), at: text });
+const day = (value: unknown): boolean => Number.isInteger(value) && (value as number) >= 0 && (value as number) <= 6;
+const days = shape({ kind: oneOf("days"), days: listOf(day), at: text });
 const hours = shape({ kind: oneOf("hours"), every: number, minute: number });
 const schedule = shape({
   id: text, name: text, setup: shape(plainSetup), when: (value) => days(value) || hours(value), zone: text, missed: oneOf("skip", "once"), commands: listOf(allowed), minutes: number, dayRuns: number, dayMinutes: number,
@@ -155,7 +156,7 @@ const variable = shape({
 const use = shape({ at: number, sessionId: text, agent: text, command: text, names: listOf(text), exitCode: nullOr(number) });
 export const readVariables = checked<Variables>("its variables", shape({ variables: distinct(variable), projects: listOf(project), broken: listOf(text), uses: listOf(use), programs: text }));
 
-const machine = shape({ id: text, name: text, addresses: listOf(text), lastSeen: nullOr(number), lastChange: nullOr(number), missing: nullOr(number), problem: nullOr(text), control: flag, client: maybe(flag), host: maybe(text), recipient: maybe(text), behind: optional(nullOr(listOf(text))) });
+const machine = shape({ id: text, name: text, addresses: listOf(text), lastSeen: nullOr(number), lastChange: nullOr(number), missing: nullOr(number), problem: nullOr(text), control: flag, client: maybe(flag), host: maybe(text), recipient: maybe(text), behind: optional(nullOr(listOf(text))), through: optional(listOf(text)) });
 const linkProjects = nullOr(distinct(shape({ id: text, name: text })));
 export const readShared = checked<Shared>("its group", shape({ me: text, machines: distinct(machine), door: nullOr(number), removedBy: nullOr(text), variables: optional(listOf(shape({ id: text, machine: text, at: number }))), removed: optional(distinct(shape({ id: text, name: text, at: number }))), items: optional(listOf(shape({ item: text, by: text, at: number, others: listOf(shape({ by: text, at: number })) }))), waiting: optional(listOf(shape({ from: text, level: text, projects: linkProjects, now: shape({ level: text, projects: linkProjects }), by: text }))) }));
 export const readLinks = checked<Links>("its links", shape({ links: listOf(shape({ from: text, level: text, projects: linkProjects, lastUsed: nullOr(number), commands: listOf(shape({ project: text, command: text, folder: text })) })), projects: distinct(shape({ id: text, name: text })) }));

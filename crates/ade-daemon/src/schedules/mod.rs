@@ -887,9 +887,13 @@ async fn set_paused(
         let Some(schedule) = read_one(conn, &id)? else {
             return Ok(Err(gone()));
         };
+        let sql = "SELECT paused IS NOT NULL FROM schedules WHERE id = ?1";
+        let before: bool = conn.query_row(sql, [&id], |row| row.get(0))?;
+        // Two apps can move it at once. Only the one that stopped it goes on.
+        let changed = before != paused;
         if paused {
             pause(conn, &id, Paused::You)?;
-            return Ok(Ok(()));
+            return Ok(Ok(changed));
         }
         if schedule.ends.is_some_and(|ends| ends <= now) {
             return Ok(Err(bad(
@@ -902,12 +906,12 @@ async fn set_paused(
              WHERE id = ?1 AND paused IS NOT NULL",
             params![id, next],
         )?;
-        Ok(Ok(()))
+        Ok(Ok(changed))
     });
-    done.await??;
+    let changed = done.await??;
     app.schedules.soon.notify_one();
     app.shared.changed();
-    Ok(Json(json!({ "ok": true })))
+    Ok(Json(json!({ "ok": true, "changed": changed })))
 }
 
 async fn run_now(

@@ -58,10 +58,15 @@
 .cut-off li > .app-icon { flex: none; width: 16px; height: 16px; border-radius: 4px; }
 .cut-off li > .app-icon svg, .setting-icon > .app-icon svg { width: 11px; height: 11px; }
 .setting-icon > .app-icon { width: 16px; height: 16px; border-radius: 4px; }
+.dialog:has(.move-rows) { width: 560px; }
 .import-rows.move-rows li { align-items: start; padding: 10px 12px; }
 .move-rows li > :first-child { flex: none; margin-top: 2px; }
 .move-about details { margin-top: 2px; font-size: 12.5px; line-height: 18px; }
-.move-about summary { color: var(--dim); cursor: pointer; }
+.move-about summary { display: flex; gap: 0.35em; color: var(--dim); cursor: pointer; }
+.move-about summary::before { content: ""; flex: none; width: 5px; height: 5px; margin: 6px 4px 0 1px; border: solid; border-width: 0 1.5px 1.5px 0; transform: rotate(-45deg); }
+.move-about details[open] summary::before { transform: rotate(45deg); }
+.move-more { flex: none; }
+.move-about small .code-order { display: inline; }
 .move-about summary:hover { color: var(--text); }
 .move-rows li .move-text { max-height: 140px; margin: 6px 0; padding: 8px 10px; overflow-y: auto; border-radius: 8px; background: var(--background); white-space: pre-wrap; user-select: text; }
 .move-about code { display: block; font: 12px/18px var(--mono); color: var(--text); white-space: pre-wrap; overflow-wrap: anywhere; }

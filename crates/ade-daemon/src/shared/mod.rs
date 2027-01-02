@@ -803,7 +803,10 @@ impl Shared {
             }
         }
         let state = self.state().await?;
+        let came_through = state.came_through();
         let machine = |id: &String| {
+            let through = came_through.iter().filter(|(_, all)| all.contains(id));
+            let through: Vec<_> = through.map(|(by, _)| by).collect();
             let (name, addresses) = state.card(id);
             let peer = state.peers.get(id);
             let own = *id == state.me.id;
@@ -826,7 +829,8 @@ impl Shared {
                     .map(|last| state.log.count_missing(last)),
                 "behind": peer
                     .and_then(|peer| peer.last.as_ref())
-                    .map(|last| behind(&state.log, last)),
+                    .map(|last| behind(&state.log, last, id)),
+                "through": through,
                 "problem": split.or(peer.and_then(|peer| peer.problem)),
             })
         };
@@ -874,11 +878,14 @@ impl Shared {
 
 /// How many items the app hears of that another machine hasn't got.
 const MOST_BEHIND: usize = 100;
-fn behind<'a>(log: &'a Log, last: &Numbers) -> Vec<&'a str> {
-    log.missing_items(last)
-        .into_iter()
-        .take(MOST_BEHIND)
-        .collect()
+/// What opens that machine up comes first. Otherwise another one could push it out with settings that
+/// it made up.
+fn behind<'a>(log: &'a Log, last: &Numbers, machine: &str) -> Vec<&'a str> {
+    let own = format!("{ACCESS}{machine}/");
+    let mut missing: Vec<_> = log.missing_items(last).into_iter().collect();
+    missing.sort_by_key(|item| !item.starts_with(&own));
+    missing.truncate(MOST_BEHIND);
+    missing
 }
 
 const GONE: &str = "This computer is not in the group any more";

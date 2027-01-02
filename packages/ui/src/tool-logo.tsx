@@ -34,6 +34,12 @@ function wantMarket(): void {
   market = [];
   client.home.marketApps().then(({ apps }) => { find = entryFinder((market = apps)); changed(); }, () => { market = undefined; });
 }
+/** Whether the Marketplace has this address. Then everybody knows it, and no key is in it. */
+export async function publicAddresses(): Promise<(url: string) => boolean> {
+  const { apps } = await client.home.marketApps();
+  const entry = entryFinder(apps);
+  return (url) => entry({ url }) !== undefined;
+}
 function want(key: string): void {
   wantMarket();
   if (known.has(key)) return;

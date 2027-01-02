@@ -1,5 +1,5 @@
 export * from "./protocol.ts";
-export { AdeClient, CodeError, MoreCommits, serverOf, SessionView, VariablesExist, type ClientOptions, type FullText, type Link, type PromptOptions, type PromptResult, type WaitingList } from "./client.ts";
+export { AdeClient, CodeError, MoreCommits, serverOf, SessionView, VariablesExist, wasRefused, type ClientOptions, type FullText, type Link, type PromptOptions, type PromptResult, type WaitingList } from "./client.ts";
 export { NotLetIn, SignedOut } from "./connection.ts";
 export { Fleet, type FleetOptions, type KnownServer, type Server, type ServerState } from "./fleet.ts";
 export { IndexedDbCache, type Cache, type CachedRows } from "./cache.ts";

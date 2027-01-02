@@ -1,45 +1,63 @@
 import { readSchedules, type Scheduled } from "@ade/client";
 import { useSyncExternalStore } from "react";
 import { client } from "./core.ts";
-import { appsOf, NOTHING_KNOWN, readCutOffs, readKnown, secretsOf, type CutOff, type LastKnown } from "./cut-off-words.ts";
+import { appsOf, keptSchedules, moreApps, NOTHING_KNOWN, readCutOff, readKnown, secretsOf, type CutOff, type LastKnown } from "./cut-off-words.ts";
+import { publicAddresses } from "./tool-logo.tsx";
 
 // Keeps what each other server said last, because nobody can ask one that is lost, and the lists of what to cut off.
 // docs/removing.md is the contract.
 
-const KNOWN = "ade:last-known";
-const LISTS = "ade:cut-offs";
+/** Each server and each list has a place of its own, so what one of them says can't stop the others from being saved. */
+const KNOWN = "ade:last-known/";
+const LIST = "ade:cut-off/";
 const schedulesIn = (value: unknown): Scheduled[] => readSchedules({ checkedAt: null, now: 0, schedules: value }).schedules;
 
-/** A hacked server could fill the room of all settings of this app. */
-const MOST_OF_ONE = 200_000;
-const MOST = 1_000_000;
+/** For all servers together. Somebody can make up as many as they like. */
+const MOST_KNOWN = 1_500_000;
 
 /** Without room, the app knows it until it closes. */
-function keep(key: string, value: unknown): void {
+function keep(key: string, text: string): boolean {
   try {
-    if (JSON.stringify(value).length > MOST) throw new Error("This is too much to keep");
-    if (Array.isArray(value) ? value.length === 0 : Object.keys(value as object).length === 0) localStorage.removeItem(key);
-    else localStorage.setItem(key, JSON.stringify(value));
+    if (localStorage.getItem(key) !== text) localStorage.setItem(key, text);
+    return true;
   } catch (error) {
     console.warn(key, error);
+    return false;
   }
+}
+function saved<T>(begins: string, read: (text: string | null) => T | undefined): Map<string, T> {
+  const all = new Map<string, T>();
+  const keys = Array.from({ length: localStorage.length }, (_, i) => localStorage.key(i)).filter((key) => key?.startsWith(begins)) as string[];
+  for (const key of keys) {
+    const one = read(localStorage.getItem(key));
+    if (one) all.set(key.slice(begins.length), one);
+    else localStorage.removeItem(key);
+  }
+  return all;
 }
 
 // What each server said
 
-let known = readKnown(localStorage.getItem(KNOWN), schedulesIn);
-export const lastKnown = (key: string): LastKnown => known.get(key) ?? NOTHING_KNOWN;
-function learn(key: string, part: Partial<LastKnown>): void {
-  const before = lastKnown(key);
-  const next = { ...before, ...part };
-  // A run changes it again and again, and nobody needs to know here how the last one went.
-  const text = JSON.stringify(next);
-  if (text === JSON.stringify(before)) return;
-  if (text.length > MOST_OF_ONE) return console.warn(KNOWN, "This server says too much to keep");
-  known = new Map(known).set(key, next);
-  keep(KNOWN, Object.fromEntries(known));
+const known = saved(KNOWN, (text) => readKnown(text, schedulesIn));
+/** Undefined: it never said anything to this app. */
+export const knownOf = (key: string): LastKnown | undefined => known.get(key);
+export const lastKnown = (key: string): LastKnown => knownOf(key) ?? NOTHING_KNOWN;
+/** The smallest first. One that says a lot, or a hundred that somebody made up, then leave no room only for themselves. */
+function saveKnown(): void {
+  const all = [...known].map(([key, one]) => ({ key, text: JSON.stringify(one) })).sort((a, b) => a.text.length - b.text.length);
+  let room = MOST_KNOWN;
+  for (const { key, text } of all) {
+    room -= text.length;
+    if (room < 0 || !keep(KNOWN + key, text)) localStorage.removeItem(KNOWN + key);
+  }
 }
-const still = (one: Scheduled): Scheduled => ({ ...one, last: null, working: false, next: null, week: { runs: 0, quiet: 0, ms: 0 } });
+function learn(key: string, part: Partial<LastKnown>): void {
+  const before = known.get(key);
+  const next = { ...NOTHING_KNOWN, ...before, ...part };
+  if (before && JSON.stringify(next) === JSON.stringify(before)) return;
+  known.set(key, next);
+  saveKnown();
+}
 
 export function startKnowing(): void {
   const stops = new Map<string, () => void>();
@@ -55,17 +73,21 @@ export function startKnowing(): void {
       const from = client.at(key);
       // An older server has none of this. What came from a server that is gone by now is not for anybody.
       const take = (part: Partial<LastKnown>) => { if (client.server(key) === from) learn(key, part); };
-      const schedules = () => void from.schedules().then(({ schedules }) => take({ schedules: schedules.map(still) }), () => {});
-      const apps = () => void from.toolApps().then(({ apps }) => take({ apps: appsOf(apps) }), () => {});
+      const schedules = () => void from.schedules().then(({ schedules }) => take(keptSchedules(schedules)), () => {});
+      const apps = () => void from.toolApps().then(async ({ apps }) => {
+        const isPublic = apps.length === 0 ? undefined : await publicAddresses().catch(() => undefined);
+        take({ apps: appsOf(apps, isPublic), more: moreApps(apps) });
+      }).catch(() => {});
       const secrets = () => void from.variables().then(({ variables }) => take({ secrets: secretsOf(variables) }), () => {});
       for (const read of [schedules, apps, secrets]) read();
       const ends = [from.onShared(schedules), from.onTools(apps), from.onVariables(secrets)];
       stops.set(key, () => ends.forEach((end) => end()));
     }
-    const gone = [...known.keys()].filter((key) => client.server(key) === undefined);
-    if (gone.length === 0) return;
-    known = new Map([...known].filter(([key]) => !gone.includes(key)));
-    keep(KNOWN, Object.fromEntries(known));
+    for (const key of known.keys()) {
+      if (client.server(key) !== undefined) continue;
+      known.delete(key);
+      localStorage.removeItem(KNOWN + key);
+    }
   };
   look();
   client.subscribeServers(look);
@@ -73,19 +95,30 @@ export function startKnowing(): void {
 
 // The lists
 
-let lists = readCutOffs(localStorage.getItem(LISTS), schedulesIn);
+/** `isSaved`: it is there after the app starts again. */
+type Kept = CutOff & { isSaved: boolean };
+let lists: readonly Kept[] = [...saved(LIST, (text) => readCutOff(text, schedulesIn)).values()].map((one) => ({ ...one, isSaved: true })).sort((a, b) => a.at - b.at);
 const listeners = new Set<() => void>();
-function saveLists(next: CutOff[]): void {
+function put(next: readonly Kept[]): void {
   lists = next;
-  keep(LISTS, lists);
   for (const listener of listeners) listener();
 }
 const subscribe = (listener: () => void) => {
   listeners.add(listener);
   return () => void listeners.delete(listener);
 };
-export const useCutOffs = (): readonly CutOff[] => useSyncExternalStore(subscribe, () => lists);
+export const useCutOffs = (): readonly Kept[] => useSyncExternalStore(subscribe, () => lists);
 export const cutOffOf = (id: string): CutOff | undefined => lists.find((one) => one.id === id);
-export const putCutOff = (list: CutOff): void => saveLists([...lists.filter(({ id }) => id !== list.id), list]);
-export const changeCutOff = (id: string, part: Partial<CutOff>): void => saveLists(lists.map((one) => (one.id === id ? { ...one, ...part } : one)));
-export const endCutOff = (id: string): void => saveLists(lists.filter((one) => one.id !== id));
+export function putCutOff(list: CutOff): void {
+  const isSaved = keep(LIST + list.id, JSON.stringify({ ...list, isSaved: undefined }));
+  const next = { ...list, isSaved };
+  put(cutOffOf(list.id) ? lists.map((one) => (one.id === list.id ? next : one)) : [...lists, next]);
+}
+export function changeCutOff(id: string, part: Partial<CutOff>): void {
+  const before = cutOffOf(id);
+  if (before) putCutOff({ ...before, ...part });
+}
+export function endCutOff(id: string): void {
+  localStorage.removeItem(LIST + id);
+  put(lists.filter((one) => one.id !== id));
+}

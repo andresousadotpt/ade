@@ -50,14 +50,23 @@ function look(): Place | undefined {
 export function ReplyToThis() {
   const [place, setPlace] = useState<Place>();
   const button = useRef<HTMLButtonElement>(null);
+  const shown = useRef<Place>(undefined);
+  /** React would also draw again for a place that is the same. */
+  const show = (next: Place | undefined) => {
+    const now = shown.current;
+    if (now === next || (now && next && now.field === next.field && now.text === next.text && now.left === next.left && now.top === next.top)) return;
+    shown.current = next;
+    setPlace(next);
+  };
   useEffect(() => {
     let selects = false;
     let frame = 0;
     const again = () => {
+      // The chat scrolls with each new line, and most of the time nothing is selected.
+      if (!shown.current && (getSelection()?.isCollapsed ?? true)) return;
       frame ||= requestAnimationFrame(() => {
         frame = 0;
-        const next = selects ? undefined : look();
-        setPlace((now) => (now && next && now.field === next.field && now.text === next.text && now.left === next.left && now.top === next.top ? now : next));
+        show(selects ? undefined : look());
       });
     };
     const down = (event: PointerEvent) => {
@@ -88,7 +97,7 @@ export function ReplyToThis() {
   if (!place) return null;
   const reply = () => {
     getSelection()?.removeAllRanges();
-    setPlace(undefined);
+    show(undefined);
     addText(place.field, `${asQuote(place.text)}\n\n`);
   };
   return (

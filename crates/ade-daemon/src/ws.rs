@@ -25,7 +25,7 @@ use tokio::time::Instant;
 use tokio_util::sync::DropGuard;
 use tokio_util::task::TaskTracker;
 
-use crate::agents::{Command, Reply, lock};
+use crate::agents::{Command, Reply, Then, lock};
 use crate::comments::{self, Comment};
 use crate::copies::Place;
 use crate::http;
@@ -122,6 +122,10 @@ enum FromApp {
     },
     Stop {
         session_id: String,
+    },
+    AfterLimit {
+        session_id: String,
+        then: Then,
     },
     Retry {
         session_id: String,
@@ -805,6 +809,7 @@ async fn read_loop(
             | FromApp::SetOption { session_id, .. }
             | FromApp::Stop { session_id }
             | FromApp::Retry { session_id }
+            | FromApp::AfterLimit { session_id, .. }
             | FromApp::WaitingRemove { session_id, .. }
             | FromApp::WaitingNow { session_id, .. }
             | FromApp::WaitingResume { session_id }
@@ -865,6 +870,11 @@ async fn read_loop(
                     received,
                     reply,
                 });
+                None
+            }
+            FromApp::AfterLimit { session_id, then } => {
+                let command = |reply| Command::AfterLimit { then, reply };
+                ask_agent(app, tasks, session_id, command);
                 None
             }
             FromApp::WaitingRemove { session_id, id } => {

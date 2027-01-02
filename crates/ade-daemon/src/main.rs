@@ -3,6 +3,7 @@
 
 mod about;
 mod acp;
+mod after_limit;
 mod agents;
 mod backup;
 mod branch;
@@ -562,6 +563,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
         let agents = Arc::clone(&app.agents);
         app.tasks.spawn(project_commands::clean_up_rest(agents));
     }
+    app.tasks.spawn(after_limit::run(Arc::clone(&app), apart));
 
     let mut ready = serde_json::json!({ "ready": true, "port": port });
     if let Some(made) = made.filter(|_| !args.service) {

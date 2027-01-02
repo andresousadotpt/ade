@@ -25,7 +25,7 @@ export type Shell = {
   /** Opens the app of Tailscale. Only on a Mac. */
   openTailscale: () => Promise<boolean>;
   setTextSize: (size: "small" | "normal" | "large") => void;
-  notify: (notice: { sessionId: string; title: string; state: "approval" | "question" | "value" | "command" | "proposal" | "done" | "left" }) => void;
+  notify: (notice: { sessionId: string; title: string; state: "approval" | "question" | "value" | "command" | "proposal" | "done" | "left" | "limit" }) => void;
   onOpenSession: (listener: (sessionId: string) => void) => void;
 };
 declare global {

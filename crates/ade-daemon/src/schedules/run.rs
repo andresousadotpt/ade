@@ -203,7 +203,7 @@ async fn read(app: &App, num: i64) -> Result<Option<Begins>> {
         let is_over = schedule.ends.is_some_and(|ends| now >= ends);
         let reached = match by_hand {
             true => None,
-            false => limits.reached(conn, now_ms())?,
+            false => limits.reached(conn, now_ms())?.map(|full| full.words),
         };
         let skipped = match by_hand {
             true => None,

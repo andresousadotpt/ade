@@ -10,6 +10,7 @@ use std::sync::{Arc, Mutex, MutexGuard, OnceLock, PoisonError, RwLock};
 use std::time::{Duration, Instant};
 
 use anyhow::{Context, Result, anyhow, bail};
+use serde::Deserialize;
 use tokio::sync::{Notify, OwnedSemaphorePermit, Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 use tokio_util::task::TaskTracker;
@@ -48,6 +49,21 @@ const END_TIME: Duration = Duration::from_secs(15);
 const MAX_TITLE: usize = 80;
 pub const MAX_ICON: u64 = 64 * 1024;
 pub const FULL: &str = "4 agents are already working. Stop one, or wait until one is done";
+
+/// What a session does that a limit has ended.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum Then {
+    /// It goes on when the limit ends.
+    Wait,
+    /// It goes on at once.
+    Now,
+    /// It does not go on by itself.
+    Rest,
+    /// The limit has ended. Only from ADE itself, and only for a session that waits for that.
+    #[serde(skip)]
+    Ended { start: tokio::time::Instant },
+}
 
 /// What an app asks of a session.
 pub enum Command {
@@ -104,6 +120,11 @@ pub enum Command {
     GoOn {
         cut: Cut,
         start: tokio::time::Instant,
+        reply: Reply,
+    },
+    /// A limit ended the last turn.
+    AfterLimit {
+        then: Then,
         reply: Reply,
     },
     Stop,

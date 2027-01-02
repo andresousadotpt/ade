@@ -21,7 +21,7 @@ use std::time::{Duration, Instant, SystemTime, UNIX_EPOCH};
 
 use anyhow::{Context, Result, anyhow, bail};
 use rusqlite::{Connection, OptionalExtension, params};
-use tokio::sync::{oneshot, watch};
+use tokio::sync::{Notify, oneshot, watch};
 
 use crate::agents::lock;
 use crate::backup;
@@ -30,7 +30,7 @@ use crate::git;
 use crate::log;
 use crate::model::{
     AgentCommand, AskState, Begun, ChangeCounts, CommandState, Compaction, Environment, Event,
-    EventBody, Exposed, Helper, Image, Level, Linked, OfSchedule, Permission, ProposalState,
+    EventBody, Exposed, Helper, Image, Level, Limit, Linked, OfSchedule, Permission, ProposalState,
     QuestionState, Queue, Reply, Row, RowBody, Said, SecretState, SentCode, Session, Status, Step,
     ToolState, Turn, Waiting,
 };
@@ -55,9 +55,11 @@ const CHUNK_EVENTS: i64 = 500;
 const CHUNK_BYTES: usize = 256 * 1024;
 const MAX_IDLE_READERS: usize = 4;
 /// A turn in which nothing happened for so long doesn't go on after a restart.
-const TOO_OLD: i64 = 7 * 24 * 60 * 60 * 1000;
+pub const TOO_OLD: i64 = 7 * 24 * 60 * 60 * 1000;
 /// A turn that was cut off so soon after it went on counts as one more in a row.
 const SOON: i64 = 5 * 60 * 1000;
+/// So often in a row ADE goes on by itself with a session that is soon cut off again.
+pub const MOST_TRIES: u32 = 2;
 /// The longest event that is made by joining pieces of text.
 const MAX_JOINED: usize = 64 * 1024;
 
@@ -89,7 +91,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     side       INTEGER,
     begun      TEXT,
     schedule   TEXT,
-    items      TEXT
+    items      TEXT,
+    limited    TEXT
 );
 -- json is the complete event, exactly as it is sent.
 CREATE TABLE IF NOT EXISTS events (
@@ -372,6 +375,7 @@ CREATE TABLE IF NOT EXISTS uses (
 const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "status_at", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "waiting", "TEXT"),
+    ("sessions", "limited", "TEXT"),
     ("sessions", "settled", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "branch", "TEXT"),
     ("sessions", "worktree", "INTEGER NOT NULL DEFAULT 0"),
@@ -482,6 +486,10 @@ pub struct Work {
     pub cleans_up: bool,
     /// They have run, or can't.
     pub cleaned: bool,
+    /// A limit ended the turn, or keeps the session from going on.
+    pub reached: Option<Reached>,
+    /// Whether the session goes on by itself when its limit ends.
+    pub waits_for_limit: Option<bool>,
     /// New image files that the agent sent.
     pub images: Vec<Image>,
     /// The messages that wait after these events.
@@ -607,6 +615,8 @@ impl Work {
             && self.settled.is_none()
             && !self.cleans_up
             && !self.cleaned
+            && self.reached.is_none()
+            && self.waits_for_limit.is_none()
             && self.images.is_empty()
             && self.queue.is_none()
             && !self.turn_starts
@@ -671,6 +681,14 @@ pub struct LiveSession {
     pub prepare: Option<String>,
 }
 
+/// A limit that a session has reached.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct Reached {
+    pub until: Option<i64>,
+    /// Goes on by itself then, unless that went wrong before.
+    pub waits: bool,
+}
+
 struct Append {
     session: String,
     work: Work,
@@ -717,6 +735,8 @@ pub struct Store {
     writer: SyncSender<Job>,
     readers: Mutex<Vec<Connection>>,
     sessions: watch::Receiver<Sessions>,
+    /// A session waits for the end of a limit from now on.
+    pub limited: Arc<Notify>,
     /// The sessions that are being deleted. Nothing of them is saved.
     leaving: Leaving,
     /// Commands and helpers on other servers that were open when the last server here ended: the
@@ -768,14 +788,17 @@ impl Store {
         let (writer, jobs) = sync_channel(1024);
         let leaving = Leaving::default();
         let gone = Arc::clone(&leaving);
+        let limited = Arc::new(Notify::new());
+        let waits = Arc::clone(&limited);
         std::thread::Builder::new()
             .name("store-writer".into())
-            .spawn(move || write_loop(conn, &jobs, sessions, &publish, &gone))?;
+            .spawn(move || write_loop(conn, &jobs, sessions, &publish, &gone, &waits))?;
         Ok(Arc::new(Self {
             path,
             writer,
             readers: Mutex::default(),
             sessions: committed,
+            limited,
             leaving,
             lost: Mutex::new(lost),
             cut: Mutex::new(cut),
@@ -793,6 +816,34 @@ impl Store {
 
     pub fn take_lost(&self) -> Vec<(String, String)> {
         std::mem::take(&mut *crate::agents::lock(&self.lost))
+    }
+
+    /// What is needed to go on with the last turn of this session, which a limit has ended.
+    pub async fn cut_now(self: &Arc<Self>, session: &str) -> Result<Option<Cut>> {
+        let entry = self.sessions.borrow().get(session).cloned();
+        let Some(entry) = entry else {
+            return Ok(None);
+        };
+        let read = self.read(move |conn| {
+            let cut = can_go_on(conn, &entry, now_ms(), now_ms())?;
+            let shows_nothing: bool = conn
+                .prepare_cached(
+                    "SELECT body ->> 'type' = 'user' FROM rows
+                      WHERE session = ?1 AND body ->> 'type' != 'notice' ORDER BY idx DESC LIMIT 1",
+                )?
+                .query_row([entry.num], |row| row.get(0))
+                .optional()?
+                .unwrap_or_default();
+            Ok(cut.map(|cut| match cut.got {
+                // It can have refused the message before it took it into its session.
+                Got::Yes if shows_nothing => Cut {
+                    got: Got::Maybe,
+                    ..cut
+                },
+                _ => cut,
+            }))
+        });
+        read.await
     }
 
     /// The committed state. It changes after each commit, never before.
@@ -944,6 +995,7 @@ fn write_loop(
     mut sessions: Sessions,
     publish: &watch::Sender<Sessions>,
     leaving: &Leaving,
+    limited: &Notify,
 ) {
     let mut last_commit: Option<Instant> = None;
     while let Ok(first) = jobs.recv() {
@@ -988,7 +1040,11 @@ fn write_loop(
                 for (id, entry) in &changed {
                     sessions.insert(id.clone(), entry.clone());
                 }
+                let waits = changed.values().any(|one| one.session.waits_for_limit());
                 publish.send_modify(|state| state.extend(changed));
+                if waits {
+                    limited.notify_one();
+                }
                 for job in batch {
                     let answer = sessions
                         .get(&job.session)
@@ -1259,6 +1315,23 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
                     schedule.waits = false;
                 }
             }
+            if let Some(reached) = job.work.reached {
+                let cut = can_go_on(&tx, entry, now, now)?;
+                entry.session.limit = cut.map(|cut| {
+                    let until = reached.until.filter(|until| *until > now);
+                    Limit {
+                        until,
+                        waits: reached.waits && until.is_some() && cut.tries < MOST_TRIES,
+                    }
+                });
+            }
+            if let (Some(waits), Some(limit)) = (job.work.waits_for_limit, &mut entry.session.limit)
+            {
+                limit.waits = waits && limit.until.is_some();
+            }
+            if entry.session.settled {
+                entry.session.limit = None;
+            }
             if let Some(look) = &job.work.look {
                 save_look(&tx, entry, look)?;
                 turns::note_changes(&tx, entry, now)?;
@@ -1381,6 +1454,7 @@ fn create_session(
             link: new.link.clone(),
             asker: new.asker.clone(),
             side: new.side,
+            limit: None,
             schedule: new.schedule.clone(),
             begun: new.begun.clone(),
         },
@@ -1561,6 +1635,17 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions, path: &Path) 
         let open = entry.session.status != Status::Done;
         entry.session.live && (open || before.contains_key(&entry.num))
     };
+    // The sessions of the first one wait already, and their work must not be done twice.
+    if last_end.is_none() {
+        for entry in sessions.values_mut() {
+            if let Some(limit) = &mut entry.session.limit
+                && limit.waits
+            {
+                limit.waits = false;
+                save_session(&tx, entry)?;
+            }
+        }
+    }
     for entry in sessions.values_mut().filter(working) {
         let open: Vec<(String, String, Option<String>)> = tx
             .prepare(
@@ -1745,6 +1830,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
                 outside: outside.clone(),
             };
             session.settled = false;
+            session.limit = None;
             save_uses(conn, num, session.row_count, images)?;
             insert_row(conn, num, session, row_id, seq, ts, &row)?;
         }
@@ -2139,6 +2225,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             }
             session.status = *status;
             session.settled &= *status == Status::Done;
+            session.limit = session.limit.filter(|_| *status == Status::Done);
             session.waiting = match status {
                 Status::NeedsYou => session.waiting.or(Some(Waiting::Approval)),
                 Status::Running | Status::Done => None,
@@ -2231,14 +2318,14 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
         "INSERT INTO sessions
              (num, id, title, project, agent, worktree, status, last_seq, row_count, updated_at,
               status_at, waiting, settled, branch, changes, model, steers, sees_images, exposed,
-              guarded, items, link, asker, begun, schedule, side)
+              guarded, items, link, asker, begun, schedule, side, limited)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26)
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27)
          ON CONFLICT (num) DO UPDATE SET status = ?7, last_seq = ?8, row_count = ?9,
              updated_at = ?10, status_at = ?11, waiting = ?12, settled = ?13, branch = ?14,
              changes = ?15, model = ?16, steers = ?17, sees_images = ?18,
              exposed = ?19, guarded = ?20, items = ?21, title = ?3, begun = ?24,
-             schedule = ?25, side = ?26",
+             schedule = ?25, side = ?26, limited = ?27",
     )?
     .execute(params![
         entry.num,
@@ -2281,6 +2368,9 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
             .transpose()?,
         s.schedule.as_ref().map(serde_json::to_string).transpose()?,
         s.side.then_some(entry.side_heard),
+        s.limit
+            .map(|limit| serde_json::to_string(&limit))
+            .transpose()?,
     ])?;
     Ok(())
 }
@@ -2318,7 +2408,7 @@ const SESSION_COLUMNS: &str =
      (SELECT project_key FROM live WHERE live.session = sessions.num) AS project_key,
      (SELECT tool_server FROM live WHERE live.session = sessions.num) AS tool_server,
      status_at, waiting, settled, branch, worktree, changes, model, steers, sees_images, exposed,
-     guarded, items, link, asker, begun, schedule, side";
+     guarded, items, link, asker, begun, schedule, side, limited";
 
 fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let status: String = row.get("status")?;
@@ -2332,6 +2422,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let begun: Option<String> = row.get("begun")?;
     let schedule: Option<String> = row.get("schedule")?;
     let side: Option<i64> = row.get("side")?;
+    let limited: Option<String> = row.get("limited")?;
     let mut queue: Queue = queue
         .and_then(|json| serde_json::from_str(&json).ok())
         .unwrap_or_default();
@@ -2382,6 +2473,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
                 link: link.and_then(|json| serde_json::from_str(&json).ok()),
                 asker: row.get("asker")?,
                 side: side.is_some(),
+                limit: limited.and_then(|json| serde_json::from_str(&json).ok()),
                 schedule: schedule.and_then(|json| serde_json::from_str(&json).ok()),
                 begun: begun.map_or_else(Begun::default, |json| {
                     // One that can't be read gives less, and not all.

@@ -55,7 +55,11 @@ export type Session = {
   apps?: string[] | null;
   /** The schedule that started it. `over`: its run has ended. `waits`: that was because it needs the user. */
   schedule?: { id: string; name: string; over: boolean; waits: boolean } | null;
+  /** A limit ended its last turn. `until`: when that ends, in ms, if somebody said. `waits`: it goes on by itself then. */
+  limit?: { until: number | null; waits: boolean } | null;
 };
+/** After a limit: go on when it ends, go on at once, or not by itself. */
+export type AfterLimit = "wait" | "now" | "rest";
 /** What may happen without asking: nothing, or also changes of files in the separate copy. */
 export type Permission = "ask" | "edits";
 /** `name` is what that server was called here when the session began. */
@@ -511,6 +515,7 @@ export type ClientMessage =
   | { type: "set_option"; sessionId: string; optionId: string; value: string }
   | { type: "stop"; sessionId: string }
   | { type: "retry"; sessionId: string }
+  | { type: "after_limit"; sessionId: string; then: AfterLimit }
   | { type: "sign_in_open"; agent: string }
   | { type: "sign_in_start"; agent: string; methodId: string; termId?: number; cols?: number; rows?: number }
   | { type: "sign_in_link"; agent: string; linkId: string; accept: boolean }

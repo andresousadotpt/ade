@@ -25,6 +25,8 @@ const MAX_MESSAGE: usize = 32 * 1024 * 1024;
 const MAX_STEPS: usize = 100;
 
 pub const AUTH_REQUIRED: i64 = -32_000;
+/// A plan or a budget is used up. A draft: <https://agentclientprotocol.com/rfds/quotas-and-limits>
+pub const QUOTA_EXCEEDED: i64 = -32_003;
 pub const INVALID_PARAMS: i64 = -32_602;
 pub const METHOD_NOT_FOUND: i64 = -32_601;
 
@@ -102,6 +104,17 @@ pub struct RpcError {
     pub code: i64,
     #[serde(default)]
     pub message: String,
+    /// When the limit ends that this is about, in milliseconds.
+    #[serde(default, rename = "data", deserialize_with = "resets_at")]
+    pub resets_at: Option<i64>,
+}
+
+/// Everything else in the data is for others, and may have any shape.
+fn resets_at<'de, D: Deserializer<'de>>(data: D) -> Result<Option<i64>, D::Error> {
+    let data = Value::deserialize(data)?;
+    let at = data["resetsAt"].as_str();
+    let at = at.and_then(|at| at.parse::<jiff::Timestamp>().ok());
+    Ok(at.map(jiff::Timestamp::as_millisecond))
 }
 
 /// How many commands an agent may have, and how long their names and texts may be.

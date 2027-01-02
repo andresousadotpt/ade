@@ -403,6 +403,9 @@ button.helper-head:hover { background: var(--control); }
 .helper-line, .helpers li { display: flex; align-items: center; gap: 8px; min-height: 36px; padding: 3px 4px 3px 14px; }
 .helper-line { color: var(--dim); }
 .helper-line b { font-weight: 400; color: var(--text); }
+/* On a phone, the buttons go below the words. */
+.limit-line { flex-wrap: wrap; justify-content: flex-end; }
+.helpers .limit-line > .cut { flex: 1 1 190px; }
 .helpers li, .helper-line + .helper-line { border-top: 1px solid var(--line); }
 .helpers .cut { flex: 1; }
 .helpers .status { flex: none; }

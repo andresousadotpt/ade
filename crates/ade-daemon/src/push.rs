@@ -36,7 +36,7 @@ use tokio_util::sync::{CancellationToken, DropGuard};
 use zeroize::Zeroizing;
 
 use crate::http::Failure;
-use crate::model::{Session, Status, Waiting};
+use crate::model::{Limit, Session, Status, Waiting};
 use crate::store::now_ms;
 use crate::{App, far, hex, log, outgoing};
 
@@ -412,6 +412,8 @@ struct Light {
     side: bool,
     #[serde(default)]
     schedule: Option<OfSchedule>,
+    #[serde(default)]
+    limit: Option<Limit>,
 }
 
 /// The run of a schedule.
@@ -436,6 +438,8 @@ struct Seen {
     alone: bool,
     /// The run of a schedule needed the user.
     left: bool,
+    /// A limit ended the turn.
+    limited: bool,
     status: Status,
     status_at: i64,
     waiting: Option<Waiting>,
@@ -494,6 +498,7 @@ impl Watch {
             helps: session.asker.is_some(),
             alone: session.schedule.as_ref().is_some_and(|run| !run.over),
             left: session.schedule.as_ref().is_some_and(|run| run.waits),
+            limited: session.limit.is_some(),
             status: session.status,
             status_at: session.status_at,
             waiting: session.waiting,
@@ -573,6 +578,7 @@ fn words(seen: &Seen, agent: &str) -> String {
             format!("{agent} wrote something to send. Look at it on your computer")
         }
         (Status::NeedsYou, _) => format!("{agent} needs your approval"),
+        _ if seen.limited => format!("{agent} reached a limit"),
         _ if seen.left => format!("{agent} needs you to go on"),
         (Status::Done | Status::Running, _) => format!("{agent} is done"),
     }
@@ -682,6 +688,7 @@ impl From<&Session> for Light {
                 over: run.over,
                 waits: run.waits,
             }),
+            limit: session.limit,
         }
     }
 }
@@ -920,6 +927,7 @@ mod tests {
             asker: None,
             side: false,
             schedule: None,
+            limit: None,
         }
     }
 

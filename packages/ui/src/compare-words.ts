@@ -1,6 +1,6 @@
 import type { SharedItem } from "@ade/client";
 import { moneyWords } from "./usage-words.ts";
-import { readAfterRestart, readBegin, readEdits, readLimits, readSharedColours } from "./shared-values.ts";
+import { readAfterLimit, readAfterRestart, readBegin, readEdits, readLimits, readSharedColours } from "./shared-values.ts";
 
 // What two computers wrote for the same setting, line by line. docs/settings.md is the contract.
 
@@ -35,7 +35,7 @@ export function titleOf({ item, content, others }: Pick<SharedItem, "item" | "co
   return TITLES.get(name) ?? name;
 }
 
-const TITLES = new Map([["edits", "Editing files without asking"], ["after-restart", "Go on after a restart"], ["limits", "Usage limits"], ["project-colours", "Colours of projects"]]);
+const TITLES = new Map([["edits", "Editing files without asking"], ["after-restart", "Go on after a restart"], ["after-limit", "Go on after a limit"], ["limits", "Usage limits"], ["project-colours", "Colours of projects"]]);
 const LABELS = new Map([["name", "Name"], ["server", "Server"], ["project", "Project"], ["agent", "Agent"], ["options", "Choices"], ["model", "Model"], ["worktree", "Separate copy"], ["permission", "Edits without asking"], ["text", "Text"], ["apps", "Apps"], ["variables", "Variables"]]);
 
 /** One of them as lines. What ADE doesn't know is shown as it is. */
@@ -49,6 +49,7 @@ export function linesOf(item: string, content: unknown, personal: Personal): Lin
   }
   if (item === "setting/edits") return only(readEdits(content) === "never" ? "Never" : "As the setup says");
   if (item === "setting/after-restart") return only(readAfterRestart(content) === "go-on" ? "On" : "Off");
+  if (item === "setting/after-limit") return only(readAfterLimit(content) === "go-on" ? "On" : "Off");
   if (!isObject(content)) return only(plain(content));
   if (item === "setting/limits") {
     const limits = readLimits(content);

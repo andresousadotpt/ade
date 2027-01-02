@@ -19,7 +19,7 @@ export const Status = memo(function Status({ session }: { session: Session }) {
     const isBack = server?.state === "reconnecting";
     return <span className={`status with-icon ${isBack ? "needs_you" : "away"}`}><Icon name={isBack ? "sync" : "alert"} size={14} />{words}</span>;
   }
-  return <span className={`status with-icon ${needsUser(session) ? "needs_you" : session.status}`}><Icon name={statusOf(session, 0).icon} size={14} />{words}</span>;
+  return <span className={`status with-icon ${needsUser(session) ? "needs_you" : session.limit && session.status === "done" ? "limited" : session.status}`}><Icon name={statusOf(session, 0).icon} size={14} />{words}</span>;
 }, (a, b) => same(a.session, b.session));
 
 /** Drawn again when the user gives the project another colour. */
@@ -58,4 +58,5 @@ export const SessionRow = memo(function SessionRow({ session, open, pick, helper
 const same = (a: Session, b: Session) =>
   a.id === b.id && a.title === b.title && a.project === b.project && a.agent === b.agent && a.settled === b.settled
   && a.status === b.status && a.statusAt === b.statusAt && a.waiting === b.waiting && a.schedule?.waits === b.schedule?.waits
+  && a.limit?.until === b.limit?.until && a.limit?.waits === b.limit?.waits
   && a.changes?.added === b.changes?.added && a.changes?.removed === b.changes?.removed;

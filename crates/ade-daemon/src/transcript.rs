@@ -21,7 +21,7 @@ use crate::model::{
 };
 use crate::questions::{self, Question};
 use crate::run::Done;
-use crate::store::Work;
+use crate::store::{Reached, Work};
 
 /// The longest `detail` in an event or a row. The full text is saved as the row's output.
 pub const MAX_DETAIL: usize = 16 * 1024;
@@ -456,6 +456,11 @@ impl Transcript {
             compaction: None,
         });
         self.output(row_id, done.output.clone());
+    }
+
+    /// The turn that ends now was ended by a limit.
+    pub fn reached(&mut self, reached: Reached) {
+        self.work.reached = Some(reached);
     }
 
     /// The output of a command, which may have changed files.

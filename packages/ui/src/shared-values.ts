@@ -15,6 +15,9 @@ export const readEdits = (content: unknown): "setup" | "never" => (content === u
 /** The same: what was cut off by a restart goes on, or waits for the user. */
 export const readAfterRestart = (content: unknown): "go-on" | "wait" => (content === undefined || content === "go-on" ? "go-on" : "wait");
 
+/** What a limit ended waits for the user, or goes on by itself when the limit ends. Only a clear yes is one. */
+export const readAfterLimit = (content: unknown): "go-on" | "wait" => (content === "go-on" ? "go-on" : "wait");
+
 /** How a session with an agent begins. */
 export function readBegin(content: unknown): Record<string, string> {
   if (!isObject(content) || !isObject(content.options)) return {};

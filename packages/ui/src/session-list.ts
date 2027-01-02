@@ -1,5 +1,6 @@
 import { serverOf, type Session } from "@ade/client";
 import type { IconName } from "./icons.tsx";
+import { untilWords } from "./limit-words.ts";
 import { colourOf } from "./project-colours.ts";
 
 // What the lists of sessions show, for the desktop and the phone.
@@ -27,9 +28,10 @@ export const needsUser = ({ status, schedule }: Session): boolean => status === 
 export const canSettle = ({ settled, live, status, waiting }: Session, hasMessages: boolean, ended: boolean, phone = false): boolean =>
   settled || (live && !hasMessages && (status === "done" || ((waiting === "value" || waiting === "command" || waiting === "proposal") && ended && !phone)));
 
-export function statusOf({ status, waiting, statusAt, schedule }: Session, now: number): { words: string; icon: IconName } {
+export function statusOf({ status, waiting, statusAt, schedule, limit }: Session, now: number): { words: string; icon: IconName } {
   if (status === "done" && schedule?.waits) return { words: `Needs you ${age(statusAt, now)}`.trim(), icon: ICONS.needs_you };
   const icon = status === "needs_you" && waiting === "value" ? "key" : ICONS[status];
+  if (status === "done" && limit) return { words: limit.waits && limit.until !== null ? `Until ${untilWords(limit.until, now)}` : "Limit reached", icon: "clock" };
   if (status === "done") return { words: "Done", icon };
   return { words: `${status === "running" ? "Running" : waiting ? WAITING[waiting] : "Needs you"} ${age(statusAt, now)}`.trim(), icon };
 }
@@ -43,7 +45,7 @@ export type Groups = Record<"needs_you" | "done" | "working" | "settled", Sessio
 export type Filter = { /** By its key. */ server?: string; project?: string; agent?: string; state?: keyof Groups };
 export const STATES: Record<keyof Groups, string> = { needs_you: "Needs you", done: "Done", working: "Working", settled: "Settled" };
 
-const groupOf = (session: Session): keyof Groups => (session.settled ? "settled" : session.status === "running" ? "working" : needsUser(session) ? "needs_you" : "done");
+const groupOf = (session: Session): keyof Groups => (session.settled ? "settled" : session.status === "running" || session.limit?.waits ? "working" : needsUser(session) ? "needs_you" : "done");
 
 /** The order of the list: first what needs the user. In each group, what changed last is first. */
 export function groupSessions(sessions: Session[], query = "", { server, project, agent, state }: Filter = {}): Groups {

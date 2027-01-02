@@ -68,6 +68,10 @@ They stay on each computer. The user can choose to sync any of them: **This comp
 
 `setting/after-restart` is `"go-on"` or `"wait"`. Without it, it is `"go-on"`: what was cut off when a server stopped goes on by itself when it starts again. [chat.md](chat.md#after-a-restart) says when, and when not. Content that is something else counts as `"wait"`.
 
+### After a limit
+
+`setting/after-limit` is `"go-on"` or `"wait"`. Without it, it is `"wait"`: what the limit of a plan ended waits for the user. With `"go-on"`, it goes on by itself when the limit ends, if the agent said when. [chat.md](chat.md#after-a-limit) says more. Content that is something else counts as `"wait"`.
+
 ### Projects
 
 `setting/project-colours` is `{[name]: number}`, with a number from 0 to 9 for each project to which the user gave a colour. At most 300. The others get one by themselves, and it can be another one on each computer.
@@ -84,6 +88,7 @@ They stay on each computer. The user can choose to sync any of them: **This comp
 - **Each server counts its own work,** and enforces the limit itself. Three servers can use three times as much.
 - When a server has reached one, **nothing starts there without you:** no schedule, and no helper, also none for an agent on another server. A schedule notes the run as skipped, and says why. What works already goes on.
 - **You can always go on.** A message from you, and **Run now**, start as before.
+- A session that did not go on after a restart because of this [can wait for it](chat.md#after-a-limit).
 - It is no limit of your bill. Agents calculate the cost with list prices, and some say none. See [usage.md](usage.md#cost).
 - Content that is something else counts as no limit, and the page says that it can't read it.
 - `GET /limits` answers with what counts on this server now: `{ms, costs: {currency, amount}[], reached: string | null}`. `ms` is the work of the last 24 hours, and `reached` says which limit is reached. Not for phones.

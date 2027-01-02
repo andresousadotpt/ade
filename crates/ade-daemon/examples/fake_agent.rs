@@ -87,6 +87,7 @@
 //! | `question-withdraw` | Asks like `question-one`, and takes it back after 300 ms |
 //! | `question-big` `question-odd` `question-link` | Asks for 21 texts, for an unknown type, or to open a link |
 //! | `cut-off` `steps` `refuse` `give-up` | Ends the turn with `max_tokens`, `max_turn_requests`, `refusal` or `cancelled` |
+//! | `limit [SECONDS]` | Says something, and refuses the prompt because a limit is reached, which ends in so many seconds. Without a number it does not say when. With `limit-at-once`, it says nothing before |
 //! | `signed-out` | Refuses the prompt with error -32000 |
 //! | `client` | Answers with the `clientCapabilities` that it got, as JSON |
 //! | `error` | Refuses the prompt with error -32603 |
@@ -115,6 +116,7 @@
 //!
 //! | Flag | What happens |
 //! | --- | --- |
+//! | `--always-limit` | Takes each prompt for `limit 1` |
 //! | `--no-resume` | Offers `session/load` and not `session/resume`. Loading repeats old messages |
 //! | `--no-continue` | Offers neither |
 //! | `--only-modes` | Offers `modes` without `configOptions` |
@@ -1371,6 +1373,11 @@ impl Agent {
             rest.unwrap_or_default().to_owned()
         };
         let word = |index: usize| text.split_whitespace().nth(index).unwrap_or_default();
+        let text = if flag("--always-limit") {
+            "limit 1"
+        } else {
+            text
+        };
         match text.split_whitespace().next().unwrap_or_default() {
             // `background FILE ask|helper|alive REST`: does REST as this turn. Something in the background
             // goes on after it, and acts when FILE.go is there.
@@ -1914,6 +1921,19 @@ impl Agent {
             "steps" => return Some("max_turn_requests"),
             "refuse" => return Some("refusal"),
             "give-up" => return Some("cancelled"),
+            "limit" | "limit-at-once" => {
+                if !text.starts_with("limit-at-once") {
+                    self.text("I'll start with the orders.");
+                }
+                let mut error = json!({ "code": -32003, "message": "5-hour limit reached" });
+                let seconds = text.split_whitespace().nth(1);
+                if let Some(seconds) = seconds.and_then(|n| n.parse().ok()) {
+                    let ends = jiff::Timestamp::now() + jiff::SignedDuration::from_secs(seconds);
+                    error["data"] = json!({ "meterId": "primary", "resetsAt": ends.to_string() });
+                }
+                send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+                return None;
+            }
             "signed-out" => {
                 refuse(id, -32000, "Authentication required");
                 return None;

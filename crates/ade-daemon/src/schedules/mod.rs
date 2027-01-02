@@ -446,7 +446,7 @@ fn begin(
     }
     // Of the whole server, by its own clock, as what was used.
     if let Some(limit) = limits.reached(conn, now_ms())? {
-        skip(&limit)?;
+        skip(&limit.words)?;
         return Ok(None);
     }
     let day = times.day_start(now);

@@ -12,7 +12,7 @@ import { shown, type Row, type Section } from "./page.tsx";
 import { COLOURS } from "./project-colours.ts";
 import { serverName } from "./server-words.ts";
 import { badge } from "./session-list.ts";
-import { costOf, hoursOf, MOST, MOST_COLOURS, NO_LIMITS, readAfterRestart, readBegin, readEdits, readLimits, readSharedColours, type Limits } from "./shared-values.ts";
+import { costOf, hoursOf, MOST, MOST_COLOURS, NO_LIMITS, readAfterLimit, readAfterRestart, readBegin, readEdits, readLimits, readSharedColours, type Limits } from "./shared-values.ts";
 import { useSave, useSetting, useSharedItems } from "./synced.ts";
 import { mainCurrency, moneyWords, timeWords } from "./usage-words.ts";
 import { list } from "./variables.ts";
@@ -45,6 +45,7 @@ export function useAgentRules(): Section[] {
   const edits = readEdits(useSetting("edits"));
   const never = edits === "never";
   const goesOn = readAfterRestart(useSetting("after-restart")) === "go-on";
+  const afterLimit = readAfterLimit(useSetting("after-limit")) === "go-on";
   return [
     {
       title: "How a new session begins",
@@ -69,14 +70,19 @@ export function useAgentRules(): Section[] {
       note: <p className="settings-note">Commands always ask, except those that you allowed yourself or that the agent's own settings let through.</p>,
     },
     {
-      title: "When ADE starts again",
+      title: "When work is cut off",
       rows: [{
         id: "after-restart", name: "Go on after a restart", words: "resume continue quit close crash update", icon: <Icon name="sync" />,
         about: goesOn ? "Agents that were working when ADE stopped go on by themselves" : "Agents that were working when ADE stopped wait for a message",
         state: goesOn ? { words: "On", tone: "info" } : { words: "Off", tone: "info" },
         control: <AfterRestart goesOn={goesOn} />,
+      }, {
+        id: "after-limit", name: "Go on after a limit", words: "resume continue plan quota usage reset wait", icon: <Icon name="clock" />,
+        about: afterLimit ? "Agents that reach the limit of a plan go on by themselves when it ends" : "Agents that reach the limit of a plan wait for you",
+        state: afterLimit ? { words: "On", tone: "info" } : { words: "Off", tone: "info" },
+        control: <AfterLimit goesOn={afterLimit} />,
       }],
-      note: <p className="settings-note">The agent hears that it was cut off. What needs your yes is asked again. A turn that you stopped stays stopped.</p>,
+      note: <p className="settings-note">The agent hears that it was cut off. What needs your yes is asked again. A turn that you stopped stays stopped. After a limit, ADE only goes on when the agent said when it ends.</p>,
     },
   ];
 }
@@ -116,6 +122,16 @@ function AfterRestart({ goesOn }: { goesOn: boolean }) {
     <>
       <Problem>{problem}</Problem>
       <button type="button" className="secondary" data-testid="after-restart-toggle" aria-label={goesOn ? "Let agents wait after a restart" : "Let agents go on after a restart"} disabled={busy} onClick={() => save("after-restart", goesOn ? "wait" : null)}>{goesOn ? "Turn off" : "Turn on"}</button>
+    </>
+  );
+}
+
+function AfterLimit({ goesOn }: { goesOn: boolean }) {
+  const { busy, problem, save } = useSave();
+  return (
+    <>
+      <Problem>{problem}</Problem>
+      <button type="button" className="secondary" data-testid="after-limit-toggle" aria-label={goesOn ? "Let agents wait after a limit" : "Let agents go on after a limit"} disabled={busy} onClick={() => save("after-limit", goesOn ? null : "go-on")}>{goesOn ? "Turn off" : "Turn on"}</button>
     </>
   );
 }

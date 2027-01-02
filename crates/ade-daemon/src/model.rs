@@ -64,14 +64,30 @@ pub struct Session {
     /// A schedule started it. Apps hear only what they need.
     #[serde(serialize_with = "for_apps")]
     pub schedule: Option<OfSchedule>,
+    /// A limit ended its last turn. `docs/chat.md` is the contract.
+    pub limit: Option<Limit>,
     #[serde(flatten)]
     pub begun: Begun,
+}
+
+/// A limit that ended the turn of a session, until something else happens in it.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Limit {
+    /// When it ends. Nothing when nobody said.
+    pub until: Option<i64>,
+    /// The session goes on by itself then.
+    pub waits: bool,
 }
 
 impl Session {
     /// The schedule, as long as nobody is there. What it allows counts only until then.
     pub fn alone(&self) -> Option<&OfSchedule> {
         self.schedule.as_ref().filter(|schedule| !schedule.over)
+    }
+
+    /// It goes on by itself when a limit ends.
+    pub fn waits_for_limit(&self) -> bool {
+        self.limit.is_some_and(|limit| limit.waits)
     }
 
     /// A schedule started it, and the user has written nothing in it since its run.

@@ -83,7 +83,7 @@ type Waiting = { id: string; text: string; images: Image[]; when: "next_step" | 
 - With `next_step` and an agent that can't do it, the message waits for the end of the turn.
 - `waiting_now` puts a message first. An agent with `steers` reads it at the next step. For another agent the turn stops, and the message follows. Without a turn it starts one.
 - When a turn ends well (`end_turn`), the next message starts a new turn, with everything that is checked before any message: the options, then `askMode`.
-- **Nothing starts by itself after something went wrong.** Stop, an error, a refusal and a missing sign-in set `paused`. A restart of the server does, too, unless the session [goes on after it](#after-a-restart). So does every other end, such as a step limit. `paused` is only true while messages wait. `waiting_resume`, `waiting_now` and `retry` go on. So does a message that the user sends by hand: it goes first, and the others follow.
+- **Nothing starts by itself after something went wrong.** Stop, an error, a refusal and a missing sign-in set `paused`. A restart of the server does, too, unless the session [goes on after it](#after-a-restart). A limit can end, and then a session [that waits for that](#after-a-limit) goes on. So does every other end, such as a step limit. `paused` is only true while messages wait. `waiting_resume`, `waiting_now` and `retry` go on. So does a message that the user sends by hand: it goes first, and the others follow.
 - A message becomes a `user` row at the moment when the agent gets it. Until then it is not part of the chat.
 - At most 20 messages for one session. They survive a restart.
 - A session with waiting messages can't be settled.
@@ -171,7 +171,7 @@ Many agents say what they think while they work (`agent_thought_chunk` in ACP). 
 
 ### After a restart
 
-The server of this computer ends with the app. It also ends with an update, a crash, or a restart of the computer. The turns that run then are cut off. **When the server starts again, those sessions go on by themselves.** This is the only time when a turn starts after something went wrong.
+The server of this computer ends with the app. It also ends with an update, a crash, or a restart of the computer. The turns that run then are cut off. **When the server starts again, those sessions go on by themselves.** Apart from the end of [a limit](#after-a-limit), this is the only time when a turn starts after something went wrong.
 
 **What the agent gets:**
 
@@ -218,6 +218,38 @@ Then it is `done`, and has a notice: "ADE stopped while the agent was working". 
 **Order.** All of them are `running` before an app can connect. The first agent starts at once, and each other one a second after the one before. The latest session goes first. Stop works at any time, also while one waits for its second. Agents that run at the same time are limited as always. When a start of the server fails, the next one still knows which sessions were cut off.
 
 **Before you quit** while agents work on this computer, the app asks. It says how many work, and if they go on the next time. It doesn't ask when the computer shuts down, or when the server was [installed](install.md) and so goes on without the app.
+
+### After a limit
+
+When a plan or a budget is used up, the agent ends the turn with an error. ADE knows it by the code `-32003` of the [draft for limits](https://agentclientprotocol.com/rfds/quotas-and-limits) in ACP. The error can say in `data.resetsAt` when the limit ends. Nothing here is for one agent only. Another error stays an error, whatever its text says.
+
+The chat has a notice: "Claude reached a limit: 5-hour limit reached". Above the message box there is a line with what the user can do:
+
+| | The line | Buttons |
+| --- | --- | --- |
+| The agent said when it ends | The limit ends at 14:30 | **Try again**, **Continue at 14:30** |
+| The agent said nothing, or a time that is over | The agent didn't say when the limit ends | **Try again** |
+| It waits | Continues at 14:30 | **Try again**, **Don't continue** |
+
+- **ADE doesn't guess a time.** It takes none out of the text of the error.
+- The list says "Until 14:30" for a session that waits, and it is with those that work. Without that, it says "Limit reached", and it is with those that are done.
+- At that time the turn goes on as it does [after a restart](#after-a-restart): the agent gets a message from ADE, or the last message again when it may not have it. Sessions that wait for the same time begin a second apart.
+- A message of the user, a stop and **Settle** end the wait. Messages that waited go after the turn, as always.
+- It is saved. When the server is off or the computer sleeps at that time, it goes on as soon as the server runs again, up to 7 days later. A copy of the data doesn't wait, so the work isn't done twice.
+- There is no such line for a helper, a side chat, a run of a schedule, or work for another server: whoever asked for them hears of the error. There is also none when the agent can't continue an earlier session.
+
+**Setting:** Settings > Agents and approvals > **Go on after a limit**. It is `setting/after-limit`, and counts for all servers of the group: `"go-on"` or `"wait"`. Without it, it is `"wait"`. With `"go-on"`, a session waits by itself when the agent said a time. When a limit ends the turn twice in a row, each time less than 5 minutes after it went on, it waits for the user.
+
+**The [usage limits](settings.md#usage-limits) of ADE** get the same line when they keep a session from going on after a restart, or at the time that it waits for. ADE knows when enough of the work is old enough to count no more. That time moves when other sessions work meanwhile. **Try again** and a message go on at once, because these limits never stop the user.
+
+```ts
+// Session
+limit?: { until: number | null /* when it ends, in ms */; waits: boolean /* it goes on at that time */ } | null
+// From the app
+{ type: "after_limit", sessionId, then: "wait" | "now" | "rest" /* Don't continue */ }
+```
+
+**Not tried:** a real limit. The adapter of Claude sends the code and the time in the version that was looked at (0.120.1), and the one of Codex says so in its description.
 
 ### Compacting
 

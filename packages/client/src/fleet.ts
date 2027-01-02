@@ -2,7 +2,7 @@ import type { Cache } from "./cache.ts";
 import { AdeClient, serverOf, type ClientOptions, type Link, type PromptOptions, type PromptResult, type SessionView, type WaitingList } from "./client.ts";
 import { FrameLoop, tell } from "./frame.ts";
 import type { Names } from "./names.ts";
-import type { CodeRef, Push, SeenPush, Agent, AgentCommand, AgentOption, Changes, CommandAnswer, Content, Endpoint, FileContent, Finds, Folder, FoundFiles, Image, Machine, PlacedImage, PlanEntry, SecretAnswer, Session, Shared, Waiting, Problem } from "./protocol.ts";
+import type { AfterLimit, CodeRef, Push, SeenPush, Agent, AgentCommand, AgentOption, Changes, CommandAnswer, Content, Endpoint, FileContent, Finds, Folder, FoundFiles, Image, Machine, PlacedImage, PlanEntry, SecretAnswer, Session, Shared, Waiting, Problem } from "./protocol.ts";
 import type { AskRow, CardRow, QuestionRow, Runs } from "./session-state.ts";
 
 // Several servers in one app. `docs/servers.md` is the contract. Each server has a client of its own, and this looks
@@ -462,6 +462,7 @@ export class Fleet {
   settle = (id: string, settled: boolean): Promise<void> => this.of(id).settle(id, settled);
   stopTurn = (id: string): boolean => this.of(id).stopTurn(id);
   retry = (id: string): boolean => this.of(id).retry(id);
+  afterLimit = (id: string, then: AfterLimit): boolean => this.of(id).afterLimit(id, then);
 
   options = (id: string): AgentOption[] | undefined => this.of(id).options.get(id);
   loadOptions = (id: string): Promise<void> => this.of(id).options.load(id);

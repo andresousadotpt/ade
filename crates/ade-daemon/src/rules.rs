@@ -9,7 +9,7 @@ use anyhow::Result;
 use axum::extract::State;
 use axum::routing::get;
 use axum::{Json, Router};
-use rusqlite::{Connection, OptionalExtension};
+use rusqlite::{Connection, OptionalExtension, params};
 use serde::de::Error as _;
 use serde::{Deserialize, Deserializer, Serialize};
 use serde_json::Value;
@@ -24,6 +24,7 @@ use crate::{App, log};
 pub const EDITS: &str = "setting/edits";
 pub const LIMITS: &str = "setting/limits";
 pub const AFTER_RESTART: &str = "setting/after-restart";
+pub const AFTER_LIMIT: &str = "setting/after-limit";
 
 const HOUR: i64 = 60 * 60 * 1000;
 const DAY: i64 = 24 * HOUR;
@@ -40,6 +41,8 @@ pub struct Rules {
     pub always_ask: bool,
     /// What was cut off when this server stopped waits for the user.
     pub waits_after_restart: bool,
+    /// What a limit ended goes on by itself after it, when somebody said when that is.
+    pub goes_on_after_limit: bool,
     pub limits: Limits,
 }
 
@@ -109,7 +112,7 @@ pub fn check(item: &str, content: &Value) -> Result<(), String> {
         EDITS if !["setup", "never"].map(Value::from).contains(content) => {
             Err("ADE does not know this rule".to_owned())
         }
-        AFTER_RESTART if !["go-on", "wait"].map(Value::from).contains(content) => {
+        AFTER_RESTART | AFTER_LIMIT if !["go-on", "wait"].map(Value::from).contains(content) => {
             Err("ADE does not know this rule".to_owned())
         }
         _ => Ok(()),
@@ -123,6 +126,7 @@ async fn read(shared: &Shared) -> Result<Rules> {
             // Anything else than a clear yes is a no.
             EDITS => rules.always_ask = item.content != "setup",
             AFTER_RESTART => rules.waits_after_restart = item.content != "go-on",
+            AFTER_LIMIT => rules.goes_on_after_limit = item.content == "go-on",
             LIMITS => {
                 rules.limits = limits(&item.content).unwrap_or_else(|_| {
                     log(format_args!(
@@ -193,15 +197,27 @@ fn many(count: u32, word: &str) -> String {
     format!("{count} {word}{}", if count == 1 { "" } else { "s" })
 }
 
+/// A limit of use that this server has reached.
+#[derive(Debug, PartialEq, Eq)]
+pub struct Full {
+    pub words: String,
+    /// When enough of the work is old enough to count no more, if nothing else works until then.
+    pub until: i64,
+}
+
 impl Limits {
     /// The limit that this server has reached, for the user and for an agent. All of its work
     /// counts, also the one that the user started.
-    pub fn reached(&self, conn: &Connection, now: i64) -> Result<Option<String>> {
+    pub fn reached(&self, conn: &Connection, now: i64) -> Result<Option<Full>> {
         if let Some(hours) = self.hours
             && worked(conn, now)? >= i64::from(hours) * HOUR
         {
-            let hours = many(hours, "hour");
-            return Ok(Some(format!("The limit of {hours} of work in 24 hours")));
+            let most = i64::from(hours) * HOUR;
+            let sql = "SELECT ended, ms FROM usage_turns WHERE ended > ?1 ORDER BY ended";
+            return Ok(Some(Full {
+                words: format!("The limit of {} of work in 24 hours", many(hours, "hour")),
+                until: fits(conn, sql, params![now - DAY], most)? + DAY,
+            }));
         }
         if let Some(Cost { amount, currency }) = &self.cost {
             let micros: Option<i64> = conn
@@ -212,7 +228,15 @@ impl Limits {
                 .optional()?
                 .flatten();
             if micros.unwrap_or_default() as f64 >= amount * 1e6 {
-                return Ok(Some(format!("The limit of {amount} {currency} in 30 days")));
+                let sql = "SELECT ended, micros FROM usage_turns
+                     WHERE ended > ?1 AND currency = ?2 AND micros IS NOT NULL ORDER BY ended";
+                let since = now - 30 * DAY;
+                // It is at most what a user can set, so this is exact.
+                let most = (amount * 1e6).ceil() as i64;
+                return Ok(Some(Full {
+                    words: format!("The limit of {amount} {currency} in 30 days"),
+                    until: fits(conn, sql, params![since, currency], most)? + 30 * DAY,
+                }));
             }
         }
         Ok(None)
@@ -233,7 +257,7 @@ impl Limits {
         Ok(Used {
             ms: worked(conn, now)?,
             costs: costs.collect::<Result<_, _>>()?,
-            reached: self.reached(conn, now)?,
+            reached: self.reached(conn, now)?.map(|full| full.words),
         })
     }
 }
@@ -264,6 +288,21 @@ async fn used(State(app): State<Arc<App>>) -> Result<Json<Used>, Failure> {
     Ok(Json(app.store.read(read).await?))
 }
 
+/// The end of the turn that has to stop to count, so that the turns after it are less than `most`.
+/// `sql` gives the end and the use of each turn, the oldest first.
+fn fits(conn: &Connection, sql: &str, of: impl rusqlite::Params, most: i64) -> Result<i64> {
+    let turns: Vec<(i64, i64)> = conn
+        .prepare_cached(sql)?
+        .query_map(of, |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    let mut left: i64 = turns.iter().map(|(_, used)| used).sum();
+    let last = turns.iter().find(|(_, used)| {
+        left -= used;
+        left < most
+    });
+    Ok(last.map_or(0, |(ended, _)| *ended))
+}
+
 fn worked(conn: &Connection, now: i64) -> Result<i64> {
     let mut sum =
         conn.prepare_cached("SELECT COALESCE(SUM(ms), 0) FROM usage_turns WHERE ended > ?1")?;
@@ -284,8 +323,9 @@ impl Agents {
         match reached {
             Ok(None) => Ok(()),
             Ok(Some(limit)) => Err(format!(
-                "{limit} is reached on this server, so no helper starts. Do it yourself, or tell \
-                 the user"
+                "{} is reached on this server, so no helper starts. Do it yourself, or tell \
+                 the user",
+                limit.words
             )),
             Err(error) => {
                 log(format_args!("cannot read what was used: {error:#}"));
@@ -352,13 +392,14 @@ mod tests {
                 currency: "USD".to_owned(),
             });
             let hours = Some(hours);
-            Limits { hours, cost }.reached(&conn, now).unwrap()
+            let full = Limits { hours, cost }.reached(&conn, now).unwrap();
+            full.map(|full| (full.words, (full.until - now) / HOUR))
         };
         assert_eq!(limit(3, 5.0), None);
         let hours = "The limit of 2 hours of work in 24 hours";
-        assert_eq!(limit(2, 5.0).as_deref(), Some(hours));
+        assert_eq!(limit(2, 5.0), Some((hours.to_owned(), 23)));
         let cost = "The limit of 4 USD in 30 days";
-        assert_eq!(limit(3, 4.0).as_deref(), Some(cost));
+        assert_eq!(limit(3, 4.0), Some((cost.to_owned(), 30 * 24 - 25)));
         assert_eq!(Limits::default().reached(&conn, now).unwrap(), None);
         let used = Limits::default().used(&conn, now).unwrap();
         let costs: Vec<_> = (used.costs.iter())

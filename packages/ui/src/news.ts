@@ -7,7 +7,7 @@ import { keptSetting } from "./kept-setting.ts";
 
 export const notifications = keptSetting<boolean>("ade:notifications", (saved) => saved !== "off", (on) => (on ? "on" : "off"));
 
-type State = "approval" | "question" | "value" | "command" | "proposal" | "done" | "left";
+type State = "approval" | "question" | "value" | "command" | "proposal" | "done" | "left" | "limit";
 
 /** What is new since the last look. Nothing for a session that was not known, such as all of them at the start. */
 export function newsOf(before: Session | undefined, after: Session): State | undefined {
@@ -18,7 +18,7 @@ export function newsOf(before: Session | undefined, after: Session): State | und
   if (after.schedule && !after.schedule.over) return undefined;
   const isOver = after.schedule?.over === true && before.schedule?.over === false;
   if (isOver && after.status === "done") return after.schedule!.waits ? "left" : "done";
-  const state = after.status === "done" ? "done" : after.waiting;
+  const state = after.status === "done" ? (after.limit ? "limit" : "done") : after.waiting;
   // A turn can start and end between two looks. Only the time shows that.
   const same = before.status === after.status && before.statusAt === after.statusAt && before.waiting === after.waiting;
   return same || state === null ? undefined : state;

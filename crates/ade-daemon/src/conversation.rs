@@ -26,7 +26,7 @@ use tokio::sync::{Notify, mpsc};
 use tokio::time::Instant;
 
 use crate::acp::{self, Broken, Message, Settings, Steered, ToolContent, Update};
-use crate::agents::{Agents, Command, FULL, lock, short_title};
+use crate::agents::{Agents, Command, FULL, Then, lock, short_title};
 use crate::comments;
 use crate::connected::{Entry, Who};
 use crate::describe::visible_line;
@@ -35,16 +35,16 @@ use crate::last_use::How;
 use crate::mcp::{self, Access};
 use crate::mentions::{self, Part};
 use crate::model::{
-    Action, AgentCommand, Allowed, Environment, Level, OptionKind, Permission, Queue, Queued, Said,
-    Session, When,
+    Action, AgentCommand, Allowed, Author, Environment, Level, OptionKind, Permission, Queue,
+    Queued, Said, Session, When,
 };
 use crate::options::{self, Category, Chosen, Offer};
 use crate::outside::CodeRef;
 use crate::process::{Errors, Process};
 use crate::processes::{self, Runs};
 use crate::questions;
-use crate::restart;
-use crate::store::{self, Abilities, Cut, Got, Options, Saved, Stage, Work};
+use crate::restart::{self, Why};
+use crate::store::{self, Abilities, Cut, Got, Options, Reached, Saved, Stage, Work, now_ms};
 use crate::transcript::{Closed, Thinking, TooMuch, Transcript, no_answer, no_reply};
 use crate::usage::Meter;
 use crate::variables::Kind;
@@ -405,13 +405,32 @@ impl Conversation {
                 }
                 Ok(Next::Command(Command::GoOn { cut, start, reply })) => {
                     *lock(&self.idle) = None;
-                    let (accepted, said) = match self.accept_cut(&cut).await {
+                    let (accepted, said) = match self.accept_cut(&cut, Why::Restart).await {
                         Ok(said) => (Ok(()), Some(said)),
                         Err(problem) => (Err(problem), None),
                     };
                     let _ = reply.send(accepted);
                     match said {
                         Some(said) => {
+                            self.start = Some(start);
+                            self.turn(&said, start.into_std()).await
+                        }
+                        None => Ok(()),
+                    }
+                }
+                Ok(Next::Command(Command::AfterLimit { then, reply })) => {
+                    let (accepted, said) = match self.after_limit(then).await {
+                        Ok(said) => (Ok(()), said),
+                        Err(problem) => (Err(problem), None),
+                    };
+                    let _ = reply.send(accepted);
+                    match said {
+                        Some(said) => {
+                            *lock(&self.idle) = None;
+                            let start = match then {
+                                Then::Ended { start } => start,
+                                _ => tokio::time::Instant::now(),
+                            };
                             self.start = Some(start);
                             self.turn(&said, start.into_std()).await
                         }
@@ -600,12 +619,49 @@ impl Conversation {
         Ok(said)
     }
 
-    /// Saves that a turn goes on which the end of the last server cut off.
-    async fn accept_cut(&mut self, cut: &Cut) -> Result<Said, String> {
+    /// Does what the user wants after a limit. Gives the message for the turn that goes on, if one does.
+    async fn after_limit(&mut self, then: Then) -> Result<Option<Said>, String> {
+        let session = self.agents.session(&self.id);
+        let limit = session.as_ref().and_then(|session| session.limit);
+        let limit = limit.ok_or("this session does not wait for a limit any more")?;
+        let waits = match then {
+            Then::Rest => Some(false),
+            Then::Wait => match limit.until {
+                Some(until) if until > now_ms() => Some(true),
+                // It ended while the user looked at it.
+                Some(_) => None,
+                None => return Err("the agent did not say when the limit ends".to_owned()),
+            },
+            Then::Now => None,
+            Then::Ended { .. } if !limit.waits => return Ok(None),
+            Then::Ended { .. } => None,
+        };
+        if waits.is_some() {
+            let work = Work {
+                waits_for_limit: waits,
+                ..Work::default()
+            };
+            let saved = self.agents.store.save(&self.id, work);
+            let saved = saved.map_err(|error| error.to_string())?.await;
+            return saved.map_or(Err("the server is stopping".to_owned()), |saved| {
+                saved.map(|_| None)
+            });
+        }
+        if self.transcript.has_open_asks() {
+            return Err("answer what is open in this session first".to_owned());
+        }
+        let cut = self.agents.store.cut_now(&self.id).await;
+        let cut = cut.map_err(|_| "ADE cannot read this session")?;
+        let cut = cut.ok_or("its agent cannot go on with this turn. Send a message")?;
+        self.accept_cut(&cut, Why::Limit).await.map(Some)
+    }
+
+    /// Saves that a turn goes on which the end of the last server or a limit cut off.
+    async fn accept_cut(&mut self, cut: &Cut, why: Why) -> Result<Said, String> {
         self.only_here()?;
         self.check_reader(false)?;
         let said = if cut.got == Got::Yes {
-            restart::message()
+            restart::message(why)
         } else {
             let num = self.agents.store.session_num(&self.id).unwrap_or_default();
             let last = self
@@ -615,7 +671,9 @@ impl Conversation {
             let last = last.await.map_err(|_| "ADE cannot read this session")?;
             let last = last.ok_or("there is no message to send again")?;
             match cut.got {
-                Got::Maybe => restart::message_with(last),
+                // That is how it went on the last time.
+                Got::Maybe if why == Why::Limit && last.from == Some(Author::Ade) => last,
+                Got::Maybe => restart::message_with(why, last),
                 _ => last,
             }
         };
@@ -630,7 +688,7 @@ impl Conversation {
         if cut.got != Got::No {
             self.transcript.user(&said);
         } else {
-            let text = restart::SENT_AGAIN.to_owned();
+            let text = restart::sent_again(why).to_owned();
             self.transcript.notice(Level::Info, text);
             self.transcript.begin();
         }
@@ -1059,6 +1117,11 @@ impl Conversation {
                 let text = format!("{} is not signed in", self.agent_name());
                 Some((Level::Error, text, Some(Action::SignIn)))
             }
+            End::Refused(problem) if problem.code == acp::QUOTA_EXCEEDED => error(&format!(
+                "{} reached a limit: {}",
+                self.agent_name(),
+                shown_error(&problem.message)
+            )),
             End::Refused(problem) => error(&format!(
                 "{} reported an error: {}",
                 self.agent_name(),
@@ -1082,6 +1145,14 @@ impl Conversation {
             self.transcript.stop_compacting();
         }
         let closed = self.transcript.finish(notice);
+        if let End::Refused(problem) = end
+            && problem.code == acp::QUOTA_EXCEEDED
+        {
+            self.transcript.reached(Reached {
+                until: problem.resets_at,
+                waits: self.agents.rules.get().goes_on_after_limit,
+            });
+        }
         // The agent can still wait for these. If it has ended, that is no problem any more.
         for closed in closed {
             let _ = self.close(&closed);
@@ -2158,6 +2229,7 @@ impl Conversation {
             Command::Retry { reply, .. }
             | Command::End { reply }
             | Command::GoOn { reply, .. }
+            | Command::AfterLimit { reply, .. }
             | Command::Settle { reply }
             | Command::EndRun { reply }
             | Command::Guard { reply } => {

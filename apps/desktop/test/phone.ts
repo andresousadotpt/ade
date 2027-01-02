@@ -902,6 +902,13 @@ async function chat(): Promise<void> {
     server.tell("limits", { status: "running", waiting: null });
     await until("the card goes", async () => (await page.locator(id("command-card")).count()) === 0);
 
+    // A limit, far enough away to need its day
+    server.tell("limits", { status: "done", limit: { until: Date.now() + 3 * 86_400_000, waits: false } });
+    await until("the phone says when a limit ends", async () => /^The limit ends at \w{3} \d\d:\d\d$/.test((await page.locator(`${id("limit-strip")} [role="status"]`).textContent().catch(() => "")) ?? ""));
+    check("its words and buttons fit", (await fits(page)) && (await small(page, 44, id("limit-strip"))).length === 0 && (await page.locator(`${id("limit-strip")} [role="status"]`).evaluate((e) => e.scrollWidth <= e.clientWidth)), await small(page, 44, id("limit-strip")));
+    await shot(page, "10-phone-limit");
+    server.tell("limits", { status: "running", limit: null });
+
     // An agent that works for this one
     const helper = { title: "Write a benchmark", agent: "a", name: "Pretend", model: "Small", session: "helper-1", begins: "b", waits: true, withheld: false, work: null };
     server.add("helper-1", { kind: "user", rowId: "task", text: "Write a benchmark for the orders report", from: "asker" });

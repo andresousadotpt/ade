@@ -176,6 +176,7 @@ fn fill_session(conn: &Connection, rng: &mut Rng, index: usize, total: i64) -> R
             link: None,
             asker: None,
             side: false,
+            limit: None,
             schedule: None,
             begun: Begun::default(),
         },

@@ -15,8 +15,9 @@ pub enum Part<'a> {
 }
 
 /// Cuts a message into text and the files in it. Files that the text does not have come at the
-/// end.
-pub fn parts<'a>(text: &'a str, files: &'a [String]) -> Vec<Part<'a>> {
+/// end. `names` are the models, agents and servers in it. They stay text, also when a file is
+/// called the same.
+pub fn parts<'a>(text: &'a str, files: &'a [String], names: &[&str]) -> Vec<Part<'a>> {
     let mut parts = Vec::new();
     let mut used = vec![false; files.len()];
     let mut start = 0;
@@ -31,6 +32,13 @@ pub fn parts<'a>(text: &'a str, files: &'a [String]) -> Vec<Part<'a>> {
         let Some((file, length)) = file_at(&text[at + 1..], files) else {
             continue;
         };
+        let name = names.iter().filter(|name| stands(&text[at + 1..], name));
+        if let Some(name) = name.map(|name| name.len()).max()
+            && name >= length
+        {
+            skip_to = at + 1 + name;
+            continue;
+        }
         if start < at {
             parts.push(Part::Text(&text[start..at]));
         }
@@ -57,8 +65,7 @@ fn file_at(text: &str, files: &[String]) -> Option<(usize, usize)> {
                 path.len() + 2
             }
             None => {
-                let after = text.strip_prefix(path.as_str())?;
-                if goes_on(after) {
+                if !stands(text, path) {
                     return None;
                 }
                 path.len()
@@ -67,6 +74,11 @@ fn file_at(text: &str, files: &[String]) -> Option<(usize, usize)> {
         Some((number, length))
     });
     fits.max_by_key(|(_, length)| *length)
+}
+
+fn stands(text: &str, word: &str) -> bool {
+    let after = text.strip_prefix(word);
+    after.is_some_and(|after| !word.is_empty() && !goes_on(after))
 }
 
 /// The path does not end here, so this is another one.
@@ -123,13 +135,29 @@ mod tests {
             ("@@b", &[Text("@@b")]),
         ];
         for (text, wanted) in cases {
-            let found = parts(text, &files);
+            let found = parts(text, &files, &[]);
             let (inside, rest) = found.split_at(wanted.len());
             assert_eq!(&inside, wanted, "{text}");
             let missing = files.iter().filter(|f| !wanted.contains(&File(f)));
             let missing: Vec<_> = missing.map(|f| File(f)).collect();
             assert_eq!(rest, missing, "{text}");
         }
+    }
+
+    #[test]
+    fn a_name_should_stay_text_also_when_a_file_is_called_the_same() {
+        let files = ["Codex", "README.md"].map(str::to_owned);
+        let names = ["Codex", "README.md Pro"];
+        let text = "Ask @Codex for @\"Codex\", and @README.md Pro for @README.md";
+        assert_eq!(
+            parts(text, &files, &names),
+            [
+                Text("Ask @Codex for "),
+                File("Codex"),
+                Text(", and @README.md Pro for "),
+                File("README.md"),
+            ]
+        );
     }
 
     #[test]

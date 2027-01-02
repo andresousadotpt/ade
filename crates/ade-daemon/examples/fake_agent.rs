@@ -1624,6 +1624,19 @@ impl Agent {
             }
             "ask" => self.ask_for_commands(&[COMMAND], None),
             "ask-two" => self.ask_for_commands(&["git status", "git push"], None),
+            // Many approvals at once, each as large as one event may be.
+            "ask-many" => {
+                let count = text.split_whitespace().nth(1).and_then(|n| n.parse().ok());
+                let calls: Vec<_> = (0..count.unwrap_or(10))
+                    .map(|number| {
+                        let command = format!("echo {number} {}", "x".repeat(16_000));
+                        let details =
+                            json!({ "kind": "execute", "rawInput": { "command": command } });
+                        (format!("many-{number}"), details)
+                    })
+                    .collect();
+                self.ask(&calls, None);
+            }
             "ask-edit" => {
                 let edit = self.edit();
                 let call = self.start_tool("edit", "Edit src/main.rs", edit.clone());

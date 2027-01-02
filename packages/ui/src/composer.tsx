@@ -4,7 +4,7 @@ import { useAgent } from "./agent-icon.tsx";
 import { AttachButtons, Attached, useAttachments } from "./attach.tsx";
 import { attach, detach, readyToSend, sayAbout, type Ready } from "./attachments.ts";
 import { Chips, chipStore } from "./chips.tsx";
-import { chipsIn, toSend } from "./chosen.ts";
+import { chipsIn, GAP, toField, toSend } from "./chosen.ts";
 import { composerIs } from "./composer-text.ts";
 import { awayWords } from "./server-words.ts";
 import { client, entry, sendPrompt, serverByKey, useConnected, useServer } from "./core.ts";
@@ -70,6 +70,9 @@ function typeOver(element: HTMLTextAreaElement, start: number, end: number, text
   element.setSelectionRange(start, end);
   document.execCommand(text === "" ? "delete" : "insertText", false, text);
 }
+
+/** What was copied last from a field with chips. Anywhere else, the clipboard has the whole paths. */
+let copied: { sessionId: string; text: string; message: ReturnType<typeof toSend> } | undefined;
 
 /**
  * The browser owns the text. React is not told about each key, so typing draws nothing else, and
@@ -201,19 +204,26 @@ function Field({ sessionId }: { sessionId: string }) {
       return giveOwn(aim, toSend(text, chosenIn(sessionId)).text);
     }
     if ("problem" in ready) return sayAbout(sessionId, ready.problem);
-    checkKeys([text, ...ready.comments.map((one) => one.text)], { session: sessionId }, project, (clean) => sendNow(text, ready, clean, other, isMeant && isInstead(aim) ? aim : ""));
+    // The field has only the short name of a file, and a path can hold a key, too.
+    checkKeys([toSend(text, chosenIn(sessionId)).text, ...ready.comments.map((one) => one.text)], { session: sessionId }, project, (clean) => sendNow(text, ready, clean, other, isMeant && isInstead(aim) ? aim : ""));
   };
   const sendNow = (text: string, { images, comments, keys }: Ready, clean: (text: string) => string, other: boolean, instead: string) => {
-    const { text: whole, files, named } = toSend(text, chosenIn(sessionId));
+    const { text: whole, ...all } = toSend(text, chosenIn(sessionId));
+    // When a key goes out of the text, it doesn't go along in a path or a name.
+    const files = all.files.filter((path) => clean(path) === path);
+    const named = all.named.filter((one) => clean(one.text) === one.text);
     // The agent may have gone on while the user looked at a warning.
     const agent = agentState(sessionId);
     const works = agent === "working" || agent === "steers";
     const when = agent === "steers" && !other ? "next_step" : "after_turn";
+    // It can be over by now, and then the text is only a message. Stopping ends every open approval, so with several of them only this one is refused.
+    const isOpen = instead !== "" && aimNow(sessionId) === instead;
+    const stops = agent === "working" && (other || (isOpen && client.askCount(sessionId) === 1));
     // The text stays until the server has it, so a refused message is never lost.
-    void sendPrompt(sessionId, clean(whole), { images, files, named, comments: comments.map((one) => ({ ...one, text: clean(one.text) })), ...(works ? { when, now: agent === "working" && (other || instead !== "") } : {}) }, works).then(({ ok }) => {
-      if (!ok) return;
-      // The message is there already when the agent hears the no. One that reads none in between was stopped for it.
-      if (instead !== "" && agent === "steers") refuse(sessionId, instead);
+    void sendPrompt(sessionId, clean(whole), { images, files, named, comments: comments.map((one) => ({ ...one, text: clean(one.text) })), ...(works ? { when, now: stops } : {}) }, works).then((result) => {
+      if (!result.ok) return;
+      // The message is there already when the agent hears the no. After a lost connection, the user decides again.
+      if (isOpen && !stops && !result.late) refuse(sessionId, instead);
       detach(sessionId, keys);
       const element = field.current?.dataset.session === sessionId ? field.current : undefined;
       const left = withoutSent(element?.value ?? drafts.get(sessionId) ?? "", text);
@@ -252,11 +262,29 @@ function Field({ sessionId }: { sessionId: string }) {
   };
 
   const live = agent !== "no";
-  const paste = (event: ClipboardEvent) => {
+  const paste = (event: ClipboardEvent<HTMLTextAreaElement>) => {
     const files = live ? imagesIn(event.clipboardData) : [];
-    if (files.length === 0) return;
+    if (files.length > 0) {
+      event.preventDefault();
+      return attach(sessionId, files);
+    }
+    // Chips come back in the session that they are from. The names in the field may stand for something else by now.
+    if (copied?.sessionId !== sessionId || event.clipboardData.getData("text/plain") !== copied.text) return;
     event.preventDefault();
-    attach(sessionId, files);
+    const { text, chosen: all } = toField(copied.message, chosenIn(sessionId));
+    chosen.set(sessionId, all);
+    const { start, end } = textIn(event.currentTarget);
+    typeOver(event.currentTarget, start, end, text);
+  };
+  const copy = (event: ClipboardEvent<HTMLTextAreaElement>) => {
+    const { text, start, end } = textIn(event.currentTarget);
+    const part = text.slice(start, end);
+    if (!part.includes(GAP)) return;
+    event.preventDefault();
+    const message = toSend(part, chosenIn(sessionId));
+    copied = { sessionId, text: message.text, message };
+    event.clipboardData.setData("text/plain", message.text);
+    if (event.type === "cut") typeOver(event.currentTarget, start, end, "");
   };
   const drag = (event: DragEvent) => {
     if (!live || !event.dataTransfer.types.includes("Files")) return;
@@ -274,7 +302,7 @@ function Field({ sessionId }: { sessionId: string }) {
       <div className="composer-field">
         <Chips store={chips} sessionId={sessionId} />
         <textarea
-          ref={field} data-testid="composer" aria-label="Message" placeholder={entry.phone ? phoneWords(aim, agent, changes) : `${PLACEHOLDER[agent]}. @ files, agents and servers, / commands`} rows={1} spellCheck={entry.phone} onKeyDown={keyDown} onPaste={paste}
+          ref={field} data-testid="composer" aria-label="Message" placeholder={entry.phone ? phoneWords(attached && !isInstead(aim) ? "" : aim, agent, changes) : `${PLACEHOLDER[agent]}. @ files, agents and servers, / commands`} rows={1} spellCheck={entry.phone} onKeyDown={keyDown} onPaste={paste} onCopy={copy} onCut={copy}
           onInput={changed} onSelect={suggest} onBlur={() => suggestions.leave()} onScroll={() => chips.scroll(field.current!.scrollTop)} aria-autocomplete="list"
         />
       </div>

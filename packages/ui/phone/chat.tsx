@@ -24,7 +24,7 @@ export function Chat({ sessionId, covered }: { sessionId: string; covered: boole
       <header>
         <button type="button" className="icon" aria-label="Back to sessions" data-testid="back" onClick={goBack}><Icon name="back" size={20} /></button>
         <div>
-          <h1>{session?.title}</h1>
+          <h1>{session && showHidden(session.title).text}</h1>
           <p>{updating ? <Updating /> : session && <Where session={session} />}</p>
         </div>
         {session && <More session={session} />}
@@ -54,7 +54,7 @@ function More({ session }: { session: Session }) {
   const changed = changes !== null && changes.files > 0;
   // A session from a test has neither.
   if (!changed && !live && !settled) return null;
-  const may = canSettle(session, waits, ended);
+  const may = canSettle(session, waits, ended, true);
   return (
     <Menu button={<Icon name="more" size={20} />} label="More" testId="more" className="icon" end>
       {(close) => (

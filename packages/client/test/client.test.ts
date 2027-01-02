@@ -412,7 +412,8 @@ describe("sending a message", () => {
     await until(() => server.rows("s1").at(-1)!.type === "user" && server.lastSeq("s1") > client.lastSeqs().s1!);
     server.tamper = (events) => events;
     server.drop();
-    expect(await arrived).toEqual({ ok: true });
+    // By now something else can be true, so nothing more happens by itself.
+    expect(await arrived).toEqual({ ok: true, late: true });
     await caughtUp(client, "s1");
     expectSameRows(client, "s1");
   });
@@ -436,7 +437,9 @@ describe("approvals", () => {
     expect(client.answer("s1", "a1", "yes")).toBe(true);
     expect(client.answer("s1", "a1", "no")).toBe(false);
     expect([client.picked("s1", "a1"), client.picked("s1", "a2")]).toEqual(["yes", undefined]);
+    expect(client.askCount("s1")).toBe(2);
     await until(() => client.picked("s1", "a1") === undefined);
+    expect(client.askCount("s1")).toBe(1);
     expect(view.state.row(30)).toMatchObject({ state: "answered", answer: "yes" });
     expect(view.state.row(31)).toMatchObject({ state: "open", answer: null });
     expect(answers()).toHaveLength(1);
@@ -1120,7 +1123,8 @@ describe("messages that wait", () => {
     server.wait("s1", [], false);
     server.drop();
     server.wait("s1", [waits("w9", "arrived")]);
-    expect(await arrived).toEqual({ ok: true });
+    // By now something else can be true, so nothing more happens by itself.
+    expect(await arrived).toEqual({ ok: true, late: true });
   });
 
   it("gives one back to change it, but not when the agent was faster", async () => {

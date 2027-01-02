@@ -7,6 +7,8 @@ import { serverName } from "./server-words.ts";
 import { STATES, type Filter, type Groups } from "./session-list.ts";
 
 const words = (text: string) => showHidden(text).text;
+/** Of each kind. Other servers choose these names. */
+const MOST = 50;
 const sorted = (names: Iterable<string>) => [...new Set(names)].sort((a, b) => a.localeCompare(b));
 export const isFiltered = (filter: Filter): boolean => Object.values(filter).some((value) => value !== undefined);
 
@@ -32,7 +34,7 @@ export function Filters<F extends Record<string, string | undefined>>({ kinds, f
           {kinds.map(({ kind, title, choices }) => (
             <div key={kind} role="group" aria-label={title}>
               <p className="menu-title" aria-hidden>{title}</p>
-              {choices.map(([value, name]) => {
+              {choices.slice(0, MOST).map(([value, name]) => {
                 const on = filter[kind] === value;
                 return (
                   <button key={value} type="button" role="menuitemcheckbox" aria-checked={on} data-testid="filter-choice" data-kind={kind} data-value={value} onClick={() => { change({ ...filter, [kind]: on ? undefined : value }); close(); }}>
@@ -40,6 +42,7 @@ export function Filters<F extends Record<string, string | undefined>>({ kinds, f
                   </button>
                 );
               })}
+              {choices.length > MOST && <p className="menu-title">{choices.length - MOST} more. Search for them</p>}
             </div>
           ))}
         </div>

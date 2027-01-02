@@ -1,7 +1,7 @@
 //! Starts the real program on a free port, and talks to it like the app does.
 
 use std::ffi::OsString;
-use std::io::{BufRead, BufReader, Read, Write};
+use std::io::{BufRead, BufReader, ErrorKind, Read, Write};
 use std::net::TcpStream;
 use std::path::Path;
 use std::process::{Child, Command, Stdio};
@@ -228,11 +228,15 @@ pub fn raw_unless_cut(
     }
     request.push_str(&format!("Content-Length: {}\r\n\r\n", body.len()));
     // In one piece, because the server can answer and close as soon as it has seen the headers.
-    stream
-        .write_all(&[request.as_bytes(), body].concat())
-        .unwrap();
+    // A large one can still be on its way then. What the server said before it closed counts.
+    let closed = |error: std::io::Error| match error.kind() {
+        ErrorKind::BrokenPipe | ErrorKind::ConnectionReset => (),
+        _ => panic!("{error}"),
+    };
+    let all = [request.as_bytes(), body].concat();
+    let _ = stream.write_all(&all).map_err(closed);
     let mut answer = Vec::new();
-    stream.read_to_end(&mut answer).unwrap();
+    let _ = stream.read_to_end(&mut answer).map_err(closed);
     let end = answer.windows(4).position(|part| part == b"\r\n\r\n")?;
     let bytes = answer.split_off(end + 4);
     let head = String::from_utf8(answer).unwrap();

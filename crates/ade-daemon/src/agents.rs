@@ -956,7 +956,7 @@ pub fn project_of(folder: &str) -> Result<String, String> {
         .ok_or_else(|| "ADE cannot read the path of this folder".to_owned())
 }
 
-async fn place(folder: &Path) -> Result<Option<Place>, git::Problem> {
+pub async fn place(folder: &Path) -> Result<Option<Place>, git::Problem> {
     Git::new(folder, git::TIME).await?.place().await
 }
 

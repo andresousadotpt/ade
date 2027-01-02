@@ -28,6 +28,12 @@ describe("models, agents and servers", () => {
     expect(found("eep")).toEqual([]);
   });
 
+  it("say in the field on which other server an agent is", () => {
+    expect(matchNames(items, "codex").map(({ words }) => words)).toEqual([undefined, "Codex on mac-mini"]);
+    const same = nameItems({ ...names, agents: [] }, mac, [mac, server("b2", "This Mac"), server("c3", "This Mac (b2)")]);
+    expect(same.filter(({ target }) => !target.agent).map(({ name }) => name)).toEqual(["This Mac", "This Mac (b2)", "This Mac (b2) (c3)"]);
+  });
+
   it("stay away while nothing is typed, and models also with one letter", () => {
     expect(found("")).toEqual([]);
     expect(found("d")).toEqual([]);

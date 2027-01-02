@@ -25,6 +25,7 @@ mod market;
 mod options;
 mod phone_attacks;
 mod phone_far;
+mod phone_settle_attacks;
 mod phones;
 mod problems;
 mod push;

@@ -2,15 +2,18 @@
 //! contract. They only tell the agent whom the user means: what a helper or a link allows stays as
 //! it is.
 
+use std::collections::HashSet;
+use std::path::Path;
 use std::sync::Arc;
 
 use axum::Json;
-use axum::extract::{Path, Query, State};
+use axum::extract::{Path as InPath, Query, State};
 use axum::http::StatusCode;
 use serde::{Deserialize, Serialize};
 use serde_json::{Value, json};
 
 use crate::App;
+use crate::agents;
 use crate::describe::{shorten, visible_line};
 use crate::helpers::{self, Shown};
 use crate::http::{Failure, not_found};
@@ -37,9 +40,15 @@ pub struct Named {
     pub server: Option<String>,
 }
 
-/// Gives back the names of a message, without the id of this server. An error is for the user.
+/// Gives back the names of a message with this text, without the id of this server. An error is for the user.
 /// What another server has is not asked here: the agent hears it from there.
-pub async fn check(app: &App, session: &str, mut named: Vec<Named>) -> Result<Vec<Named>, String> {
+pub async fn check(
+    app: &App,
+    session: &str,
+    message: &str,
+    mut named: Vec<Named>,
+) -> Result<Vec<Named>, String> {
+    const UNREADABLE: &str = "ADE cannot read a name in this message";
     if named.is_empty() {
         return Ok(named);
     }
@@ -54,17 +63,22 @@ pub async fn check(app: &App, session: &str, mut named: Vec<Named>) -> Result<Ve
             "this session works for another one or for a schedule, so it has no helpers".to_owned(),
         );
     }
+    // The chat shows only the text, so the agent hears nothing else. And one name has one meaning.
+    let mut seen = HashSet::new();
+    let is_clear =
+        |one: &Named| message.contains(&format!("@{}", one.text)) && seen.insert(one.text.clone());
+    if !named.iter().all(is_clear) {
+        return Err(UNREADABLE.to_owned());
+    }
     for one in &mut named {
         one.server.take_if(|server| *server == own);
-        let all = [Some(&one.text), one.agent.as_ref(), one.model.as_ref()];
-        let mut all = all.into_iter().flatten().chain(&one.server);
-        let is_good = |text: &String| {
-            !text.trim().is_empty()
-                && text.chars().count() <= MAX_TEXT
-                && visible_line(text) == text.as_str()
-        };
-        if !all.all(is_good) || (one.model.is_some() && one.agent.is_none()) {
-            return Err("ADE cannot read a name in this message".to_owned());
+        let fits = |text: &String| !text.trim().is_empty() && text.chars().count() <= MAX_TEXT;
+        let is_good = |text: &String| fits(text) && visible_line(text) == text.as_str();
+        let mut ids = one.agent.iter().chain(&one.model).chain(&one.server);
+        // The app and the server don't agree about each hidden character. The agent sees them all.
+        let is_word = fits(&one.text) && !one.text.contains(char::is_control);
+        if !is_word || !ids.all(is_good) || (one.model.is_some() && one.agent.is_none()) {
+            return Err(UNREADABLE.to_owned());
         }
         let gone = |what: &str| Err(format!("{what} is gone. Take @{} out", one.text));
         match (&one.server, &one.agent) {
@@ -134,8 +148,8 @@ pub fn for_agent(named: &[Named]) -> Option<String> {
             }
             None => {}
         }
-        let name = visible_line(&one.text);
-        text.push_str(&format!("\n- @{name}: {}", values.join(", ")));
+        // Another server or the text of an agent can have chosen the name.
+        text.push_str(&format!("\n- @{}: {}", value(&one.text), values.join(", ")));
     }
     Some(text)
 }
@@ -150,7 +164,7 @@ pub struct Wanted {
 /// leads to. The agents of another server take longer, so the app asks for each one alone.
 pub async fn offered(
     State(app): State<Arc<App>>,
-    Path(id): Path<String>,
+    InPath(id): InPath<String>,
     Query(wanted): Query<Wanted>,
 ) -> Result<Json<Value>, Failure> {
     let failed = |problem: String| Failure(StatusCode::BAD_REQUEST, problem);
@@ -158,35 +172,50 @@ pub async fn offered(
         .agents
         .session(&id)
         .ok_or_else(|| not_found("session"))?;
-    let none = json!({ "agents": [], "servers": [] });
-    if !session.live || !may_name(&app, &id) {
-        return Ok(Json(none));
+    // Somebody else gives the work to the session of a link.
+    if !session.live || session.link.is_some() || !may_name(&app, &id) {
+        return Ok(Json(json!({ "agents": [], "servers": [] })));
     }
+    // A helper works in a copy that Git makes. The other tools of a link need none.
+    let has_git = has_git(session.folder.as_deref()).await;
     if let Some(server) = wanted.server {
+        if !has_git {
+            return Ok(Json(json!({ "agents": [] })));
+        }
         let links = app.links.agents_at(&server).await;
-        return Ok(Json(json!({ "agents": agents(links.map_err(failed)?) })));
+        return Ok(Json(json!({ "agents": shown(links.map_err(failed)?) })));
     }
     let asks = app.agents.program(&session.agent);
     let asks = asks.is_some_and(|program| program.ask_mode.is_some());
-    let here = helpers::shown(&app.agents, asks || session.guarded).await;
+    let here = match has_git {
+        true => helpers::shown(&app.agents, asks || session.guarded).await,
+        false => Ok(Vec::new()),
+    };
     let own = own(&app).await.map_err(failed)?;
     let mut servers = vec![json!({ "machine": own, "name": "", "agents": false })];
     for target in app.shared.targets().await? {
         servers.push(json!({
             "machine": target.machine,
             "name": name(&target.name),
-            "agents": target.level > Level::Read,
+            "agents": has_git && target.level > Level::Read,
         }));
     }
-    let here = agents(here.map_err(failed)?);
+    let here = shown(here.map_err(failed)?);
     Ok(Json(json!({ "agents": here, "servers": servers })))
+}
+
+async fn has_git(folder: Option<&str>) -> bool {
+    match folder {
+        Some(folder) => matches!(agents::place(Path::new(folder)).await, Ok(Some(_))),
+        None => false,
+    }
 }
 
 fn name(text: &str) -> String {
     shorten(visible_line(text).into_owned(), MAX_TEXT / 2)
 }
 
-fn agents(all: Vec<Shown>) -> Vec<Value> {
+fn shown(all: Vec<Shown>) -> Vec<Value> {
     let models = |agent: &Shown| -> Vec<Value> {
         let models = agent.models.iter();
         models
@@ -226,12 +255,12 @@ mod tests {
         assert_eq!(
             lines,
             [
-                "- @Flash 4: agent \"open\", model \"a/flash\\\" x\"",
-                "- @Codex: agent \"codex\", server \"b2\"",
-                "- @mac-mini: server \"b2\", also for the other tools with a server. start_helper \
+                "- @\"Flash 4\": agent \"open\", model \"a/flash\\\" x\"",
+                "- @\"Codex\": agent \"codex\", server \"b2\"",
+                "- @\"mac-mini\": server \"b2\", also for the other tools with a server. start_helper \
                  needs an agent there, from list_agents",
-                "- @This Mac: the server that you work on, so leave the server out",
-                "- @Two<U+000A>lines: agent \"x<U+202E>\"",
+                "- @\"This Mac\": the server that you work on, so leave the server out",
+                "- @\"Two<U+000A>lines\": agent \"x<U+202E>\"",
             ]
         );
     }

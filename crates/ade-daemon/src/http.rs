@@ -34,7 +34,7 @@ use crate::copies;
 use crate::last_use;
 use crate::lines::Line;
 use crate::load::Load;
-use crate::model::{Begun, Environment, Image, ProposalState};
+use crate::model::{Begun, Environment, Image, ProposalState, Session, Status};
 use crate::options::Chosen;
 use crate::outside::{CodeRef, Outside};
 use crate::processes;
@@ -569,8 +569,12 @@ pub async fn session_commands(
 }
 
 #[derive(Serialize, Deserialize)]
+#[serde(rename_all = "camelCase")]
 pub struct Settle {
     settled: bool,
+    /// For a phone: not while a value, a command or a text to send waits for the user.
+    #[serde(default)]
+    pub only_done: bool,
 }
 
 pub async fn settle(
@@ -582,6 +586,13 @@ pub async fn settle(
     let settled = request.0.settled;
     if app.store.session_num(&id).is_none() {
         return Err(not_found("session"));
+    }
+    let is_done = |session: Session| session.status == Status::Done;
+    if settled && request.0.only_done && !app.agents.session(&id).is_some_and(is_done) {
+        return Err(Failure(
+            StatusCode::CONFLICT,
+            "something in this session still waits for you on the computer".to_owned(),
+        ));
     }
     if settled && let Err(problem) = app.agents.settle(&id).await {
         return Err(Failure(StatusCode::CONFLICT, problem));

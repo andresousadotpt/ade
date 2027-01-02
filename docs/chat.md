@@ -187,20 +187,24 @@ type Named = { text: string; agent?: string; model?: string; server?: string }
 | --- | --- |
 | `GET /sessions/:id/find?q=` | With an empty `q`: the files that changed last, newest first. At most 20,000 files are looked at |
 | `GET /sessions/:id/commands` | `{commands: AgentCommand[]}`: what the agent announced last, also after a restart. Empty for a made-up session |
-
-| `GET /sessions/:id/helpers` | `{agents, servers}`: whom the agent of this session can give work to. An agent is `{id, name, models: {value, name}[]}`. A server is `{machine, name, agents}`, where `agents` says whether its agents can be asked for, and the first one is the server of the session, without a name. Both are empty for a helper that can't start another one, and for the run of a schedule |
+| `GET /sessions/:id/helpers` | `{agents, servers}`: whom the agent of this session can give work to. An agent is `{id, name, models: {value, name}[]}`. A server is `{machine, name, agents}`, where `agents` says whether its agents can be asked for, and the first one is the server of the session, without a name. Both are empty for a helper that can't start another one, for the session of a link, and for the run of a schedule. Without Git there are no agents, because a helper needs a copy of the code |
 | `GET /sessions/:id/helpers?server=` | `{agents}` of a server that a link leads to, which has to answer first |
 
 - **Files.** The text keeps `@src/a.ts`, or `@"my notes.md"` when the path has a space. `files` says which of these the user chose from the list. The agent gets a `resource_link` in that place, and the text around it. A path in `files` that isn't in the text comes at the end. An `@` that nobody chose stays plain text.
 - A path that leads out of the folder, goes through a link, or isn't a regular file is an error, and nothing is sent. ADE sends only the address, never the content.
 - **Models, agents and servers.** The text keeps `@DeepSeek V4.1 Flash`, without quotes. After the message, the agent gets a text from ADE with the values for `start_helper`: `agent "opencode", model "deepseek-v4.1-flash"`. So it is the agent of the session that gives out the work, as the user says it. It can also decide otherwise.
+- A name has to stand in the text, and two can't have the same words. So the agent hears nothing that the chat doesn't show. The name is in quotes in the text from ADE, because another server or an agent can have chosen it.
+- When a file is called like a name in the message, the file has quotes: `@Codex` is the agent, and `@"Codex"` the file.
 - A name gives no rights. What a helper, a link and a question for you allow stays as in [helpers.md](helpers.md). The list has only agents that may work for this one: when the agent of the session asks you first, those that never ask are left out.
 - When one of them is gone, or its model is not offered any more, nothing is sent and the error names it. What another server has is not asked again: then the agent hears it when it starts the helper.
 - `Waiting`, the `user` row and the `user` event get `files?: string[]` and `named?: Named[]`.
 - **Commands** come from `available_commands_update`. There is no list in ADE. At most 200, with names up to 100 characters without spaces, and descriptions up to 300. They count only at the start of a message, and go to the agent as plain text.
 
-**App.** The field stays a plain text field, so that typing, accents and undo work as always. Chips are drawn behind its text, in the same place, and an icon covers each `@`. The field has the short name of a file, and the message its path. A second file with the same name has its path in the field, too. One Backspace after a chip removes all of it.
+**App.** The field stays a plain text field, so that typing, accents and undo work as always. Chips are drawn behind its text, in the same place, and an icon covers each `@`. The field has the short name of a file, and the message its path. A second file with the same name has its path in the field, too. An agent or a model on another server has the server in its name: `@Codex on mac-mini`. When something is typed right behind a chip, it is no chip any more, and the message still has the whole path. One Backspace after a chip removes all of it.
 
+- What is copied from the field has the whole paths. Pasted in the same session, the chips come back. Anywhere else it is plain text.
+- ADE looks for keys in the text with the whole paths. When the user takes a key out, a file or a name with it doesn't go along.
+- An answer to a question is only text. On a phone, where the field takes the answer, the names stand in it without their values.
 - The list stands above the composer, with 6 rows in view. `@` counts at the start or after a space or a bracket, and `/` only at the start of the message.
 - Up and Down choose, Enter and Tab take it, Escape closes the list for this word. When a whole command is there, Enter sends it. Without a match, the list goes away and Enter sends.
 - While an answer is on its way, the last list stays, without what doesn't fit any more. Each key starts at most one request, and a late answer is thrown away.

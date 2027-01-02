@@ -139,8 +139,8 @@ function SaidComments({ comments, images }: { comments: ImageComment[]; images: 
 /** What the user chose stands in the text as chips. */
 function WithChips({ sessionId, text, files = [], named = [] }: { sessionId: string; text: string; files: string[] | undefined; named: Named[] | undefined }) {
   const mentions = mentionsIn(text, files, named.map(({ text }) => text));
-  const chip = (path: string, key: string) => {
-    const one = named.find(({ text }) => text === path);
+  const chip = (path: string, key: string, isName = false) => {
+    const one = isName ? named.find(({ text }) => text === path) : undefined;
     if (one) {
       const words = showHidden(path).text;
       return <span key={key} className="chip" data-testid="chip" data-kind={one.agent === undefined ? "server" : "agent"} title={words}><NamedIcon sessionId={sessionId} target={one} name={path} size={14} /><span className="cut">{words}</span></span>;
@@ -153,9 +153,9 @@ function WithChips({ sessionId, text, files = [], named = [] }: { sessionId: str
   };
   return (
     <>
-      {mentions.map(({ start, end, path }, i) => <Fragment key={start}>{text.slice(mentions[i - 1]?.end ?? 0, start)}{chip(path, `${end}`)}</Fragment>)}
+      {mentions.map(({ start, end, path, isName }, i) => <Fragment key={start}>{text.slice(mentions[i - 1]?.end ?? 0, start)}{chip(path, `${end}`, isName)}</Fragment>)}
       {text.slice(mentions.at(-1)?.end ?? 0)}
-      {files.filter((file) => !mentions.some(({ path }) => path === file)).map((path) => <Fragment key={path}> {chip(path, path)}</Fragment>)}
+      {files.filter((file) => !mentions.some(({ path, isName }) => !isName && path === file)).map((path) => <Fragment key={path}> {chip(path, path)}</Fragment>)}
     </>
   );
 }

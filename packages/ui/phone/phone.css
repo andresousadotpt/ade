@@ -80,6 +80,8 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 .ask-options button > :first-child { flex: 1 1 8em; }
 /* Apart from the rest, and it looks different, because a thumb covers what it touches. */
 .ask-options .primary { background: var(--strong); }
+/* Agents choose how long its texts are. */
+.above-composer { flex: 0 1 auto; max-height: 35%; overflow-y: auto; }
 /* An approval that waits. It is above the composer, as a question is. */
 .chat > .card { flex: 0 1 auto; width: calc(100% - 24px); max-width: calc(var(--widest) - 24px); max-height: 72%; margin: 8px auto 0; padding: 14px 16px; overflow-y: auto; overscroll-behavior: contain; border-color: var(--warning); border-radius: 16px; }
 /* The answers fit below it. The same number is in approval.ts. */
@@ -123,6 +125,13 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 @media (max-height: 480px) {
   .phone section > header { min-height: 48px; padding-block: 0; }
   .phone .first { padding-top: 16px; }
+}
+/* Upright with the keyboard, the card gets all the height that is left. */
+@media (max-height: 480px) and (max-width: 499px) {
+  .keyboard .chat > .card { max-height: none; margin-top: 4px; }
+  .composer { margin-top: 4px; padding-block: 6px; }
+}
+@media (max-height: 480px) and (min-width: 500px) {
   .composer { display: flex; align-items: end; gap: 8px; margin-top: 4px; padding-block: 6px; }
   .composer-field { flex: 1; align-self: center; min-width: 0; }
   .composer-bar { max-width: 60%; }

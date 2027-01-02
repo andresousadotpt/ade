@@ -18,7 +18,7 @@ describe("files in a text", () => {
   it("finds what it writes", () => {
     for (const path of ["a.ts", "my notes.md", 'say "hi".md', "src/@types/a.d.ts", "日本/a.md", "(x).ts"]) {
       const text = `one ${mentionOf(path)} two`;
-      expect(mentionsIn(text, [path])).toEqual([{ start: 4, end: text.length - 4, path }]);
+      expect(mentionsIn(text, [path])).toEqual([{ start: 4, end: text.length - 4, path, isName: false }]);
     }
   });
 });

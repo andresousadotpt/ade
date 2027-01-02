@@ -757,7 +757,7 @@ async fn read_loop(
                     Err(problem) => Err(problem),
                 };
                 let checked = match checked {
-                    Ok(()) => named::check(app, &session_id, named).await,
+                    Ok(()) => named::check(app, &session_id, &text, named).await,
                     Err(problem) => Err(problem),
                 };
                 let found = match checked {

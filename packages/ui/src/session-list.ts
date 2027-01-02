@@ -20,9 +20,12 @@ const ICONS: Record<Session["status"], IconName> = { needs_you: "alert", running
 /** It waits for the user, or its schedule ended the run because of that. */
 export const needsUser = ({ status, schedule }: Session): boolean => status === "needs_you" || (status === "done" && schedule?.waits === true);
 
-/** Only when nothing goes on, and nothing waits for the agent. `ended`: its turn is over, and a value or a command may still be open. */
-export const canSettle = ({ settled, live, status, waiting }: Session, hasMessages: boolean, ended: boolean): boolean =>
-  settled || (live && !hasMessages && (status === "done" || ((waiting === "value" || waiting === "command" || waiting === "proposal") && ended)));
+/**
+ * Only when nothing goes on, and nothing waits for the agent. `ended`: its turn is over, and a value or a command may still
+ * be open. Settling then ends it, which a phone may not do.
+ */
+export const canSettle = ({ settled, live, status, waiting }: Session, hasMessages: boolean, ended: boolean, phone = false): boolean =>
+  settled || (live && !hasMessages && (status === "done" || ((waiting === "value" || waiting === "command" || waiting === "proposal") && ended && !phone)));
 
 export function statusOf({ status, waiting, statusAt, schedule }: Session, now: number): { words: string; icon: IconName } {
   if (status === "done" && schedule?.waits) return { words: `Needs you ${age(statusAt, now)}`.trim(), icon: ICONS.needs_you };
@@ -49,7 +52,7 @@ export function groupSessions(sessions: Session[], query = "", { server, project
   for (const session of sessions) {
     const group = groupOf(session);
     if ((server !== undefined && server !== serverOf(session.id)) || (project ?? session.project) !== session.project || (agent ?? session.agent) !== session.agent || (state ?? group) !== group) continue;
-    const text = words.length > 0 ? plain(`${session.title} ${session.project}`) : "";
+    const text = words.length > 0 ? plain(`${session.title} ${session.project} ${session.branch ?? ""}`) : "";
     if (!words.every((word) => text.includes(word))) continue;
     groups[group].push(session);
   }

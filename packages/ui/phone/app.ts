@@ -229,7 +229,8 @@ function fit(): void {
   fitted = { width: window.innerWidth, height: tallest };
   root.style.setProperty("--height", `${height}px`);
   root.style.setProperty("--top", `${offsetTop}px`);
-  root.classList.toggle("keyboard", tallest - height > KEYBOARD);
+  // Another app can take half of the screen, too. Only a field has a keyboard.
+  root.classList.toggle("keyboard", tallest - height > KEYBOARD && document.activeElement?.matches("input, textarea") === true);
   // The sizes in phone.css follow the text size that the user chose on the phone.
   const scale = Number.parseFloat(getComputedStyle(root).fontSize) / 14;
   const widest = WIDEST * 14 * scale - 32;
@@ -250,6 +251,7 @@ export function start(): void {
   list.waits = true;
   fit();
   for (const type of ["resize", "scroll"]) visualViewport!.addEventListener(type, fit);
+  for (const type of ["focusin", "focusout"]) document.addEventListener(type, () => requestAnimationFrame(fit));
 
   let hidden: ReturnType<typeof setTimeout> | undefined;
   const active = () => nextScreen.step === "app" || nextScreen.step === "notify";

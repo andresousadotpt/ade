@@ -1,6 +1,6 @@
 import type { Option } from "@ade/client";
-import { memo, useCallback, useEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
-import { askTitle, changeParts, effect, hasAll, isAllow, isLong, isPlain, outcome, shownDetail, size, type AskRow, type Loading, type Shown } from "./approval.ts";
+import { memo, useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type MouseEvent } from "react";
+import { askTitle, changeParts, effect, hasAll, isAllow, isPlain, outcome, shownDetail, size, type AskRow, type Loading, type Shown } from "./approval.ts";
 import { chunks } from "./blocks.ts";
 import { getNow, subscribeNow } from "./clock.ts";
 import { client, entry, useServer } from "./core.ts";
@@ -8,7 +8,6 @@ import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { fullTexts } from "./kept.ts";
 import { shortPath } from "./links.ts";
-import { metrics, subscribeMetrics } from "./metrics.ts";
 import { age } from "./session-list.ts";
 import { whereText } from "./tool-words.ts";
 import { useClickGuard } from "./use-click-guard.ts";
@@ -43,6 +42,7 @@ export function Ask({ sessionId, row }: { sessionId: string; row: AskRow }) {
     if (wanted) load();
   }, [wanted, load]);
 
+  const [scrolls, setScrolls] = useState(false);
   const shown = shownDetail(row, full, loading);
   const visible = useMemo(() => showHidden(shown.text), [shown.text]);
   const server = useServer(sessionId);
@@ -56,8 +56,8 @@ export function Ask({ sessionId, row }: { sessionId: string; row: AskRow }) {
         {end ? <span className={`status ${end.tone}`}>{end.words}</span> : !entry.phone && <span className="status with-icon needs_you"><Icon name="alert" size={14} />{`Waiting for you ${since}`.trim()}</span>}
       </div>
       {open && <Folder sessionId={sessionId} />}
-      <Detail text={visible.text} open={open} />
-      <Size row={row} shown={shown} load={load} />
+      <Detail text={visible.text} open={open} scrolls={setScrolls} />
+      <Size row={row} shown={shown} scrolls={scrolls} load={load} />
       {visible.count > 0 && (
         <div className="ask-note warning">
           {visible.count === 1 ? "1 hidden character is" : `${visible.count} hidden characters are`} shown by code, such as {"<U+202E>"}
@@ -75,9 +75,20 @@ function Folder({ sessionId }: { sessionId: string }) {
   return folder ? <div className="ask-folder">In <span className="code-order">{shortPath(folder)}</span></div> : null;
 }
 
-const Detail = memo(function Detail({ text, open }: { text: string; open: boolean }) {
+/** `scrolls` hears whether a part of the text is not in view. Lines break at words, so nothing but the box itself knows that. */
+const Detail = memo(function Detail({ text, open, scrolls }: { text: string; open: boolean; scrolls: (on: boolean) => void }) {
+  const box = useRef<HTMLPreElement>(null);
+  useLayoutEffect(() => {
+    const element = box.current!;
+    const look = () => scrolls(element.scrollHeight - element.clientHeight > 2);
+    look();
+    // After a phone is folded, the same text can need scrolling.
+    const observer = new ResizeObserver(look);
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [text, open, scrolls]);
   return (
-    <pre className={open ? "ask-detail code-order open" : "ask-detail code-order"} data-testid="ask-detail" tabIndex={0} aria-label="Full text">
+    <pre ref={box} className={open ? "ask-detail code-order open" : "ask-detail code-order"} data-testid="ask-detail" tabIndex={0} aria-label="Full text">
       {changeParts(text).map((part, i) =>
         part.sign === "same" ? chunks(part.text).map((piece, j) => <span key={`${i}:${j}`}>{piece}</span>)
           : <span key={i} className={part.sign}>{part.text}</span>)}
@@ -86,12 +97,10 @@ const Detail = memo(function Detail({ text, open }: { text: string; open: boolea
 });
 
 /** Says whether all of it is there, and offers the rest when it is not. */
-function Size({ row, shown, load }: { row: AskRow; shown: Shown; load: () => void }) {
+function Size({ row, shown, scrolls, load }: { row: AskRow; shown: Shown; scrolls: boolean; load: () => void }) {
   const open = row.state === "open";
-  // After a phone is folded, the same text can need scrolling, and the user has to know.
-  useSyncExternalStore(subscribeMetrics, () => metrics.perLine);
   if (shown.complete) {
-    if (!isLong(shown.text, open)) return null;
+    if (!scrolls) return null;
     const lines = shown.text.split("\n").length;
     return (
       <div className="ask-note" data-testid="ask-size" data-complete>

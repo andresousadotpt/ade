@@ -699,7 +699,8 @@ impl Conversation {
         let mut blocks = Vec::new();
         let folder = self.agents.session(&self.id).and_then(|s| s.folder);
         let folder = PathBuf::from(folder.unwrap_or_default());
-        for part in mentions::parts(&said.text, &said.files) {
+        let names: Vec<_> = said.named.iter().map(|one| one.text.as_str()).collect();
+        for part in mentions::parts(&said.text, &said.files, &names) {
             match part {
                 // Some agents refuse a text without words.
                 Part::Text(text) if text.trim().is_empty() => {}

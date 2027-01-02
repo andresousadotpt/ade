@@ -2098,6 +2098,12 @@ pub struct Page {
     pub open: Vec<Row>,
 }
 
+/// Of what waits for the user, so many approvals come with their whole text. An app asks for the
+/// text of the others when it shows them.
+const WHOLE_ASKS: usize = 10;
+/// The start of the others, in bytes.
+const ASK_START: usize = 200;
+
 /// Rows from `start`, or the last rows.
 pub fn read_rows(conn: &Connection, num: i64, start: Option<i64>, limit: i64) -> Result<Page> {
     // One transaction, so that the session, the rows and the streaming text agree.
@@ -2131,7 +2137,14 @@ pub fn read_rows(conn: &Connection, num: i64, start: Option<i64>, limit: i64) ->
         )?;
         let mut found = statement.query([num])?;
         while let Some(row) = found.next()? {
-            open.push(read_row(row)?);
+            let mut row = read_row(row)?;
+            if let RowBody::Ask { detail, .. } = &mut row.body
+                && open.len() >= WHOLE_ASKS
+            {
+                let end = detail.floor_char_boundary(ASK_START);
+                detail.truncate(end);
+            }
+            open.push(row);
         }
     }
     let plan = match turns::read_last(&tx, num)? {

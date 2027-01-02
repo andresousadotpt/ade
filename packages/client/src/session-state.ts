@@ -95,6 +95,20 @@ export class SessionState {
     return this.#rows.get(Math.min(...this.#asks)) as AskRow;
   }
 
+  /** How many approvals are open. */
+  get askCount(): number {
+    return this.#asks.size;
+  }
+
+  /** The oldest question that is open. Other cards can be older. */
+  get question(): QuestionRow | undefined {
+    for (const index of [...this.#cards].sort((a, b) => a - b)) {
+      const row = this.#rows.get(index);
+      if (row?.type === "question") return row;
+    }
+    return undefined;
+  }
+
   apply(event: AdeEvent): ApplyResult {
     if (event.seq <= this.lastSeq) return "ignored";
     if (event.seq !== this.lastSeq + 1) return "gap";

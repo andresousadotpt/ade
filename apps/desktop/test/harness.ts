@@ -23,10 +23,12 @@ if (shots) mkdirSync(shots, { recursive: true });
 
 /** Everything that a run writes. Remove it at the end. */
 export const folder = mkdtempSync(join(tmpdir(), "ade-agent-"));
+let count = 0;
 let failures = 0;
 /** No suite asks a real registry: nothing listens there. A suite can give another place. */
 process.env.ADE_MARKET_TEST = "http://127.0.0.1:1";
 export function check(name: string, ok: boolean, detail: unknown = ""): void {
+  count++;
   if (!ok) failures++;
   console.log(`${ok ? "ok  " : "FAIL"} ${name} ${ok ? "" : typeof detail === "string" ? detail : JSON.stringify(detail)}`);
 }
@@ -117,6 +119,8 @@ export function proxy(port: number): Promise<{ url: string; cut: () => void; lat
 export const shot = async (page: Page, name: string) => { if (shots) await page.screenshot({ path: join(shots, `${name}.png`) }); };
 
 export function finish(): never {
+  // A name that fits nothing would look like a run that passed.
+  if (count === 0) check("something was checked", false);
   console.log(failures === 0 ? "All checks passed" : `${failures} checks failed`);
   process.exit(failures === 0 ? 0 : 1);
 }

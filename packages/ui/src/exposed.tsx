@@ -35,11 +35,11 @@ export function Exposed({ sessionId }: { sessionId: string }) {
     <section className="exposed" role="status" data-testid="exposed">
       <Icon name="alert" />
       <div>
-        {one ? <p><span className="code-order">{words(first!.path)}</span> has the value of {words(list(first!.names))} in it. Take it out before you commit or push.</p> : (
+        {one ? <p><span className="code-order exposed-path" title={words(first!.path)}>{words(first!.path)}</span> has the value of {words(list(first!.names))} in it. Take it out before you commit or push.</p> : (
           <>
             <p>{files.length + more} changed files have values of secrets in them. Take them out before you commit or push.</p>
             <ul>
-              {files.slice(0, SHOWN).map(({ path, names }) => <li key={path}><span className="code-order">{words(path)}</span>: {words(list(names))}</li>)}
+              {files.slice(0, SHOWN).map(({ path, names }) => <li key={path}><span className="code-order exposed-path" title={words(path)}>{words(path)}</span>: {words(list(names))}</li>)}
               {left > 0 && <li>{left} more</li>}
             </ul>
           </>

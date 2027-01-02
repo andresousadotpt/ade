@@ -244,7 +244,8 @@ pub async fn ask(
         Kind::Settle => {
             let read = Json::<Settle>::from_request(request, &()).await;
             let bad = |error: JsonRejection| Failure(StatusCode::BAD_REQUEST, error.body_text());
-            let Json(wanted) = read.map_err(bad)?;
+            let Json(mut wanted) = read.map_err(bad)?;
+            wanted.only_done = true;
             let body = serde_json::to_vec(&wanted).context("what is settled as JSON")?;
             question.body = body.into();
         }

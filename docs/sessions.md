@@ -41,7 +41,7 @@ type Session = {
 
 - `rev` grows when the content of the changes differs from the last look. Two different changes can have the same counts.
 - An older database gets the new columns when the server starts. No session is lost.
-- **Settled** is the user's decision that a session needs nothing more. `POST /sessions/:id/settle` with `{settled: boolean}` answers `{session}`. Only a session with the status `done` can be settled. Any other gets `409` with `{error}`. A new message brings it back. Settling deletes nothing.
+- **Settled** is the user's decision that a session needs nothing more. `POST /sessions/:id/settle` with `{settled: boolean}` answers `{session}`. A session can be settled when its status is `done`. On the computer, also when its turn is over and only a value, a command or a text to send waits for the user: that is then cancelled. A phone can't do that. Any other gets `409` with `{error}`. A new message brings it back. Settling deletes nothing.
 
 ## Changes
 

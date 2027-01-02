@@ -121,7 +121,7 @@ try {
   await shot(page, "3b-names");
   await page.keyboard.press("Enter");
   await page.press(id("composer"), "Enter");
-  await until("the agent hears which values to use", async () => (await toEnd(), await page.locator(".row.text").last().textContent())?.includes(`@Small: agent "pretend", model "small", server "${mini.me}"`) === true);
+  await until("the agent hears which values to use", async () => (await toEnd(), await page.locator(".row.text").last().textContent())?.includes(`@"Small on mac-mini": agent "pretend", model "small", server "${mini.me}"`) === true);
 
   // Stop all
   await page.click(id("stop-helpers"));

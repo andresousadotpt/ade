@@ -29,7 +29,7 @@ describe("the word that opens a list", () => {
   });
 
   it("is nothing in a chip, or while text is selected", () => {
-    const chips = [{ start: 0, end: 5, path: "a.ts" }];
+    const chips = [{ start: 0, end: 5, path: "a.ts", isName: true }];
     expect(triggerAt(at("@a.t|s "), chips)).toBeUndefined();
     expect(triggerAt(at("@a.ts| "), chips)).toBeUndefined();
     expect(triggerAt({ text: "@a", start: 0, end: 2 }, [])).toBeUndefined();
@@ -74,7 +74,7 @@ describe("choosing", () => {
   });
 
   it("takes a chip away as one thing", () => {
-    expect(chipBefore(at("see @\u00a0a.ts| now"), chips)).toEqual({ start: 4, end: 10, path: "\u00a0a.ts" });
+    expect(chipBefore(at("see @\u00a0a.ts| now"), chips)).toEqual({ start: 4, end: 10, path: "\u00a0a.ts", isName: true });
     expect(chipBefore(at("see @\u00a0a.t|s now"), chips)).toBeUndefined();
     expect(chipBefore(at("see @a.ts| now"), chips)).toBeUndefined();
   });

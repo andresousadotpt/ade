@@ -7,7 +7,7 @@ import { serverName, STATES } from "./server-words.ts";
 /** What the message says about it, without its words. */
 export type Target = Omit<Named, "text">;
 /** `away`: nobody can reach its server now. It can still be chosen. */
-export type NameItem = { kind: "name"; name: string; more: string; target: Target; away: boolean };
+export type NameItem = { kind: "name"; name: string; /** What stands in the field, when it says more than the name. */ words?: string; more: string; target: Target; away: boolean };
 /** What an `@` in a field stands for. */
 export type Chosen = { path: string } | { target: Target };
 
@@ -25,10 +25,12 @@ export function nameItems(names: Names | undefined, here: Server | undefined, se
   const models: NameItem[] = [];
   const add = (all: readonly NamedAgent[], where: string, server: string | undefined, away: boolean) => {
     const at = server === undefined ? {} : { server };
+    // Two servers can have the same agent, and the message has to say which one.
+    const words = (name: string) => (server === undefined ? {} : { words: `${name} on ${where}` });
     for (const agent of all) {
       const name = shown(agent.name) || shown(agent.id);
-      agents.push({ kind: "name", name, more: `Agent on ${where}`, target: { agent: agent.id, ...at }, away });
-      for (const model of agent.models) models.push({ kind: "name", name: shown(model.name) || shown(model.value), more: `${name} on ${where}`, target: { agent: agent.id, model: model.value, ...at }, away });
+      agents.push({ kind: "name", name, ...words(name), more: `Agent on ${where}`, target: { agent: agent.id, ...at }, away });
+      for (const model of agent.models) models.push({ kind: "name", name: shown(model.name) || shown(model.value), ...words(shown(model.name) || shown(model.value)), more: `${name} on ${where}`, target: { agent: agent.id, model: model.value, ...at }, away });
     }
   };
   const [own, ...others] = names.servers;
@@ -36,12 +38,16 @@ export function nameItems(names: Names | undefined, here: Server | undefined, se
   // With only one server, there is nothing to choose.
   if (own && others.length > 0 && ownName !== "") places.push({ kind: "name", name: ownName, more: `Server, ${here!.state}`, target: {}, away: false });
   add(names.agents, ownName, undefined, false);
+  const titles = new Set([ownName]);
   for (const { machine, name, agents } of others) {
     // The app may not know a server that the server of the session knows.
     const known = servers.find(({ id }) => id === machine);
     const found = names.there.get(machine);
     const away = known ? known.state !== "ready" : found === null;
-    const title = serverName(known) || shown(name);
+    const called = serverName(known) || shown(name);
+    // Another one may not look like this one.
+    const title = titles.has(called) ? `${called} (${machine.slice(0, 6)})` : called;
+    titles.add(title);
     places.push({ kind: "name", name: title, more: ["Server", known ? STATES[known.state].words.toLowerCase() : away ? "no answer" : "", agents ? "" : "read only"].filter(Boolean).join(", "), target: { server: machine }, away });
     add(found ?? [], title, machine, away);
   }

@@ -102,7 +102,7 @@ On the **phone's** port:
 | `POST /sessions` | As on the desktop, with a `folder` from `/projects`. For a project with Git, the agent always gets a separate copy. Added to start a session. A phone may write to an agent anyway, so this gives it no new rights, except in which project |
 | `GET /setups`, `POST /setups/check` | As on the desktop, see [setups.md](setups.md#for-the-app). Added to start from a saved setup. A phone can't save one, and one with a folder inside a project is "missing" for it |
 | `POST /sessions/setup` | As `POST /sessions` here, with the choices of a setup. With the permission to edit, files in the separate copy change without a yes |
-| `POST /sessions/:id/settle` | As on the desktop: `{settled: boolean}`. Added to keep the list short. It works only when nothing goes on in the session. It deletes nothing by itself, but a [clean-up on the computer](settings.md) looks at settled sessions, and asks there first |
+| `POST /sessions/:id/settle` | As on the desktop: `{settled: boolean}`. Added to keep the list short. It works only when the session is done. While a value, a command or a text to send waits for the user, only the computer can settle it, because that ends what waits. It deletes nothing by itself, but a [clean-up on the computer](settings.md) looks at settled sessions, and asks there first |
 | `POST /sessions/:id/ask-again` | As on the desktop. It only takes a permission away |
 | `POST /sessions/:id/bring-in` | As on the desktop, see [helpers.md](helpers.md#for-the-app). It changes files in the folder of the session, only to what a helper of this session did, and only when they still fit. Added because the card of a helper is in the chat |
 | `GET /copies/space` | As on the desktop: how many separate copies there are, and the space that they use. Added for the [card about a full disk](problems.md). No names and no paths, and a phone can't delete one |
@@ -126,8 +126,9 @@ When a phone is removed, its WebSocket closes with code `4401`. The app then del
 - **Search** looks for titles, projects and branches, as on the desktop, and also in what is settled. **Filter** limits the list to a server, a state, an agent or a project, and a line says what it is limited to. Both stay until the page ends.
 - **A session**: the chat, **Stop** and the composer. **…** has what is rare: **See changes** and **Settle**. The line below the title has the server and the branch, or that the server is away. Back goes to the list, also with the system's own back gesture.
 - **Approvals** keep every rule from the desktop: the full text before anything can be allowed, hidden characters visible, and the click guard. Buttons are full width and at least 48 pixels high, with **Reject** apart from the others. An answer is never saved to send later.
-  - **The card is above the composer,** and the chat has only a line for it. So it is there wherever the user has scrolled to. One card shows at a time, and the one that waits the longest comes first. The click guard starts again with each of them, and when somebody scrolls in the card.
+  - **The card is above the composer,** and the chat has only a line for it. So it is there wherever the user has scrolled to. One card shows at a time, and the one that waits the longest comes first. What only the computer can answer comes last, so it never hides an approval. The click guard starts again with each of them, and when somebody scrolls in the card.
   - With a phone on its side and the keyboard open, there is no room for the card. It comes back after the keyboard.
+  - When the box with the text has more than what shows, a line says so. That is measured, and not guessed from the number of characters.
 - **The field for messages says what it is for:**
 
   | What waits | The field says | What sending does |
@@ -136,7 +137,12 @@ When a phone is removed, its WebSocket closes with code `4401`. The app then del
   | An approval with a choice to refuse once | Tell it what to do instead | It refuses this one, and sends the text. Under the field stands "Rejects it, and sends this" |
   | Nothing, and the session changed files | Ask for changes | A message |
 
-  The text counts for what was there when the user began to type it. When a question or an approval comes in the meantime, it is still a message, and refuses nothing. It never allows anything.
+  The text counts for what was there when the user began to type it. When a question or an approval comes in the meantime, it is still a message, and refuses nothing. It never allows anything. It refuses an approval only when:
+  - its card was in view,
+  - it is still open when the text is sent, and
+  - the connection was not lost in between. After that, the text can be there and the approval is still open, and the user decides again.
+
+  With several open approvals, only the one that shows is refused.
 - **Can't reach the server:** keep the saved sessions readable and say "Can't reach <computer>. Tailscale may be off." The composer keeps its text. Nothing is sent by itself later.
 - **After sleep:** when the page becomes visible, treat the old connection as dead, connect at once, and catch up by number. Close the connection when the page has been hidden for 30 seconds.
 - Respect the safe areas, the on-screen keyboard, and text size. Fields use at least 16 pixels, so that iOS doesn't zoom. The page itself doesn't zoom or bounce, but the chat scrolls normally.
@@ -228,6 +234,14 @@ A second agent that had not written the code looked at the parts for other serve
 
 - **Medium:** a phone that was removed while it was still sending a new session could start it. A hacked server could fill the memory of the one that sends notifications.
 - **Small:** a phone that was away for 90 days still got notifications. A late try could replace a newer notification, or go on after a server left the group. A phone could use up the passes of the app on the computer. A late answer could bring the names of servers back after disconnecting. A made-up link could stop the start of the app. There could be more than 50 connections. Some sentences here were not exact, and a little could stay in the browser.
+
+Another agent looked at the card above the composer, the field that refuses, and settling. It found 13 things. All are fixed, and the attacks are tests now (`answer-attacks`, `phone_settle_attacks.rs`, `phone-list-attacks.test.ts`). The ones that count most:
+
+- A command could have more lines than its box showed, and nothing said so.
+- A request for a value or a text to send hid an approval that came later.
+- A text could stop the agent for an approval that was over, or refuse one that nobody had seen.
+- A phone could settle a session while something waited for the computer, and that ended it.
+- A lost connection could refuse an approval later, by itself.
 
 Not looked at: real push services, a real phone and Tailscale.
 

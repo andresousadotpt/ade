@@ -1,3 +1,4 @@
+import type { AskRow, CardRow } from "@ade/client";
 import { client, entry } from "./core.ts";
 
 // On a phone, the field for messages is also where the user types an answer of their own to an open question, and what
@@ -20,14 +21,30 @@ export function takesOwn(next: Taker): () => void {
 export const giveOwn = (key: string, text: string): void => { if (taker?.key === key) taker.take(text); };
 
 /**
+ * What stands above the composer on a phone: what waits the longest of everything that can be answered here. Something for
+ * the computer comes last, because it can wait for days and would hide the rest.
+ */
+export function firstHere(sessionId: string): AskRow | CardRow | undefined {
+  const [ask, question] = [client.ask(sessionId), client.question(sessionId)];
+  if (ask && !(question && question.index < ask.index)) return ask;
+  return question ?? client.card(sessionId);
+}
+
+/** The approval whose card was in view last. Nobody can mean one that they have not seen. */
+let seen: string | undefined;
+export function sawAsk(sessionId: string, rowId: string): void {
+  seen = `${sessionId} ${rowId}`;
+  client.requestFrame();
+}
+
+/**
  * What the text in the field is for. "" is a message. A question has the key of its card, and an approval "no:" and its
  * row. Words that somebody began to type before one of them came are still a message.
  */
 export function aimNow(sessionId: string): string {
   if (!entry.phone) return "";
-  const ask = client.ask(sessionId);
-  const card = client.card(sessionId);
-  if (ask && !(card && card.index < ask.index)) return refusal(sessionId) === undefined || !client.canAnswer(sessionId) ? "" : `no:${ask.id}`;
+  const first = firstHere(sessionId);
+  if (first?.type === "ask") return refusal(sessionId) === undefined || !client.canAnswer(sessionId) || seen !== `${sessionId} ${first.id}` ? "" : `no:${first.id}`;
   return taker?.sessionId === sessionId ? taker.key : "";
 }
 export const isInstead = (aim: string): boolean => aim.startsWith("no:");

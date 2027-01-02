@@ -163,7 +163,7 @@ export function choose({ text }: FieldText, { start, end }: Trigger, item: Item,
   const after = /^\s/.test(text.slice(end)) ? "" : " ";
   if (item.kind === "command") return { start, end, text: `/${item.command.name}${after}` };
   const one: Chosen = item.kind === "file" ? { path: item.path } : { target: item.target };
-  const words = item.kind === "file" ? wordsForFile(item.path, chosen) : wordsFor(one, item.name, `${item.name} (${item.more})`, chosen);
+  const words = item.kind === "file" ? wordsForFile(item.path, chosen) : wordsFor(one, item.words ?? item.name, `${item.name} (${item.more})`, chosen);
   return { start, end, text: `@${words}${after}`, words, one };
 }
 

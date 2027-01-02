@@ -293,6 +293,8 @@ textarea.value-field[data-secret] { -webkit-text-security: disc; }
 .exposed > .i { flex: none; margin-top: 2px; color: var(--warning); }
 .exposed > div { flex: 1; min-width: 0; overflow-wrap: anywhere; }
 .exposed p { margin: 0; }
+/* An agent chooses it. The end says which file it is, and the changes have all of it. */
+.exposed-path { display: inline-block; max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; vertical-align: bottom; }
 .exposed ul { margin: 4px 0 0; padding: 0; list-style: none; color: var(--dim); }
 .exposed button { flex: none; padding-block: 2px; }
 

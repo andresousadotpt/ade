@@ -8,7 +8,9 @@ use std::time::Duration;
 
 use anyhow::{Result, bail};
 use axum::extract::rejection::JsonRejection;
-use axum::extract::{DefaultBodyLimit, Extension, Query, Request, State, WebSocketUpgrade};
+use axum::extract::{
+    DefaultBodyLimit, Extension, Path as PathOf, Query, Request, State, WebSocketUpgrade,
+};
 use axum::http::header::{
     CACHE_CONTROL, CONTENT_SECURITY_POLICY, CONTENT_TYPE, COOKIE, HOST, ORIGIN, REFERRER_POLICY,
     SET_COOKIE, X_CONTENT_TYPE_OPTIONS,
@@ -24,7 +26,7 @@ use tokio::net::TcpListener;
 
 use crate::agents::folder_state;
 use crate::http::{
-    Failure, Folder, MAX_MESSAGE, NewChosen, NewSession, add_image, agent_options, agents,
+    Failure, Folder, MAX_MESSAGE, NewChosen, NewSession, Settle, add_image, agent_options, agents,
     ask_again, bring_in, copies_space, find_files, folder, image, output, projects, refuse, rows,
     session_changes, session_commands, session_images, session_turns, sessions, settle,
     start_chosen, start_session,
@@ -160,7 +162,7 @@ fn router(app: &Arc<App>) -> Router {
                 .layer(DefaultBodyLimit::max(MAX_MESSAGE)),
         )
         .route("/sessions/{id}/ask-again", post(ask_again))
-        .route("/sessions/{id}/settle", post(settle))
+        .route("/sessions/{id}/settle", post(settle_done))
         .route("/setups", get(setups::list))
         .route("/setups/check", post(setups::check_for_phone))
         .route("/sessions/{id}/changes", get(session_changes))
@@ -301,6 +303,19 @@ async fn until_removed(
 }
 
 /// Only after the check that this is a known phone.
+/// Settling ends what still waits for the user in a session. A phone can't see all of that.
+async fn settle_done(
+    app: State<Arc<App>>,
+    id: PathOf<String>,
+    request: Result<Json<Settle>, JsonRejection>,
+) -> Result<Json<Value>, Failure> {
+    let request = request.map(|Json(mut wanted)| {
+        wanted.only_done = true;
+        Json(wanted)
+    });
+    settle(app, id, request).await
+}
+
 async fn take_time(
     Extension(line): Extension<Arc<Line>>,
     request: Request,

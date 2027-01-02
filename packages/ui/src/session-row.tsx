@@ -41,7 +41,7 @@ export const SessionRow = memo(function SessionRow({ session, open, pick, helper
         <span className="project">{showHidden(session.project).text}</span>
         <Status session={session} />
       </span>
-      <span className="title">{session.title}</span>
+      <span className="title">{showHidden(session.title).text}</span>
       <span className="session-line">
         <Icon name={server?.key ? "server" : "laptop"} size={14} />
         <span className="computer">{serverName(server)}{server?.state === "offline" && ", offline"}</span>

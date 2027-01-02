@@ -144,7 +144,7 @@ try {
   await page.keyboard.type("@not");
   await until("the file is listed", async () => (await list.locator("span").allTextContents()).join() === "my notes.md");
   await page.keyboard.press("Tab");
-  check("both are in the text", (await page.inputValue(composer)) === '/blocks @"my notes.md" ', await page.inputValue(composer));
+  check("both are in the text", (await page.inputValue(composer)) === "/blocks @\u00a0my notes.md ", await page.inputValue(composer));
   await page.keyboard.press("Enter");
   await until("the agent gets the command and a link to the file", async () => (await serverRows(page)).rows.at(-1)?.text === `/blocks  [my notes.md](file://${realpathSync(work)}/my%20notes.md)`);
   await idle(page);

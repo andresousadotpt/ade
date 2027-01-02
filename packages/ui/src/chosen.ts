@@ -28,31 +28,44 @@ export function wordsFor(one: Chosen, short: string, long: string, chosen: AllCh
 }
 export const wordsForFile = (path: string, chosen: AllChosen): string => wordsFor({ path }, splitPath(path).name, path, chosen);
 
+/** What stands for a chip after something was typed right behind it: the whole path all the same, and never the gap. */
+function withoutGaps(text: string, chosen: AllChosen): string {
+  const all = [...chosen].sort(([a], [b]) => b.length - a.length);
+  return text.split(`@${GAP}`).map((part, i) => {
+    if (i === 0) return part;
+    const found = all.find(([words]) => part.startsWith(words.slice(GAP.length)));
+    return found && "path" in found[1] ? mentionOf(found[1].path) + part.slice(found[0].length - GAP.length) : `@${part}`;
+  }).join("");
+}
+
 /** The message for the text of a field. */
 export function toSend(text: string, chosen: AllChosen): { text: string; files: string[]; named: Named[] } {
+  const mentions = chipsIn(text, chosen);
+  const names = mentions.flatMap(({ path: words }) => ("target" in chosen.get(words)! ? [words.slice(GAP.length)] : []));
   const files = new Set<string>();
   const named = new Map<string, Named>();
   let all = "";
   let at = 0;
-  for (const { start, end, path: words } of chipsIn(text, chosen)) {
+  for (const { start, end, path: words } of mentions) {
     const one = chosen.get(words)!;
     const name = words.slice(GAP.length);
-    all += text.slice(at, start) + ("path" in one ? mentionOf(one.path) : `@${name}`);
+    all += withoutGaps(text.slice(at, start), chosen) + ("path" in one ? mentionOf(one.path, names) : `@${name}`);
     if ("path" in one) files.add(one.path);
     else named.set(name, { text: name, ...one.target });
     at = end;
   }
-  return { text: all + text.slice(at), files: [...files], named: [...named.values()] };
+  return { text: all + withoutGaps(text.slice(at), chosen), files: [...files], named: [...named.values()] };
 }
 
 /** The other way: the field for a message that comes back. */
 export function toField({ text, files = [], named = [] }: { text: string; files?: readonly string[]; named?: readonly Named[] }, before: AllChosen): { text: string; chosen: AllChosen } {
   const chosen = new Map(before);
-  const names = new Map(named.map(({ text, ...target }) => [text, target]));
+  // The chat shows the first one of the same words.
+  const names = new Map([...named].reverse().map(({ text, ...target }) => [text, target]));
   let all = "";
   let at = 0;
-  for (const { start, end, path } of mentionsIn(text, files, names.keys())) {
-    const target = names.get(path);
+  for (const { start, end, path, isName } of mentionsIn(text, files, names.keys())) {
+    const target = isName ? names.get(path) : undefined;
     const one: Chosen = target ? { target } : { path };
     const words = target ? wordsFor(one, path, path, chosen) : wordsForFile(path, chosen);
     chosen.set(words, one);

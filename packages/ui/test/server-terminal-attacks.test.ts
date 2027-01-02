@@ -17,7 +17,7 @@ vi.mock("../src/core.ts", () => {
   };
   return { client, frameStore: () => ({ subscribe: nothing, get: () => 0 }), entry: {}, list: {}, forgetSession() {}, showSession() {}, updateList() {}, useServers: () => [], useConnected: () => true };
 });
-for (const panel of ["diff", "terminals", "sign-in"]) vi.doMock(`../src/${panel}.tsx`, () => ({ default: () => null }));
+for (const panel of ["agents", "diff", "terminals", "sign-in"]) vi.doMock(`../src/${panel}.tsx`, () => ({ default: () => null }));
 
 it("a server that comes back can have a terminal again", async () => {
   const { getScreen, loadPanels, openServerTerminal } = await import("../src/app.ts");

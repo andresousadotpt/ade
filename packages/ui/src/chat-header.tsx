@@ -6,6 +6,7 @@ import { client, entry, useServer, useSession } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { Menu } from "./menu.tsx";
+import { requestWords } from "./proposal-words.ts";
 import { serverName } from "./server-words.ts";
 import { canSettle } from "./session-list.ts";
 
@@ -27,7 +28,7 @@ export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: s
         {(close) => (
           <div role="menu" aria-label="Session" className="menu-items">
             <button type="button" role="menuitem" data-testid="find-open" onClick={() => { close(); openFind(); }}><span>Find in session</span><small>{isMac ? "⌘F" : "Ctrl+F"}</small></button>
-            {session.live && session.changes && entry.openRequest && <button type="button" role="menuitem" data-testid="request-menu" onClick={() => { close(); entry.openRequest!({ sessionId: id }); }}>Create a pull request</button>}
+            {session.live && session.changes && entry.openRequest && <button type="button" role="menuitem" data-testid="request-menu" onClick={() => { close(); entry.openRequest!({ sessionId: id }); }}>{requestWords(session)}</button>}
             {session.live && !session.link && !session.asker && entry.saveSetup && <button type="button" role="menuitem" data-testid="setup-of-session" onClick={() => { close(); entry.saveSetup!(id); }}>Save as a setup</button>}
             {canSettle(session, waits, ended) && (
               <button type="button" role="menuitem" data-testid="settle" onClick={() => { close(); void client.settle(id, !settled); }}>{settled ? "Move out of Settled" : "Settle"}</button>

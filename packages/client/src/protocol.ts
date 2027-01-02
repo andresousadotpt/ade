@@ -543,6 +543,8 @@ export type ServerMessage =
   | { type: "commands"; sessionId: string }
   | { type: "sign_in"; agent: string; state: SignInState }
   | { type: "term_exit"; termId: number; code: number | null }
+  /** What runs in front of the shell. Null when nothing does. An older server never says it. */
+  | { type: "term_runs"; termId: number; command: string | null }
   /** `agent` means that it is about a sign-in. With `termId`, it is about its terminal. */
   | { type: "error"; message: string; sessionId?: string; agent?: string; termId?: number }
   | { type: "pong"; id: number };

@@ -1415,6 +1415,9 @@ export class AdeClient {
       case "commands":
         this.commands.stale(message.sessionId);
         break;
+      case "term_runs":
+        if (this.terminals.runs(message.termId, message.command)) this.requestFrame();
+        break;
       case "term_exit":
         this.terminals.exited(message.termId, message.code);
         break;

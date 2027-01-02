@@ -14,6 +14,10 @@
 .rail > button::after { content: attr(data-tip); position: absolute; z-index: 20; top: 2px; left: 40px; padding: 2px 10px; border: 1px solid var(--border); border-radius: 8px; white-space: pre; color: var(--text); background: var(--raised); pointer-events: none; visibility: hidden; }
 .rail.right > button::after { right: 40px; left: auto; }
 .rail > button:is(:hover, :focus-visible)::after { visibility: visible; transition: visibility 0s 0.3s; }
+.rail[data-names] > button::after { visibility: visible; transition: none; }
+.rail-dot { position: absolute; top: 6px; right: 4px; width: 6px; height: 6px; border-radius: 50%; }
+.rail-dot.info { background: var(--info); }
+.rail-dot.needs_you { background: var(--warning); }
 
 .sessions { display: flex; flex: none; flex-direction: column; width: 264px; border-right: 1px solid var(--line); }
 .sessions-header { display: flex; flex: none; align-items: center; height: 54px; padding: 6px 16px 0 22px; }
@@ -185,15 +189,26 @@
 .terminals .panel-header { padding-left: 10px; }
 .tabs { display: flex; flex: 1; gap: 4px; min-width: 0; overflow: hidden; }
 .tab { display: flex; align-items: center; height: 28px; border-radius: 8px; color: var(--dim); }
-.tab[data-on], .tab:hover { color: var(--text); background: var(--control); }
-.tab button { height: 28px; }
-.tab button:first-child { padding-left: 10px; }
+.tab[data-on] { background: var(--control); }
+.tab:hover { color: var(--text); }
+.tab { min-width: 0; }
+.tab button { flex: none; height: 28px; }
+.tab button:first-child { flex: 0 1 auto; min-width: 0; max-width: 200px; padding-left: 10px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .tab button:last-child { display: grid; place-items: center; width: 24px; color: var(--dim); }
 .tab button:last-child:hover { color: var(--text); }
+.where { flex: none; display: flex; gap: 14px; margin: 0; padding: 14px 16px 0; font: 12px/20px var(--mono); color: var(--dim); white-space: nowrap; overflow: hidden; }
+.where span { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
 .screens { position: relative; flex: 1; min-height: 0; background: var(--surface); }
 /* Not "terminal": xterm.js uses that class for its own element. */
 .pty { position: absolute; inset: 0; contain: strict; }
 .pty-screen { position: absolute; inset: 12px 6px 6px 16px; }
+
+.agents { display: flex; flex-direction: column; }
+.agents ul { display: grid; align-content: start; gap: 9px; margin: 0; padding: 16px; overflow-y: auto; list-style: none; }
+.agents .helper-head { border: 1px solid var(--border); background: var(--raised); }
+.agents .helper-head[aria-current] { background: var(--control); }
+/* Its tip has the whole title. */
+.agents .helper-words > * { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 
 /* A command from a terminal belongs to no session, so it is over every page. Not over the composer and its cards. */
 .terminal-run { position: fixed; z-index: 30; top: 48px; right: 60px; width: min(440px, calc(100% - 120px)); margin: 0; box-shadow: 0 8px 24px rgb(0 0 0 / 40%); -webkit-app-region: no-drag; }

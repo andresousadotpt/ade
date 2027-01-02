@@ -8,7 +8,7 @@ export type TerminalHandlers = {
 };
 
 /** Without a mode it belongs to a sign-in, which opens and ends it with its own messages. */
-type Entry = { handlers: TerminalHandlers; mode: TermMode | undefined; sessionId: string | undefined; cols: number; rows: number; opened: boolean; exited: boolean };
+type Entry = { handlers: TerminalHandlers; mode: TermMode | undefined; sessionId: string | undefined; cols: number; rows: number; opened: boolean; exited: boolean; command: string | null };
 
 export class Terminals {
   #send: (message: ClientMessage) => boolean;
@@ -26,7 +26,7 @@ export class Terminals {
 
   /** With a session, the shell starts in its folder. */
   open(termId: number, mode: TermMode, sessionId: string | undefined, cols: number, rows: number, handlers: TerminalHandlers): void {
-    const entry: Entry = { handlers, mode, sessionId, cols, rows, opened: false, exited: false };
+    const entry: Entry = { handlers, mode, sessionId, cols, rows, opened: false, exited: false, command: null };
     this.#entries.set(termId, entry);
     entry.opened = this.#start(termId, entry, mode);
   }
@@ -38,7 +38,7 @@ export class Terminals {
   /** For a terminal that the server opens as a part of a sign-in. Returns its number. */
   adopt(cols: number, rows: number, handlers: TerminalHandlers): number {
     const termId = this.nextId();
-    this.#entries.set(termId, { handlers, mode: undefined, sessionId: undefined, cols, rows, opened: true, exited: false });
+    this.#entries.set(termId, { handlers, mode: undefined, sessionId: undefined, cols, rows, opened: true, exited: false, command: null });
     return termId;
   }
 
@@ -74,6 +74,7 @@ export class Terminals {
         continue;
       }
       if (entry.opened) entry.handlers.restarted();
+      entry.command = null;
       entry.opened = this.#start(termId, entry, entry.mode);
     }
   }
@@ -84,10 +85,21 @@ export class Terminals {
     this.#entries.get(termId)?.handlers.data(new Uint8Array(data, 4));
   }
 
+  /** The command that runs in front of the shell, or null. Read it in onFrame. */
+  command = (termId: number): string | null => this.#entries.get(termId)?.command ?? null;
+  /** Says whether this is news. */
+  runs(termId: number, command: string | null): boolean {
+    const entry = this.#entries.get(termId);
+    if (!entry || entry.exited || entry.command === command) return false;
+    entry.command = command;
+    return true;
+  }
+
   exited(termId: number, code: number | null): void {
     const entry = this.#entries.get(termId);
     if (!entry) return;
     entry.exited = true;
+    entry.command = null;
     entry.handlers.exit(code);
   }
 }

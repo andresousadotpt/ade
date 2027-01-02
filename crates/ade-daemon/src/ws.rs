@@ -53,6 +53,8 @@ const GOODBYE_TIME: Duration = Duration::from_millis(500);
 const SESSION_PAUSE: Duration = Duration::from_millis(250);
 /// Collects terminal output into fewer messages. The first output after a pause goes at once.
 const TERMINAL_PAUSE: Duration = Duration::from_millis(4);
+/// After output, the server looks once what runs in a terminal. A quiet one is left alone.
+const LOOK_PAUSE: Duration = Duration::from_millis(500);
 const MAX_TERMINALS: usize = 16;
 const NO_SIGN_IN: &str = "no sign-in for this agent is open";
 
@@ -325,6 +327,11 @@ pub enum ToApp {
     TermExit {
         term_id: u32,
         code: u32,
+    },
+    /// What runs in front of the shell now. Null when nothing does.
+    TermRuns {
+        term_id: u32,
+        command: Option<String>,
     },
     SignIn {
         agent: String,
@@ -1119,6 +1126,9 @@ struct Subscription {
 struct Shown {
     screen: Arc<Screen>,
     last_sent: Option<Instant>,
+    look_at: Option<Instant>,
+    /// The command that the app heard of last.
+    runs: Option<String>,
 }
 
 struct Sender<'a> {
@@ -1298,6 +1308,8 @@ impl Sender<'_> {
                 let shown = Shown {
                     screen,
                     last_sent: None,
+                    look_at: None,
+                    runs: None,
                 };
                 self.terminals.insert(term_id, shown);
             }
@@ -1318,6 +1330,18 @@ impl Sender<'_> {
     async fn send_terminals(&mut self, next: &mut Next) -> Result<()> {
         let mut exited = Vec::new();
         for (&term_id, shown) in &mut self.terminals {
+            match shown.look_at {
+                Some(at) if at <= Instant::now() => {
+                    shown.look_at = None;
+                    let command = shown.screen.in_front();
+                    if command != shown.runs {
+                        shown.runs.clone_from(&command);
+                        send(self.sink, &ToApp::TermRuns { term_id, command }).await?;
+                    }
+                }
+                Some(at) => next.sooner(at),
+                None => {}
+            }
             let pause_ends = shown.last_sent.map(|at| at + TERMINAL_PAUSE);
             let now = Instant::now();
             match shown.screen.take(pause_ends.is_none_or(|at| at <= now)) {
@@ -1329,6 +1353,8 @@ impl Sender<'_> {
                     message.extend_from_slice(&bytes);
                     self.sink.send(Message::Binary(message.into())).await?;
                     shown.last_sent = Some(Instant::now());
+                    let look_at = Instant::now() + LOOK_PAUSE;
+                    next.sooner(*shown.look_at.get_or_insert(look_at));
                     // More may have arrived during the send, or the program may have ended.
                     next.sooner(Instant::now() + TERMINAL_PAUSE);
                 }

@@ -180,3 +180,17 @@ async fn a_terminal_should_start_in_the_folder_of_its_session() {
     socket.send(open(3, &chat.id)).await;
     assert_eq!(socket.next_of("error").await["termId"], 3);
 }
+
+#[tokio::test]
+async fn app_should_hear_what_runs_in_front_of_the_shell() {
+    let folder = tempfile::tempdir().unwrap();
+    let server = Server::start(folder.path());
+    let mut socket = server.connect().await;
+    socket.open_terminal(1, "shell").await;
+    socket.type_text(1, "sleep 1000\r").await;
+    let runs = |command| json!({ "type": "term_runs", "termId": 1, "command": command });
+    assert_eq!(socket.next_of("term_runs").await, runs(Some("sleep 1000")));
+    // Ctrl+C gives the terminal back to the shell.
+    socket.type_text(1, "\x03").await;
+    assert_eq!(socket.next_of("term_runs").await, runs(None));
+}

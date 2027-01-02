@@ -16,10 +16,12 @@ use anyhow::{Context, Result, bail};
 use portable_pty::{CommandBuilder, MasterPty, PtySize, native_pty_system};
 use rustix::process::{Pid, Signal, kill_process};
 use serde::Deserialize;
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use tokio::sync::{Notify, watch};
 use tokio_util::task::TaskTracker;
 use tokio_util::task::task_tracker::TaskTrackerToken;
 
+use crate::describe::{shorten, visible_line};
 use crate::log;
 use crate::process::{end_group_after, own_variables};
 
@@ -122,6 +124,9 @@ pub struct Screen {
     /// Tells the socket that there is something to send.
     ready: Arc<Notify>,
     ended: watch::Sender<Ended>,
+    /// None after the terminal closed.
+    master: Mutex<Option<Box<dyn MasterPty + Send>>>,
+    shell: Option<Pid>,
 }
 
 /// What the socket should do for a terminal now.
@@ -151,6 +156,25 @@ impl Screen {
         ended
     }
 
+    /// The command that runs in front of the shell, as the system knows it. None when it is the shell
+    /// itself, or when nobody can say.
+    pub fn in_front(&self) -> Option<String> {
+        let master = self.master.lock().unwrap_or_else(PoisonError::into_inner);
+        let leader = master.as_ref()?.process_group_leader()?;
+        drop(master);
+        if self.shell.is_some_and(|shell| shell.as_raw_pid() == leader) {
+            return None;
+        }
+        let leader = sysinfo::Pid::from_u32(leader.try_into().ok()?);
+        let mut system = System::new().ok()?;
+        let kind = ProcessRefreshKind::nothing()
+            .with_cmd(UpdateKind::Always)
+            .without_tasks();
+        system.refresh_processes_specifics(ProcessesToUpdate::Some(&[leader]), true, kind);
+        let words = system.process(leader)?.cmd().iter();
+        called(&words.map(|word| word.to_string_lossy()).collect::<Vec<_>>())
+    }
+
     /// Takes the waiting output. `pause_over` says whether a small message may go now.
     pub fn take(&self, pause_over: bool) -> Output {
         let mut state = self.lock();
@@ -174,7 +198,6 @@ impl Screen {
 /// A terminal. Dropping it ends every program in it.
 pub struct Terminal {
     screen: Arc<Screen>,
-    master: Option<Box<dyn MasterPty + Send>>,
     tty: PathBuf,
     shell: Option<Pid>,
     /// Lets the server wait for the clean-up before it ends.
@@ -198,19 +221,20 @@ impl Terminal {
         // Otherwise this process keeps the terminal open, and its output never ends.
         drop(pair.slave);
 
+        let shell = child
+            .process_id()
+            .and_then(|id| i32::try_from(id).ok())
+            .and_then(Pid::from_raw);
         let screen = Arc::new(Screen {
             state: Mutex::default(),
             changed: Condvar::new(),
             ready,
             ended: watch::Sender::default(),
+            master: Mutex::new(Some(pair.master)),
+            shell,
         });
-        let shell = child
-            .process_id()
-            .and_then(|id| i32::try_from(id).ok())
-            .and_then(Pid::from_raw);
         let terminal = Self {
             screen: Arc::clone(&screen),
-            master: Some(pair.master),
             tty: tty.clone(),
             shell,
             clean_up: Some(tasks.token()),
@@ -293,7 +317,8 @@ impl Terminal {
     }
 
     pub fn resize(&self, cols: u16, rows: u16) -> Result<()> {
-        if let Some(master) = &self.master {
+        let master = self.screen.master.lock();
+        if let Some(master) = master.unwrap_or_else(PoisonError::into_inner).as_ref() {
             master.resize(size(cols, rows)?)?;
         }
         Ok(())
@@ -307,7 +332,9 @@ impl Drop for Terminal {
         self.screen.changed.notify_all();
 
         let screen = Arc::clone(&self.screen);
-        let (master, clean_up) = (self.master.take(), self.clean_up.take());
+        let master = self.screen.master.lock();
+        let master = master.unwrap_or_else(PoisonError::into_inner).take();
+        let clean_up = self.clean_up.take();
         let (tty, shell) = (std::mem::take(&mut self.tty), self.shell);
         let cleaning = spawn("term-close", move || {
             let shell = shell.filter(|_| screen.lock().exit_code.is_none());
@@ -356,6 +383,35 @@ fn read_loop(reader: &mut dyn Read, screen: &Screen) {
     }
     screen.lock().end_of_output = true;
     screen.ready.notify_one();
+}
+
+/// Programs that run another one, which has the name that people know.
+const RUNNERS: [&str; 11] = [
+    "node", "nodejs", "bun", "deno", "python", "python3", "ruby", "perl", "sh", "bash", "zsh",
+];
+/// Of a command in a tab, in characters, with the mark for what is missing.
+const MAX_CALLED: usize = 60;
+
+/// What someone typed to start this, as near as the system can say: `node /usr/bin/pnpm dev` is
+/// `pnpm dev`.
+fn called(words: &[impl AsRef<str>]) -> Option<String> {
+    let name = |word: &str| word.rsplit('/').next().unwrap_or(word).to_owned();
+    let words: Vec<_> = words.iter().map(AsRef::as_ref).collect();
+    let (first, rest) = words.split_first()?;
+    let first = name(first.trim_start_matches('-'));
+    let (first, rest) = match rest.split_first() {
+        Some((script, rest)) if RUNNERS.contains(&first.as_str()) && script.contains('/') => {
+            let script = name(script);
+            let bare = [".js", ".cjs", ".mjs"]
+                .iter()
+                .find_map(|end| script.strip_suffix(end));
+            (bare.unwrap_or(&script).to_owned(), rest)
+        }
+        _ => (first, rest),
+    };
+    let all = [&[first.as_str()], rest].concat().join(" ");
+    let all = shorten(visible_line(all.trim()).into_owned(), MAX_CALLED - 1);
+    (!all.is_empty()).then_some(all)
 }
 
 /// Asks every program on `tty` to end, then forces those that remain. `shell` is used as well,
@@ -418,4 +474,30 @@ fn spawn(name: &str, work: impl FnOnce() + Send + 'static) -> std::io::Result<()
         .stack_size(256 * 1024)
         .spawn(work)
         .map(drop)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn program_should_have_the_name_that_somebody_typed() {
+        let called = |line: &str| called(&line.split(' ').collect::<Vec<_>>());
+        assert_eq!(called("node /usr/local/bin/pnpm dev").unwrap(), "pnpm dev");
+        assert_eq!(
+            called("/opt/node /work/node_modules/vite/bin/vite.js --port 3000").unwrap(),
+            "vite --port 3000"
+        );
+        assert_eq!(called("/usr/bin/vim orders.ts").unwrap(), "vim orders.ts");
+        assert_eq!(
+            called("python3 -m http.server").unwrap(),
+            "python3 -m http.server"
+        );
+        assert_eq!(
+            called(&"x".repeat(500)).unwrap().chars().count(),
+            MAX_CALLED
+        );
+        assert!(!called("a\u{202e}b").unwrap().contains('\u{202e}'));
+        assert_eq!(called(""), None);
+    }
 }

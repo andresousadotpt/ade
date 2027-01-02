@@ -3,7 +3,7 @@ import { markPainted } from "./bench.ts";
 import { entry, useSession } from "./core.ts";
 import { Line, summary } from "./diff-line.tsx";
 import { lineOf, placeAt, type DiffDoc, type FileSummary, type Place } from "./diff-lines.ts";
-import { requestWords } from "./proposal-words.ts";
+import { requestWords, shortRequestWords } from "./proposal-words.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { LINE, useVisible } from "./lines.ts";
@@ -23,7 +23,7 @@ export default function Diff({ sessionId }: { sessionId: string }) {
       <header className="panel-header">
         <h2>Changes</h2>
         {doc && doc.files.length > 0 && <p>{count} {count === 1 ? "file" : "files"}</p>}
-        {session?.live && session.changes && entry.openRequest && <button type="button" className="secondary request-button" data-testid="request-button" onClick={() => entry.openRequest!({ sessionId })}>{requestWords(session)}</button>}
+        {session?.live && session.changes && entry.openRequest && <button type="button" className="secondary request-button with-icon" data-testid="request-button" title={requestWords(session)} onClick={() => entry.openRequest!({ sessionId })}><Icon name="branch" />{shortRequestWords(session)}</button>}
       </header>
       {doc && doc.files.length > 0 ? <Lines doc={doc} sessionId={sessionId} />
         : doc ? <p className="note">There are no changes.</p>

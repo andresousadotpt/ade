@@ -2,7 +2,9 @@
 
 import { keptSetting } from "./kept-setting.ts";
 
-export type Tool = "changes" | "terminal" | "files";
+export type Tool = "changes" | "terminal" | "files" | "agents";
+/** These start nothing, so they can open by themselves after a restart. */
+const KEPT: readonly unknown[] = ["changes", "files", "agents"] satisfies Tool[];
 
 const OPEN = "ade:changes-open";
 const MAX_REMEMBERED = 100;
@@ -15,7 +17,7 @@ export function readOpen(saved: string | null): Map<string, Tool> {
     const list: unknown = JSON.parse(saved ?? "[]");
     for (const item of Array.isArray(list) ? list : []) {
       const [id, tool] = Array.isArray(item) ? item : [item, "changes"];
-      if (typeof id === "string" && (tool === "changes" || tool === "files")) open.set(id, tool);
+      if (typeof id === "string" && KEPT.includes(tool)) open.set(id, tool as Tool);
     }
   } catch { /* Something else wrote there. */ }
   return open;
@@ -24,7 +26,7 @@ export function readOpen(saved: string | null): Map<string, Tool> {
 const tools = readOpen(localStorage.getItem(OPEN));
 export const toolOf = (sessionId: string | undefined): Tool | undefined => (sessionId === undefined ? undefined : tools.get(sessionId));
 
-/** Open changes and files outlive the app. A shell must not start by itself. */
+/** Not all tools outlive the app. A shell must not start by itself. */
 export function rememberTool(sessionId: string, tool: Tool | undefined): void {
   tools.delete(sessionId);
   if (tool) tools.set(sessionId, tool);
@@ -37,7 +39,7 @@ export function forgetTools(isThere: (sessionId: string) => boolean): void {
   if (gone.length > 0) saveTools();
 }
 function saveTools(): void {
-  const open = [...tools].filter(([, tool]) => tool !== "terminal");
+  const open = [...tools].filter(([, tool]) => KEPT.includes(tool));
   localStorage.setItem(OPEN, JSON.stringify(open.slice(-MAX_REMEMBERED)));
 }
 

@@ -7,6 +7,9 @@ export function requestWords({ items = [] }: Session): string {
   return items.at(-1)?.app === "gitlab" ? "Create merge request" : "Create pull request";
 }
 
+/** The same where there is less room. */
+export const shortRequestWords = (session: Session): string => ({ "Create merge request": "Create MR", "Create pull request": "Create PR" })[requestWords(session)] ?? requestWords(session);
+
 /** What the chat says about it, on one line. */
 export function proposalWords({ what, title, item, state }: ProposalRow): string {
   const name = item ? itemName(item) : "";

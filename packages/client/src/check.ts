@@ -310,6 +310,7 @@ const MESSAGES = new Map<string, Check>(Object.entries({
   commands: shape({ sessionId: text }),
   sign_in: shape({ agent: text, state: signIn }),
   market: shape({ agents: flag }),
+  term_runs: shape({ termId: number, command: nullOr(text) }),
   term_exit: shape({ termId: number, code: nullOr(number) }),
   error: shape({ message: text, sessionId: optional(text), agent: optional(text), termId: optional(number) }),
 } satisfies Partial<Record<ServerMessage["type"], Check>>));

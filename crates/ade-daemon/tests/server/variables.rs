@@ -373,7 +373,7 @@ async fn nothing_should_start_after_a_turn_that_went_wrong() {
     chat.accept(&ask, json!({ "result": "declined" }));
     let mut other = home.watch(&chat.id).await;
     let waiting = loop {
-        let waiting = other.socket.next_of("waiting").await;
+        let waiting = other.waiting(|_| true).await;
         if waiting["messages"] != json!([]) {
             break waiting;
         }

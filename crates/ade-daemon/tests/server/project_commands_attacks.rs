@@ -199,7 +199,7 @@ async fn a_stop_while_cleaning_up_should_hold_back_what_waits() {
     let copy = copies(&home).join("hello");
     wait("the command", || copy.join("begun").exists().then_some(())).await;
     chat.send("tools").await;
-    let waits = chat.socket.next_of("waiting").await;
+    let waits = chat.waiting(|_| true).await;
     assert_eq!(waits["messages"].as_array().unwrap().len(), 1, "{waits}");
     chat.stop().await;
     settled_step(&chat).await;

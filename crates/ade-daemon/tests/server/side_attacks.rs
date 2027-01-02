@@ -443,7 +443,7 @@ async fn a_message_that_waits_should_not_keep_it_forever() {
     let mut side = home.watch(&id).await;
     side.until(|event| event["text"] == "piece 1 ").await;
     side.send("hello").await;
-    side.socket.next_of("waiting").await;
+    side.waiting(|_| true).await;
     side.stop().await;
     side.done().await;
     let answer = end(&home, &chat.id);

@@ -147,16 +147,35 @@ impl Chat<'_> {
         loop {
             let message = self.socket.next().await.expect("the connection ended");
             assert_ne!(message["type"], "error", "{message}");
-            if message["type"] != "events" {
-                continue;
-            }
-            for event in message["events"].as_array().unwrap() {
-                let next = self.events.len() + 1;
-                assert_eq!(event["seq"], next, "gap or repeat");
-                self.events.push(event.clone());
-            }
+            self.keep(&message);
             if self.events[start..].iter().any(&mut wanted) {
                 return self.events[start..].to_vec();
+            }
+        }
+    }
+
+    fn keep(&mut self, message: &Value) {
+        if message["type"] != "events" {
+            return;
+        }
+        for event in message["events"].as_array().unwrap() {
+            let next = self.events.len() + 1;
+            assert_eq!(event["seq"], next, "gap or repeat");
+            self.events.push(event.clone());
+        }
+    }
+
+    /// Waits until the messages that wait look like this. Events that come before it are not lost.
+    pub async fn waiting(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
+        loop {
+            let message = self.socket.next().await.expect("the connection ended");
+            assert_ne!(message["type"], "error", "{message}");
+            self.keep(&message);
+            if message["type"] == "waiting" {
+                assert_eq!(message["sessionId"], self.id);
+                if wanted(&message) {
+                    return message;
+                }
             }
         }
     }
@@ -202,9 +221,14 @@ impl Chat<'_> {
     }
 
     pub async fn error(&mut self) -> String {
-        let error = self.socket.next_of("error").await;
-        assert_eq!(error["sessionId"], self.id);
-        error["message"].as_str().unwrap().to_owned()
+        loop {
+            let message = self.socket.next().await.expect("the connection ended");
+            self.keep(&message);
+            if message["type"] == "error" {
+                assert_eq!(message["sessionId"], self.id);
+                return message["message"].as_str().unwrap().to_owned();
+            }
+        }
     }
 
     pub fn page(&self) -> Value {

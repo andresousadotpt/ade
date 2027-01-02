@@ -18,17 +18,6 @@ pub fn png(width: u32, height: u32) -> Vec<u8> {
 }
 
 impl Chat<'_> {
-    /// Waits until the messages that wait look like this.
-    pub async fn waiting(&mut self, wanted: impl Fn(&Value) -> bool) -> Value {
-        loop {
-            let message = self.socket.next_of("waiting").await;
-            assert_eq!(message["sessionId"], self.id);
-            if wanted(&message) {
-                return message;
-            }
-        }
-    }
-
     async fn send_when(&mut self, text: &str, when: &str) {
         self.command(json!({ "type": "prompt", "text": text, "when": when }))
             .await;

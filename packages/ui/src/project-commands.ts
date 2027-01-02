@@ -9,9 +9,9 @@ export const TIMES: readonly { when: CommandTime; title: string; about: string }
 ];
 export const timeOf = (when: CommandTime) => TIMES.find((time) => time.when === when)!;
 
-/** Install, Build and 2 more */
+/** A name can be of anybody, so it stays one: “Install”, “Build” and 2 more. */
 export function someNames(all: readonly { name: string }[], most = 3): string {
-  const names = all.slice(0, most).map(({ name }) => name);
+  const names = all.slice(0, most).map(({ name }) => `“${name.replace(/[“”„"]/g, "'")}”`);
   const more = all.length - names.length;
   if (more > 0) return `${names.join(", ")} and ${more} more`;
   return names.length > 1 ? `${names.slice(0, -1).join(", ")} and ${names.at(-1)}` : (names[0] ?? "");

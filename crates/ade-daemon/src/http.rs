@@ -609,6 +609,7 @@ pub async fn settle(
     }
     let work = Work {
         settled: Some(settled),
+        cleans_up: settled && app.agents.session(&id).is_some_and(|one| cleans_up(&one)),
         ..Work::default()
     };
     let saved = app.store.save(&id, work)?.await;
@@ -623,7 +624,7 @@ pub async fn settle(
             if settled {
                 // Nobody has to wait for its end.
                 let agents = Arc::clone(&app.agents);
-                let cleans_up = !was_settled && cleans_up(&session);
+                let cleans_up = cleans_up(&session);
                 app.tasks.spawn(async move {
                     side::stop(&agents, &id).await;
                     if cleans_up && let Err(error) = project_commands::clean_up(&agents, &id).await

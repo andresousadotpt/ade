@@ -20,7 +20,8 @@ use serde_json::{Value, json};
 use crate::agents::{Agents, Command, project_of};
 use crate::http::{Failure, read_private_up_to};
 use crate::setups::print_of;
-use crate::{App, exposed, files, project, random_id};
+use crate::store::{self, Work};
+use crate::{App, copies, exposed, files, log, project, random_id};
 
 /// Seen from the folder of the project.
 const FILE: &str = ".ade/commands.json";
@@ -96,6 +97,15 @@ impl Commands {
     }
 }
 
+/// Whether a shell would put something of its history into this line, which nobody has seen.
+fn reaches_history(line: &str) -> bool {
+    let after = line
+        .match_indices('!')
+        .map(|(at, _)| line[at + 1..].chars().next());
+    let is_fine = |next: Option<char>| next.is_none_or(|next| " =(".contains(next));
+    line.starts_with('^') || !after.into_iter().all(is_fine)
+}
+
 impl Written {
     /// An error is for the user to read.
     fn check(&self) -> Result<(), String> {
@@ -109,6 +119,13 @@ impl Written {
             return Err(format!(
                 "A command is one line with at most {MAX_COMMAND} bytes"
             ));
+        }
+        if self.when == When::Button && reaches_history(&self.command) {
+            return Err(
+                "A button can't have a ! in front of a word, or begin with ^, because a shell puts \
+                 an earlier command there"
+                    .to_owned(),
+            );
         }
         Ok(())
     }
@@ -198,26 +215,65 @@ fn own(conn: &Connection, project: &str) -> Result<Vec<Known>> {
     Ok(rows.collect::<rusqlite::Result<_>>()?)
 }
 
-/// Starts the commands for the end of a session, if there are any.
+/// Starts the commands for the end of a session, if there are any and they did not run yet.
 pub async fn clean_up(agents: &Arc<Agents>, session: &str) -> Result<()> {
-    if let Some(project) = agents.project_of(session) {
-        let known = of(agents, &project).await?;
-        if known.into_those(When::Settle).next().is_some() {
-            agents.send(session, Command::CleanUp)?;
-        }
+    let (Some(project), Some(num)) = (
+        agents.project_of(session),
+        agents.store.session_num(session),
+    ) else {
+        return Ok(());
+    };
+    let has_to = agents
+        .store
+        .read(move |conn| store::has_to_clean(conn, num));
+    if !has_to.await? {
+        return Ok(());
+    }
+    let known = of(agents, &project).await?;
+    if known.problem.is_some() || known.into_those(When::Settle).next().is_some() {
+        agents.send(session, Command::CleanUp)?;
+    } else {
+        let work = Work {
+            cleaned: true,
+            ..Work::default()
+        };
+        drop(agents.store.save(session, work)?);
     }
     Ok(())
 }
 
-/// The top folder of the project or the copy that `folder` is in.
-pub fn top_of(folder: &Path) -> &Path {
-    let has_git = |top: &&Path| top.join(".git").symlink_metadata().is_ok();
-    folder.ancestors().find(has_git).unwrap_or(folder)
+/// Starts those that the end of the last server cut off, from the start.
+pub async fn clean_up_rest(agents: Arc<Agents>) {
+    let rest = match agents.store.read(store::read_unclean).await {
+        Ok(rest) => rest,
+        Err(error) => return log(format_args!("cannot read who has to clean up: {error:#}")),
+    };
+    for id in rest {
+        if let Err(error) = clean_up(&agents, &id).await {
+            log(format_args!("{id}: cannot clean up: {error:#}"));
+        }
+    }
+}
+
+/// Where the commands of a session run: the top folder of its copy, or of the project. Nobody looks
+/// for it on the disk, because an agent can change what is there. An error is for the user to read.
+pub async fn top_of(agents: &Agents, folder: &str, project: &str) -> Result<PathBuf, String> {
+    let (folder, project) = (Path::new(folder), Path::new(project));
+    if let Some(top) = copies::top_of(agents, folder).await? {
+        return Ok(top);
+    }
+    let top = if folder.starts_with(project) {
+        project
+    } else {
+        folder
+    };
+    Ok(top.to_owned())
 }
 
 pub struct Button {
     pub command: String,
     pub project: String,
+    pub top: PathBuf,
 }
 
 /// The button of this session with this id. An error is for the user to read.
@@ -232,8 +288,11 @@ pub async fn button(agents: &Agents, session: &str, id: &str) -> Result<Button, 
     if !found.allowed {
         return Err("allow this command first".to_owned());
     }
+    let folder = agents.session(session).and_then(|one| one.folder);
+    let folder = folder.ok_or("this session has no folder")?;
     Ok(Button {
         command: found.command,
+        top: top_of(agents, &folder, &project).await?,
         project,
     })
 }
@@ -409,6 +468,9 @@ mod tests {
             "when": "new_copy"}, {"name": "Test", "command": "pnpm test"}]}"#;
         let whens: Vec<_> = read(good).unwrap().iter().map(|one| one.when).collect();
         assert_eq!(whens, [When::NewCopy, When::Button]);
+        let fine = r#"{"commands": [{"name": "A", "command": "[ ! -e a ] && [ a != b ]"},
+            {"name": "B", "command": "echo !a", "when": "settle"}]}"#;
+        assert_eq!(read(fine).unwrap().len(), 2);
         let empty = tempfile::tempdir().unwrap();
         assert_eq!(read_file(empty.path()), Ok(Vec::new()));
 
@@ -427,6 +489,9 @@ mod tests {
             one(&"a".repeat(41), "true"),
             one("A", &"a".repeat(1_001)),
             one("Fine", "true"),
+            one("A", "echo fine; !touch"),
+            one("A", "echo !!"),
+            one("A", "^true^false"),
             r#"{"commands": [{"name": "A", "command": "true", "when": "always"}]}"#.to_owned(),
             json!({ "commands": vec![json!({ "name": "A", "command": "true" }); 31] }).to_string(),
             " ".repeat(70_000),

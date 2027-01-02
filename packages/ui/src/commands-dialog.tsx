@@ -94,9 +94,12 @@ export default function CommandsDialog({ server, of, close }: CommandsScreen & {
 }
 
 /** The whole command, because the user decides about it. */
+/** It may need more than one line. */
+const LONG = 50;
+
 function Line({ one, children }: { one: ProjectCommand; children: React.ReactNode }) {
   return (
-    <li data-testid="command" data-name={one.name} data-allowed={one.allowed}>
+    <li className={one.command.length > LONG ? "long" : undefined} data-testid="command" data-name={one.name} data-allowed={one.allowed}>
       <div>
         <p><b className="code-order">{shown(one.name)}</b> <small>{timeOf(one.when).title}</small></p>
         <pre className="code-order">{shown(one.command)}</pre>

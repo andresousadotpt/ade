@@ -14,14 +14,12 @@ use crate::model::{Environment, Level, Session, Status};
 use crate::project_commands::{self, Known, When};
 use crate::run::{self, Done, Job};
 use crate::secret::Secret;
-use crate::store::Work;
+use crate::store::{self, Work};
 use crate::variables::Kind;
-use crate::{files, log};
+use crate::{copies, files, log};
 
 const PREPARE_TIME: Duration = Duration::from_secs(30 * 60);
 const CLEAN_TIME: Duration = Duration::from_secs(10 * 60);
-/// So many names are in the notice about those that need a yes.
-const MAX_NAMES: usize = 3;
 
 /// What ran, for the agent.
 #[derive(Default)]
@@ -67,8 +65,28 @@ impl Conversation {
         let is_over = |session: Session| {
             session.settled && session.status == Status::Done && cleans_up(&session)
         };
-        if self.agents.session(&self.id).is_some_and(is_over) {
-            self.run_those(When::Settle, CLEAN_TIME).await?;
+        // Another one that settled it at the same time can have done this.
+        let num = self.agents.store.session_num(&self.id).unwrap_or_default();
+        let has_to = self
+            .agents
+            .store
+            .read(move |conn| store::has_to_clean(conn, num));
+        if !self.agents.session(&self.id).is_some_and(is_over) || !matches!(has_to.await, Ok(true))
+        {
+            return Ok(());
+        }
+        let ran = self.run_those(When::Settle, CLEAN_TIME).await?;
+        if ran.stopped {
+            self.pause();
+            self.save();
+        }
+        let work = Work {
+            cleaned: true,
+            ..Work::default()
+        };
+        // Before the next one looks.
+        if let Ok(saved) = self.agents.store.save(&self.id, work) {
+            let _ = saved.await;
         }
         Ok(())
     }
@@ -101,18 +119,40 @@ impl Conversation {
         }
         let (allowed, others): (Vec<_>, Vec<_>) =
             known.into_those(when).partition(|one| one.allowed);
-        ran.not_allowed = others.len();
-        if !others.is_empty() {
-            let text = format!(
-                "{} did not run {at}, because nobody allowed it yet. Look at the commands of this \
-                 project",
-                names(&others)
-            );
-            self.transcript.notice(Level::Info, text);
+        self.tell_not_allowed(&mut ran, others.len(), at);
+        if allowed.is_empty() {
+            return Ok(ran);
         }
-        self.save();
-        let top = project_commands::top_of(Path::new(&folder)).to_owned();
+        let top = match project_commands::top_of(&self.agents, &folder, &project).await {
+            Ok(top)
+                if when == When::Settle && copies::others_work(&self.agents, &top, &self.id) =>
+            {
+                Err("another session still works in this copy".to_owned())
+            }
+            top => top,
+        };
+        let top = match top {
+            Ok(top) => top,
+            Err(problem) => {
+                let text = format!("The commands of this project did not run {at}: {problem}");
+                self.transcript.notice(Level::Error, text);
+                self.save();
+                return Ok(ran);
+            }
+        };
         for command in allowed {
+            // The ones before it can take long, and the user can take a yes back meanwhile.
+            let known = project_commands::of(&self.agents, &project).await;
+            let still = known.is_ok_and(|known| {
+                let mut those = known.into_those(when);
+                those.any(|one| {
+                    one.allowed && one.id == command.id && one.command == command.command
+                })
+            });
+            if !still {
+                self.tell_not_allowed(&mut ran, 1, at);
+                continue;
+            }
             let verb = match when {
                 When::Settle => "Clean up",
                 _ => "Prepare",
@@ -143,6 +183,20 @@ impl Conversation {
             }
         }
         Ok(ran)
+    }
+
+    /// Without their names, because this also reaches agents, and nobody has looked at those words.
+    fn tell_not_allowed(&mut self, ran: &mut Ran, count: usize, at: &str) {
+        ran.not_allowed += count;
+        if count > 0 {
+            let (what, them) = match count {
+                1 => ("1 command of this project".to_owned(), "it"),
+                _ => (format!("{count} commands of this project"), "them"),
+            };
+            let text = format!("{what} did not run {at}, because nobody allowed {them} yet");
+            self.transcript.notice(Level::Info, text);
+        }
+        self.save();
     }
 
     /// An error is for the user to read.
@@ -191,6 +245,8 @@ impl Conversation {
     /// Waits for the end of a command, and does meanwhile what the user wants.
     async fn run_one(&mut self, job: Job) -> Result<Done, End> {
         let stop = job.stop.clone();
+        // Nothing goes on when this ends early, such as after an error while saving.
+        let _end = job.stop.clone().drop_guard();
         let (tell, mut done) = oneshot::channel();
         // Tracked, so that the server waits for the command to end.
         self.agents.tasks.spawn(async move {
@@ -215,20 +271,6 @@ impl Conversation {
 /// or a schedule.
 pub fn cleans_up(session: &Session) -> bool {
     session.live && session.worktree && session.link.is_none() && session.asker.is_none()
-}
-
-/// “Install”, “Build” and 2 more
-fn names(all: &[Known]) -> String {
-    let quoted = all.iter().take(MAX_NAMES);
-    let quoted: Vec<_> = quoted
-        .map(|one| format!("“{}”", visible_line(&one.name)))
-        .collect();
-    let more = all.len() - quoted.len();
-    match quoted.split_last() {
-        _ if more > 0 => format!("{} and {more} more", quoted.join(", ")),
-        Some((last, rest)) if !rest.is_empty() => format!("{} and {last}", rest.join(", ")),
-        _ => quoted.join(""),
-    }
 }
 
 fn how(done: &Done) -> String {

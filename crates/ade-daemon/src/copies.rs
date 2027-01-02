@@ -213,6 +213,48 @@ async fn listed(agents: &Agents) -> Result<Vec<Listed>> {
     read.await
 }
 
+/// The top folder of the copy that `folder` is in, if ADE made one there. An error is for the user to
+/// read: nothing may run for a copy that is gone, because Git would find a folder above it.
+pub async fn top_of(agents: &Agents, folder: &Path) -> Result<Option<PathBuf>, String> {
+    let copies = listed(agents).await.map_err(|error| {
+        log(format_args!("cannot read the list of copies: {error:#}"));
+        "ADE cannot read its list of copies"
+    })?;
+    let copies = copies.into_iter().map(|copy| copy.top);
+    let inside = copies.filter(|top| folder.starts_with(top));
+    let Some(top) = inside.max_by_key(|top| top.components().count()) else {
+        return Ok(None);
+    };
+    if is_linked_copy(&top) && top.canonicalize().is_ok_and(|real| real == top) {
+        Ok(Some(top))
+    } else {
+        Err("the copy of this session is gone, or it is not that copy any more".to_owned())
+    }
+}
+
+/// The sessions whose folder is in this one.
+fn inside(agents: &Agents, top: &Path) -> Vec<store::Entry> {
+    let sessions = agents.store.sessions();
+    let sessions = sessions.borrow();
+    let inside = sessions.values().filter(|entry| {
+        let folder = entry.session.folder.as_ref();
+        folder.is_some_and(|folder| Path::new(folder).starts_with(top))
+    });
+    inside.cloned().collect()
+}
+
+fn works(entry: &store::Entry) -> bool {
+    let starts = !entry.queue.paused && !entry.queue.messages.is_empty();
+    entry.session.status != Status::Done || starts
+}
+
+/// Whether anything else than this session works in this copy.
+pub fn others_work(agents: &Agents, top: &Path, session: &str) -> bool {
+    let mut others = inside(agents, top).into_iter();
+    others.any(|entry| entry.session.id != session && works(&entry))
+        || agents.in_use.has_command(top)
+}
+
 /// Adds the copies of sessions from before there was a list.
 pub async fn add_older(agents: &Agents) -> Result<()> {
     let Ok(root) = agents.worktrees.canonicalize() else {
@@ -808,19 +850,7 @@ pub async fn remove(agents: &Arc<Agents>, path: &str, lose: bool) -> Result<Resu
 
     // First the mark and then the question, so that nothing can start in between.
     let _going = Going::new(&agents.in_use, &top);
-    let inside: Vec<_> = {
-        let sessions = agents.store.sessions();
-        let sessions = sessions.borrow();
-        let inside = sessions.values().filter(|entry| {
-            let folder = entry.session.folder.as_ref();
-            folder.is_some_and(|folder| Path::new(folder).starts_with(&top))
-        });
-        inside.cloned().collect()
-    };
-    let works = |entry: &store::Entry| {
-        let starts = !entry.queue.paused && !entry.queue.messages.is_empty();
-        entry.session.status != Status::Done || starts
-    };
+    let inside = inside(agents, &top);
     if inside.iter().any(works) {
         return no("A session still works in this copy. Stop it, or wait until it is done");
     }

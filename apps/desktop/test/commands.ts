@@ -48,7 +48,7 @@ try {
   // A yes, from the form
   await openForm("hello");
   await typeFolder(page, acme);
-  await until("the form says what needs a yes", async () => (await textOf(page, id("first-commands"))).startsWith("Install comes from the repository and needs your yes."));
+  await until("the form says what needs a yes", async () => (await textOf(page, id("first-commands"))).startsWith("“Install” comes from the repository and needs your yes."));
   await shot(page, "1-form");
   await page.click(id("first-commands-open"));
   await page.waitForSelector(named("command", "Install"));
@@ -76,7 +76,7 @@ try {
   await page.waitForSelector(named("command", "Broken"));
   await shot(page, "4-all");
   await page.click(id("commands-dialog-close"));
-  await until("the form knows it", async () => (await textOf(page, id("first-commands"))).startsWith("Before the agent starts: Install and Broken."));
+  await until("the form knows it", async () => (await textOf(page, id("first-commands"))).startsWith("Before the agent starts: “Install” and “Broken”."));
 
   // In the new copy
   await start();
@@ -117,11 +117,11 @@ try {
   // Another command in the file
   file("echo other > other.txt");
   await openForm("hello again");
-  await until("a change needs another yes", async () => (await textOf(page, id("first-commands"))).startsWith("Before the agent starts: Broken. Install comes from the repository"));
+  await until("a change needs another yes", async () => (await textOf(page, id("first-commands"))).startsWith("Before the agent starts: “Broken”. “Install” comes from the repository"));
   await start();
   const second = await newest();
   check("without it, nothing of the file runs", second.id !== session.id && !existsSync(join(second.folder, "other.txt")) && !existsSync(join(second.folder, "installed.txt")));
-  await until("and the chat says so", async () => (await page.locator(".notice, .transcript").allTextContents()).join().includes("“Install” did not run in this new copy"));
+  await until("and the chat says so", async () => (await page.locator(".notice, .transcript").allTextContents()).join().includes("1 command of this project did not run in this new copy"));
   await shot(page, "8-not-run");
 
   // The page of the server

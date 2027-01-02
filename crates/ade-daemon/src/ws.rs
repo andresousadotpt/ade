@@ -1020,8 +1020,7 @@ fn shell(
         }
         let noted = app.agents.in_use.terminal(Path::new(&folder));
         place = Some(noted.ok_or("ADE is deleting the folder of this session")?);
-        let folder = Path::new(&folder);
-        let folder = button.map_or(folder, |_| project_commands::top_of(folder));
+        let folder = button.map_or(Path::new(&folder), |button| &button.top);
         command.env("PWD", folder);
         command.cwd(folder);
         if let Some(button) = button {

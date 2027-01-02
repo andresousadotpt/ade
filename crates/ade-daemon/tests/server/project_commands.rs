@@ -135,8 +135,8 @@ async fn a_command_of_the_repository_should_need_a_yes_for_what_it_says() {
     let mut chat = home.start_more(task("blocks")).await;
     let events = chat.done().await;
     assert!(steps(&chat).is_empty() && !copies(&home).join("blocks/one").exists());
-    let told = "“Mark” did not run in this new copy, because nobody allowed it yet. Look at the \
-                commands of this project";
+    let told =
+        "1 command of this project did not run in this new copy, because nobody allowed it yet";
     assert!(notices(&events).contains(&told), "{:?}", notices(&events));
     // The words of the file are not for the agent, before the user has seen them.
     let heard = text(&events);

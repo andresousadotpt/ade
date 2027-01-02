@@ -126,7 +126,7 @@ CREATE TABLE IF NOT EXISTS outputs (
 -- a turn did its last thing that the end of a server cut off, until that goes on or says that it
 -- waits. process is the number of the last agent process and its start, in seconds.
 -- prepare: empty while the commands for a new copy still have to run, then what the agent hears of
--- them, and nothing when it has.
+-- them, and nothing when it has. cleans: 1 while the commands still have to clean up after it.
 -- own_title: ADE made the title out of the task, and the agent can give a better one.
 CREATE TABLE IF NOT EXISTS live (
     session       INTEGER PRIMARY KEY,
@@ -147,7 +147,8 @@ CREATE TABLE IF NOT EXISTS live (
     tried_at      INTEGER NOT NULL DEFAULT 0,
     cut           INTEGER NOT NULL DEFAULT 0,
     process       TEXT,
-    prepare       TEXT
+    prepare       TEXT,
+    cleans        INTEGER NOT NULL DEFAULT 0
 );
 -- Which file this was, so that a copy is known as one. ended_at is when a server last ended by itself.
 CREATE TABLE IF NOT EXISTS last_server (
@@ -400,6 +401,7 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("live", "cut", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "process", "TEXT"),
     ("live", "prepare", "TEXT"),
+    ("live", "cleans", "INTEGER NOT NULL DEFAULT 0"),
     ("abilities", "continues", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "rev", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "digest", "TEXT"),
@@ -476,6 +478,10 @@ pub struct Work {
     pub commands: Option<Vec<AgentCommand>>,
     /// The user's decision. It counts only when the session is done and no message waits.
     pub settled: Option<bool>,
+    /// The commands that clean up run when this settles the session, unless it is settled already.
+    pub cleans_up: bool,
+    /// They have run, or can't.
+    pub cleaned: bool,
     /// New image files that the agent sent.
     pub images: Vec<Image>,
     /// The messages that wait after these events.
@@ -599,6 +605,8 @@ impl Work {
             && self.options.is_none()
             && self.commands.is_none()
             && self.settled.is_none()
+            && !self.cleans_up
+            && !self.cleaned
             && self.images.is_empty()
             && self.queue.is_none()
             && !self.turn_starts
@@ -1172,7 +1180,7 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
             }
             if job.work.turn_starts {
                 turns::start(entry, now);
-                tx.prepare_cached("UPDATE live SET stage = 0 WHERE session = ?1")?
+                tx.prepare_cached("UPDATE live SET stage = 0, cleans = 0 WHERE session = ?1")?
                     .execute([entry.num])?;
                 // Somebody is there.
                 if let Some(schedule) = &mut entry.session.schedule {
@@ -1191,6 +1199,10 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
             if let Some(process) = &job.work.process {
                 tx.prepare_cached("UPDATE live SET process = ?2 WHERE session = ?1")?
                     .execute(params![entry.num, process])?;
+            }
+            if job.work.cleaned {
+                tx.prepare_cached("UPDATE live SET cleans = 0 WHERE session = ?1")?
+                    .execute([entry.num])?;
             }
             if let Some(prepared) = &job.work.prepared {
                 tx.prepare_cached("UPDATE live SET prepare = ?2 WHERE session = ?1")?
@@ -1238,6 +1250,10 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
                 && session.status == Status::Done
                 && (can_settle || !settled)
             {
+                if settled && !session.settled && job.work.cleans_up {
+                    tx.prepare_cached("UPDATE live SET cleans = 1 WHERE session = ?1")?
+                        .execute([entry.num])?;
+                }
                 session.settled = settled;
                 if let Some(schedule) = session.schedule.as_mut().filter(|_| settled) {
                     schedule.waits = false;
@@ -1641,7 +1657,7 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions, path: &Path) 
     }
     // The agents in a copy belong to the server of the first one.
     let left = if last_end.is_none() {
-        tx.execute("UPDATE live SET process = NULL", [])?;
+        tx.execute("UPDATE live SET process = NULL, cleans = 0", [])?;
         Vec::new()
     } else {
         tx.prepare("SELECT process FROM live WHERE process IS NOT NULL")?
@@ -2547,6 +2563,23 @@ pub fn read_output(conn: &Connection, num: i64, row_id: &str) -> Result<Option<S
         .prepare_cached("SELECT text FROM outputs WHERE session = ?1 AND row_id = ?2")?
         .query_row(params![num, row_id], |row| row.get(0))
         .optional()?)
+}
+
+/// Whether the commands still have to clean up after this session.
+pub fn has_to_clean(conn: &Connection, num: i64) -> Result<bool> {
+    let found = conn
+        .prepare_cached("SELECT cleans FROM live WHERE session = ?1")?
+        .query_row([num], |row| row.get(0));
+    Ok(found.optional()?.unwrap_or_default())
+}
+
+/// The sessions whose commands did not clean up before the last server ended.
+pub fn read_unclean(conn: &Connection) -> Result<Vec<String>> {
+    let mut statement = conn.prepare(
+        "SELECT id FROM sessions JOIN live ON session = num WHERE cleans = 1 AND settled",
+    )?;
+    let ids = statement.query_map([], |row| row.get(0))?;
+    Ok(ids.collect::<rusqlite::Result<_>>()?)
 }
 
 /// What is needed to continue a session. Nothing for a made-up one.

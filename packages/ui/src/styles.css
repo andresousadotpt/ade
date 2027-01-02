@@ -214,7 +214,9 @@
 .command-group li > div { flex: 1; min-width: 0; }
 .command-group li small { margin-left: 6px; color: var(--dim); }
 .command-group li > button { flex: none; }
-.command-group pre { max-height: 120px; margin: 2px 0 0; overflow: auto; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dim); user-select: text; }
+/* Who can click the button has the end of the command in view. */
+.command-group li.long { align-items: flex-end; }
+.command-group pre { margin: 2px 0 0; font: 12px/18px var(--mono); white-space: pre-wrap; overflow-wrap: anywhere; color: var(--dim); user-select: text; }
 .command-group > .command-form { width: 100%; }
 .command-form > div:first-child { display: grid; grid-template-columns: 1fr 1fr; gap: 12px; align-items: end; }
 .command-when { display: grid; gap: 4px; }

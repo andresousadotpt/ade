@@ -31,6 +31,7 @@ mod phones;
 mod ports;
 mod problems;
 mod project_commands;
+mod project_commands_attacks;
 mod push;
 mod questions;
 mod removing_attacks;

@@ -1547,8 +1547,11 @@ async fn a_command_should_not_have_the_name_of_an_app() {
         "sessionUpdate": "tool_call", "toolCallId": "c", "title": title, "kind": "execute",
         "status": "completed", "rawInput": { "command": "rm -rf build" },
     });
-    chat.send(&format!("usage {}", json!({ "updates": [call], "usage": {} })))
-        .await;
+    chat.send(&format!(
+        "usage {}",
+        json!({ "updates": [call], "usage": {} })
+    ))
+    .await;
     chat.hears("counted").await;
     chat.is("done").await;
     let rows = chat.closed_rows();

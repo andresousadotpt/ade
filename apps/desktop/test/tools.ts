@@ -225,7 +225,7 @@ try {
   const given = await textOf(page, ".rows");
   check("it doesn't see a blocked tool of this app, or the app of another project", !given.includes("tickets"), given.slice(0, 300));
   await say('app pretend_issues create_issue {"title":"Login fails"}');
-  await until("the tool asks", async () => (await textOf(page, ".card")).includes("Use create_issue of"));
+  await until("the tool asks", async () => (await textOf(page, ".card")).includes("use create_issue of"));
   const card = await textOf(page, ".card");
   check("with all that it was given", card.includes('"title": "Login fails"') && card.includes("Allow in this session") && !card.includes("from now on"), card);
   await shot(page, "13-card");

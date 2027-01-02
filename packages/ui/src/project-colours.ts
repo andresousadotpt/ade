@@ -42,3 +42,9 @@ export function colourOf(project: string): number {
   storage?.setItem(KEY, JSON.stringify([...known]));
   return colour;
 }
+
+/** The names of the projects go with the phone that was removed. */
+export function forgetColours(): void {
+  known = undefined;
+  storage?.removeItem(KEY);
+}

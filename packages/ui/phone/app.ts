@@ -4,6 +4,7 @@ import { client, entry, forgetSession, list, showSession, updateList } from "../
 import { forgetAttachments } from "../src/attachments.ts";
 import { forgetForm } from "../src/drafts.ts";
 import { forgetKept } from "../src/kept.ts";
+import { forgetColours } from "../src/project-colours.ts";
 import { setMetrics } from "../src/metrics.ts";
 import { forgetPictures } from "../src/pictures.ts";
 import { forgetDismissed } from "../src/use-problems.ts";
@@ -135,6 +136,8 @@ async function signedOut(): Promise<void> {
   history.replaceState(null, "");
   askForCode(removed);
   await client.forget();
+  // The list can have asked for one until now.
+  forgetColours();
 }
 
 /** Gives words for the user when it did not work. Then nothing was changed. */

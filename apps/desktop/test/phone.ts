@@ -1211,7 +1211,7 @@ async function more(): Promise<void> {
     await until("a new key of the server gets a new address", async () => { const now = [...door.push.values()][0]?.endpoint; return now !== undefined && now !== before; }).catch(() => {});
     door.remove(door.phones[0]!.id);
     await until("a removed phone shows the code screen", async () => (await step(page)) === "code");
-    await until("nothing of the other server is left", async () => !/returns|storefront|hetzner-1/.test(await saved(page)));
+    await until("nothing of the other server is left", async () => !/returns|storefront|hetzner-1/.test(await saved(page))).catch(async (error: Error) => { throw new Error(`${error.message}: ${/.{0,300}(?:returns|storefront|hetzner-1).{0,100}/.exec(await saved(page))?.[0]}`); });
     check("the browser's address is gone too", (await page.evaluate(() => sessionStorage.getItem("test:push"))) === null);
   } finally {
     await app?.close().catch(() => {});

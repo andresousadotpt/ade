@@ -463,6 +463,16 @@ impl Transcript {
         self.work.reached = Some(reached);
     }
 
+    /// The turn that begins now goes on after a limit, and no user wanted it at this moment.
+    pub fn goes_on_alone(&mut self) {
+        self.work.goes_on_alone = true;
+    }
+
+    /// The session doesn't go on by itself when its limit ends.
+    pub fn end_wait(&mut self) {
+        self.work.waits_for_limit = Some(false);
+    }
+
     /// The output of a command, which may have changed files.
     pub fn output(&mut self, row_id: String, output: String) {
         self.work.outputs.push((row_id, output));

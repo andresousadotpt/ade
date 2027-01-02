@@ -48,6 +48,7 @@ const ROOM_TIME: Duration = Duration::from_secs(5);
 const END_TIME: Duration = Duration::from_secs(15);
 const MAX_TITLE: usize = 80;
 pub const MAX_ICON: u64 = 64 * 1024;
+pub const BUSY: &str = "The agent is still working. Wait until it is done, or stop it";
 pub const FULL: &str = "4 agents are already working. Stop one, or wait until one is done";
 
 /// What a session does that a limit has ended.
@@ -60,9 +61,13 @@ pub enum Then {
     Now,
     /// It does not go on by itself.
     Rest,
-    /// The limit has ended. Only from ADE itself, and only for a session that waits for that.
+    /// The limit has ended. Only from ADE itself, and only for a session that still waits for that
+    /// time.
     #[serde(skip)]
-    Ended { start: tokio::time::Instant },
+    Ended {
+        until: i64,
+        start: tokio::time::Instant,
+    },
 }
 
 /// What an app asks of a session.

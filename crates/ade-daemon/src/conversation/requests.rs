@@ -1481,6 +1481,7 @@ impl Conversation {
         self.end_commands().await;
         self.requests.values.clear();
         self.search_for_values();
+        self.transcript.end_wait();
         self.save_now().await
     }
 

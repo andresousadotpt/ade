@@ -79,6 +79,12 @@ pub struct Limit {
     pub until: Option<i64>,
     /// The session goes on by itself then.
     pub waits: bool,
+    /// The user chose that, and not the setting.
+    #[serde(default)]
+    pub chosen: bool,
+    /// When it ended the turn.
+    #[serde(default)]
+    pub since: i64,
 }
 
 /// A session that is out of the way until a time, or until it needs the user.

@@ -6,16 +6,18 @@ use std::time::Duration;
 use tokio::sync::oneshot;
 use tokio::time::Instant;
 
-use crate::agents::{Command, Then};
+use crate::agents::{BUSY, Command, FULL, Then};
 use crate::model::Status;
 use crate::restart::{self, tell};
-use crate::store::{Reached, TOO_OLD, Work, now_ms};
+use crate::store::{GONE, TOO_OLD, Work, now_ms};
 use crate::{App, log};
 
 /// The clock of the agent's provider and this one are never quite the same.
 const MARGIN: i64 = 2_000;
 /// The longest wait until the next look, because a computer that slept has another time.
 const LOOK: Duration = Duration::from_secs(30);
+/// The time until the next try, in milliseconds, when something else keeps a session from going on.
+const AGAIN: i64 = 5_000;
 
 const DID_NOT: &str = "It did not go on by itself after the limit";
 
@@ -45,15 +47,23 @@ pub async fn run(app: Arc<App>, apart: Duration) {
 async fn look(app: &App, apart: Duration) -> Option<i64> {
     let now = now_ms();
     let (mut due, mut next) = (Vec::new(), None::<i64>);
+    let mut rest = Vec::new();
+    let goes_on = app.agents.rules.get().goes_on_after_limit;
     {
         let sessions = app.store.sessions();
         let sessions = sessions.borrow();
         for entry in sessions.values() {
             let session = &entry.session;
-            let until = session.limit.filter(|limit| limit.waits);
-            let Some(until) = until.and_then(|limit| limit.until) else {
+            let Some(limit) = session.limit.filter(|limit| limit.waits) else {
                 continue;
             };
+            let Some(until) = limit.until else {
+                continue;
+            };
+            if !limit.chosen && !goes_on {
+                rest.push((until, session.id.clone()));
+                continue;
+            }
             let at = until + MARGIN;
             if at > now {
                 next = Some(next.map_or(at, |next| next.min(at)));
@@ -65,36 +75,50 @@ async fn look(app: &App, apart: Duration) -> Option<i64> {
             }
         }
     }
+    // The setting began these, and is off now.
+    for (until, id) in rest {
+        change(app, &id, until, |work| work.waits_for_limit = Some(false)).await;
+    }
     due.sort();
     let mut start = Instant::now();
+    let mut again = |at: i64| next = Some(next.map_or(at, |next| next.min(at)));
     for (until, id, agent) in due {
         let why = if app.client {
-            Some("this computer only controls others now".to_owned())
+            "this computer only controls others now".to_owned()
         } else if app.agents.program(&agent).is_none() {
-            Some("its agent is gone".to_owned())
+            "its agent is gone".to_owned()
         } else if now - until > TOO_OLD {
-            Some("ADE was off for more than 7 days".to_owned())
+            "ADE was off for more than 7 days".to_owned()
         } else if let Some(own) = restart::limit(&app.agents).await {
-            if let Some(until) = own.until {
-                wait_longer(app, &id, until).await;
-                next = Some(next.map_or(until + MARGIN, |next| next.min(until + MARGIN)));
+            if let Some(later) = own.until {
+                // The limit of ADE itself is reached now.
+                let later = later.max(now + AGAIN);
+                change(app, &id, until, |work| work.later = Some(later)).await;
+                again(later + MARGIN);
                 continue;
             }
-            Some(own.why)
+            own.why
         } else {
-            go_on(app, &id, start).await.err()
+            match go_on(app, &id, until, start).await {
+                Ok(()) => start += apart,
+                // There is no room for its agent, or it gets a new model just now.
+                Err(problem) if [BUSY, FULL].contains(&&*problem) => again(now_ms() + AGAIN),
+                Err(problem) => {
+                    let text = format!("{DID_NOT}: {problem}");
+                    tell(&app.agents, &id, text, None, None).await;
+                }
+            }
+            continue;
         };
-        match why {
-            Some(why) => tell(&app.agents, &id, format!("{DID_NOT}: {why}"), None).await,
-            None => start += apart,
-        }
+        let text = format!("{DID_NOT}: {why}");
+        tell(&app.agents, &id, text, None, Some(until)).await;
     }
     next
 }
 
-async fn go_on(app: &App, id: &str, start: Instant) -> Result<(), String> {
+async fn go_on(app: &App, id: &str, until: i64, start: Instant) -> Result<(), String> {
     let (reply, taken) = oneshot::channel();
-    let then = Then::Ended { start };
+    let then = Then::Ended { until, start };
     app.agents
         .send(id, Command::AfterLimit { then, reply })
         .map_err(|error| error.to_string())?;
@@ -103,20 +127,19 @@ async fn go_on(app: &App, id: &str, start: Instant) -> Result<(), String> {
         .unwrap_or_else(|_| Err("its agent ended".to_owned()))
 }
 
-/// The limit of ADE itself is reached now.
-async fn wait_longer(app: &App, id: &str, until: i64) {
-    let work = Work {
-        reached: Some(Reached {
-            until: Some(until),
-            waits: true,
-        }),
+/// Changes what a session waits for, if it still waits for the limit that ends then.
+async fn change(app: &App, id: &str, until: i64, what: impl FnOnce(&mut Work)) {
+    let mut work = Work {
+        while_waits: Some(until),
         ..Work::default()
     };
-    let saved = match app.store.save(id, work) {
-        Ok(saved) => saved.await.is_ok_and(|saved| saved.is_ok()),
-        Err(_) => false,
-    };
-    if !saved {
-        log(format_args!("{id}: cannot save that it waits longer"));
+    what(&mut work);
+    match app.store.save_now(id, work).await {
+        Err(problem) if problem != GONE => {
+            log(format_args!(
+                "{id}: cannot change what it waits for: {problem}"
+            ));
+        }
+        _ => {}
     }
 }

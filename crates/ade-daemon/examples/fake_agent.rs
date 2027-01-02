@@ -88,6 +88,7 @@
 //! | `question-big` `question-odd` `question-link` | Asks for 21 texts, for an unknown type, or to open a link |
 //! | `cut-off` `steps` `refuse` `give-up` | Ends the turn with `max_tokens`, `max_turn_requests`, `refusal` or `cancelled` |
 //! | `limit [SECONDS]` | Says something, and refuses the prompt because a limit is reached, which ends in so many seconds. Without a number it does not say when. With `limit-at-once`, it says nothing before |
+//! | `refuse-raw ERROR` | Refuses the prompt with this error, as it is written |
 //! | `signed-out` | Refuses the prompt with error -32000 |
 //! | `client` | Answers with the `clientCapabilities` that it got, as JSON |
 //! | `error` | Refuses the prompt with error -32603 |
@@ -117,6 +118,7 @@
 //! | Flag | What happens |
 //! | --- | --- |
 //! | `--always-limit` | Takes each prompt for `limit 1` |
+//! | `--always-limit=SECONDS` | Takes each prompt for `limit SECONDS` |
 //! | `--no-resume` | Offers `session/load` and not `session/resume`. Loading repeats old messages |
 //! | `--no-continue` | Offers neither |
 //! | `--only-modes` | Offers `modes` without `configOptions` |
@@ -1373,10 +1375,11 @@ impl Agent {
             rest.unwrap_or_default().to_owned()
         };
         let word = |index: usize| text.split_whitespace().nth(index).unwrap_or_default();
+        let always = option("--always-limit=").map(|seconds| format!("limit {seconds}"));
         let text = if flag("--always-limit") {
             "limit 1"
         } else {
-            text
+            always.as_deref().unwrap_or(text)
         };
         match text.split_whitespace().next().unwrap_or_default() {
             // `background FILE ask|helper|alive REST`: does REST as this turn. Something in the background
@@ -1932,6 +1935,13 @@ impl Agent {
                     error["data"] = json!({ "meterId": "primary", "resetsAt": ends.to_string() });
                 }
                 send(&json!({ "jsonrpc": "2.0", "id": id, "error": error }));
+                return None;
+            }
+            "refuse-raw" => {
+                let error = after(1);
+                write(
+                    format!("{{\"jsonrpc\":\"2.0\",\"id\":{id},\"error\":{error}}}\n").as_bytes(),
+                );
                 return None;
             }
             "signed-out" => {

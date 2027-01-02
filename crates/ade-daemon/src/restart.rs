@@ -14,7 +14,7 @@ use tokio::time::Instant;
 use crate::agents::{Agents, Command};
 use crate::http::Failure;
 use crate::model::{Author, EventBody, Level, Said, Status};
-use crate::store::{Cut, Entry, MOST_TRIES, Reached, Work, can_go_on, has_work, now_ms};
+use crate::store::{Cut, Entry, GONE, MOST_TRIES, Reached, Work, can_go_on, has_work, now_ms};
 use crate::transcript::row_id;
 use crate::{App, log};
 
@@ -110,15 +110,16 @@ pub async fn go_on(agents: &Arc<Agents>, is_client: bool, cut: Vec<Cut>, apart: 
                 .map(|until| Reached {
                     until: Some(until),
                     waits: agents.rules.get().goes_on_after_limit,
+                    tries: Some(cut.tries),
                 });
-            tell(agents, &cut.session, why, limit).await;
+            tell(agents, &cut.session, why, limit, None).await;
             continue;
         }
         let (reply, taken) = oneshot::channel();
         let id = cut.session.clone();
         if let Err(error) = agents.send(&id, Command::GoOn { cut, start, reply }) {
             log(format_args!("{id}: cannot go on: {error}"));
-            tell(agents, &id, STOPPED.to_owned(), None).await;
+            tell(agents, &id, STOPPED.to_owned(), None, None).await;
             continue;
         }
         start += apart;
@@ -127,7 +128,7 @@ pub async fn go_on(agents: &Arc<Agents>, is_client: bool, cut: Vec<Cut>, apart: 
             if let Ok(Err(problem)) = taken.await {
                 log(format_args!("{id}: cannot go on: {problem}"));
                 let text = format!("{STOPPED}. It did not go on by itself: {problem}");
-                tell(&agents, &id, text, None).await;
+                tell(&agents, &id, text, None, None).await;
             }
         }));
     }
@@ -161,8 +162,15 @@ pub async fn limit(agents: &Agents) -> Option<Full> {
     }
 }
 
-/// Says in a session why it does not go on, and no other limit keeps it waiting then.
-pub async fn tell(agents: &Agents, session: &str, text: String, reached: Option<Reached>) {
+/// Says in a session why it does not go on, and no other limit keeps it waiting then. With
+/// `while_waits`, only when it still waits for the limit that ends then.
+pub async fn tell(
+    agents: &Agents,
+    session: &str,
+    text: String,
+    reached: Option<Reached>,
+    while_waits: Option<i64>,
+) {
     let notice = EventBody::Notice {
         row_id: row_id("notice"),
         level: Level::Error,
@@ -174,17 +182,17 @@ pub async fn tell(agents: &Agents, session: &str, text: String, reached: Option<
         rests: true,
         reached,
         waits_for_limit: reached.is_none().then_some(false),
+        while_waits,
         ..Work::default()
     };
-    let saved = match agents.store.save(session, work) {
-        Ok(saved) => saved.await.map_err(anyhow::Error::from),
-        Err(error) => Err(error),
-    };
-    // Then the session is done without a word, and only the log says why.
-    if let Err(problem) = saved.and_then(|saved| saved.map_err(|text| anyhow::anyhow!(text))) {
-        log(format_args!(
-            "{session}: cannot say that it waits: {problem:#}"
-        ));
+    match agents.store.save_now(session, work).await {
+        // Then the session is done without a word, and only the log says why.
+        Err(problem) if problem != GONE => {
+            log(format_args!(
+                "{session}: cannot say that it waits: {problem}"
+            ));
+        }
+        _ => {}
     }
 }
 

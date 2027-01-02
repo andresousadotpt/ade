@@ -22,11 +22,11 @@ use std::time::Duration;
 use serde::de::DeserializeOwned;
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
-use tokio::sync::{Notify, mpsc};
+use tokio::sync::{Notify, OwnedSemaphorePermit, mpsc};
 use tokio::time::Instant;
 
 use crate::acp::{self, Broken, Message, Settings, Steered, ToolContent, Update};
-use crate::agents::{Agents, Command, FULL, Then, lock, short_title};
+use crate::agents::{Agents, BUSY, Command, FULL, Then, lock, short_title};
 use crate::comments;
 use crate::connected::{Entry, Who};
 use crate::describe::visible_line;
@@ -66,7 +66,6 @@ const MAX_ERROR: usize = 500;
 /// How many messages can wait.
 const MAX_WAITING: usize = 20;
 
-const BUSY: &str = "The agent is still working. Wait until it is done, or stop it";
 const NOT_WAITING: &str = "This message does not wait any more";
 
 /// A message on its way into the turn that runs.
@@ -204,6 +203,8 @@ pub struct Conversation {
     sends: bool,
     /// The agent must not start before this.
     start: Option<Instant>,
+    /// Kept for the agent that starts next.
+    room: Option<OwnedSemaphorePermit>,
     /// A message should go at once, but the agent was not ready yet.
     hurried: bool,
     /// What the agent asked ADE for.
@@ -280,6 +281,7 @@ impl Conversation {
             tries: None,
             sends: false,
             start: None,
+            room: None,
             hurried: false,
             requests: Requests::default(),
             from_link: None,
@@ -405,10 +407,11 @@ impl Conversation {
                 }
                 Ok(Next::Command(Command::GoOn { cut, start, reply })) => {
                     *lock(&self.idle) = None;
-                    let (accepted, said) = match self.accept_cut(&cut, Why::Restart).await {
-                        Ok(said) => (Ok(()), Some(said)),
-                        Err(problem) => (Err(problem), None),
-                    };
+                    let (accepted, said) =
+                        match self.accept_cut(&cut, Why::Restart, cut.tries + 1).await {
+                            Ok(said) => (Ok(()), Some(said)),
+                            Err(problem) => (Err(problem), None),
+                        };
                     let _ = reply.send(accepted);
                     match said {
                         Some(said) => {
@@ -428,11 +431,13 @@ impl Conversation {
                         Some(said) => {
                             *lock(&self.idle) = None;
                             let start = match then {
-                                Then::Ended { start } => start,
+                                Then::Ended { start, .. } => start,
                                 _ => tokio::time::Instant::now(),
                             };
                             self.start = Some(start);
-                            self.turn(&said, start.into_std()).await
+                            let over = self.turn(&said, start.into_std()).await;
+                            self.room = None;
+                            over
                         }
                         None => Ok(()),
                     }
@@ -623,6 +628,12 @@ impl Conversation {
     async fn after_limit(&mut self, then: Then) -> Result<Option<Said>, String> {
         let session = self.agents.session(&self.id);
         let limit = session.as_ref().and_then(|session| session.limit);
+        if let Then::Ended { until, .. } = then {
+            if !limit.is_some_and(|limit| limit.waits && limit.until == Some(until)) {
+                return Ok(None);
+            }
+            return self.after_end_of_limit(until).await;
+        }
         let limit = limit.ok_or("this session does not wait for a limit any more")?;
         let waits = match then {
             Then::Rest => Some(false),
@@ -632,32 +643,72 @@ impl Conversation {
                 Some(_) => None,
                 None => return Err("the agent did not say when the limit ends".to_owned()),
             },
-            Then::Now => None,
-            Then::Ended { .. } if !limit.waits => return Ok(None),
-            Then::Ended { .. } => None,
+            Then::Now | Then::Ended { .. } => None,
         };
         if waits.is_some() {
             let work = Work {
                 waits_for_limit: waits,
                 ..Work::default()
             };
-            let saved = self.agents.store.save(&self.id, work);
-            let saved = saved.map_err(|error| error.to_string())?.await;
-            return saved.map_or(Err("the server is stopping".to_owned()), |saved| {
-                saved.map(|_| None)
-            });
+            return self
+                .agents
+                .store
+                .save_now(&self.id, work)
+                .await
+                .map(|()| None);
         }
         if self.transcript.has_open_asks() {
             return Err("answer what is open in this session first".to_owned());
         }
+        let cut = self.cut_by_limit().await?;
+        // The user is there, so the count of what ADE did alone begins again.
+        self.accept_cut(&cut, Why::Limit, 0).await.map(Some)
+    }
+
+    /// The session goes on by itself now. `BUSY` and `FULL` mean that it can later.
+    async fn after_end_of_limit(&mut self, until: i64) -> Result<Option<Said>, String> {
+        if self.transcript.has_open_asks() {
+            return Err(BUSY.to_owned());
+        }
+        if self.agent.is_none() {
+            let room = self.agents.room().await;
+            self.room = Some(room.ok_or(FULL)?);
+        }
+        let said = self.end_of_limit(until).await;
+        if !matches!(said, Ok(Some(_))) {
+            self.room = None;
+        }
+        said
+    }
+
+    async fn end_of_limit(&mut self, until: i64) -> Result<Option<Said>, String> {
+        // From here on, nobody else can let it go on. The user may have been faster.
+        let work = Work {
+            waits_for_limit: Some(false),
+            while_waits: Some(until),
+            ..Work::default()
+        };
+        match self.agents.store.save_now(&self.id, work).await {
+            Err(problem) if problem == store::GONE => return Ok(None),
+            saved => saved?,
+        }
+        let cut = self.cut_by_limit().await?;
+        // As after a restart: nobody may be looking.
+        self.requests.forget_allowed();
+        self.transcript.goes_on_alone();
+        self.accept_cut(&cut, Why::Limit, cut.tries + 1)
+            .await
+            .map(Some)
+    }
+
+    async fn cut_by_limit(&self) -> Result<Cut, String> {
         let cut = self.agents.store.cut_now(&self.id).await;
         let cut = cut.map_err(|_| "ADE cannot read this session")?;
-        let cut = cut.ok_or("its agent cannot go on with this turn. Send a message")?;
-        self.accept_cut(&cut, Why::Limit).await.map(Some)
+        Ok(cut.ok_or("its agent cannot go on with this turn. Send a message")?)
     }
 
     /// Saves that a turn goes on which the end of the last server or a limit cut off.
-    async fn accept_cut(&mut self, cut: &Cut, why: Why) -> Result<Said, String> {
+    async fn accept_cut(&mut self, cut: &Cut, why: Why, tries: u32) -> Result<Said, String> {
         self.only_here()?;
         self.check_reader(false)?;
         let said = if cut.got == Got::Yes {
@@ -684,7 +735,7 @@ impl Conversation {
         } else {
             self.resume();
         }
-        self.tries = Some(cut.tries + 1);
+        self.tries = Some(tries);
         if cut.got != Got::No {
             self.transcript.user(&said);
         } else {
@@ -1149,8 +1200,9 @@ impl Conversation {
             && problem.code == acp::QUOTA_EXCEEDED
         {
             self.transcript.reached(Reached {
-                until: problem.resets_at,
+                until: problem.resets_at(),
                 waits: self.agents.rules.get().goes_on_after_limit,
+                tries: None,
             });
         }
         // The agent can still wait for these. If it has ended, that is no problem any more.
@@ -1458,7 +1510,9 @@ impl Conversation {
         }
         self.transcript.set_folder(live.folder.clone());
 
-        let place = if std::mem::take(&mut self.after_sign_in) {
+        let place = if let Some(room) = self.room.take() {
+            Some(room)
+        } else if std::mem::take(&mut self.after_sign_in) {
             agents.room_after_sign_in(&agent_id).await
         } else {
             agents.room().await
@@ -2339,6 +2393,7 @@ impl Conversation {
                     self.stop_turn()?;
                 }
                 self.transcript.stop_compacting();
+                self.transcript.end_wait();
                 self.save();
             }
             // After a new message, it is not over any more.
@@ -2401,7 +2456,7 @@ impl Conversation {
     fn save(&mut self) {
         let mut work: Work = self.transcript.take();
         work.queue = self.take_queue();
-        if work.bodies.is_empty() && work.queue.is_none() {
+        if work.bodies.is_empty() && work.queue.is_none() && work.waits_for_limit.is_none() {
             return;
         }
         if work.turn_ends {

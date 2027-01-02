@@ -255,6 +255,7 @@ impl FromApp {
                 | Self::Answer { .. }
                 | Self::Reply { .. }
                 | Self::Stop { .. }
+                | Self::AfterLimit { .. }
                 | Self::Watching { .. }
                 | Self::Ping { .. }
         )

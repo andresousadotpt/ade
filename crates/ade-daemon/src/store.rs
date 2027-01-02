@@ -60,6 +60,10 @@ pub const TOO_OLD: i64 = 7 * 24 * 60 * 60 * 1000;
 const SOON: i64 = 5 * 60 * 1000;
 /// So often in a row ADE goes on by itself with a session that is soon cut off again.
 pub const MOST_TRIES: u32 = 2;
+/// So often ADE goes on after a limit before the user does something in the session.
+const MOST_ALONE: u32 = 10;
+/// The longest wait for the end of a limit that no user chose. A month has one of these.
+const LONGEST_WAIT: i64 = 35 * 24 * 60 * 60 * 1000;
 /// The longest event that is made by joining pieces of text.
 const MAX_JOINED: usize = 64 * 1024;
 
@@ -126,7 +130,8 @@ CREATE TABLE IF NOT EXISTS outputs (
 -- project_key is the real path of the main repository. tool_server is the name of ADE's tools in this session.
 -- stage is how far the turn is: 1 when the agent has the message, 2 when the user stops it, 3 when
 -- the message goes to the agent at this moment. tries is
--- how often in a row ADE went on with it after a restart, and tried_at when it last did. cut is when
+-- how often in a row ADE went on with it after a restart or a limit, and tried_at when it last did.
+-- alone counts that after limits until the user does something. cut is when
 -- a turn did its last thing that the end of a server cut off, until that goes on or says that it
 -- waits. process is the number of the last agent process and its start, in seconds.
 -- prepare: empty while the commands for a new copy still have to run, then what the agent hears of
@@ -149,6 +154,7 @@ CREATE TABLE IF NOT EXISTS live (
     stage         INTEGER NOT NULL DEFAULT 0,
     tries         INTEGER NOT NULL DEFAULT 0,
     tried_at      INTEGER NOT NULL DEFAULT 0,
+    alone         INTEGER NOT NULL DEFAULT 0,
     cut           INTEGER NOT NULL DEFAULT 0,
     process       TEXT,
     prepare       TEXT,
@@ -404,6 +410,7 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("live", "stage", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "tries", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "tried_at", "INTEGER NOT NULL DEFAULT 0"),
+    ("live", "alone", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "cut", "INTEGER NOT NULL DEFAULT 0"),
     ("live", "process", "TEXT"),
     ("live", "prepare", "TEXT"),
@@ -492,6 +499,13 @@ pub struct Work {
     pub reached: Option<Reached>,
     /// Whether the session goes on by itself when its limit ends.
     pub waits_for_limit: Option<bool>,
+    /// It waits for the same limit longer, until then.
+    pub later: Option<i64>,
+    /// All of this is only for a session that still waits for the limit that ends then. Otherwise
+    /// nothing is saved, and the answer is `GONE`.
+    pub while_waits: Option<i64>,
+    /// The turn goes on after a limit, without the user.
+    pub goes_on_alone: bool,
     /// The user puts it away until this time, or wakes it.
     pub snooze: Option<Option<i64>>,
     /// It comes back if its time is over.
@@ -623,6 +637,9 @@ impl Work {
             && !self.cleaned
             && self.reached.is_none()
             && self.waits_for_limit.is_none()
+            && self.later.is_none()
+            && self.while_waits.is_none()
+            && !self.goes_on_alone
             && self.snooze.is_none()
             && !self.wakes
             && self.images.is_empty()
@@ -695,6 +712,8 @@ pub struct Reached {
     pub until: Option<i64>,
     /// Goes on by itself then, unless that went wrong before.
     pub waits: bool,
+    /// How often in a row that went wrong, if it is known.
+    pub tries: Option<u32>,
 }
 
 struct Append {
@@ -703,6 +722,8 @@ struct Append {
     /// Pieces of text that arrive together may become one event.
     join: bool,
     replies: Vec<oneshot::Sender<Result<i64, String>>>,
+    /// It came too late, and was not saved.
+    gone: bool,
 }
 
 #[expect(
@@ -724,6 +745,8 @@ type Leaving = Arc<Mutex<HashSet<String>>>;
 
 /// What the user reads who opens a session while it is being deleted.
 pub const LEAVING: &str = "ADE is deleting this session";
+/// The answer to work that was only for a session that waits for a limit.
+pub const GONE: &str = "this session does not wait for that limit any more";
 
 /// Nothing of these sessions changes for as long as this lives.
 pub struct Left {
@@ -837,7 +860,8 @@ impl Store {
             return Ok(None);
         };
         let read = self.read(move |conn| {
-            let cut = can_go_on(conn, &entry, now_ms(), now_ms())?;
+            // The limit has settled the count.
+            let cut = can_go_on(conn, &entry, now_ms(), 0)?;
             let shows_nothing: bool = conn
                 .prepare_cached(
                     "SELECT body ->> 'type' = 'user' FROM rows
@@ -882,6 +906,17 @@ impl Store {
         self.queue(session, work, false)
     }
 
+    /// Saves it, and waits for that.
+    pub async fn save_now(&self, session: &str, work: Work) -> Result<(), String> {
+        let saved = self
+            .save(session, work)
+            .map_err(|error| error.to_string())?;
+        match saved.await {
+            Ok(saved) => saved.map(drop),
+            Err(_) => Err("the server is stopping".to_owned()),
+        }
+    }
+
     /// Like `append`, for a session with a real agent.
     pub fn save(&self, session: &str, work: Work) -> Result<Saved> {
         self.queue(session, work, true)
@@ -895,6 +930,7 @@ impl Store {
                 work,
                 join,
                 replies: vec![reply],
+                gone: false,
             }))
             .map_err(|_| anyhow!("the server is too busy to save this"))?;
         Ok(answer)
@@ -1046,7 +1082,7 @@ fn write_loop(
         }
 
         refuse(&mut batch, &sessions, leaving);
-        match save(&mut conn, &sessions, &batch) {
+        match save(&mut conn, &sessions, &mut batch) {
             Ok(changed) => {
                 last_commit = Some(Instant::now());
                 for (id, entry) in &changed {
@@ -1066,6 +1102,11 @@ fn write_loop(
                         .get(&job.session)
                         .map(|entry| entry.session.last_seq)
                         .ok_or_else(|| "unknown session".to_owned());
+                    let answer = if job.gone {
+                        Err(GONE.to_owned())
+                    } else {
+                        answer
+                    };
                     for reply in job.replies {
                         // The caller may have gone. The events are saved either way.
                         let _ = reply.send(answer.clone());
@@ -1216,7 +1257,7 @@ fn add_to_batch(batch: &mut Vec<Append>, job: Append) {
 }
 
 /// Saves a batch in one transaction, and returns the sessions that changed.
-fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<Sessions> {
+fn save(conn: &mut Connection, sessions: &Sessions, batch: &mut [Append]) -> Result<Sessions> {
     let tx = conn.transaction()?;
     let mut changed = Sessions::new();
     let now = now_ms();
@@ -1231,6 +1272,13 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
             changed.insert(job.session.clone(), entry.clone());
         }
         if let Some(entry) = changed.get_mut(&job.session) {
+            if let Some(until) = job.work.while_waits {
+                let limit = entry.session.limit.filter(|limit| limit.waits);
+                job.gone = limit.and_then(|limit| limit.until) != Some(until);
+                if job.gone {
+                    continue;
+                }
+            }
             let before = Before::of(entry);
             if let Some(agent_session) = &job.work.agent_session {
                 tx.prepare_cached("UPDATE live SET agent_session = ?2 WHERE session = ?1")?
@@ -1268,6 +1316,14 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
                 let sql = "UPDATE live SET tries = ?2, tried_at = ?3 WHERE session = ?1";
                 tx.prepare_cached(sql)?
                     .execute(params![entry.num, tries, now])?;
+            }
+            // Only the user begins the other count again.
+            if job.work.tries == Some(0) || job.work.waits_for_limit == Some(true) {
+                tx.prepare_cached("UPDATE live SET alone = 0 WHERE session = ?1")?
+                    .execute([entry.num])?;
+            } else if job.work.goes_on_alone {
+                tx.prepare_cached("UPDATE live SET alone = alone + 1 WHERE session = ?1")?
+                    .execute([entry.num])?;
             }
             if let Some(process) = &job.work.process {
                 tx.prepare_cached("UPDATE live SET process = ?2 WHERE session = ?1")?
@@ -1333,18 +1389,16 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
                 }
             }
             if let Some(reached) = job.work.reached {
-                let cut = can_go_on(&tx, entry, now, now)?;
-                entry.session.limit = cut.map(|cut| {
-                    let until = reached.until.filter(|until| *until > now);
-                    Limit {
-                        until,
-                        waits: reached.waits && until.is_some() && cut.tries < MOST_TRIES,
-                    }
-                });
+                entry.session.limit = can_go_on(&tx, entry, now, now)?
+                    .map(|cut| reach(&tx, entry.num, reached, cut.tries, now))
+                    .transpose()?;
             }
-            if let (Some(waits), Some(limit)) = (job.work.waits_for_limit, &mut entry.session.limit)
-            {
-                limit.waits = waits && limit.until.is_some();
+            if let Some(limit) = &mut entry.session.limit {
+                if let Some(waits) = job.work.waits_for_limit {
+                    limit.waits = waits && limit.until.is_some();
+                    limit.chosen = limit.waits;
+                }
+                limit.until = job.work.later.or(limit.until);
             }
             if entry.session.settled {
                 entry.session.limit = None;
@@ -1410,6 +1464,23 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &[Append]) -> Result<
     }
     tx.commit()?;
     Ok(changed)
+}
+
+/// What a session waits for after a limit. The count of tries is settled now, because the time
+/// until the limit ends is no time in which the agent worked.
+fn reach(conn: &Connection, num: i64, reached: Reached, tries: u32, now: i64) -> Result<Limit> {
+    let tries = reached.tries.unwrap_or(tries);
+    let alone: u32 = conn
+        .prepare_cached("UPDATE live SET tries = ?2 WHERE session = ?1 RETURNING alone")?
+        .query_row(params![num, tries], |row| row.get(0))?;
+    let until = reached.until.filter(|until| *until > now);
+    let is_near = until.is_some_and(|until| until - now < LONGEST_WAIT);
+    Ok(Limit {
+        until,
+        waits: reached.waits && is_near && tries < MOST_TRIES && alone < MOST_ALONE,
+        chosen: false,
+        since: now,
+    })
 }
 
 /// What a session was before a piece of work, to know what is new in it.
@@ -2613,6 +2684,17 @@ fn load_sessions(conn: &Connection) -> Result<Sessions> {
     for entry in entries {
         let mut entry = entry?;
         entry.turn = turns::read_last(conn, entry.num)?.map(Arc::new);
+        // An older ADE that used this data since knows nothing of limits.
+        if let Some(limit) = entry.session.limit {
+            let ended = entry.turn.as_ref().map(|last| last.turn.ended_at);
+            if ended.is_some_and(|at| at.is_none_or(|at| at > limit.since)) {
+                entry.session.limit = None;
+                conn.execute(
+                    "UPDATE sessions SET limited = NULL WHERE num = ?1",
+                    [entry.num],
+                )?;
+            }
+        }
         sessions.insert(entry.session.id.clone(), entry);
     }
     Ok(sessions)

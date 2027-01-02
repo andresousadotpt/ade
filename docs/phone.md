@@ -115,7 +115,7 @@ On the **phone's** port:
 | `POST /push/off` | `{ok: true}`. Deletes the address |
 | `/ws` | The cookie is checked before the connection opens. The first message is `hello` without a token |
 
-Messages that a phone may send: `hello`, `subscribe`, `unsubscribe`, `prompt`, `answer`, `reply`, `stop`, `ping`, `waiting_remove`, `waiting_now`, `waiting_resume` and `watching`. Any other known message gets an `error`, and the connection stays open. `{type: "watching", on: boolean}` says that someone looks at the app now. Messages from the server are the same as on the desktop, without those about variables and commands of terminals.
+Messages that a phone may send: `hello`, `subscribe`, `unsubscribe`, `prompt`, `answer`, `reply`, `stop`, `ping`, `waiting_remove`, `waiting_now`, `waiting_resume`, `after_limit` and `watching`. Any other known message gets an `error`, and the connection stays open. `{type: "watching", on: boolean}` says that someone looks at the app now. Messages from the server are the same as on the desktop, without those about variables and commands of terminals.
 
 When a phone is removed, its WebSocket closes with code `4401`. The app then deletes what it saved and shows the code screen.
 

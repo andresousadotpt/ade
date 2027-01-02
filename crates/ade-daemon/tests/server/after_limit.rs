@@ -14,7 +14,12 @@ fn set(home: &Home, name: &str, content: Value) {
 }
 
 fn limit(chat: &Chat<'_>) -> Value {
-    chat.page()["session"]["limit"].clone()
+    let mut limit = chat.page()["session"]["limit"].clone();
+    if let Some(limit) = limit.as_object_mut() {
+        assert!(limit.remove("since").unwrap().is_i64());
+        assert!(limit.remove("chosen").unwrap().is_boolean());
+    }
+    limit
 }
 
 async fn then(chat: &mut Chat<'_>, then: &str) {

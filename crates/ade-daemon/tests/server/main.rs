@@ -1,6 +1,7 @@
 //! Tests of the real program, on a free port with made-up data.
 
 mod after_limit;
+mod after_limit_attacks;
 mod agents;
 mod attacks;
 mod backup;

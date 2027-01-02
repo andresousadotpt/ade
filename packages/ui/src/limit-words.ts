@@ -5,12 +5,13 @@ import type { Session } from "@ade/client";
 const DAY = 24 * 60 * 60_000;
 const clock = (at: number) => new Date(at).toLocaleTimeString("en-GB", { hour: "2-digit", minute: "2-digit" });
 
-/** "14:30", "Mon 14:30" in the next days, and then "12 Jan, 14:30". */
+/** "14:30", "Mon 14:30" in the next days, and then "12 Jan, 14:30", with the year when it is another one. */
 export function untilWords(at: number, now: number): string {
   const date = new Date(at);
   if (date.toDateString() === new Date(now).toDateString()) return clock(at);
   if (at > now && at - now < 6 * DAY) return `${date.toLocaleDateString("en-GB", { weekday: "short" })} ${clock(at)}`;
-  return `${date.toLocaleDateString("en-GB", { day: "numeric", month: "short" })}, ${clock(at)}`;
+  const year = date.getFullYear() === new Date(now).getFullYear() ? undefined : "numeric";
+  return `${date.toLocaleDateString("en-GB", { day: "numeric", month: "short", year })}, ${clock(at)}`;
 }
 
 /** The line above the message box. `at`: the user can let it go on then. */

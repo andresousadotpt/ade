@@ -233,20 +233,28 @@ The chat has a notice: "Claude reached a limit: 5-hour limit reached". Above the
 
 - **ADE doesn't guess a time.** It takes none out of the text of the error.
 - The list says "Until 14:30" for a session that waits, and it is with those that work. Without that, it says "Limit reached", and it is with those that are done.
-- At that time the turn goes on as it does [after a restart](#after-a-restart): the agent gets a message from ADE, or the last message again when it may not have it. Sessions that wait for the same time begin a second apart.
+- At that time the turn goes on as it does [after a restart](#after-a-restart): the agent gets a message from ADE, or the last message again when it may not have it. Sessions that wait for the same time begin a second apart. What the user allowed "for this session" doesn't count any more.
+- When 4 agents work already, or the agent gets another model just then, the session keeps waiting, and ADE tries again every 5 seconds.
 - A message of the user, a stop and **Settle** end the wait. Messages that waited go after the turn, as always.
-- It is saved. When the server is off or the computer sleeps at that time, it goes on as soon as the server runs again, up to 7 days later. A copy of the data doesn't wait, so the work isn't done twice.
+- It is saved. When the server is off or the computer sleeps at that time, it goes on as soon as the server runs again, up to 7 days later. A copy of the data doesn't wait, so the work isn't done twice. A backup that is written back into the same file is not known as a copy: what waited in it goes on again.
 - There is no such line for a helper, a side chat, a run of a schedule, or work for another server: whoever asked for them hears of the error. There is also none when the agent can't continue an earlier session.
 
-**Setting:** Settings > Agents and approvals > **Go on after a limit**. It is `setting/after-limit`, and counts for all servers of the group: `"go-on"` or `"wait"`. Without it, it is `"wait"`. With `"go-on"`, a session waits by itself when the agent said a time. When a limit ends the turn twice in a row, each time less than 5 minutes after it went on, it waits for the user.
+**Setting:** Settings > Agents and approvals > **Go on after a limit**. It is `setting/after-limit`, and counts for all servers of the group: `"go-on"` or `"wait"`. Without it, it is `"wait"`. With `"go-on"`, a session waits by itself when the agent said a time. Without the user it stops doing so:
+
+- when a limit ends the turn twice in a row, each time less than 5 minutes after it went on. The time until the limit ends doesn't count;
+- after it went on 10 times since the user last did something in it;
+- when the limit ends in 35 days or later.
+
+With the setting off again, the waits that it began end too, at most 30 seconds later. Those that the user chose stay.
 
 **The [usage limits](settings.md#usage-limits) of ADE** get the same line when they keep a session from going on after a restart, or at the time that it waits for. ADE knows when enough of the work is old enough to count no more. That time moves when other sessions work meanwhile. **Try again** and a message go on at once, because these limits never stop the user.
 
 ```ts
 // Session
-limit?: { until: number | null /* when it ends, in ms */; waits: boolean /* it goes on at that time */ } | null
+limit?: { until: number | null /* when it ends, in ms */; waits: boolean /* it goes on at that time */
+          chosen?: boolean /* by the user, not by the setting */; since?: number /* when it ended the turn */ } | null
 // From the app
-{ type: "after_limit", sessionId, then: "wait" | "now" | "rest" /* Don't continue */ }
+{ type: "after_limit", sessionId, then: "wait" | "now" | "rest" /* Don't continue */ }   // also from a phone
 ```
 
 **Not tried:** a real limit. The adapter of Claude sends the code and the time in the version that was looked at (0.120.1), and the one of Codex says so in its description.

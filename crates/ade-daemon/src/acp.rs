@@ -104,17 +104,19 @@ pub struct RpcError {
     pub code: i64,
     #[serde(default)]
     pub message: String,
-    /// When the limit ends that this is about, in milliseconds.
-    #[serde(default, rename = "data", deserialize_with = "resets_at")]
-    pub resets_at: Option<i64>,
+    /// It may have any shape.
+    #[serde(default)]
+    data: Option<Box<RawValue>>,
 }
 
-/// Everything else in the data is for others, and may have any shape.
-fn resets_at<'de, D: Deserializer<'de>>(data: D) -> Result<Option<i64>, D::Error> {
-    let data = Value::deserialize(data)?;
-    let at = data["resetsAt"].as_str();
-    let at = at.and_then(|at| at.parse::<jiff::Timestamp>().ok());
-    Ok(at.map(jiff::Timestamp::as_millisecond))
+impl RpcError {
+    /// When the limit ends that this is about, in milliseconds, if the agent said so.
+    pub fn resets_at(&self) -> Option<i64> {
+        let data = self.data.as_ref()?;
+        let data: Value = serde_json::from_str(data.get()).ok()?;
+        let at: jiff::Timestamp = data["resetsAt"].as_str()?.parse().ok()?;
+        Some(at.as_millisecond())
+    }
 }
 
 /// How many commands an agent may have, and how long their names and texts may be.

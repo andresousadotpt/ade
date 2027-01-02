@@ -11,6 +11,7 @@ test("says a time as short as it can be understood", () => {
   expect(untilWords(at(5, 9), now)).toBe("Tue 09:00");
   expect(untilWords(at(11, 9), now)).toBe("11 Jan, 09:00");
   expect(untilWords(at(3, 9), now)).toBe("3 Jan, 09:00");
+  expect(untilWords(new Date(9999, 11, 30, 22).getTime(), now)).toBe("30 Dec 9999, 22:00");
 });
 
 test("says what happens with the limit, and offers only a time that is still to come", () => {

@@ -256,8 +256,7 @@ try {
 
   // Every row at the end shows what the server has
   await page.evaluate(() => window.__adeBench.scrollToIndex(1e9));
-  await sleep(500);
-  const wrong = await page.evaluate(async () => {
+  const wrongRows = () => page.evaluate(async () => {
     const { url, token } = await window.ade.connection();
     const { rows } = await (await fetch(`${url}/sessions/s1/rows?limit=200`, { headers: { Authorization: `Bearer ${token}` } })).json();
     // Fences and list numbers are Markdown, not text on screen.
@@ -267,6 +266,12 @@ try {
       return el && r.type !== "tool" && plain(el.textContent!) !== plain(r.text);
     }).map((r: any) => ({ index: r.index, text: r.text.slice(0, 200) }));
   });
+  // The last of the text can take a moment to be drawn on a busy computer.
+  let wrong = await wrongRows();
+  for (let i = 0; i < 100 && wrong.length > 0; i++) {
+    await sleep(100);
+    wrong = await wrongRows();
+  }
   check("text on screen is the server's text", wrong.length === 0, wrong);
 
   // Diff

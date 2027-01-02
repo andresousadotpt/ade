@@ -3,7 +3,7 @@ import { createServer, type IncomingMessage, type Server, type ServerResponse } 
 import type { AddressInfo } from "node:net";
 import { WebSocketServer, type WebSocket } from "ws";
 import type { PhoneDoor } from "./fake-phone-door.ts";
-import type { AdeEvent, Agent, AgentCommand, AgentOption, Changes, ClientMessage, CopiesSpace, FolderInfo, FoundSecrets, FoundSetup, Image, NewChosen, NewSession, NewVariable, PlanEntry, Problem, Project, Row, SecretAnswer, ServerMessage, SavedSetup, Session, Shared, TerminalRun, Turn, Use, Variable, Waiting } from "../src/protocol.ts";
+import type { AdeEvent, Agent, AgentCommand, AgentOption, Changes, ClientMessage, CopiesSpace, FolderInfo, FoundSecrets, FoundSetup, Image, NamedAgent, NamedServer, NewChosen, NewSession, NewVariable, PlanEntry, Problem, Project, Row, SecretAnswer, ServerMessage, SavedSetup, Session, Shared, TerminalRun, Turn, Use, Variable, Waiting } from "../src/protocol.ts";
 
 type NewEvent = AdeEvent extends infer E ? (E extends unknown ? Omit<E, "seq" | "ts"> : never) : never;
 
@@ -31,6 +31,10 @@ export class FakeServer {
   commands: AgentCommand[] = [];
   /** The files in the folder of every session, the one that changed last first. */
   files: string[] = [];
+  /** Whom its agents can give work to. Nothing while it is too old for that. */
+  names: { agents: NamedAgent[]; servers: NamedServer[] } | undefined;
+  /** The agents of the other servers. */
+  there = new Map<string, NamedAgent[]>();
   /** Folders that exist. */
   readonly folders = new Map<string, FolderInfo>([["/work", { git: false, branch: null, dirty: false, project: "work" }]]);
   /** What is wrong with it. An older server says nothing about that. */
@@ -213,6 +217,11 @@ export class FakeServer {
     }
     if (/^\/(sessions|agents)\/[^/]+\/options$/.test(url.pathname)) return json(200, { options: this.options });
     if (/^\/sessions\/[^/]+\/commands$/.test(url.pathname)) return json(200, { commands: this.commands });
+    if (/^\/sessions\/[^/]+\/helpers$/.test(url.pathname) && this.names) {
+      const agents = this.there.get(url.searchParams.get("server") ?? "");
+      if (!url.searchParams.has("server")) return json(200, this.names);
+      return agents ? json(200, { agents }) : json(400, { error: "mac-mini does not answer" });
+    }
     if (/^\/sessions\/[^/]+\/find$/.test(url.pathname)) return json(200, { paths: this.files.filter((path) => path.includes(url.searchParams.get("q") ?? "")), more: false });
     const brings = /^\/sessions\/([^/]+)\/bring-in$/.exec(url.pathname)?.[1];
     if (brings && req.method === "POST") {
@@ -372,7 +381,7 @@ export class FakeServer {
     for (const e of this.#events.get(id) ?? []) {
       if (e.kind === "status") continue;
       const base = { id: e.rowId, index: rows.length, firstSeq: e.seq, lastSeq: e.seq, ts: e.ts };
-      if (e.kind === "user") rows.push({ ...base, type: "user", text: e.text, ...(e.images ? { images: e.images } : {}), ...(e.files ? { files: e.files } : {}), ...(e.from ? { from: e.from } : {}), ...(e.outside ? { outside: e.outside } : {}) });
+      if (e.kind === "user") rows.push({ ...base, type: "user", text: e.text, ...(e.images ? { images: e.images } : {}), ...(e.files ? { files: e.files } : {}), ...(e.named ? { named: e.named } : {}), ...(e.from ? { from: e.from } : {}), ...(e.outside ? { outside: e.outside } : {}) });
       else if (e.kind === "plan" && !find(e.rowId)) rows.push({ ...base, type: "plan", entries: e.entries });
       else if (e.kind === "image" && !find(e.rowId)) rows.push({ ...base, type: "images", images: [e.image] });
       else if (e.kind === "text_start") rows.push({ ...base, type: "text", text: "", done: false });
@@ -452,7 +461,7 @@ export class FakeServer {
       subscribed.delete(message.sessionId);
     } else if (message.type === "prompt") {
       const { sessionId, text, when = "after_turn" } = message;
-      const files = { ...(message.files ? { files: message.files } : {}), ...(message.comments ? { comments: message.comments } : {}) };
+      const files = { ...(message.files ? { files: message.files } : {}), ...(message.named ? { named: message.named } : {}), ...(message.comments ? { comments: message.comments } : {}) };
       const images = this.#imagesOf(message.images);
       if (this.busy.has(sessionId)) this.wait(sessionId, [...this.waiting(sessionId).messages, { id: `w${this.received.length}`, text, images: images.images ?? [], ...files, when }]);
       else this.add(sessionId, { kind: "user", rowId: `u${this.lastSeq(sessionId) + 1}`, text, ...images, ...files });

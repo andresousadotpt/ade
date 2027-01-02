@@ -47,8 +47,8 @@ use crate::store::Work;
 use crate::variables::{self, Kind, New, Refusal};
 use crate::ws::Visitor;
 use crate::{
-    App, branch, changes, content, files, find, images, log, mcp, memory, store, terminal, turns,
-    ws,
+    App, branch, changes, content, files, find, images, log, mcp, memory, named, store, terminal,
+    turns, ws,
 };
 
 const ORIGINS: [&str; 2] = ["app://ade", "http://localhost:5173"];
@@ -84,6 +84,7 @@ fn routes() -> Router<Arc<App>> {
         .route("/sessions/{id}/changes", get(session_changes))
         .route("/sessions/{id}/options", get(session_options))
         .route("/sessions/{id}/commands", get(session_commands))
+        .route("/sessions/{id}/helpers", get(named::offered))
         .route("/sessions/{id}/settle", post(settle))
         .route("/sessions/{id}/bring-in", post(bring_in))
         .route("/sessions/{id}/rows", get(rows))
@@ -299,7 +300,7 @@ impl From<anyhow::Error> for Failure {
     }
 }
 
-fn not_found(what: &str) -> Failure {
+pub fn not_found(what: &str) -> Failure {
     Failure(StatusCode::NOT_FOUND, format!("unknown {what}"))
 }
 

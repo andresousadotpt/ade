@@ -34,10 +34,18 @@ const toggle = (page: Page, line: number) => page.evaluate(async (line) => {
 }, line);
 
 const server = await new FakeServer().start();
-server.agents = [{ id: "claude", name: "Claude" }];
+const logo = (color: string) => `data:image/svg+xml,${encodeURIComponent(`<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16"><rect width="16" height="16" rx="4" fill="${color}"/><path d="M5 4h6v8H5z" fill="none" stroke="#111"/></svg>`)}`;
+server.agents = [{ id: "claude", name: "Claude" }, { id: "opencode", name: "OpenCode", icon: logo("#eee") }, { id: "codex", name: "Codex", icon: logo("#9cf") }];
 story(server);
 for (const session of ["pay", "limits", "invoices"]) server.add(session, { kind: "notice", rowId: "n0", level: "info", text: "Started" });
 server.files = ["src/reports/orders.ts", "test/reports/orders.test.ts", "src/middleware/auth.ts", "db/migrations/0042_session_index.sql", "src/db/client.ts", "README.md", "docs/my notes.md", "docs/rate-limits.md"];
+const models = (names: string[]) => names.map((name) => ({ value: name.toLowerCase().replaceAll(" ", "-"), name }));
+const codex = { id: "codex", name: "Codex", models: models(["GPT-6"]) };
+server.names = {
+  agents: [{ id: "opencode", name: "OpenCode", models: models(["DeepSeek V4.1 Flash", "DeepSeek V4.1 Flash Fast", "DeepSeek V4 Pro"]) }, codex],
+  servers: [{ machine: "a1", name: "", agents: false }, { machine: "b2", name: "mac-mini", agents: true }, { machine: "c3", name: "homelab", agents: true }],
+};
+server.there.set("b2", [codex]);
 server.commands = [
   { name: "review", description: "Look for bugs before a pull request", hint: "what to look at" }, { name: "init", description: "Write a file with rules for agents", hint: null },
   { name: "compact", description: "Shorten the conversation so far", hint: null }, { name: "pr-comments", description: "Read the comments of a pull request", hint: null },
@@ -435,8 +443,9 @@ try {
   const list = page.locator(id("suggestion"));
   const names = () => list.locator("span").allTextContents();
   const marked = () => page.locator(`${id("suggestion")}[aria-selected="true"]`).textContent();
-  const field = () => page.inputValue(composer);
-  const chips = () => page.locator(".chips mark").allTextContents();
+  /** Without the space that gives each icon some room. */
+  const field = async () => (await page.inputValue(composer)).replaceAll("\u00a0", "");
+  const chips = async () => (await page.locator(".chips mark").allTextContents()).map((text) => text.replace("\u00a0", ""));
   await page.fill(composer, "");
   await page.click(composer);
   await page.keyboard.type("Make the report faster, see @");
@@ -451,12 +460,12 @@ try {
   await page.keyboard.type("ord");
   await until("typing makes the list shorter", async () => (await names()).join() === "orders.ts,orders.test.ts");
   await page.keyboard.press("Enter");
-  check("Enter takes the file, and sends nothing", (await field()) === "Make the report faster, see @src/reports/orders.ts " && (await list.count()) === 0, await field());
+  check("Enter takes the file, and sends nothing", (await field()) === "Make the report faster, see @orders.ts " && (await list.count()) === 0, await field());
   await page.keyboard.type("and @notes");
   await until("a name with a space is found", async () => (await names()).join() === "my notes.md");
   await page.keyboard.press("Tab");
   await page.keyboard.type("too");
-  check("both are chips", (await chips()).join() === '@src/reports/orders.ts,@"docs/my notes.md"', await chips());
+  check("both are chips", (await chips()).join()  === "@orders.ts,@my notes.md" && (await page.locator(".chip-at .i").count()) === 2, await chips());
   const places = await page.evaluate(() => {
     const field = document.querySelector<HTMLTextAreaElement>('[data-testid="composer"]')!;
     const layer = document.querySelector<HTMLElement>(".chips")!;
@@ -471,9 +480,9 @@ try {
   await page.keyboard.press("Backspace");
   check("behind a chip, no list opens", (await list.count()) === 0 && (await chips()).length === 2);
   await page.keyboard.press("Backspace");
-  await until("one Backspace takes a whole chip", async () => (await field()) === "Make the report faster, see @src/reports/orders.ts and ");
+  await until("one Backspace takes a whole chip", async () => (await field()) === "Make the report faster, see @orders.ts and ");
   await page.keyboard.press("ControlOrMeta+z");
-  await until("undo brings it back", async () => (await field()).startsWith('Make the report faster, see @src/reports/orders.ts and @"docs/my notes.md"') && (await chips()).length === 2);
+  await until("undo brings it back", async () => (await field()).startsWith("Make the report faster, see @orders.ts and @my notes.md") && (await chips()).length === 2);
   await page.keyboard.press("End");
   await page.keyboard.type(" @auth");
   await until("another file is found", async () => (await names()).join() === "auth.ts");
@@ -490,10 +499,47 @@ try {
   await page.press(composer, "Enter");
   await until("the field is empty", async () => (await field()) === "" && (await chips()).length === 0);
   const sent = server.received.findLast((m) => m.type === "prompt");
-  check("the server gets the files that were chosen", sent?.type === "prompt" && sent.files?.join() === "src/reports/orders.ts,docs/my notes.md" && sent.text.endsWith("@auth.ts"), sent);
+  check("the server gets the files that were chosen", sent?.type === "prompt" && sent.files?.join() === "src/reports/orders.ts,docs/my notes.md" && sent.text === 'Make the report faster, see @src/reports/orders.ts and @"docs/my notes.md" @auth.ts', sent);
   const bubble = page.locator(".row.user").last();
   await until("they are chips in the chat", async () => (await bubble.locator(id("chip")).allTextContents()).join() === "orders.ts,my notes.md");
   await shot(page, "6-chips-in-the-chat");
+
+  // Models, agents and servers are in the same list
+  const offers = () => list.evaluateAll((all) => all.map((one) => `${one.querySelector("span:not(.agent)")!.textContent}, ${one.querySelector("small")!.textContent}`).join("; "));
+  await page.fill(composer, "");
+  await page.click(composer);
+  await page.keyboard.type("Make the monthly orders report faster. Ask @re");
+  await until("files come with two letters", async () => (await list.count()) > 0);
+  await page.keyboard.press("Backspace");
+  await page.keyboard.press("Backspace");
+  await page.keyboard.type("dee");
+  await until("a name finds models of every agent", async () => (await offers()) === ["Flash", "Flash Fast"].map((end) => `DeepSeek V4.1 ${end}, OpenCode on This computer`).concat("DeepSeek V4 Pro, OpenCode on This computer").join("; "));
+  await shot(page, "8-models");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("to write a benchmark on @mac");
+  await until("a name finds servers", async () => (await offers()) === "mac-mini, Server");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("and have @cod");
+  await until("the same agent is on two servers", async () => (await offers()) === "Codex, Agent on This computer; Codex, Agent on mac-mini");
+  await shot(page, "9-agents");
+  await page.keyboard.press("Enter");
+  await page.keyboard.type("review @ord");
+  await until("files are there, too", async () => (await list.count()) === 2);
+  await page.keyboard.press("Enter");
+  check("they stand in the text with their names", (await field()) === "Make the monthly orders report faster. Ask @DeepSeek V4.1 Flash to write a benchmark on @mac-mini and have @Codex review @orders.ts ", await field());
+  const logos = await page.evaluate(() => [...document.querySelectorAll(".chip-at")].map((at) => ({ on: at.getBoundingClientRect().width, icon: at.querySelector("i > *")!.getBoundingClientRect().width, kind: at.querySelector("i > *")!.tagName })));
+  check("each has its logo, in the place of the @", logos.length === 4 && logos.every(({ on, icon }) => icon >= 12 && icon <= on + 2) && logos[0]!.kind === "IMG" && logos[2]!.kind === "IMG", logos);
+  await shot(page, "10-chosen");
+  await page.press(composer, "Enter");
+  await until("it is sent", async () => (await field()) === "");
+  const told = server.received.findLast((m) => m.type === "prompt");
+  check("the server hears who was chosen", told?.type === "prompt" && JSON.stringify(told.named) === JSON.stringify([{ text: "DeepSeek V4.1 Flash", agent: "opencode", model: "deepseek-v4.1-flash" }, { text: "mac-mini", server: "b2" }, { text: "Codex", agent: "codex" }]) && told.text.endsWith("have @Codex review @src/reports/orders.ts"), told);
+  await until("and the chat shows them", async () => (await bubble.locator(id("chip")).allTextContents()).join() === "DeepSeek V4.1 Flash,mac-mini,Codex,orders.ts" && (await bubble.locator("img.agent").count()) === 2);
+  await shot(page, "11-chosen-in-the-chat");
+  await page.keyboard.type("@homelab");
+  await until("a server without an answer is there, but pale", async () => (await offers()) === "homelab, Server, no answer" && (await list.first().getAttribute("data-away")) === "true");
+  await page.fill(composer, "");
+
   await page.keyboard.type("/");
   await until("/ lists the commands", async () => (await names()).join() === "/review,/init,/compact,/pr-comments");
   await shot(page, "7-commands");

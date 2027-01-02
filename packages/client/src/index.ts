@@ -5,6 +5,7 @@ export { Fleet, type FleetOptions, type KnownServer, type Server, type ServerSta
 export { IndexedDbCache, type Cache, type CachedRows } from "./cache.ts";
 export { PAGE_SIZE, type AskRow, type CardRow, type CommandRow, type ProposalRow, type QuestionRow, type Runs, type SecretRow } from "./session-state.ts";
 export { Options } from "./options.ts";
+export type { Names } from "./names.ts";
 export { mentionOf, mentionsIn, type Mention } from "./mentions.ts";
 export type { Upload } from "./upload.ts";
 export { FrameLoop } from "./frame.ts";

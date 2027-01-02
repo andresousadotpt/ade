@@ -57,6 +57,8 @@ impl LinkEnds {
 pub struct Target {
     pub machine: String,
     pub name: String,
+    /// As this machine knows it. The other one decides.
+    pub level: Level,
 }
 
 /// A machine that can use this one.
@@ -75,6 +77,7 @@ impl State {
         counts.then(|| Target {
             machine: machine.to_owned(),
             name: self.card(machine).0,
+            level,
         })
     }
 }

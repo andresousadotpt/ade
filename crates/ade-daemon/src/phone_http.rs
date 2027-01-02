@@ -33,7 +33,7 @@ use crate::lines::Line;
 use crate::phone_files::AppFiles;
 use crate::phones::{Known, clean_name};
 use crate::push::Target;
-use crate::{App, far, lines, setups, ws};
+use crate::{App, far, lines, named, setups, ws};
 
 /// How long a request may take, with its answer and the pause after it. Not for WebSockets.
 const REQUEST: Duration = Duration::from_secs(60);
@@ -174,6 +174,7 @@ fn router(app: &Arc<App>) -> Router {
         .route("/sessions/{id}/images", get(session_images))
         .route("/sessions/{id}/find", get(find_files))
         .route("/sessions/{id}/commands", get(session_commands))
+        .route("/sessions/{id}/helpers", get(named::offered))
         .route("/images/{id}", get(image))
         .route(
             "/images",

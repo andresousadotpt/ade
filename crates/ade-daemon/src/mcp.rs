@@ -754,7 +754,7 @@ async fn has_links(app: &App) -> bool {
 }
 
 /// A schedule started it, and nobody is there, or came after it.
-fn is_alone(app: &App, session: &str) -> bool {
+pub fn is_alone(app: &App, session: &str) -> bool {
     let session = app.agents.session(session);
     session.is_some_and(|session| session.nobody_came())
 }

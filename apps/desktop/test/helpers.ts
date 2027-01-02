@@ -49,11 +49,12 @@ try {
     await page.press(id("composer"), "Enter");
   };
   const card = (title: string) => page.locator(`${id("helper-card")}[aria-label="Helper: ${title}"]`).last();
+  const toEnd = () => page.locator(id("transcript")).evaluate((list) => { list.scrollTop = list.scrollHeight; });
   /** While the asker works, the message waits above the field and the chat stays where it is. So this goes to the end. */
   const helper = async (title: string, task: string, more: object = {}) => {
     await say(`tool start_helper ${JSON.stringify({ title, task, ...more })}`);
     await until(`the card of ${title}`, async () => {
-      await page.locator(id("transcript")).evaluate((list) => { list.scrollTop = list.scrollHeight; });
+      await toEnd();
       return (await card(title).count()) > 0;
     });
   };
@@ -108,6 +109,19 @@ try {
   check("and nothing waits in the card", (await card("Time the report").locator(".card").count()) === 0);
   await card("Time the report").locator(id("helper-answer")).click();
   await until("the helper got this answer", async () => (await words("Time the report")).includes("Answer: allow-once"));
+
+  // The user says whom they mean
+  const options = page.locator(id("suggestion"));
+  await page.click(id("composer"));
+  await page.keyboard.type("blocks Ask @sma");
+  await until("the models of both servers are there", async () => (await options.allTextContents()).some((text) => text.includes("Small") && text.includes("on mac-mini")), 30_000);
+  await options.filter({ hasText: "on mac-mini" }).first().click();
+  await page.keyboard.type("or @mac");
+  await until("the server is ready", async () => (await options.first().textContent()) === "mac-miniServer, ready");
+  await shot(page, "3b-names");
+  await page.keyboard.press("Enter");
+  await page.press(id("composer"), "Enter");
+  await until("the agent hears which values to use", async () => (await toEnd(), await page.locator(".row.text").last().textContent())?.includes(`@Small: agent "pretend", model "small", server "${mini.me}"`) === true);
 
   // Stop all
   await page.click(id("stop-helpers"));

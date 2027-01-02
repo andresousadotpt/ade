@@ -1,10 +1,11 @@
 import type { Cache } from "./cache.ts";
-import { readUsed, readCleaned, readCleanup, readProcesses, readTailnet, knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readAsked, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
+import { readUsed, readCleaned, readCleanup, readProcesses, readTailnet, knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readOffered, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readAsked, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
+import { NamesOf } from "./names.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { Used, Cleaned, Cleanup, Processes, CopiesSpace, Problem, Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, AskedTool, ToolPlace, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { Used, Cleaned, Cleanup, Processes, CopiesSpace, Problem, Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Named, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, AskedTool, ToolPlace, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type AskRow, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -77,7 +78,7 @@ type Sending = {
 /** A message that the user takes back to change it. */
 type Taking = { message: Waiting; afterSeq: number; done: (message: Waiting | undefined) => void };
 type CodePlace = Pick<CodeItem, "project" | "kind" | "number">;
-export type PromptOptions = { images?: string[]; /** Paths that the user chose, inside the folder of the session. */ files?: string[]; /** On images of this message. */ comments?: ImageComment[]; when?: When; /** What other people wrote. It always waits for the end of the turn. */ outside?: Outside; /** Stops the agent, or lets it read this at the next step. */ now?: boolean };
+export type PromptOptions = { images?: string[]; /** Paths that the user chose, inside the folder of the session. */ files?: string[]; /** Models, agents and servers that the user chose. */ named?: Named[]; /** On images of this message. */ comments?: ImageComment[]; when?: When; /** What other people wrote. It always waits for the end of the turn. */ outside?: Outside; /** Stops the agent, or lets it read this at the next step. */ now?: boolean };
 /** Messages that wait for the agent. Paused: nothing starts by itself. */
 export type WaitingList = { paused: boolean; messages: Waiting[] };
 const NOTHING_WAITS: WaitingList = { paused: false, messages: [] };
@@ -216,6 +217,7 @@ export class AdeClient {
   readonly signIns: SignIns;
   readonly options: Options;
   readonly commands: Commands;
+  readonly names: NamesOf;
   readonly requestFrame: () => void;
 
   #options: ClientOptions;
@@ -283,6 +285,7 @@ export class AdeClient {
     this.signIns = new SignIns((message) => this.#send(message), () => this.#requestChange());
     this.options = new Options((message) => this.#send(message), async (path) => readOptions((await this.#json<{ options: unknown }>(path)).options), () => this.#requestChange());
     this.commands = new Commands(async (id) => readCommands((await this.#json<{ commands: unknown }>(`/sessions/${encodeURIComponent(id)}/commands`)).commands), () => this.#requestChange());
+    this.names = new NamesOf(async (id, server) => readOffered(await this.#json(`/sessions/${encodeURIComponent(id)}/helpers${server === undefined ? "" : `?server=${encodeURIComponent(server)}`}`)), () => this.#requestChange());
     this.requestFrame = options.requestFrame ?? new FrameLoop(() => this.#frame(), options.frameHost).request;
   }
 
@@ -369,6 +372,7 @@ export class AdeClient {
     this.#views.clear();
     this.options.forget();
     this.commands.forget();
+    this.names.forget();
     this.#setProblems([]);
     this.#active = undefined;
     this.#sessions = [];
@@ -531,12 +535,13 @@ export class AdeClient {
     this.ledger.forget(view.id);
     this.options.forget(view.id);
     this.commands.forget(view.id);
+    this.names.forget(view.id);
   }
 
   // What the user asks. Nothing is kept to send later: by then it could mean something else.
 
   /** Ends when the message is in the session, or when it is certain or likely that it is not. */
-  prompt(sessionId: string, text: string, { images = [], files = [], comments = [], when, outside, now = false }: PromptOptions = {}): Promise<PromptResult> {
+  prompt(sessionId: string, text: string, { images = [], files = [], named = [], comments = [], when, outside, now = false }: PromptOptions = {}): Promise<PromptResult> {
     const view = this.#views.get(sessionId);
     if (!view) return Promise.resolve({ ok: false, message: "This session is not open" });
     // It would leave the text out, and say nothing.
@@ -545,7 +550,7 @@ export class AdeClient {
     this.#setProblem(view, "");
     const known = this.#sessions.find((s) => s.id === sessionId);
     const afterSeq = view.state.loaded ? view.state.lastSeq : (known?.lastSeq ?? 0);
-    if (!this.#send({ type: "prompt", sessionId, text, ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}), ...(comments.length > 0 ? { comments } : {}), ...(when ? { when } : {}), ...(outside ? { outside } : {}) })) {
+    if (!this.#send({ type: "prompt", sessionId, text, ...(images.length > 0 ? { images } : {}), ...(files.length > 0 ? { files } : {}), ...(named.length > 0 ? { named } : {}), ...(comments.length > 0 ? { comments } : {}), ...(when ? { when } : {}), ...(outside ? { outside } : {}) })) {
       this.#setProblem(view, OFFLINE);
       return Promise.resolve({ ok: false, message: OFFLINE });
     }
@@ -1544,6 +1549,7 @@ export class AdeClient {
       if (view) this.#close(view);
       this.options.forget(id);
       this.commands.forget(id);
+      this.names.forget(id);
       void this.#options.cache?.removeRows(id).catch((error: unknown) => console.warn("cache", error));
     }
     this.#sessions = this.#sessions.filter(({ id }) => !gone.has(id));

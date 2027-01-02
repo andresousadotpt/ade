@@ -1,4 +1,4 @@
-import { mentionsIn, type Image, type ImageComment, type Outside, type QuestionRow, type Row, type SessionView } from "@ade/client";
+import { mentionsIn, type Image, type ImageComment, type Named, type Outside, type QuestionRow, type Row, type SessionView } from "@ade/client";
 import { Fragment, memo, useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type ComponentType, type MouseEvent } from "react";
 import { answerWords } from "./answers.ts";
 import { Ask } from "./ask.tsx";
@@ -14,6 +14,7 @@ import { outputs } from "./kept.ts";
 import { Markdown } from "./markdown.tsx";
 import { outsideWords } from "./outside-text.ts";
 import { ImageGroup, SmallImages } from "./picture.tsx";
+import { NamedIcon } from "./named-icon.tsx";
 import { PlanList } from "./plan.tsx";
 import { age } from "./session-list.ts";
 import { shorten } from "./tool-output.ts";
@@ -98,7 +99,7 @@ function UserMessage({ sessionId, row }: { sessionId: string; row: Extract<Row, 
     <>
       {row.images && <SmallImages sessionId={sessionId} row={row.index} images={row.images} />}
       {row.comments && <SaidComments comments={row.comments} images={row.images ?? []} />}
-      {(row.text !== "" || !row.images) && <div className="bubble">{row.files ? <WithFiles sessionId={sessionId} text={row.text} files={row.files} /> : row.text}</div>}
+      {(row.text !== "" || !row.images) && <div className="bubble">{row.files || row.named ? <WithChips sessionId={sessionId} text={row.text} files={row.files} named={row.named} /> : row.text}</div>}
       {row.outside && <FromOutside rowKey={`${sessionId}:${row.id}`} outside={row.outside} />}
     </>
   );
@@ -135,10 +136,15 @@ function SaidComments({ comments, images }: { comments: ImageComment[]; images: 
   );
 }
 
-/** The files that the user chose stand in the text as chips. */
-function WithFiles({ sessionId, text, files }: { sessionId: string; text: string; files: string[] }) {
-  const mentions = mentionsIn(text, files);
+/** What the user chose stands in the text as chips. */
+function WithChips({ sessionId, text, files = [], named = [] }: { sessionId: string; text: string; files: string[] | undefined; named: Named[] | undefined }) {
+  const mentions = mentionsIn(text, files, named.map(({ text }) => text));
   const chip = (path: string, key: string) => {
+    const one = named.find(({ text }) => text === path);
+    if (one) {
+      const words = showHidden(path).text;
+      return <span key={key} className="chip" data-testid="chip" data-kind={one.agent === undefined ? "server" : "agent"} title={words}><NamedIcon sessionId={sessionId} target={one} name={path} size={14} /><span className="cut">{words}</span></span>;
+    }
     const content = <><Icon name="file" size={13} /><span className="cut">{showHidden(splitPath(path).name).text}</span></>;
     const title = showHidden(path).text;
     return entry.openFile

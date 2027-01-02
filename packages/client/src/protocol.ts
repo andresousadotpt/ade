@@ -84,7 +84,17 @@ export type When = "next_step" | "after_turn";
  */
 export type ImageComment = { image: string; x: number; y: number; width: number; height: number; text: string };
 
-export type Waiting = { id: string; text: string; images: Image[]; files?: string[]; comments?: ImageComment[]; when: When; from?: "ade" | "asker"; outside?: Outside };
+/**
+ * A model, an agent or a server that the user chose with `@`. `text` stands in the message after the `@`. `agent` is an
+ * id and `model` a value, both of `server`. Without a server it is the one of the session, and without an agent it is the
+ * server that is meant.
+ */
+export type Named = { text: string; agent?: string; model?: string; server?: string };
+export type NamedAgent = { id: string; name: string; models: { value: string; name: string }[] };
+/** `agents`: its agents can be asked for. The first one is the server of the session, without a name. */
+export type NamedServer = { machine: string; name: string; agents: boolean };
+
+export type Waiting = { id: string; text: string; images: Image[]; files?: string[]; named?: Named[]; comments?: ImageComment[]; when: When; from?: "ade" | "asker"; outside?: Outside };
 export type PlanEntry = { text: string; status: "pending" | "in_progress" | "completed" };
 
 /** An image of a session, and the index of its row. */
@@ -202,7 +212,7 @@ export type NoticeLevel = "info" | "error";
 export type NoticeAction = "sign_in";
 
 export type AdeEvent = { seq: number; ts: number } & (
-  | { kind: "user"; rowId: string; text: string; images?: Image[]; files?: string[]; comments?: ImageComment[]; from?: "ade" | "asker"; outside?: Outside }
+  | { kind: "user"; rowId: string; text: string; images?: Image[]; files?: string[]; named?: Named[]; comments?: ImageComment[]; from?: "ade" | "asker"; outside?: Outside }
   | { kind: "text_start"; rowId: string }
   | { kind: "text_delta"; rowId: string; text: string }
   | { kind: "text_end"; rowId: string }
@@ -230,7 +240,7 @@ export type AdeEvent = { seq: number; ts: number } & (
 );
 
 export type Row = { id: string; index: number; firstSeq: number; lastSeq: number; ts: number } & (
-  | { type: "user"; text: string; images?: Image[]; files?: string[]; comments?: ImageComment[]; from?: "ade" | "asker"; outside?: Outside }
+  | { type: "user"; text: string; images?: Image[]; files?: string[]; named?: Named[]; comments?: ImageComment[]; from?: "ade" | "asker"; outside?: Outside }
   | { type: "text"; text: string; done: boolean }
   | {
       type: "tool";
@@ -478,7 +488,7 @@ export type ClientMessage =
   | { type: "hello"; token?: string }
   | { type: "subscribe"; sessionId: string; afterSeq: number }
   | { type: "unsubscribe"; sessionId: string }
-  | { type: "prompt"; sessionId: string; text: string; images?: string[]; files?: string[]; comments?: ImageComment[]; when?: When; outside?: Outside }
+  | { type: "prompt"; sessionId: string; text: string; images?: string[]; files?: string[]; named?: Named[]; comments?: ImageComment[]; when?: When; outside?: Outside }
   | { type: "waiting_remove"; sessionId: string; id: string }
   | { type: "waiting_now"; sessionId: string; id: string }
   | { type: "waiting_resume"; sessionId: string }

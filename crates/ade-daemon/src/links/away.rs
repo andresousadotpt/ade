@@ -158,6 +158,11 @@ impl Links {
         }
     }
 
+    /// The agents that could work there for one of this server.
+    pub async fn agents_at(&self, server: &str) -> Result<Vec<helpers::Shown>, String> {
+        agents_of(self, &self.target(server).await?).await
+    }
+
     async fn about_of(&self, target: &Target, patience: Duration) -> Result<About, String> {
         let mut about: About = self.ask(target, json!({ "about": {} }), patience).await?;
         // What the other server says about itself is only as good as that server.

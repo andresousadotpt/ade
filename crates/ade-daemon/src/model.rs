@@ -5,6 +5,7 @@ use std::collections::BTreeMap;
 
 use crate::checks::{Check, Judge};
 use crate::comments::Comment;
+use crate::named::Named;
 use crate::outside::{CodeRef, Outside};
 use serde::{Deserialize, Serialize};
 
@@ -321,6 +322,8 @@ pub struct Said {
     pub images: Vec<Image>,
     /// The paths that the user chose from the list, inside the folder of the session.
     pub files: Vec<String>,
+    /// The models, agents and servers that the user chose from the same list.
+    pub named: Vec<Named>,
     pub comments: Vec<Comment>,
     pub from: Option<Author>,
     /// What other people wrote, for this message.
@@ -333,6 +336,7 @@ impl From<Queued> for Said {
             text: message.text,
             images: message.images,
             files: message.files,
+            named: message.named,
             comments: message.comments,
             from: message.from,
             outside: message.outside,
@@ -357,6 +361,8 @@ pub struct Queued {
     pub images: Vec<Image>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub files: Vec<String>,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub named: Vec<Named>,
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub comments: Vec<Comment>,
     pub when: When,
@@ -640,6 +646,8 @@ pub enum EventBody {
         #[serde(skip_serializing_if = "Vec::is_empty")]
         files: Vec<String>,
         #[serde(skip_serializing_if = "Vec::is_empty")]
+        named: Vec<Named>,
+        #[serde(skip_serializing_if = "Vec::is_empty")]
         comments: Vec<Comment>,
         #[serde(skip_serializing_if = "Option::is_none")]
         from: Option<Author>,
@@ -830,6 +838,8 @@ pub enum RowBody {
         images: Vec<Image>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         files: Vec<String>,
+        #[serde(default, skip_serializing_if = "Vec::is_empty")]
+        named: Vec<Named>,
         #[serde(default, skip_serializing_if = "Vec::is_empty")]
         comments: Vec<Comment>,
         #[serde(default, skip_serializing_if = "Option::is_none")]

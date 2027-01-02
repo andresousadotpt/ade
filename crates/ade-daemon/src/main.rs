@@ -38,6 +38,7 @@ mod memory;
 mod mentions;
 mod methods;
 mod model;
+mod named;
 mod options;
 mod outgoing;
 mod outside;

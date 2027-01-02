@@ -31,6 +31,7 @@ use crate::copies::Place;
 use crate::http;
 use crate::lines::Line;
 use crate::model::{Content, EventBody, Queue, Queued, Said, Session, Turn, When};
+use crate::named::{self, Named};
 use crate::outside::Outside;
 use crate::phones::{self, Closing, Presence};
 use crate::problems::Problem;
@@ -81,6 +82,8 @@ enum FromApp {
         /// Paths in the folder of the session.
         #[serde(default)]
         files: Vec<String>,
+        #[serde(default)]
+        named: Vec<Named>,
         #[serde(default)]
         comments: Vec<Comment>,
         when: Option<When>,
@@ -743,6 +746,7 @@ async fn read_loop(
                 text,
                 images,
                 files,
+                named,
                 comments,
                 when,
                 outside,
@@ -752,16 +756,21 @@ async fn read_loop(
                     Ok(()) => app.agents.check_files(&session_id, &files).await,
                     Err(problem) => Err(problem),
                 };
+                let checked = match checked {
+                    Ok(()) => named::check(app, &session_id, named).await,
+                    Err(problem) => Err(problem),
+                };
                 let found = match checked {
-                    Ok(()) => app.agents.images.find(images).await,
+                    Ok(named) => app.agents.images.find(images).await.map(|all| (named, all)),
                     Err(problem) => Err(problem),
                 };
                 match found {
-                    Ok(images) => {
+                    Ok((named, images)) => {
                         let said = Said {
                             text,
                             images,
                             files,
+                            named,
                             comments,
                             from: None,
                             outside,
@@ -1042,6 +1051,7 @@ fn prompt(
         text: said.text,
         images: said.images,
         files: said.files,
+        named: said.named,
         comments: said.comments,
         from: said.from,
         outside: said.outside,

@@ -1,20 +1,22 @@
-import { mentionsIn, type Session } from "@ade/client";
+import { serverOf, type Session } from "@ade/client";
 import { memo, useEffect, useMemo, useRef, useState, useSyncExternalStore, type ClipboardEvent, type DragEvent, type KeyboardEvent } from "react";
 import { useAgent } from "./agent-icon.tsx";
 import { AttachButtons, Attached, useAttachments } from "./attach.tsx";
 import { attach, detach, readyToSend, sayAbout, type Ready } from "./attachments.ts";
-import { drawChips } from "./chips.ts";
+import { Chips, chipStore } from "./chips.tsx";
+import { chipsIn, toSend } from "./chosen.ts";
 import { composerIs } from "./composer-text.ts";
 import { awayWords } from "./server-words.ts";
-import { client, entry, sendPrompt, useConnected, useServer } from "./core.ts";
+import { client, entry, sendPrompt, serverByKey, useConnected, useServer } from "./core.ts";
 import { withoutSent } from "./drafts.ts";
 import { grow } from "./grow.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { imagesIn } from "./image-files.ts";
-import { chosenFiles, drafts, keepFiles } from "./kept.ts";
+import { chosen, chosenIn, drafts, keepChosen } from "./kept.ts";
 import { checkKeys } from "./key-check.ts";
 import { Model } from "./model.tsx";
+import { nameItems } from "./names.ts";
 import { aimNow, giveOwn, isInstead, refuse } from "./own-answer.ts";
 import { chipBefore, choose, Suggestions, type FieldText, type Item } from "./suggest.ts";
 import { SuggestionList } from "./suggestions.tsx";
@@ -56,11 +58,10 @@ const SEND = {
 } as const;
 
 const sessionOf = (sessionId: string) => client.sessions().find((s) => s.id === sessionId);
-const filesOf = (sessionId: string): ReadonlySet<string> => chosenFiles.get(sessionId) ?? NO_FILES;
-const NO_FILES: ReadonlySet<string> = new Set();
 const textIn = ({ value, selectionStart, selectionEnd }: HTMLTextAreaElement): FieldText => ({ text: value, start: selectionStart, end: selectionEnd });
 const suggestionsOf = (sessionId: string) => new Suggestions({
   commands: () => client.commands(sessionId),
+  names: () => nameItems(client.names(sessionId), serverByKey(serverOf(sessionId)), client.servers()),
   find: (query, signal) => (sessionOf(sessionId)?.folder ? client.find(sessionId, query, signal) : Promise.resolve({ paths: [] })),
 });
 /** As if it was typed, so that the browser can undo it. */
@@ -96,7 +97,7 @@ function Linked({ sessionId, link }: { sessionId: string; link: NonNullable<Sess
 
 function Field({ sessionId }: { sessionId: string }) {
   const field = useRef<HTMLTextAreaElement>(null);
-  const chips = useRef<HTMLDivElement>(null);
+  const chips = useMemo(() => chipStore(), [sessionId]);
   const suggestions = useMemo(() => suggestionsOf(sessionId), [sessionId]);
   const connected = useConnected(sessionId);
   const server = useServer(sessionId);
@@ -118,13 +119,15 @@ function Field({ sessionId }: { sessionId: string }) {
     const filled = element.value.trim() !== "";
     meant.current = filled ? (meant.current ?? aimNow(sessionId)) : undefined;
     setHasText(filled);
-    drawChips(chips.current!, element, mentionsIn(element.value, filesOf(sessionId)));
+    chips.draw(element, chipsIn(element.value, chosenIn(sessionId)));
     suggest();
   };
   /** Also when only the cursor moved. */
   const suggest = () => {
     const element = field.current!;
-    if (document.activeElement === element) suggestions.update(textIn(element), mentionsIn(element.value, filesOf(sessionId)));
+    if (document.activeElement !== element) return;
+    suggestions.update(textIn(element), chipsIn(element.value, chosenIn(sessionId)));
+    if (suggestions.isFor("file")) void client.loadNames(sessionId);
   };
   useEffect(() => {
     const element = field.current!;
@@ -146,7 +149,7 @@ function Field({ sessionId }: { sessionId: string }) {
     const again = () => {
       const element = field.current!;
       grow(element);
-      drawChips(chips.current!, element, mentionsIn(element.value, filesOf(sessionId)));
+      chips.draw(element, chipsIn(element.value, chosenIn(sessionId)));
     };
     window.addEventListener("resize", again);
     return () => window.removeEventListener("resize", again);
@@ -156,18 +159,18 @@ function Field({ sessionId }: { sessionId: string }) {
     if (connected && !client.commands(sessionId)) void client.loadCommands(sessionId);
   }, [sessionId, connected]);
   useEffect(() => {
-    let known = client.commands(sessionId);
+    let [commands, names] = [client.commands(sessionId), client.names(sessionId)];
     return client.subscribeRequests(() => {
-      const now = client.commands(sessionId);
-      if (now !== known) suggestions.refresh();
-      known = now;
+      const now = [client.commands(sessionId), client.names(sessionId)] as const;
+      if (now[0] !== commands || now[1] !== names) suggestions.refresh();
+      [commands, names] = now;
     });
   }, [sessionId, suggestions]);
   useEffect(() => {
     // One Backspace takes a whole chip. The keyboards of phones don't say which key it was.
     const element = field.current!;
     const before = (event: InputEvent) => {
-      const chip = event.inputType === "deleteContentBackward" && !event.isComposing ? chipBefore(textIn(element), filesOf(sessionId)) : undefined;
+      const chip = event.inputType === "deleteContentBackward" && !event.isComposing ? chipBefore(textIn(element), chosenIn(sessionId)) : undefined;
       if (!chip || !event.cancelable) return;
       event.preventDefault();
       queueMicrotask(() => typeOver(element, chip.start, chip.end, ""));
@@ -178,8 +181,8 @@ function Field({ sessionId }: { sessionId: string }) {
   const pick = (item: Item) => {
     const shown = suggestions.get();
     if (!shown) return;
-    if (item.kind === "file") keepFiles(sessionId, [item.path]);
-    const { start, end, text } = choose(textIn(field.current!), shown.trigger, item);
+    const { start, end, text, words, one } = choose(textIn(field.current!), shown.trigger, item, chosenIn(sessionId));
+    if (one) keepChosen(sessionId, words!, one);
     typeOver(field.current!, start, end, text);
     suggestions.close();
   };
@@ -195,26 +198,27 @@ function Field({ sessionId }: { sessionId: string }) {
       // From here on, the card has it. It asks about keys, too.
       field.current!.value = "";
       changed();
-      return giveOwn(aim, text);
+      return giveOwn(aim, toSend(text, chosenIn(sessionId)).text);
     }
     if ("problem" in ready) return sayAbout(sessionId, ready.problem);
     checkKeys([text, ...ready.comments.map((one) => one.text)], { session: sessionId }, project, (clean) => sendNow(text, ready, clean, other, isMeant && isInstead(aim) ? aim : ""));
   };
   const sendNow = (text: string, { images, comments, keys }: Ready, clean: (text: string) => string, other: boolean, instead: string) => {
-    const files = [...new Set(mentionsIn(text, filesOf(sessionId)).map(({ path }) => path))];
+    const { text: whole, files, named } = toSend(text, chosenIn(sessionId));
     // The agent may have gone on while the user looked at a warning.
     const agent = agentState(sessionId);
     const works = agent === "working" || agent === "steers";
     const when = agent === "steers" && !other ? "next_step" : "after_turn";
     // The text stays until the server has it, so a refused message is never lost.
-    void sendPrompt(sessionId, clean(text), { images, files, comments: comments.map((one) => ({ ...one, text: clean(one.text) })), ...(works ? { when, now: agent === "working" && (other || instead !== "") } : {}) }, works).then(({ ok }) => {
+    void sendPrompt(sessionId, clean(whole), { images, files, named, comments: comments.map((one) => ({ ...one, text: clean(one.text) })), ...(works ? { when, now: agent === "working" && (other || instead !== "") } : {}) }, works).then(({ ok }) => {
       if (!ok) return;
       // The message is there already when the agent hears the no. One that reads none in between was stopped for it.
       if (instead !== "" && agent === "steers") refuse(sessionId, instead);
       detach(sessionId, keys);
       const element = field.current?.dataset.session === sessionId ? field.current : undefined;
       const left = withoutSent(element?.value ?? drafts.get(sessionId) ?? "", text);
-      chosenFiles.set(sessionId, new Set(mentionsIn(left, filesOf(sessionId)).map(({ path }) => path)));
+      const all = chosenIn(sessionId);
+      chosen.set(sessionId, new Map(chipsIn(left, all).map(({ path: words }) => [words, all.get(words)!])));
       if (element) {
         element.value = left;
         changed();
@@ -266,12 +270,12 @@ function Field({ sessionId }: { sessionId: string }) {
   return (
     <div className="composer" data-dragged={dragged || undefined} onDragOver={drag} onDragLeave={drag} onDrop={drag}>
       {live && <Blind sessionId={sessionId} />}
-      <SuggestionList field={field} store={suggestions} project={project} pick={pick} />
+      <SuggestionList sessionId={sessionId} field={field} store={suggestions} project={project} pick={pick} />
       <div className="composer-field">
-        <div ref={chips} className="chips" aria-hidden />
+        <Chips store={chips} sessionId={sessionId} />
         <textarea
-          ref={field} data-testid="composer" aria-label="Message" placeholder={entry.phone ? phoneWords(aim, agent, changes) : `${PLACEHOLDER[agent]}. @ files, / commands`} rows={1} spellCheck={entry.phone} onKeyDown={keyDown} onPaste={paste}
-          onInput={changed} onSelect={suggest} onBlur={() => suggestions.leave()} onScroll={() => (chips.current!.scrollTop = field.current!.scrollTop)} aria-autocomplete="list"
+          ref={field} data-testid="composer" aria-label="Message" placeholder={entry.phone ? phoneWords(aim, agent, changes) : `${PLACEHOLDER[agent]}. @ files, agents and servers, / commands`} rows={1} spellCheck={entry.phone} onKeyDown={keyDown} onPaste={paste}
+          onInput={changed} onSelect={suggest} onBlur={() => suggestions.leave()} onScroll={() => chips.scroll(field.current!.scrollTop)} aria-autocomplete="list"
         />
       </div>
       <div className="composer-bar">

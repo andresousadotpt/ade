@@ -867,7 +867,7 @@ async function chat(): Promise<void> {
     const round = await page.locator(id("send")).evaluate((button) => { const { width, height } = button.getBoundingClientRect(); return [width, height]; });
     check("the button to send is round, and large enough for a finger", round[0] === 44 && round[1] === 44, round.join(" "));
     await tap(page, page.locator(id("suggestion"), { hasText: "auth.ts" }));
-    await until("a touch takes a file", async () => (await page.inputValue(id("composer"))) === "Look at @src/middleware/auth.ts " && (await page.locator(".chips mark").count()) === 1);
+    await until("a touch takes a file", async () => (await page.inputValue(id("composer"))) === "Look at @\u00a0auth.ts " && (await page.locator(".chips mark").count()) === 1);
     await shot(page, "9-phone-chip");
     await page.fill(id("composer"), "");
 

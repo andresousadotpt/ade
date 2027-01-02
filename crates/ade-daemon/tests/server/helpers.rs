@@ -6,7 +6,7 @@ use std::time::{Duration, Instant};
 
 use serde_json::{Value, json};
 
-use crate::agents::{Chat, Home};
+use crate::agents::{Chat, Home, text};
 use crate::changes::{git, repository};
 use crate::issues;
 use crate::links::{Member, heard, three};
@@ -527,6 +527,136 @@ fn helper_on(mini: &Member) -> Value {
     let mut guests = mini.guests();
     assert_eq!(guests.len(), 1, "{guests:#?}");
     guests.remove(0)
+}
+
+#[tokio::test]
+async fn names_in_a_message_should_tell_the_agent_whom_the_user_means() {
+    let [_, hetzner, mini] = &three().await;
+    let home = &hetzner.home;
+    let mut chat = asker(home).await;
+    let offered = |more: &str| {
+        home.server
+            .get(&format!("/sessions/{}/helpers{more}", chat.id))
+    };
+    let there = format!("?server={}", mini.id);
+
+    // Only agents that ask, because this one does.
+    let all = offered("").json();
+    let agents = all["agents"].as_array().unwrap();
+    let pretend = agents.iter().find(|one| one["id"] == "fake").unwrap();
+    assert!(agents.iter().all(|one| one["id"] != "plain"), "{all:#}");
+    assert_eq!(pretend["name"], "Pretend");
+    let own = json!({ "machine": hetzner.id, "name": "", "agents": false });
+    assert_eq!(all["servers"], json!([own]));
+    assert_eq!(offered(&there).status, 400);
+
+    mini.allow(hetzner, "read", Value::Null).await;
+    let linked = |agents: bool| json!({ "machine": mini.id, "name": "mac-mini", "agents": agents });
+    assert_eq!(offered("").json()["servers"], json!([own, linked(false)]));
+    assert_eq!(offered(&there).status, 400);
+    mini.allow(hetzner, "ask", Value::Null).await;
+    assert_eq!(offered("").json()["servers"], json!([own, linked(true)]));
+    let far = offered(&there);
+    assert_eq!(far.status, 200, "{}", far.body);
+    assert_eq!(far.json()["agents"][0]["id"], "fake");
+
+    let words = "blocks Ask @Small on @mac-mini, or here on @hetzner-1";
+    let named = json!([
+        { "text": "Small", "agent": "fake", "model": "small", "server": mini.id },
+        { "text": "mac-mini", "server": mini.id },
+        { "text": "hetzner-1", "server": hetzner.id },
+    ]);
+    let prompt = |named: Value| json!({ "type": "prompt", "text": words, "named": named });
+    chat.command(prompt(named.clone())).await;
+    let said = text(&chat.done().await);
+    let id = &mini.id;
+    for part in [
+        words,
+        "use start_helper with these values",
+        &format!("- @Small: agent \"fake\", model \"small\", server \"{id}\""),
+        &format!("- @mac-mini: server \"{id}\""),
+        "- @hetzner-1: the server that you work on",
+    ] {
+        assert!(said.contains(part), "no {part:?} in {said}");
+    }
+    let rows = chat.page()["rows"].clone();
+    let rows = rows.as_array().unwrap();
+    let row = rows.iter().rfind(|row| row["type"] == "user").unwrap();
+    assert_eq!(row["text"], words);
+    assert_eq!(row["named"][0], named[0]);
+    assert_eq!(row["named"][2], json!({ "text": "hetzner-1" }));
+    assert!(rows[0].get("named").is_none());
+
+    // The id is one that the tools take.
+    let more = json!({ "server": mini.id, "agent": "fake" });
+    let task = chat.hands("Far", "hello", more).await;
+    mini.says("no").await;
+    chat.learns(&task).await;
+
+    // Nothing is sent when one of them is gone, or is none.
+    let count = |chat: &Chat| chat.page()["rows"].as_array().unwrap().len();
+    let before = count(&chat);
+    let many: Vec<_> = (0..21).map(|_| json!({ "text": "x" })).collect();
+    for (bad, wanted) in [
+        (
+            json!([{ "text": "x", "agent": "gone" }]),
+            "This agent is gone. Take @x out",
+        ),
+        (
+            json!([{ "text": "x", "agent": "fake", "model": "huge" }]),
+            "This model is gone",
+        ),
+        (
+            json!([{ "text": "x", "server": "b2" }]),
+            "The link to this server is gone",
+        ),
+        (
+            json!([{ "text": "x", "model": "small" }]),
+            "ADE cannot read a name",
+        ),
+        (json!([{ "text": " " }]), "ADE cannot read a name"),
+        (json!([{ "text": "a\nb" }]), "ADE cannot read a name"),
+        (
+            json!([{ "text": "x".repeat(201) }]),
+            "ADE cannot read a name",
+        ),
+        (json!(many), "choose at most 20"),
+    ] {
+        chat.command(prompt(bad)).await;
+        let error = chat.socket.next_of("error").await;
+        let message = error["message"].as_str().unwrap();
+        assert!(message.contains(wanted), "{message}");
+    }
+    assert_eq!(count(&chat), before);
+}
+
+#[tokio::test]
+async fn a_helper_that_can_hand_nothing_on_should_have_no_names() {
+    let home = Home::new(&[]);
+    repository(&home);
+    let mut chat = asker(&home).await;
+    let first = chat.hands("One", "hello", json!({})).await;
+    chat.learns(&first).await;
+    let one = below(&home, &chat.id).remove(0)["id"].clone();
+    let offered = |id: &str| {
+        let all = home.server.get(&format!("/sessions/{id}/helpers")).json();
+        all["agents"].as_array().unwrap().len()
+    };
+    let one = one.as_str().unwrap();
+    assert!(offered(one) > 0);
+    let mut chat = home.watch(one).await;
+    let second = chat.hands("Two", "hello", json!({})).await;
+    chat.learns(&second).await;
+    let two = below(&home, one).remove(0);
+    let two = two["id"].as_str().unwrap();
+    assert_eq!(offered(two), 0);
+    let mut chat = home.watch(two).await;
+    let named = json!([{ "text": "Small", "agent": "fake", "model": "small" }]);
+    chat.command(json!({ "type": "prompt", "text": "blocks @Small", "named": named }))
+        .await;
+    let error = chat.socket.next_of("error").await;
+    let message = error["message"].as_str().unwrap();
+    assert!(message.contains("so it has no helpers"), "{message}");
 }
 
 #[tokio::test]

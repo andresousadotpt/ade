@@ -45,7 +45,7 @@ use crate::store::{self, Abilities, Options, Saved, Work};
 use crate::transcript::{Closed, TooMuch, Transcript, no_answer, no_reply};
 use crate::usage::Meter;
 use crate::variables::Kind;
-use crate::{log, project, schedules, setups};
+use crate::{log, named, project, schedules, setups};
 use requests::{FromLink, Requests};
 
 /// How long an agent may take to start, and to answer everything except a prompt.
@@ -573,6 +573,7 @@ impl Conversation {
             text: said.text,
             images: said.images,
             files: said.files,
+            named: said.named,
             comments: said.comments,
             when,
             from: said.from,
@@ -705,6 +706,9 @@ impl Conversation {
                 Part::Text(text) => blocks.push(json!({ "type": "text", "text": text })),
                 Part::File(path) => blocks.push(mentions::link(&folder, path)),
             }
+        }
+        if let Some(text) = named::for_agent(&said.named) {
+            blocks.push(json!({ "type": "text", "text": text }));
         }
         for image in &said.images {
             blocks.push(if sees_images {

@@ -221,6 +221,7 @@ impl Transcript {
             text: said.text.clone(),
             images: said.images.clone(),
             files: said.files.clone(),
+            named: said.named.clone(),
             comments: said.comments.clone(),
             from: said.from,
             outside: said.outside.clone(),

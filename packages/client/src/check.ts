@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { Used, Cleaned, Cleanup, Processes, Tailnet, Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, AskedTool, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
+import type { Used, Cleaned, Cleanup, Processes, Tailnet, Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, AskedTool, BroughtBack, MadeAccount, MarketAgents, MarketApps, NamedAgent, NamedServer, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -140,11 +140,15 @@ const signIn: Check = (value) => shape({ step: oneOf(...Object.keys(SIGN_IN)) })
 
 const image = shape({ id: text, type: text, width: number, height: number, bytes: number, name: text });
 const comment = shape({ image: text, x: number, y: number, width: number, height: number, text });
-const waiting = shape({ id: text, text, images: listOf(image), files: optional(listOf(text)), comments: optional(listOf(comment)), when: oneOf("next_step", "after_turn"), from: optional(text), outside: maybe(outside) });
+const chosenName = shape({ text, agent: optional(text), model: optional(text), server: optional(text) });
+const waiting = shape({ id: text, text, images: listOf(image), files: optional(listOf(text)), named: optional(listOf(chosenName)), comments: optional(listOf(comment)), when: oneOf("next_step", "after_turn"), from: optional(text), outside: maybe(outside) });
 
 const option = shape({ id: text, name: text, category: oneOf("model", "thought_level"), value: text, choices: listOf(shape({ value: text, name: text, description: text, group: nullOr(text) })) });
 export const readOptions = checked<AgentOption[]>("a list of choices", listOf(option));
 export const readCommands = checked<AgentCommand[]>("a list of commands", listOf(shape({ name: text, description: text, hint: nullOr(text) })));
+export const readOffered = checked<{ agents: NamedAgent[]; servers?: NamedServer[] }>("a list of agents", shape({
+  agents: listOf(shape({ id: text, name: text, models: listOf(shape({ value: text, name: text })) })), servers: optional(listOf(shape({ machine: text, name: text, agents: flag }))),
+}));
 export const readFolder = checked<FolderInfo>("a folder", shape({ git: flag, branch: nullOr(text), dirty: flag, project: text, origin: maybe(text) }));
 
 const project = shape({ key: text, name: text });

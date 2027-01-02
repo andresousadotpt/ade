@@ -1,6 +1,7 @@
 import type { AgentCommand } from "@ade/client";
 import { describe, expect, it, vi } from "vitest";
-import { chipBefore, choose, couldFit, matchCommands, Suggestions, textOfItem, triggerAt, type Source } from "../src/suggest.ts";
+import type { Chosen, NameItem } from "../src/names.ts";
+import { chipBefore, choose, couldFit, keyOfItem, matchCommands, Suggestions, triggerAt, type Source } from "../src/suggest.ts";
 
 /** The cursor is at the "|". */
 const at = (marked: string) => ({ text: marked.replace("|", ""), start: marked.indexOf("|"), end: marked.indexOf("|") });
@@ -51,27 +52,41 @@ describe("what fits", () => {
 });
 
 describe("choosing", () => {
+  const chips = new Map([["\u00a0a.ts", { path: "src/a.ts" }]]);
+
   it("replaces the word up to the cursor", () => {
     const field = at("see @or|, then");
     const trigger = triggerAt(field, [])!;
-    expect(choose(field, trigger, { kind: "file", path: "src/a b.ts" })).toEqual({ start: 4, end: 7, text: '@"src/a b.ts" ' });
+    expect(choose(field, trigger, { kind: "file", path: "src/a b.ts" }, new Map())).toEqual({ start: 4, end: 7, text: "@\u00a0a b.ts ", words: "\u00a0a b.ts", one: { path: "src/a b.ts" } });
     const spaced = at("/re| it");
-    expect(choose(spaced, triggerAt(spaced, [])!, { kind: "command", command: command("review") })).toEqual({ start: 0, end: 3, text: "/review" });
+    expect(choose(spaced, triggerAt(spaced, [])!, { kind: "command", command: command("review") }, new Map())).toEqual({ start: 0, end: 3, text: "/review" });
+  });
+
+  it("has a longer name for a second one with the same name", () => {
+    const field = at("@or|");
+    const words = (item: NameItem | { kind: "file"; path: string }, ...known: [string, Chosen][]) => choose(field, triggerAt(field, [])!, item, new Map(known.map(([words, one]) => [`\u00a0${words}`, one]))).words!.slice(1);
+    const opus = (server?: string): NameItem => ({ kind: "name", name: "Opus 5.6", more: `Claude on ${server ?? "This Mac"}`, target: { agent: "claude", model: "opus", ...(server ? { server } : {}) }, away: false });
+    expect(words({ kind: "file", path: "test/orders.ts" }, ["orders.ts", { path: "src/orders.ts" }])).toBe("test/orders.ts");
+    expect(words({ kind: "file", path: "src/orders.ts" }, ["orders.ts", { path: "src/orders.ts" }])).toBe("orders.ts");
+    expect(words(opus())).toBe("Opus 5.6");
+    expect(words(opus("b2"), ["Opus 5.6", { target: opus().target }])).toBe("Opus 5.6 (Claude on b2)");
+    expect(words(opus("b2"), ["Opus 5.6", { path: "Opus 5.6" }], ["Opus 5.6 (Claude on b2)", { path: "x" }])).toBe("Opus 5.6 (2)");
   });
 
   it("takes a chip away as one thing", () => {
-    expect(chipBefore(at("see @a.ts| now"), ["a.ts"])).toEqual({ start: 4, end: 9, path: "a.ts" });
-    expect(chipBefore(at("see @a.t|s now"), ["a.ts"])).toBeUndefined();
-    expect(chipBefore(at("see @a.ts| now"), [])).toBeUndefined();
+    expect(chipBefore(at("see @\u00a0a.ts| now"), chips)).toEqual({ start: 4, end: 10, path: "\u00a0a.ts" });
+    expect(chipBefore(at("see @\u00a0a.t|s now"), chips)).toBeUndefined();
+    expect(chipBefore(at("see @a.ts| now"), chips)).toBeUndefined();
   });
 });
 
 describe("the list while someone types", () => {
   type Ask = { query: string; signal: AbortSignal; answer: (...paths: string[]) => Promise<void>; fail: () => Promise<void> };
-  const start = (commands?: AgentCommand[]) => {
+  const start = (commands?: AgentCommand[], names: NameItem[] = []) => {
     const asks: Ask[] = [];
     const source: Source = {
       commands: () => commands,
+      names: () => names,
       find: (query, signal) => new Promise((resolve, reject) => {
         const settle = async (action: () => void) => { action(); await Promise.resolve(); await Promise.resolve(); };
         asks.push({ query, signal, answer: (...paths) => settle(() => resolve({ paths })), fail: () => settle(() => reject(new Error("no"))) });
@@ -102,10 +117,24 @@ describe("the list while someone types", () => {
     expect(items()).toBeUndefined();
   });
 
+  it("puts models, agents and servers before the files, also while the files are on their way", async () => {
+    const mini: NameItem = { kind: "name", name: "mac-mini", more: "Server, ready", target: { server: "b2" }, away: false };
+    const { list, asks, type, items } = start([], [mini]);
+    type("@|");
+    await asks[0]!.answer("macros.ts");
+    expect(items()).toEqual(files("macros.ts"));
+    type("@ma|");
+    expect(items()).toEqual([mini, ...files("macros.ts")]);
+    expect(list.isFor("file")).toBe(true);
+    type("@mi|");
+    await asks[2]!.answer();
+    expect(items()).toEqual([mini]);
+  });
+
   it("moves in a circle, and stays on the same item when the list changes", async () => {
     const { list, type } = start([command("one"), command("two"), command("three")]);
     type("/|");
-    const active = () => { const shown = list.get()!; return textOfItem(shown.items[shown.active]!); };
+    const active = () => { const shown = list.get()!; return keyOfItem(shown.items[shown.active]!); };
     list.move(-1);
     expect(active()).toBe("/three");
     list.move(1);

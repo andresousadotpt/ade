@@ -24,6 +24,8 @@ Built: helpers on this server and on a linked one, the cards, the strip above th
 
 Arguments: `title`, `task`, `agent?`, `model?`, `server?`, `project?`, `helper?`. Without an agent and a model, the helper gets those of the asker. On another server, an agent has to be named. The list names the agents of ADE there, also those that nobody signed in to. Then the start ends with that problem.
 
+You can choose a model, an agent or a server with `@` in the message. Then the agent gets the values for these arguments. See [chat.md](chat.md#-and--in-the-composer). `server` takes the name of a server or its id.
+
 ## What a helper has
 
 - **A copy of its own**, made from the code of the asker as it is now, also with what is not committed. So two agents never write to the same files. Without Git there is no helper.

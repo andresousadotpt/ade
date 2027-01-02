@@ -155,7 +155,7 @@ fn kind_of(method: &Method, path: &str) -> Option<Kind> {
             [
                 "sessions",
                 _,
-                "rows" | "turns" | "images" | "find" | "commands" | "changes",
+                "rows" | "turns" | "images" | "find" | "commands" | "helpers" | "changes",
             ],
         ) => Some(Kind::Read),
         (&Method::GET, ["sessions", _, "rows", _, "output"]) => Some(Kind::Read),
@@ -657,6 +657,7 @@ mod tests {
         assert_eq!(get("sessions"), Some(Kind::Read));
         assert_eq!(get("sessions/live-1/rows/r-2/output"), Some(Kind::Read));
         assert_eq!(get("copies/space"), Some(Kind::Read));
+        assert_eq!(get("sessions/live-1/helpers"), Some(Kind::Read));
         assert_eq!(get("images/a1"), Some(Kind::Image));
         assert_eq!(get("folder"), Some(Kind::Folder));
         assert_eq!(kind_of(&Method::POST, "sessions"), Some(Kind::Start));
@@ -702,7 +703,7 @@ mod tests {
         for bad in [
             "agents",
             "variables",
-            "sessions/live-1/settle",
+            "sessions/live-1/helpers",
             "phones/code",
             "copies/remove",
             "copies/space",

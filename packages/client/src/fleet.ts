@@ -1,6 +1,7 @@
 import type { Cache } from "./cache.ts";
 import { AdeClient, serverOf, type ClientOptions, type Link, type PromptOptions, type PromptResult, type SessionView, type WaitingList } from "./client.ts";
 import { FrameLoop, tell } from "./frame.ts";
+import type { Names } from "./names.ts";
 import type { CodeRef, Push, SeenPush, Agent, AgentCommand, AgentOption, Changes, CommandAnswer, Content, Endpoint, FileContent, Finds, Folder, FoundFiles, Image, Machine, PlacedImage, PlanEntry, SecretAnswer, Session, Shared, Waiting, Problem } from "./protocol.ts";
 import type { AskRow, CardRow, Runs } from "./session-state.ts";
 
@@ -452,6 +453,8 @@ export class Fleet {
   loadOptions = (id: string): Promise<void> => this.of(id).options.load(id);
   setOption = (id: string, optionId: string, value: string): boolean => this.of(id).setOption(id, optionId, value);
   commands = (id: string): AgentCommand[] | undefined => this.of(id).commands.get(id);
+  names = (id: string): Names | undefined => this.of(id).names.get(id);
+  loadNames = (id: string): Promise<void> => this.of(id).names.load(id);
   loadCommands = (id: string): Promise<void> => this.of(id).commands.load(id);
 
   need = (view: SessionView, start: number, end: number, runs?: Runs): void => this.of(view.id).need(view, start, end, runs);

@@ -83,6 +83,7 @@ impl Filler<'_> {
             text,
             images: Vec::new(),
             files: Vec::new(),
+            named: Vec::new(),
             comments: Vec::new(),
             from: None,
             outside: None,

@@ -564,6 +564,7 @@ impl Conversation {
             text,
             images: Vec::new(),
             files: Vec::new(),
+            named: Vec::new(),
             comments: Vec::new(),
             when: When::AfterTurn,
             from: Some(Author::Asker),

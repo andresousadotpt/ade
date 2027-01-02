@@ -1,10 +1,12 @@
-import { mentionOf, mentionsIn, type AgentCommand, type Mention } from "@ade/client";
+import type { AgentCommand, Mention } from "@ade/client";
+import { chipsIn, wordsFor, wordsForFile, type AllChosen } from "./chosen.ts";
+import { matchNames, type Chosen, type NameItem } from "./names.ts";
 
 // The lists for `@` and `/` in the composer, without the page. suggestions.tsx draws them.
 
 /** The word before the cursor that opens a list. `query` is without its sign. */
 export type Trigger = { kind: "file" | "command"; start: number; end: number; query: string };
-export type Item = { kind: "file"; path: string } | { kind: "command"; command: AgentCommand };
+export type Item = { kind: "file"; path: string } | { kind: "command"; command: AgentCommand } | NameItem;
 export type Shown = { trigger: Trigger; items: Item[]; active: number };
 export type FieldText = { text: string; start: number; end: number };
 
@@ -38,12 +40,14 @@ export function couldFit(path: string, query: string): boolean {
   return at >= wanted.length;
 }
 
-export const textOfItem = (item: Item): string => (item.kind === "file" ? mentionOf(item.path) : `/${item.command.name}`);
-const sameItem = (a: Item, b: Item) => textOfItem(a) === textOfItem(b);
+export const keyOfItem = (item: Item): string => (item.kind === "file" ? `@${item.path}` : item.kind === "command" ? `/${item.command.name}` : JSON.stringify(Object.entries(item.target).sort()));
+const sameItem = (a: Item, b: Item) => keyOfItem(a) === keyOfItem(b);
 
 export type Source = {
   /** Undefined while nobody knows them. */
   commands: () => readonly AgentCommand[] | undefined;
+  /** Models, agents and servers. */
+  names: () => readonly NameItem[];
   /** Undefined when the session has no folder. */
   find: ((query: string, signal: AbortSignal) => Promise<{ paths: string[] }>) | undefined;
 };
@@ -68,6 +72,8 @@ export class Suggestions {
     return () => void this.#listeners.delete(listener);
   };
   get = (): Shown | undefined => this.#shown;
+  /** Also while nothing fits. */
+  isFor = (kind: Trigger["kind"]): boolean => this.#closed === undefined && this.#trigger?.kind === kind;
 
   /** After each change of the text or the cursor. */
   update(field: FieldText, mentions: readonly Mention[]): void {
@@ -83,12 +89,12 @@ export class Suggestions {
     this.refresh();
   }
 
-  /** Also when the commands of the agent changed. */
+  /** Also when the commands of the agent changed, or the names. */
   refresh(): void {
     const trigger = this.#closed === undefined ? this.#trigger : undefined;
     const items: Item[] = !trigger ? []
       : trigger.kind === "command" ? matchCommands(this.#source.commands() ?? [], trigger.query).map((command) => ({ kind: "command", command }))
-      : this.#found.filter((path) => couldFit(path, trigger.query)).map((path) => ({ kind: "file", path }));
+      : [...matchNames(this.#source.names(), trigger.query), ...this.#found.filter((path) => couldFit(path, trigger.query)).map((path) => ({ kind: "file" as const, path }))];
     if (!trigger || items.length === 0) {
       if (this.#shown) this.#show(undefined);
       return;
@@ -152,11 +158,15 @@ export class Suggestions {
   }
 }
 
-/** What the text becomes when this item is chosen: what to put in, and where. */
-export function choose({ text }: FieldText, { start, end }: Trigger, item: Item): { start: number; end: number; text: string } {
-  return { start, end, text: textOfItem(item) + (/^\s/.test(text.slice(end)) ? "" : " ") };
+/** What the text becomes when this item is chosen: what to put in, and where. `words` stand after the `@` for what was chosen. */
+export function choose({ text }: FieldText, { start, end }: Trigger, item: Item, chosen: AllChosen): { start: number; end: number; text: string; words?: string; one?: Chosen } {
+  const after = /^\s/.test(text.slice(end)) ? "" : " ";
+  if (item.kind === "command") return { start, end, text: `/${item.command.name}${after}` };
+  const one: Chosen = item.kind === "file" ? { path: item.path } : { target: item.target };
+  const words = item.kind === "file" ? wordsForFile(item.path, chosen) : wordsFor(one, item.name, `${item.name} (${item.more})`, chosen);
+  return { start, end, text: `@${words}${after}`, words, one };
 }
 
 /** The chip that one Backspace takes away. */
-export const chipBefore = ({ text, start, end }: FieldText, files: Iterable<string>): Mention | undefined =>
-  start === end ? mentionsIn(text, files).find((mention) => mention.end === end) : undefined;
+export const chipBefore = ({ text, start, end }: FieldText, chosen: AllChosen): Mention | undefined =>
+  start === end ? chipsIn(text, chosen).find((mention) => mention.end === end) : undefined;

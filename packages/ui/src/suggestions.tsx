@@ -2,12 +2,14 @@ import { memo, useEffect, useLayoutEffect, useRef, useSyncExternalStore, type Re
 import { splitPath } from "./file-tree.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
-import type { Item, Suggestions } from "./suggest.ts";
+import { NamedIcon } from "./named-icon.tsx";
+import { keyOfItem, type Item, type Suggestions } from "./suggest.ts";
 
 const LIST = "suggestions";
 const words = (text: string) => showHidden(text).text;
 
 type Props = {
+  sessionId: string;
   field: RefObject<HTMLTextAreaElement | null>;
   store: Suggestions;
   /** Shown for files that are not in a folder. */
@@ -16,7 +18,7 @@ type Props = {
 };
 
 /** The list above the composer. The text field keeps the focus and the keys. All names are untrusted. */
-export const SuggestionList = memo(function SuggestionList({ field, store, project, pick }: Props) {
+export const SuggestionList = memo(function SuggestionList({ sessionId, field, store, project, pick }: Props) {
   const shown = useSyncExternalStore(store.subscribe, store.get);
   const box = useRef<HTMLDivElement>(null);
   const active = shown?.active;
@@ -37,15 +39,15 @@ export const SuggestionList = memo(function SuggestionList({ field, store, proje
   return (
     <div className="suggest">
       {/* A press must not take the cursor out of the text. */}
-      <div ref={box} id={LIST} role="listbox" aria-label={shown.trigger.kind === "file" ? "Files" : "Commands"} data-testid="suggestions" onPointerDown={(event) => event.preventDefault()} onMouseDown={(event) => event.preventDefault()}>
+      <div ref={box} id={LIST} role="listbox" aria-label={shown.trigger.kind === "file" ? "Files, agents and servers" : "Commands"} data-testid="suggestions" onPointerDown={(event) => event.preventDefault()} onMouseDown={(event) => event.preventDefault()}>
         {shown.items.map((item, i) => {
           const { name, more, title } = labels(item, project);
           return (
             <div
-              key={item.kind === "file" ? item.path : item.command.name} id={`${LIST}-${i}`} role="option" aria-selected={i === active} className="suggestion" data-testid="suggestion"
+              key={keyOfItem(item)} id={`${LIST}-${i}`} role="option" aria-selected={i === active} className="suggestion" data-testid="suggestion" data-kind={item.kind} data-away={(item.kind === "name" && item.away) || undefined}
               title={title} onPointerMove={() => store.point(i)} onClick={() => pick(item)}
             >
-              <Icon name={item.kind === "file" ? "file" : "terminal"} />
+              {item.kind === "name" ? <NamedIcon sessionId={sessionId} target={item.target} name={item.name} /> : <Icon name={item.kind === "file" ? "file" : "terminal"} />}
               <span>{name}</span>
               <small className="cut">{more}</small>
             </div>
@@ -61,6 +63,7 @@ function labels(item: Item, project: string): { name: string; more: string; titl
     const { name, description, hint } = item.command;
     return { name: words(`/${name}`), more: words(description || (hint ?? "")), title: words([description, hint && `Add: ${hint}`].filter(Boolean).join("\n")) };
   }
+  if (item.kind === "name") return { name: item.name, more: item.more, title: `${item.name}\n${item.more}` };
   const { name, folder } = splitPath(item.path);
   return { name: words(name), more: words(folder || project), title: words(item.path) };
 }

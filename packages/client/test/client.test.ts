@@ -711,6 +711,42 @@ describe("the composer's lists", () => {
     await until(() => names(client)?.[0] === "two");
   });
 
+  it("knows whom the agent can give work to, also on servers that answer later", async () => {
+    const agent = { id: "codex", name: "Codex", models: [{ value: "g", name: "GPT" }] };
+    server.names = { agents: [agent], servers: [{ machine: "a1", name: "", agents: false }, { machine: "b2", name: "mac-mini", agents: true }, { machine: "c3", name: "homelab", agents: true }] };
+    server.there.set("b2", [agent]);
+    const client = connect();
+    client.open("s1");
+    await caughtUp(client, "s1");
+    await client.names.load("s1");
+    expect(client.names.get("s1")).toEqual({ ...server.names, there: new Map([["b2", [agent]], ["c3", null]]) });
+    const asked = server.requests.length;
+    await client.names.load("s1");
+    expect(server.requests).toHaveLength(asked);
+    await client.names.load("s1", Date.now() + 61_000);
+    expect(server.requests).toHaveLength(asked + 3);
+
+    const view = client.open("s1");
+    const named = [{ text: "Codex", agent: "codex", server: "b2" }];
+    expect(await client.prompt("s1", "ask @Codex", { named })).toEqual({ ok: true });
+    expect(view.state.row(view.state.rowCount - 1)).toMatchObject({ type: "user", text: "ask @Codex", named });
+  });
+
+  it("has no names on a server that is too old, and asks again later", async () => {
+    vi.spyOn(console, "warn").mockImplementation(() => {});
+    const client = connect();
+    client.open("s1");
+    await caughtUp(client, "s1");
+    await client.names.load("s1");
+    expect(client.names.get("s1")).toBeUndefined();
+    server.names = { agents: [], servers: [] };
+    const asked = server.requests.length;
+    await client.names.load("s1");
+    expect(server.requests).toHaveLength(asked);
+    await client.names.load("s1", Date.now() + 11_000);
+    expect(client.names.get("s1")).toEqual({ agents: [], servers: [], there: new Map() });
+  });
+
   it("sends the files of a message, and shows them in the chat", async () => {
     const client = connect();
     const view = client.open("s1");

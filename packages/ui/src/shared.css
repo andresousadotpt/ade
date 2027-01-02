@@ -197,10 +197,13 @@ button[aria-disabled] { opacity: 0.4; }
 .composer { width: calc(100% - 48px); max-width: 672px; margin: 8px auto 20px; padding: 11px 10px 10px 14px; border: 1px solid var(--border); border-radius: 12px; position: relative; background: var(--raised); contain: layout style; }
 .composer-field { position: relative; }
 .composer textarea { position: relative; display: block; width: 100%; min-height: 44px; max-height: 200px; padding: 0; border: 0; outline: 0; resize: none; field-sizing: content; font: inherit; color: inherit; background: none; }
-/* Lies behind the text, with the same letters in the same places. */
+/* One lies behind the text, with the same letters in the same places. The other lies in front of it, for the icons. */
 .chips { position: absolute; inset: 0; overflow: hidden; color: transparent; white-space: pre-wrap; overflow-wrap: break-word; pointer-events: none; user-select: none; }
 .chips mark { color: inherit; background: var(--chip); border-radius: 5px; box-shadow: 0 0 0 2px var(--chip); box-decoration-break: clone; -webkit-box-decoration-break: clone; }
 .chip { display: inline-flex; align-items: center; gap: 5px; max-width: 100%; height: 1.45em; padding: 0 7px; border-radius: 6px; line-height: 1.45em; white-space: nowrap; vertical-align: bottom; background: var(--chip); }
+.chips.front { z-index: 1; }
+.chip-at { position: relative; }
+.chip-at > i { position: absolute; inset: 0; display: grid; place-items: center; color: var(--dim); background: var(--chip); }
 button.chip:hover { background: #444444; }
 
 /* Grows out of the composer, and covers the end of the chat. */
@@ -209,6 +212,8 @@ button.chip:hover { background: #444444; }
 .suggestion { display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 10px; border-radius: 8px; color: var(--text); cursor: default; }
 .suggestion > .i { color: var(--dim); }
 .suggestion > span { flex: 0 1 auto; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.suggestion[data-away] { color: var(--dim); }
+.suggestion[data-away] > :is(.agent, .i) { opacity: .5; }
 .suggestion > small { flex: 1 10 0; min-width: 30%; font-size: inherit; color: var(--dim); }
 .suggestion[aria-selected="true"] { background: var(--control); }
 ::placeholder { color: var(--dim); opacity: 1; }

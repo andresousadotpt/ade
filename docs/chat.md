@@ -108,7 +108,7 @@ type Turn = { start: number; end: number | null     // indexes of the first and 
               steps: number; images: number           // tool rows, and images from the agent
               changed: boolean                        // files changed since it started
               keep: number[]                         // rows that stay visible when it is folded
-              small?: { start: number; end: number; ms: number }[] }   // small steps, by their first and last row
+              small?: { start: number; end: number; ms: number; thoughts?: number }[] }   // small steps, by their first and last row, and how many are thoughts
 // GET /sessions/:id/turns answers {turns: Turn[]}. To subscribed apps, when one starts, ends or changes, and the last one after `subscribe`:
 | { type: "turn"; sessionId: string; turn: Turn }
 ```
@@ -152,6 +152,22 @@ type Check = { row: number                          // the row of the command
 - The same command again replaces the one before, also when its result is then unknown. Commands with other words are other checks.
 - `changedSince`: the agent edited, moved or deleted a file with a tool after the check. A command that changes files isn't noticed.
 - **App.** What failed comes first, then what is unknown. Five lines, and a button for more. A click opens the turn and goes to the command. Without any check: "ADE saw no tests or other checks".
+
+### What the agent thinks
+
+Many agents say what they think while they work (`agent_thought_chunk` in ACP). The chat has a quiet line for it where it happened: **Thought for 12 s**. It is closed at first, and a click shows the text. While the text arrives, the line says **Thinking**, and it can be opened then, too.
+
+- **Agents decide what they send.** Some send all of it, some a summary, and some nothing. Without text, there is no line. See [real-agent.md](real-agent.md#thinking).
+- **The row** is a `tool` row with the verb `Think`, an empty `target`, and `thought: true` in `tool_start` and in the row. So an app from before shows an ordinary line.
+- **The time** counts from the last thing that the agent did before, until something else comes: a summary can arrive in one piece when the thinking is over. So it has the time in it that the model needed to begin.
+- **It costs the app two small events.** The server collects the pieces and writes the text once, when something else follows. The text comes with the click, from `GET /sessions/:id/rows/:row/output`. That also answers while the agent still thinks, with what is there, and an open line asks for it once a second. An older text in the same answer is never lost by that, because each answer has the whole text.
+- **At most 256 KiB** for each line. After that, the text ends with "[ADE keeps the first 256 KiB of this]".
+- It is a small step: three in a row with searches and files that were read become one line. It is not counted as a tool call.
+- **It stays here.** It doesn't go to an agent that asked for a helper, nor into a [side chat](beside-the-chat.md), a notification or the list of sessions. The [search](find.md) leaves it out, and marks the words only in a line that is open.
+- What a turn was cut off in by a restart is lost, and its line has no text.
+- It is the agent's own text, like an answer. It can repeat what the agent read, also a secret. It is saved with the chat, and a clean-up deletes it with the session.
+
+**Setting:** Settings > Appearance > **What the agent thinks**: `"closed"` or `"open"`. It is a [personal setting](settings.md#personal-settings) with the name `thoughts`. With `"open"`, each line begins open, and one can still close it. A phone always begins with closed lines.
 
 ### After a restart
 

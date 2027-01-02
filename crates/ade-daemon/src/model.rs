@@ -446,6 +446,13 @@ pub struct SmallSteps {
     /// The last row.
     pub end: i64,
     pub ms: i64,
+    /// So many of them are thoughts, and no tool calls.
+    #[serde(default, skip_serializing_if = "is_zero")]
+    pub thoughts: i64,
+}
+
+fn is_zero(count: &i64) -> bool {
+    *count == 0
 }
 
 /// The app that a tool is from.
@@ -721,6 +728,9 @@ pub enum EventBody {
         app: Option<ToolOf>,
         #[serde(skip_serializing_if = "Option::is_none")]
         compaction: Option<Compaction>,
+        /// What the agent thinks. Its text is the output.
+        #[serde(skip_serializing_if = "std::ops::Not::not")]
+        thought: bool,
     },
     /// Once for each tool. A compaction can have several, when the agent says more later.
     ToolEnd {
@@ -915,6 +925,9 @@ pub enum RowBody {
         images: Vec<Image>,
         #[serde(default, skip_serializing_if = "Option::is_none")]
         compaction: Option<Compaction>,
+        /// What the agent thinks. Its text is the output.
+        #[serde(default, skip_serializing_if = "std::ops::Not::not")]
+        thought: bool,
     },
     Ask {
         title: String,

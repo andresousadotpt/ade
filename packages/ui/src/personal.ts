@@ -4,6 +4,7 @@ import type { KeptSetting } from "./kept-setting.ts";
 import { linksView } from "./links-view.ts";
 import { notifications } from "./news.ts";
 import { setTextSize, TEXT_SIZES, textSize } from "./text-size.ts";
+import { THOUGHTS, thoughts } from "./thoughts.ts";
 import { clampWidth, sideWidth } from "./tools.ts";
 
 // The settings of this computer that the user can sync with the others. docs/settings.md is the contract.
@@ -21,5 +22,6 @@ export const PERSONAL: readonly Personal[] = [
   personal("notifications", "Notifications", "bell", notifications, oneOf([true, false]), (on) => (on ? "On" : "Off")),
   personal("favourite-models", "Favourite models", "star", favourites, (content) => (Array.isArray(content) ? checkFavourites(content) : undefined), ({ length }) => (length === 0 ? "None" : length === 1 ? "1 model" : `${length} models`)),
   personal("side-width", "Width of the panel beside a chat", "changes", sideWidth, (content) => (typeof content === "number" && Number.isFinite(content) ? clampWidth(content) : undefined), (width) => `${width} pixels`),
+  personal("thoughts", "What the agent thinks", "think", thoughts, oneOf(THOUGHTS), (how) => (how === "open" ? "Open" : "Closed")),
   personal("links-view", "Links between servers", "link", linksView, oneOf(["map", "list"] as const), (view) => (view === "map" ? "As a map" : "As a list")),
 ];

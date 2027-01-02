@@ -43,7 +43,7 @@ use crate::processes::{self, Runs};
 use crate::questions;
 use crate::restart;
 use crate::store::{self, Abilities, Cut, Got, Options, Saved, Stage, Work};
-use crate::transcript::{Closed, TooMuch, Transcript, no_answer, no_reply};
+use crate::transcript::{Closed, Thinking, TooMuch, Transcript, no_answer, no_reply};
 use crate::usage::Meter;
 use crate::variables::Kind;
 use crate::{log, named, project, schedules, setups, side};
@@ -166,6 +166,8 @@ pub struct Conversation {
     idle: Arc<Mutex<Option<std::time::Instant>>>,
     agent: Option<Agent>,
     transcript: Transcript,
+    /// For the transcript that comes with the first message.
+    thinking: Thinking,
     unsaved: VecDeque<(usize, Saved)>,
     /// The agent's own id of a new session, until it is saved.
     remember: Option<String>,
@@ -237,6 +239,7 @@ impl Conversation {
         calls: mpsc::Receiver<Command>,
         idle: Arc<Mutex<Option<std::time::Instant>>>,
         look: Arc<Notify>,
+        thinking: Thinking,
     ) -> Self {
         let session = agents.session(&id);
         let main = session.filter(|session| session.side);
@@ -255,6 +258,7 @@ impl Conversation {
             announced: None,
             named: None,
             transcript: Transcript::default(),
+            thinking,
             unsaved: VecDeque::new(),
             remember: None,
             worked: false,
@@ -299,6 +303,7 @@ impl Conversation {
         }
         if let Some((transcript, said, received)) = first {
             self.transcript = transcript;
+            self.transcript.set_thinking(self.thinking.clone());
             if self.turn(&said, received).await.is_err() {
                 return;
             }
@@ -360,6 +365,7 @@ impl Conversation {
                     // Nothing should be here before the first turn.
                     self.end_agent().await;
                     self.transcript = *transcript;
+                    self.transcript.set_thinking(self.thinking.clone());
                     self.turn(&said, received).await
                 }
                 Ok(Next::Command(Command::WaitingNow { id, reply })) => {
@@ -1118,6 +1124,7 @@ impl Conversation {
         }
         let id = self.request("session/prompt", params)?;
         self.note_stage(Stage::Given);
+        self.transcript.sent();
         let mut clock = Some(Clock {
             received,
             sent: std::time::Instant::now(),
@@ -1910,10 +1917,14 @@ impl Conversation {
             Message::Update { session, update } if session == self.agent()?.session => {
                 self.worked |= matches!(
                     update,
-                    Update::Text { .. } | Update::Picture { .. } | Update::Tool { .. }
+                    Update::Text { .. }
+                        | Update::Thought(_)
+                        | Update::Picture { .. }
+                        | Update::Tool { .. }
                 );
                 match update {
                     Update::Text { text, message_id } => self.transcript.text(&text, message_id),
+                    Update::Thought(text) => self.transcript.thought(&text),
                     Update::Picture {
                         picture,
                         message_id,

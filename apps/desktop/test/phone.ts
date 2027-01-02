@@ -11,7 +11,7 @@ import type { AgentOption, ChangedFile, Changes, Option, Problem, Row, Shared } 
 import { PhoneDoor } from "../../../packages/client/test/fake-phone-door.ts";
 import { FakeServer } from "../../../packages/client/test/fake-server.ts";
 import { Wire } from "../../../packages/client/test/wire.ts";
-import { addTurn, compact, pictures, story, SUMMARY } from "./chat-story.ts";
+import { addTurn, compact, pictures, story, SUMMARY, think, THOUGHT } from "./chat-story.ts";
 import { built, check, finish, folder, launch, root, shot, sleep, until } from "./harness.ts";
 
 const at = process.argv.indexOf("--only");
@@ -961,6 +961,16 @@ async function chat(): Promise<void> {
     await until("a touch shows the summary", async () => ((await page.locator(id("summary")).textContent()) ?? "").endsWith("in db/migrations."));
     check("the summary fits", await fits(page));
     await shot(page, "14-phone-summary");
+    await tap(page, id("summary-toggle"));
+    const thinks = think(server, "limits", "h-1");
+    thinks.says(THOUGHT);
+    await until("the chat says that the agent thinks", async () => (await page.locator(id("thought")).textContent()) === "Thinking");
+    thinks.ends();
+    await until("and how long it did", async () => (await page.locator(id("thought")).textContent()) === "Thought for 12 s");
+    await tap(page, id("thought"));
+    await until("a touch shows what it thought", async () => ((await page.locator(id("thought-text")).textContent()) ?? "").endsWith("while the shop is open."));
+    check("the thought fits", await fits(page));
+    await shot(page, "15-phone-thought");
     const { gaps, duplicates, maxRowsInDom } = await page.evaluate(() => window.__adeBench.stats());
     check("nothing was lost or repeated in the chat", gaps === 0 && duplicates === 0 && maxRowsInDom <= 150, { gaps, duplicates, maxRowsInDom });
   } finally {

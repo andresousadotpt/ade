@@ -18,6 +18,7 @@ import { ImageGroup, SmallImages } from "./picture.tsx";
 import { NamedIcon } from "./named-icon.tsx";
 import { PlanList } from "./plan.tsx";
 import { age } from "./session-list.ts";
+import { ThoughtLine } from "./thought.tsx";
 import { shorten } from "./tool-output.ts";
 import { Chosen, FoldLine, Result } from "./turn-parts.tsx";
 import { CommandLine, FromAde, FromAsker, ProposalLine, SecretLine } from "./variable-lines.tsx";
@@ -91,6 +92,7 @@ export function RowContent({ view, row }: { view: SessionView; row: Row }) {
     : row.type === "images" ? <ImageGroup sessionId={view.id} row={row.index} images={row.images} />
     : row.type === "plan" ? <section className="plan-box" aria-label="Plan"><h2>Plan</h2><PlanList entries={row.entries} /></section>
     : row.type === "tool" && row.compaction ? <CompactionLine key={row.id} sessionId={view.id} row={row as CompactionRow} />
+    : row.type === "tool" && row.thought ? <ThoughtLine key={row.id} sessionId={view.id} row={row} />
     : row.type === "tool" ? <Tool sessionId={view.id} row={row} />
     // The key keeps a click for one approval from ever reaching another.
     : row.type === "ask" ? entry.phone && row.state === "open" ? <Waits since={row.ts} words="Waiting for you" /> : <Ask key={row.id} sessionId={view.id} row={row} />

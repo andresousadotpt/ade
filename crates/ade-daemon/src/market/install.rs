@@ -23,7 +23,7 @@ use tokio::io::AsyncWriteExt;
 use tokio_util::sync::CancellationToken;
 
 use super::read::{self, AgentEntry, Format, Way};
-use super::{Market, ask_mode, own_icon, unpack};
+use super::{Market, ask_mode, env_of, own_icon, unpack};
 use crate::agents::lock;
 use crate::connected::{Address, Head, Out, send, within};
 use crate::describe::{shorten, visible_text};
@@ -153,7 +153,7 @@ impl Installed {
             ask_mode: ask_mode(id, &self.way),
             icon: None,
             env: Vec::new(),
-            set: self.way.env().clone(),
+            set: env_of(id, &self.way),
             files: Some(Files::new(place)),
         })
     }

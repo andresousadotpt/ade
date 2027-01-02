@@ -142,7 +142,7 @@ export class SessionState {
     if (event.kind === "tool_start") {
       this.#append({
         id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts,
-        type: "tool", verb: event.verb, target: event.target, state: "running", result: "", preview: "", outputBytes: 0, ...(event.app ? { app: event.app } : {}), ...(event.compaction ? { compaction: event.compaction } : {}),
+        type: "tool", verb: event.verb, target: event.target, state: "running", result: "", preview: "", outputBytes: 0, ...(event.app ? { app: event.app } : {}), ...(event.compaction ? { compaction: event.compaction } : {}), ...(event.thought ? { thought: true } : {}),
       });
       return;
     }

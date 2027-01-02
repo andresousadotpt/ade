@@ -105,11 +105,13 @@ struct KnownAgent {
     mode: String,
     /// The package of npm, or how the address of the download begins.
     from: Vec<String>,
+    /// What it needs to say what it thinks.
+    #[serde(default)]
+    env: BTreeMap<String, String>,
 }
 
-/// The mode that asks before it changes something. Only for the program that ADE knows, and not for
-/// another one with its id.
-fn ask_mode(id: &str, way: &read::Way) -> Option<String> {
+/// Only for the program that ADE knows, and not for another one with its id.
+fn known_agent(id: &str, way: &read::Way) -> Option<&'static KnownAgent> {
     static KNOWN: LazyLock<BTreeMap<String, KnownAgent>> =
         LazyLock::new(|| shipped(include_str!("known-agents.json")));
     let known = KNOWN.get(id)?;
@@ -118,7 +120,19 @@ fn ask_mode(id: &str, way: &read::Way) -> Option<String> {
         read::Way::Npm { package, .. } => package == from,
         read::Way::Uv { .. } => false,
     });
-    is_it.then(|| known.mode.clone())
+    is_it.then_some(known)
+}
+
+/// The mode that asks before it changes something.
+fn ask_mode(id: &str, way: &read::Way) -> Option<String> {
+    known_agent(id, way).map(|known| known.mode.clone())
+}
+
+/// The variables of its process. What the registry says counts more.
+fn env_of(id: &str, way: &read::Way) -> BTreeMap<String, String> {
+    let mut env = known_agent(id, way).map_or(BTreeMap::new(), |known| known.env.clone());
+    env.extend(way.env().clone());
+    env
 }
 
 /// Why a list is not new.
@@ -997,5 +1011,9 @@ mod tests {
         assert!(ask_mode("claude-acp", &claude).is_some());
         assert!(ask_mode("acme", &claude).is_none());
         assert!(ask_mode("claude-acp", &npm("@acme/claude-agent-acp")).is_none());
+        // And what makes it say what it thinks.
+        let env = env_of("claude-acp", &claude);
+        assert_eq!(env["CLAUDE_CODE_THINKING_DISPLAY"], "summarized");
+        assert!(env_of("acme", &claude).is_empty());
     }
 }

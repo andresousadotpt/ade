@@ -259,7 +259,8 @@ fn said(body: RowBody) -> Option<String> {
         RowBody::Tool {
             compaction: Some(_),
             ..
-        } => None,
+        }
+        | RowBody::Tool { thought: true, .. } => None,
         RowBody::Tool { verb, target, .. } => {
             let name = format!("{verb} {target}");
             Some(format!("Tool: {}\n\n", visible_line(&name)))

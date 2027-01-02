@@ -183,6 +183,7 @@ fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
                 exit_code,
                 images,
                 compaction: None,
+                thought: false,
                 ..
             } => {
                 turn.steps += 1;
@@ -219,6 +220,7 @@ fn count(conn: &Connection, session: i64, turn: &mut Turn) -> Result<()> {
             index,
             at: row.get(2)?,
             took: took(&body),
+            thought: is_thought(&body),
         });
         last_row = Some((index, body));
     }
@@ -298,6 +300,11 @@ struct NearStep {
     at: i64,
     /// How long it took, if it is a small step that is over.
     took: Option<i64>,
+    thought: bool,
+}
+
+fn is_thought(body: &RowBody) -> bool {
+    matches!(body, RowBody::Tool { thought: true, .. })
 }
 
 fn small_step(row: &rusqlite::Row) -> Result<NearStep> {
@@ -306,6 +313,7 @@ fn small_step(row: &rusqlite::Row) -> Result<NearStep> {
         index: row.get(0)?,
         at: row.get(2)?,
         took: took(&body),
+        thought: is_thought(&body),
     })
 }
 
@@ -336,7 +344,10 @@ struct Small {
 }
 
 impl Small {
-    fn row(&mut self, NearStep { index, at, took }: NearStep) {
+    fn row(&mut self, step: NearStep) {
+        let NearStep {
+            index, at, took, ..
+        } = step;
         // The newest row always stays, so that one sees what goes on. Hence this row can only
         // close what came before it.
         if let Some((steps, _)) = self.now
@@ -357,10 +368,12 @@ impl Small {
                 start: index,
                 end: index,
                 ms: 0,
+                thoughts: 0,
             },
             at,
         ));
         steps.end = index;
+        steps.thoughts += i64::from(step.thought);
         steps.ms = steps.ms.max(at + took - *since);
     }
 

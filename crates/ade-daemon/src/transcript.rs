@@ -3,12 +3,14 @@
 
 use std::collections::HashSet;
 use std::hash::{BuildHasher, BuildHasherDefault, DefaultHasher};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use serde_json::value::RawValue;
 use serde_json::{Value, json};
 
 use crate::acp::{CompactionPatch, Permission, ToolPatch};
+use crate::agents::lock;
 use crate::connected::Entry;
 use crate::content::preview;
 use crate::describe::{Tool, shorten, start_of, visible_line};
@@ -29,6 +31,9 @@ const MAX_TEXT_ROW: usize = 1024 * 1024;
 const MAX_HELD_BYTES: usize = 64 * 1024 * 1024;
 const MAX_HELD: usize = 1_000;
 const MAX_ENDED: usize = 10_000;
+/// What ADE keeps of one thought.
+const MAX_THOUGHT: usize = 256 * 1024;
+const THOUGHT_CUT: &str = "\n\n[ADE keeps the first 256 KiB of this]";
 /// The verb of the row that says that the agent made the context of its model smaller.
 pub const COMPACT: &str = "Compact";
 /// Limits of what an app can show as buttons.
@@ -124,6 +129,44 @@ struct Compacted {
     changed: bool,
 }
 
+/// What the agent thinks now, or thought last. It is here until the next thought, so that somebody
+/// who looks at it can read on while it is saved.
+#[derive(Clone, Default)]
+pub struct Thinking(Arc<Mutex<Thought>>);
+
+#[derive(Default)]
+struct Thought {
+    row_id: String,
+    text: String,
+}
+
+impl Thinking {
+    pub fn read(&self, row_id: &str) -> Option<String> {
+        let thought = lock(&self.0);
+        (thought.row_id == row_id).then(|| thought.text.clone())
+    }
+
+    fn start(&self, row_id: String) {
+        *lock(&self.0) = Thought {
+            row_id,
+            text: String::new(),
+        };
+    }
+
+    fn add(&self, text: &str) {
+        let mut thought = lock(&self.0);
+        // Only once, because the note makes it longer than that.
+        if thought.text.len() > MAX_THOUGHT {
+            return;
+        }
+        let room = MAX_THOUGHT - thought.text.len();
+        thought.text.push_str(start_of(text, room));
+        if text.len() > room {
+            thought.text.push_str(THOUGHT_CUT);
+        }
+    }
+}
+
 /// A request of the agent that is over, with the result to send.
 pub struct Closed {
     pub request: Box<RawValue>,
@@ -149,6 +192,11 @@ pub struct Transcript {
     /// Nothing while it waits for the user.
     busy_since: Option<Instant>,
     text: Option<Text>,
+    /// The row of the thought that goes on, and since when.
+    thought: Option<(String, Instant)>,
+    thinking: Thinking,
+    /// When the agent got its message, or when the last thing in the chat happened.
+    last: Option<Instant>,
     tools: Vec<OpenTool>,
     asks: Vec<Ask>,
     questions: Vec<OpenQuestion>,
@@ -183,7 +231,9 @@ impl Transcript {
 
     /// Something is over as soon as nothing more comes for a moment.
     pub fn waits_for_more(&self) -> bool {
-        self.has_open_text() || self.compacted.as_ref().is_some_and(|last| last.changed)
+        self.has_open_text()
+            || self.thought.is_some()
+            || self.compacted.as_ref().is_some_and(|last| last.changed)
     }
 
     /// The agent makes the context of its model smaller now. It can do that between turns.
@@ -204,9 +254,20 @@ impl Transcript {
 
     pub fn has_open_rows(&self) -> bool {
         self.has_open_text()
+            || self.thought.is_some()
             || self.has_open_asks()
             || !self.tools.is_empty()
             || self.is_compacting()
+    }
+
+    /// Where others can read what the agent thinks.
+    pub fn set_thinking(&mut self, thinking: Thinking) {
+        self.thinking = thinking;
+    }
+
+    /// The agent has its message from now on.
+    pub fn sent(&mut self) {
+        self.last = Some(Instant::now());
     }
 
     /// Paths inside this folder are shown without it.
@@ -485,7 +546,52 @@ impl Transcript {
         self.text = Some(open);
     }
 
+    /// The text comes only with the row's output, so that an app that doesn't show it has no work.
+    pub fn thought(&mut self, text: &str) {
+        if self.thought.is_none() {
+            // Some agents begin with an empty one, which says nothing.
+            if text.trim().is_empty() {
+                return;
+            }
+            self.close_text();
+            let row_id = row_id("thought");
+            let since = self.last.unwrap_or_else(Instant::now);
+            self.add(EventBody::ToolStart {
+                row_id: row_id.clone(),
+                verb: "Think".to_owned(),
+                target: String::new(),
+                app: None,
+                compaction: None,
+                thought: true,
+            });
+            self.thinking.start(row_id.clone());
+            self.thought = Some((row_id, since));
+        }
+        self.thinking.add(text);
+    }
+
+    fn close_thought(&mut self) {
+        let Some((row_id, since)) = self.thought.take() else {
+            return;
+        };
+        let text = self.thinking.read(&row_id).unwrap_or_default();
+        self.add(EventBody::ToolEnd {
+            row_id: row_id.clone(),
+            ok: true,
+            result: String::new(),
+            exit_code: None,
+            ms: i64::try_from(since.elapsed().as_millis()).ok(),
+            preview: String::new(),
+            output_bytes: text.len() as i64,
+            images: Vec::new(),
+            compaction: None,
+        });
+        self.work.outputs.push((row_id, text));
+    }
+
+    /// Closes what the agent writes or thinks, because something else follows.
     pub fn close_text(&mut self) {
+        self.close_thought();
         if let Some(Text { row_id, .. }) = self.text.take() {
             self.add(EventBody::TextEnd { row_id });
         }
@@ -592,6 +698,7 @@ impl Transcript {
                 target: "context".to_owned(),
                 app: None,
                 compaction: Some(sizes),
+                thought: false,
             });
             this.compacted = Some(Compacted {
                 id: id.to_owned(),
@@ -797,6 +904,7 @@ impl Transcript {
             target: label.target,
             app: label.app,
             compaction: None,
+            thought: false,
         });
     }
 
@@ -1129,6 +1237,7 @@ impl Transcript {
         if !matches!(body, EventBody::Status { .. }) {
             self.gallery = None;
         }
+        self.last = Some(Instant::now());
         self.work.bodies.push(body);
     }
 }

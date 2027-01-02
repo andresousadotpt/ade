@@ -1530,7 +1530,8 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions, path: &Path) 
     for entry in sessions.values_mut().filter(working) {
         let open: Vec<(String, String, Option<String>)> = tx
             .prepare(
-                "SELECT id, iif(body ->> 'compaction' IS NULL, body ->> 'type', 'compaction'),
+                "SELECT id, CASE WHEN body ->> 'compaction' IS NOT NULL THEN 'compaction'
+                      WHEN body ->> 'thought' THEN 'thought' ELSE body ->> 'type' END,
                     body ->> '$.server.machine' FROM rows WHERE session = ?1
                    AND (body ->> 'done' = 0
                         OR body ->> 'state' IN ('running', 'open', 'waiting'))
@@ -1575,12 +1576,12 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions, path: &Path) 
                 },
                 kind => EventBody::ToolEnd {
                     row_id,
-                    ok: false,
+                    ok: kind == "thought",
                     compaction: (kind == "compaction").then(|| Compaction {
                         stopped: true,
                         ..Compaction::default()
                     }),
-                    result: "failed".to_owned(),
+                    result: if kind == "thought" { "" } else { "failed" }.to_owned(),
                     exit_code: None,
                     ms: None,
                     preview: String::new(),
@@ -1782,8 +1783,10 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             target,
             app,
             compaction,
+            thought,
         } => {
             let row = RowBody::Tool {
+                thought: *thought,
                 compaction: *compaction,
                 verb: verb.clone(),
                 target: target.clone(),
@@ -1815,7 +1818,11 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
                 save_uses(conn, num, index, images)?;
             }
             let RowBody::Tool {
-                verb, target, app, ..
+                verb,
+                target,
+                app,
+                thought,
+                ..
             } = read_body(conn, num, row_id)?
             else {
                 bail!("a tool ended in a row that is not a tool");
@@ -1824,6 +1831,7 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
                 verb,
                 target,
                 app,
+                thought,
                 compaction: *compaction,
                 state: if *ok {
                     ToolState::Ok

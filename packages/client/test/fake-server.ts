@@ -386,7 +386,7 @@ export class FakeServer {
       else if (e.kind === "image" && !find(e.rowId)) rows.push({ ...base, type: "images", images: [e.image] });
       else if (e.kind === "text_start") rows.push({ ...base, type: "text", text: "", done: false });
       else if (e.kind === "tool_start")
-        rows.push({ ...base, type: "tool", verb: e.verb, target: e.target, state: "running", result: "", preview: "", outputBytes: 0, ...(e.app ? { app: e.app } : {}), ...(e.compaction ? { compaction: e.compaction } : {}) });
+        rows.push({ ...base, type: "tool", verb: e.verb, target: e.target, state: "running", result: "", preview: "", outputBytes: 0, ...(e.app ? { app: e.app } : {}), ...(e.compaction ? { compaction: e.compaction } : {}), ...(e.thought ? { thought: true } : {}) });
       else if (e.kind === "ask")
         rows.push({ ...base, type: "ask", title: e.title, detail: e.detail, detailBytes: e.detailBytes, options: e.options, state: "open", answer: null, ...(e.tool === undefined ? {} : { tool: e.tool }) });
       else if (e.kind === "question") rows.push({ ...base, type: "question", message: e.message, fields: e.fields, state: "open", content: null });

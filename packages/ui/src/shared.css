@@ -108,6 +108,8 @@ span.agent.agent-mark { color: inherit; background: currentColor; border-radius:
 .tool-line .result.running { color: var(--info); }
 .tool-line .result.waits { color: var(--warning); }
 .tool-line .result.failed { color: var(--error); }
+.thought { width: fit-content; }
+button.thought:hover .verb { color: var(--text); }
 /* The mockup 44. */
 .compaction { display: flex; flex-wrap: wrap; gap: 0 12px; align-items: center; justify-content: center; min-height: 32px; padding: 4px 0; }
 .compaction::before, .compaction::after { content: ""; flex: 1 1 24px; height: 1px; background: var(--border); }
@@ -118,6 +120,7 @@ span.agent.agent-mark { color: inherit; background: currentColor; border-radius:
 .compaction .since { color: var(--dim); }
 .compaction-why { padding-bottom: 8px; text-align: center; font-size: 13px; color: var(--dim); }
 .output.summary { max-height: none; margin-block: 4px 8px; font: inherit; color: inherit; padding: 9px 16px; border: 1px solid var(--border); border-radius: 12px; background: var(--raised); }
+.output.thought-text { max-height: 320px; color: var(--dim); }
 .compacting { display: flex; gap: 8px; align-items: center; height: 28px; }
 .compacting .i { color: var(--dim); }
 .compacting .since { margin-left: auto; font-size: 13px; color: var(--dim); }

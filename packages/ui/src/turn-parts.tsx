@@ -8,6 +8,7 @@ import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { requestWords } from "./proposal-words.ts";
 import { counts } from "./session-list.ts";
+import { smallWords } from "./thoughts.ts";
 
 /** One line for the work of a finished turn, or for small steps. */
 export const FoldLine = memo(function FoldLine({ fold }: { fold: Fold }) {
@@ -16,7 +17,7 @@ export const FoldLine = memo(function FoldLine({ fold }: { fold: Fold }) {
     return (
       <button type="button" className="fold-line" data-testid="small-steps" aria-expanded={open} onClick={() => list.toggleFold(keyOf(fold))}>
         <Icon name={open ? "down" : "right"} />
-        <span>{small.end - small.start + 1} tool calls</span>
+        <span>{smallWords(small)}</span>
         <span className="since">{small.ms >= 100 && seconds(small.ms)}</span>
       </button>
     );

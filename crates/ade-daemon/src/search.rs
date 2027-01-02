@@ -93,6 +93,7 @@ fn visit(
             .map(|text| question.count(text, &mut folded))
             .sum();
         let output = row.get_ref(5)?.as_str_or_null()?;
+        let output = output.filter(|_| !matches!(body, RowBody::Tool { thought: true, .. }));
         let output = output.is_some_and(|text| question.is_in(text, &mut folded));
         if count > 0 || output {
             finds.push(Find {
@@ -131,7 +132,8 @@ fn shown(body: &RowBody) -> Vec<&str> {
         RowBody::Tool {
             compaction: Some(_),
             ..
-        } => Vec::new(),
+        }
+        | RowBody::Tool { thought: true, .. } => Vec::new(),
         RowBody::Tool { target, .. } => vec![target],
         RowBody::Ask { title, detail, .. } => vec![title, detail],
         RowBody::Question {

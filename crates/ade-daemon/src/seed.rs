@@ -99,6 +99,7 @@ impl Filler<'_> {
             target: tool.target,
             app: None,
             compaction: None,
+            thought: false,
         })?;
         store::save_output(self.conn, self.entry.num, &row_id, &tool.output)?;
         self.add(EventBody::ToolEnd {

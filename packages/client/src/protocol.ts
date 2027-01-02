@@ -133,7 +133,7 @@ export type Turn = {
   /** Small steps that one line can stand for, while the turn is not folded. `end` is the last row. */
   small?: SmallSteps[];
 };
-export type SmallSteps = { start: number; end: number; ms: number };
+export type SmallSteps = { start: number; end: number; ms: number; /** So many of them are thoughts, and no tool calls. */ thoughts?: number };
 /** The app that a tool is from: the id of the account, and how the user calls it. */
 export type ToolOf = { account: string; name: string; tool: string };
 
@@ -221,7 +221,7 @@ export type AdeEvent = { seq: number; ts: number } & (
   | { kind: "text_start"; rowId: string }
   | { kind: "text_delta"; rowId: string; text: string }
   | { kind: "text_end"; rowId: string }
-  | { kind: "tool_start"; rowId: string; verb: string; target: string; app?: ToolOf; compaction?: Compaction }
+  | { kind: "tool_start"; rowId: string; verb: string; target: string; app?: ToolOf; compaction?: Compaction; /** What the agent thinks. Its text is the output. */ thought?: boolean }
   | { kind: "tool_update"; rowId: string; verb: string; target: string; app?: ToolOf }
   | { kind: "tool_end"; rowId: string; ok: boolean; result: string; /** When the agent said it. */ exitCode?: number; /** How long it took, without the time that it waited for the user. */ ms?: number; preview: string; outputBytes: number; images?: Image[]; compaction?: Compaction }
   /** These two make a row or change one. Without `index`, nobody could tell which while the row is not in memory. */
@@ -260,6 +260,8 @@ export type Row = { id: string; index: number; firstSeq: number; lastSeq: number
       outputBytes: number;
       images?: Image[];
       compaction?: Compaction;
+      /** What the agent thinks. Its text is the output. */
+      thought?: boolean;
     }
   | { type: "images"; images: Image[] }
   | { type: "plan"; entries: PlanEntry[] }

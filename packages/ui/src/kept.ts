@@ -10,6 +10,8 @@ import type { Filter } from "./session-list.ts";
 export const fullTexts = new Map<string, FullText>();
 /** Open tool rows and their output. Rows leave the page while you scroll, and this must not close them. */
 export const outputs = new Map<string, string | undefined>();
+/** The lines with a thought that the user opened or closed, by the setting that they began with. */
+export const turnedThoughts = new Set<string>();
 /** Unsent text of each session. */
 export const drafts = new Map<string, string>();
 /** What the user chose with `@`, for the text of each session. */
@@ -37,6 +39,6 @@ export const sessionSearch: { query: string; filter: Filter } = { query: "", fil
 export const hasUnsent = (): boolean => questionDrafts.size > 0 || [...drafts.values()].some((text) => text.trim() !== "");
 
 export function forgetKept(): void {
-  for (const map of [fullTexts, outputs, drafts, chosen, openTurns, questionDrafts, seenExposed, changedFiles, knownProjects]) map.clear();
+  for (const map of [fullTexts, outputs, turnedThoughts, drafts, chosen, openTurns, questionDrafts, seenExposed, changedFiles, knownProjects]) map.clear();
   Object.assign(sessionSearch, { query: "", filter: {} });
 }

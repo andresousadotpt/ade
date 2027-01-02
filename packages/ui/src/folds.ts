@@ -167,7 +167,7 @@ export function duration(ms: number): string {
 /** A short time: "4.1 s". */
 export const seconds = (ms: number): string => (ms < 9_950 ? `${(ms / 1_000).toFixed(1)} s` : duration(ms));
 
-const count = (n: number, one: string) => (n === 1 ? `1 ${one}` : `${n.toLocaleString("en")} ${one}s`);
+export const count = (n: number, one: string) => (n === 1 ? `1 ${one}` : `${n.toLocaleString("en")} ${one}s`);
 
 /** "64 steps, 8 images", without what is zero. */
 export const workWords = ({ steps, images }: Turn): string => [steps > 0 && count(steps, "step"), images > 0 && count(images, "image")].filter(Boolean).join(", ");

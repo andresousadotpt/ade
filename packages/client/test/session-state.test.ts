@@ -165,6 +165,14 @@ describe("folding events into rows", () => {
     expect(state.rowCount).toBe(1);
   });
 
+  it("knows a thought, and keeps that when it ends", () => {
+    const { state } = empty();
+    state.apply({ seq: 1, ts: 0, kind: "tool_start", rowId: "t", verb: "Think", target: "", thought: true });
+    expect(state.row(0)).toMatchObject({ type: "tool", state: "running", thought: true });
+    state.apply({ seq: 2, ts: 0, kind: "tool_end", rowId: "t", ok: true, result: "", ms: 12_000, preview: "", outputBytes: 31 });
+    expect(state.row(0)).toMatchObject({ state: "ok", thought: true, ms: 12_000, outputBytes: 31 });
+  });
+
   it("builds images and plans, and never counts a row twice", () => {
     const image = (id: string) => ({ id, type: "image/png" as const, width: 1, height: 1, bytes: 1, name: id });
     const state = new SessionState("s", 1_000);

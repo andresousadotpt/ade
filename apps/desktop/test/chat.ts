@@ -4,7 +4,7 @@ import { rmSync } from "node:fs";
 import type { ElectronApplication, Page } from "playwright-core";
 import type { Check } from "../../../packages/client/src/protocol.ts";
 import { FakeServer } from "../../../packages/client/test/fake-server.ts";
-import { addTurn, compact, MINUTE, pictures, story, SUMMARY } from "./chat-story.ts";
+import { addTurn, compact, MINUTE, pictures, story, SUMMARY, think, THOUGHT } from "./chat-story.ts";
 import { check, finish, folder, launch, shot, sleep, until } from "./harness.ts";
 
 const id = (name: string) => `[data-testid="${name}"]`;
@@ -593,6 +593,38 @@ try {
   await shot(page, "32-compaction-ends");
   await page.click(id("summary-toggle"));
   await until("another click hides the summary", async () => (await page.locator(id("summary")).count()) === 0);
+
+  // What the agent thinks: one quiet line, and the text only with a click
+  const thought = page.locator(id("thought"));
+  const thoughtText = page.locator(id("thought-text"));
+  const loads = () => server.requests.filter((path) => path.endsWith("/h-1/output")).length;
+  const thinks = think(server, "pay", "h-1");
+  await until("the chat says that the agent thinks", async () => (await thought.textContent()) === "Thinking");
+  thinks.says("The user wants");
+  check("nobody asks for a text that nobody sees", loads() === 0 && (await thoughtText.count()) === 0);
+  await thought.click();
+  await until("a click shows it while it goes on", async () => (await thoughtText.textContent()) === "The user wants");
+  thinks.says(THOUGHT);
+  await until("and more of it comes", async () => ((await thoughtText.textContent()) ?? "").endsWith("while the shop is open."));
+  await shot(page, "33-thinking");
+  thinks.ends();
+  await until("then it says how long it took", async () => (await thought.textContent()) === "Thought for 12 s");
+  check("and stays open, as text with its marks", (await thoughtText.locator("li").count()) === 2 && (await thoughtText.locator("code").count()) === 1);
+  says("h-t1", "An index on the token is enough.");
+  await shot(page, "34-thought");
+  await thought.click();
+  await until("another click hides it", async () => (await thoughtText.count()) === 0);
+  await page.evaluate(() => localStorage.setItem("ade:thoughts", "open"));
+  const second = think(server, "pay", "h-2");
+  second.says("Now the migration.");
+  await until("with the setting, a new one begins open", async () => (await thoughtText.allTextContents()).at(-1) === "Now the migration.");
+  second.ends(40);
+  await until("a short one has no time", async () => (await thought.last().textContent()) === "Thought");
+  await thought.last().click();
+  await until("and it can be closed", async () => !(await thoughtText.allTextContents()).includes("Now the migration."));
+  think(server, "pay", "h-3").ends(3_000);
+  await until("one without a text is no button", async () => (await thought.last().evaluate((e) => e.tagName)) === "DIV");
+  await page.evaluate(() => localStorage.removeItem("ade:thoughts"));
 
   // Typing and new text
   const busy = await page.evaluate(() => window.__adeBench.stats());

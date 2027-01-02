@@ -35,7 +35,7 @@ use crate::process::Program;
 use crate::processes::Running;
 use crate::schedules::Alone;
 use crate::store::{self, Cut, NewSession, Store, Work};
-use crate::transcript::Transcript;
+use crate::transcript::{Thinking, Transcript};
 use crate::variables::Variables;
 use crate::{branch, environment, files, log, project, rules, side, worktrees};
 
@@ -178,6 +178,7 @@ struct Contact {
     idle: Arc<Mutex<Option<Instant>>>,
     /// The session was deleted, so nobody looks at its folder any more.
     gone: CancellationToken,
+    thinking: Thinking,
 }
 
 /// What the user asks for in a new session.
@@ -788,12 +789,14 @@ impl Agents {
         let (calls, called) = mpsc::channel(MAX_CALLS);
         let idle = Arc::default();
         let gone = CancellationToken::new();
+        let thinking = Thinking::default();
         let contact = Contact {
             agent: self.session(id).map(|s| s.agent).unwrap_or_default(),
             commands: commands.clone(),
             calls: calls.clone(),
             idle: Arc::clone(&idle),
             gone: gone.clone(),
+            thinking: thinking.clone(),
         };
         contacts.insert(id.to_owned(), contact);
         // Tracked, so that the server waits for its agent to end.
@@ -808,8 +811,15 @@ impl Agents {
                 gone,
             ));
         }
-        let conversation =
-            Conversation::new(Arc::clone(self), id.to_owned(), queue, called, idle, look);
+        let conversation = Conversation::new(
+            Arc::clone(self),
+            id.to_owned(),
+            queue,
+            called,
+            idle,
+            look,
+            thinking,
+        );
         self.tasks.spawn(conversation.run(first));
         (commands, calls)
     }
@@ -847,6 +857,12 @@ impl Agents {
             Ok(Ok(guarded)) => guarded,
             _ => Err(BUSY.to_owned()),
         }
+    }
+
+    /// What the agent of this session thinks in this row, as long as ADE has it in memory.
+    pub fn thinks(&self, id: &str, row_id: &str) -> Option<String> {
+        let contacts = lock(&self.contacts);
+        contacts.get(id)?.thinking.read(row_id)
     }
 
     /// Asks a session for something, if anyone looks after it.

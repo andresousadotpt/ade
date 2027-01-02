@@ -32,6 +32,7 @@ import { serverName, STATES } from "./server-words.ts";
 import { SyncChoice, syncWords } from "./sync-choice.tsx";
 import { useSyncedNames } from "./synced.ts";
 import { setTextSize, TEXT_SIZES, textSize, type TextSize } from "./text-size.ts";
+import { THOUGHTS, thoughts } from "./thoughts.ts";
 
 export type Page = {
   id: PageId; name: string; about: string; icon: IconName; sections: Section[];
@@ -66,7 +67,7 @@ export default function Settings({ page }: { page: PageId }) {
   };
   const [cleaned, setCleaned] = useState("");
   const pages: Page[] = [
-    computerPage(copies, setup, useSyncedNames(), useSettled(), cleaned, setCleaned), appearancePage(useSyncExternalStore(textSize.subscribe, textSize.get)), shortcutsPage(), notificationsPage(useSyncExternalStore(notifications.subscribe, notifications.get)), phonesPage(go),
+    computerPage(copies, setup, useSyncedNames(), useSettled(), cleaned, setCleaned), appearancePage(useSyncExternalStore(textSize.subscribe, textSize.get), useSyncExternalStore(thoughts.subscribe, thoughts.get)), shortcutsPage(), notificationsPage(useSyncExternalStore(notifications.subscribe, notifications.get)), phonesPage(go),
     agentsPage(useAgentRules(), useAgents(), runsHere(setup)), projectsPage(useProjects()), limitsPage(useLimits()),
     aboutPage(setLicence),
   ].filter(({ id }) => isShown(id));
@@ -199,7 +200,7 @@ function CopyPath({ path, what }: { path: string; what: string }) {
 
 const SIZES: Record<TextSize, string> = { small: "Small", normal: "Normal", large: "Large" };
 
-const appearancePage = (size: TextSize): Page => page("appearance", "Appearance", "How ADE looks in this window.", "monitor", [{
+const appearancePage = (size: TextSize, how: (typeof THOUGHTS)[number]): Page => page("appearance", "Appearance", "How ADE looks in this window.", "monitor", [{
   title: "Text",
   rows: [{
     id: "text-size", name: "Text size", about: "Everything in the window gets larger or smaller with it", icon: <Icon name="monitor" />,
@@ -207,6 +208,18 @@ const appearancePage = (size: TextSize): Page => page("appearance", "Appearance"
       <div className="segments" role="radiogroup" aria-label="Text size">
         {TEXT_SIZES.map((one) => (
           <label key={one}><input type="radio" name="text-size" data-testid={`text-size-${one}`} checked={one === size} onChange={() => setTextSize(one)} />{SIZES[one]}</label>
+        ))}
+      </div>
+    ),
+  }],
+}, {
+  title: "Chat",
+  rows: [{
+    id: "thoughts", name: "What the agent thinks", about: "Some agents say it while they work. Each line opens and closes with a click", words: "thinking reasoning thoughts", icon: <Icon name="think" />,
+    control: (
+      <div className="segments" role="radiogroup" aria-label="What the agent thinks">
+        {THOUGHTS.map((one) => (
+          <label key={one}><input type="radio" name="thoughts" data-testid={`thoughts-${one}`} checked={one === how} onChange={() => thoughts.set(one)} />{one === "open" ? "Open" : "Closed"}</label>
         ))}
       </div>
     ),

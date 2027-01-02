@@ -32,6 +32,7 @@ They stay on each computer. The user can choose to sync any of them: **This comp
 | `notifications` | Notifications | `true` or `false` |
 | `favourite-models` | Favourite models | The list of models with a star, at most 50 |
 | `side-width` | Width of the panel beside a chat | A number of pixels |
+| `thoughts` | Whether the lines with what an agent thinks begin open | `"closed"` or `"open"` |
 | `links-view` | Links as a map or as a list | `"map"` or `"list"` |
 
 - A synced one is the item `setting/app/<name>`.

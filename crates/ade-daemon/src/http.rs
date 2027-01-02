@@ -1421,11 +1421,14 @@ pub async fn output(
         .store
         .session_num(&id)
         .ok_or_else(|| not_found("session"))?;
-    let text = app
-        .store
-        .read(move |conn| store::read_output(conn, num, &row_id))
-        .await?
-        .ok_or_else(|| not_found("output"))?;
+    let text = match app.agents.thinks(&id, &row_id) {
+        Some(text) => text,
+        None => app
+            .store
+            .read(move |conn| store::read_output(conn, num, &row_id))
+            .await?
+            .ok_or_else(|| not_found("output"))?,
+    };
     Ok(([(CONTENT_TYPE, "text/plain; charset=utf-8")], text).into_response())
 }
 

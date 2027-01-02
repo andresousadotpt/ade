@@ -56,6 +56,7 @@ mod side_attacks;
 mod signin;
 mod support;
 mod terminals;
+mod thinking;
 mod tools;
 mod tools_attacks;
 mod usage;

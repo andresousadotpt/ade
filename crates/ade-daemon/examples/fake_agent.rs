@@ -1750,6 +1750,20 @@ impl Agent {
                 self.slow(false, time.map_or(MAX_PIECES, |ms: usize| ms.div_ceil(50)));
             }
             "stubborn" => self.slow(true, MAX_PIECES),
+            // "think 40" sends that many pieces of a thought, "think 40 fast" without a pause.
+            "think" => {
+                let pieces = text.split_whitespace().nth(1).and_then(|n| n.parse().ok());
+                for count in 1..=pieces.unwrap_or(3) {
+                    let content = json!({ "type": "text", "text": format!("thought {count}\n\n") });
+                    self.update(
+                        json!({ "sessionUpdate": "agent_thought_chunk", "content": content }),
+                    );
+                    if !text.ends_with("fast") && self.pause(Duration::from_millis(50)) {
+                        return Some("cancelled");
+                    }
+                }
+                self.text("I thought about it.");
+            }
             "work" => {
                 let count = text.split_whitespace().nth(1).and_then(|n| n.parse().ok());
                 self.text("I will look at the files first.");

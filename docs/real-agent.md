@@ -68,6 +68,18 @@ Start a session in a folder, send a task, read the answer as it arrives, see too
 - The server starts one process for each session, when it is first needed, and at most 4 at a time. To make room, it ends the agent that was idle for the longest time. That session can continue later. It talks over standard input and output.
 - `crates/ade-daemon/examples/fake_agent.rs` is a pretend agent that speaks ACP. All automatic tests use it. **No automatic test starts a real agent**, because that costs money and uses an account.
 
+### Thinking
+
+Each agent decides how much of its thinking it sends. [chat.md](chat.md#what-the-agent-thinks) says how the app shows it.
+
+| Agent | What it sends |
+| --- | --- |
+| Claude, from the marketplace | A summary that the model writes, in one piece, when it has thought. Short answers often have none. Claude Code sends this only with `CLAUDE_CODE_THINKING_DISPLAY=summarized`, so ADE sets that for the adapter that it knows. It is data in `known-agents.json`, next to the mode that asks |
+| Claude, from a file of `--agents` | Nothing, unless that variable is set where the server starts, and its name is in `env` |
+| Codex, OpenCode and others | Not tried by hand |
+
+Tried with adapter 0.120.1: a hard question gave "Thought for 6 s" with a text of 596 bytes, and an easy one gave no line.
+
 ## Safety rules
 
 - **The agent never gets our token.** Remove every `ADE_*` variable from its environment. Another program of the same user may be able to read the server's own environment, so the server refuses `ADE_TOKEN` together with `--agents`. It makes its own token and gives it to the app in the ready line, through a pipe that only the app reads. Give it no open files except its own three streams.
@@ -121,7 +133,7 @@ New rows:
 - `detail` is the full command, or the change as a unified diff without line numbers. It holds at most 16 KiB. `detailBytes` is the size of the full text, so the app can tell when there is more.
 - The heading of an approval (`title`) is made by the server from the kind of action and the path, such as "Run a command" or "Change src/main.rs". It is not the agent's own title.
 - `verb` comes from the ACP kind: Read, Edit, Write (a whole file), Delete, Move, Search, Run, Think, Fetch, Use. An agent that calls a command or a change something else gets Run or Edit. `target` is the path inside the folder, the command, or the agent's title.
-- Thinking is not shown or saved.
+- What the agent thinks has a line of its own. [chat.md](chat.md#what-the-agent-thinks) says how.
 - Text from the agent can arrive in tiny pieces. The server joins what arrives within 8 ms into one event.
 
 ## A turn

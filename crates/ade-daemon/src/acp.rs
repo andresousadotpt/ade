@@ -115,6 +115,8 @@ pub enum Update {
         text: String,
         message_id: Option<String>,
     },
+    /// What the agent thinks.
+    Thought(String),
     /// An image in a message.
     Picture {
         picture: Picture,
@@ -420,6 +422,13 @@ fn update(params: &str) -> serde_json::Result<Message> {
     let update = update.get();
     let kind: Kind = serde_json::from_str(update)?;
     let update = match kind.session_update.as_str() {
+        "agent_thought_chunk" => {
+            let Chunk { content, .. } = serde_json::from_str(update)?;
+            match content.read() {
+                ToolContent::Text(text) => Update::Thought(text),
+                _ => Update::Other,
+            }
+        }
         "agent_message_chunk" => {
             let Chunk {
                 content,

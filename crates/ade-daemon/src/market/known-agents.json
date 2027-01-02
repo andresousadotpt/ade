@@ -1,4 +1,4 @@
 {
-  "claude-acp": { "mode": "default", "from": ["@agentclientprotocol/claude-agent-acp", "https://github.com/agentclientprotocol/claude-agent-acp/"] },
+  "claude-acp": { "mode": "default", "from": ["@agentclientprotocol/claude-agent-acp", "https://github.com/agentclientprotocol/claude-agent-acp/"], "env": { "CLAUDE_CODE_THINKING_DISPLAY": "summarized" } },
   "codex-acp": { "mode": "read-only", "from": ["@agentclientprotocol/codex-acp", "https://github.com/agentclientprotocol/codex-acp/"] }
 }

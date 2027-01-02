@@ -90,6 +90,17 @@ export function story(server: FakeServer): void {
   }
 }
 
+export const THOUGHT = "The user wants the lookups to be faster.\n\n- An index on `token` is enough, because each request asks for one session.\n- The table is small, so the migration can run while the shop is open.";
+/** The agent thinks. `says` is all that it has thought so far, and `ends` closes the line. */
+export function think(server: FakeServer, session: string, rowId: string) {
+  server.texts.set(rowId, "");
+  server.add(session, { kind: "tool_start", rowId, verb: "Think", target: "", thought: true });
+  return {
+    says: (text: string) => void server.texts.set(rowId, text),
+    ends: (ms = 12_000) => server.add(session, { kind: "tool_end", rowId, ok: true, result: "", ms, preview: "", outputBytes: new TextEncoder().encode(server.texts.get(rowId)).length }),
+  };
+}
+
 export const SUMMARY = "The task is to stop the login redirect loop of ACME-482.\n\n**Done:** `src/middleware/auth.ts` skips public routes and clears the old cookie. The tests pass.\n\n**Next:** add an index for session lookups, in `db/migrations`.";
 /** The agent makes its context smaller. Gives what ends it. */
 export function compact(server: FakeServer, session: string, rowId: string) {

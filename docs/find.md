@@ -20,7 +20,7 @@ Speed of the server, in a session of 50,000 events with 20,997 rows and 80 MB, o
 
 - `row` is the index of a row, and the rows come in their order. `count` is how often the text is in what the row shows. `output: true` means that it is also in the output of the row, or only there. An output counts as one place, however often the text is in it.
 - **What counts as the same:** capital letters, accents and the kind of space make no difference. `*` and `` ` `` are left out on both sides, because the chat shows Markdown without them. They count when they are in the question. Colour codes in an output are left out.
-- **What is searched:** messages, answers of the agent, what a tool works on, outputs in full, approvals, questions with their answers, plans, commands with secrets, names of variables, and notices. Not the words of ADE itself, and not the names of images.
+- **What is searched:** messages, answers of the agent, what a tool works on, outputs in full, approvals, questions with their answers, plans, commands with secrets, names of variables, and notices. Not the words of ADE itself, not the names of images, and not [what the agent thinks](chat.md#what-the-agent-thinks).
 - The server reads from the end of the session to its start. It stops after 1,000 rows or after 3 seconds, and then `more` is true. When the app stops waiting, the server stops too.
 - An empty question finds nothing. One over 200 characters is `400`.
 - Not for the phone yet: its door refuses the request.

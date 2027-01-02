@@ -241,7 +241,8 @@ try {
   await page.fill(id("composer"), `Look at [the report](http://localhost:${site.port}/) and [the web](https://example.com/)`);
   await page.press(id("composer"), "Enter");
   const link = page.locator(id("page-link"));
-  await link.first().waitFor();
+  // While the answer still comes, the start of the address is a link of its own.
+  await link.getByText("the report", { exact: true }).waitFor();
   check("only a link to a program can be clicked", (await link.allTextContents()).join() === "the report", await link.allTextContents());
   await shot(page, "6-link");
   await link.first().click();

@@ -654,7 +654,20 @@ impl Conversation {
         if news::has(&self.agents.store, &self.id, said).await? {
             return Ok(false);
         }
-        self.accept(said).await.map(|()| true)
+        self.check(said)?;
+        self.resume();
+        self.note_outside(said);
+        self.transcript.user(said);
+        match self.save_if(true).await {
+            // The user was faster, and has ended all that was here.
+            Err(problem) if problem == store::GONE => {
+                self.transcript = Transcript::default();
+                self.transcript.set_thinking(self.thinking.clone());
+                self.queue_changed = true;
+                Err(news::SETTLED.to_owned())
+            }
+            saved => saved.map(|()| true),
+        }
     }
 
     /// Finds the message that waits for a sign-in, and saves that it goes to the agent again.
@@ -1082,7 +1095,13 @@ impl Conversation {
     }
 
     async fn save_now(&mut self) -> Result<(), String> {
+        self.save_if(false).await
+    }
+
+    /// With `only_open`, nothing is saved in a session that the user has settled.
+    async fn save_if(&mut self, only_open: bool) -> Result<(), String> {
         let mut work = self.transcript.take();
+        work.only_open = only_open;
         work.queue = self.take_queue();
         work.tries = self.tries.take();
         if work.turn_starts {

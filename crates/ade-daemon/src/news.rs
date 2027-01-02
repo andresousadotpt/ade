@@ -29,6 +29,7 @@ use crate::store::{Store, now_ms};
 const COMPARED: i64 = 20;
 pub const MOST_A_DAY: usize = 10;
 const DAY: i64 = 24 * 60 * 60 * 1000;
+pub const SETTLED: &str = "This session is settled";
 pub const LATER: &str = "The agent hears of it when its turn is over";
 
 #[derive(Debug, Default, Clone, Serialize, Deserialize)]
@@ -64,8 +65,7 @@ pub async fn take(app: &App, id: &str, news: News) -> Result<(), Failure> {
         return Err(bad("This session can't watch a request".to_owned()));
     }
     if session.settled {
-        let words = "This session is settled".to_owned();
-        return Err(Failure(StatusCode::GONE, words));
+        return Err(Failure(StatusCode::GONE, SETTLED.to_owned()));
     }
     app.agents.may_read(&session.agent).map_err(bad)?;
     let Some(outside) = news.outside else {
@@ -110,7 +110,7 @@ pub async fn take(app: &App, id: &str, news: News) -> Result<(), Failure> {
 /// Something else goes on in the session. Messages that wait are not seen here.
 pub fn why_not_now(session: &Session) -> Option<&'static str> {
     if session.settled {
-        Some("This session is settled")
+        Some(SETTLED)
     } else if session.limit.is_some() {
         Some("The agent has reached a limit")
     } else if session.status != Status::Done || session.alone().is_some() {

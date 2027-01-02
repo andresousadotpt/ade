@@ -523,6 +523,8 @@ pub struct Work {
     /// All of this is only for a session that still waits for the limit that ends then. Otherwise
     /// nothing is saved, and the answer is `GONE`.
     pub while_waits: Option<i64>,
+    /// Only if the user has not settled it. Otherwise nothing is saved, and the answer is `GONE`.
+    pub only_open: bool,
     /// The turn goes on after a limit, without the user.
     pub goes_on_alone: bool,
     /// The user puts it away until this time, or wakes it.
@@ -668,6 +670,7 @@ impl Work {
             && self.waits_for_limit.is_none()
             && self.later.is_none()
             && self.while_waits.is_none()
+            && !self.only_open
             && !self.goes_on_alone
             && self.snooze.is_none()
             && !self.wakes
@@ -780,7 +783,7 @@ type Leaving = Arc<Mutex<HashSet<String>>>;
 
 /// What the user reads who opens a session while it is being deleted.
 pub const LEAVING: &str = "ADE is deleting this session";
-/// The answer to work that was only for a session that waits for a limit.
+/// The answer to work that was only for a session that waits for a limit, or that is not settled.
 pub const GONE: &str = "this session does not wait for that limit any more";
 
 /// Nothing of these sessions changes for as long as this lives.
@@ -1313,6 +1316,10 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &mut [Append]) -> Res
                 if job.gone {
                     continue;
                 }
+            }
+            if job.work.only_open && entry.session.settled {
+                job.gone = true;
+                continue;
             }
             let before = Before::of(entry);
             if let Some(agent_session) = &job.work.agent_session {

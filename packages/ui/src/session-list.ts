@@ -20,6 +20,10 @@ const ICONS: Record<Session["status"], IconName> = { needs_you: "alert", running
 /** It waits for the user, or its schedule ended the run because of that. */
 export const needsUser = ({ status, schedule }: Session): boolean => status === "needs_you" || (status === "done" && schedule?.waits === true);
 
+/** Only when nothing goes on, and nothing waits for the agent. `ended`: its turn is over, and a value or a command may still be open. */
+export const canSettle = ({ settled, live, status, waiting }: Session, hasMessages: boolean, ended: boolean): boolean =>
+  settled || (live && !hasMessages && (status === "done" || ((waiting === "value" || waiting === "command" || waiting === "proposal") && ended)));
+
 export function statusOf({ status, waiting, statusAt, schedule }: Session, now: number): { words: string; icon: IconName } {
   if (status === "done" && schedule?.waits) return { words: `Needs you ${age(statusAt, now)}`.trim(), icon: ICONS.needs_you };
   const icon = status === "needs_you" && waiting === "value" ? "key" : ICONS[status];

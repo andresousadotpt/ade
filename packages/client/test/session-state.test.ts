@@ -125,6 +125,24 @@ describe("folding events into rows", () => {
     expect([1, 2, 3, 4].map((i) => state.row(i) !== undefined)).toEqual([true, true, true, false]);
   });
 
+  it("knows the approval that waits the longest, and never forgets one", () => {
+    const { state } = empty();
+    const ask = { kind: "ask", title: "Run a command", detail: "ls", detailBytes: 2, options: [] } as const;
+    let seq = 0;
+    const add = (event: object) => state.apply({ seq: ++seq, ts: 0, ...event } as AdeEvent);
+    expect(state.ask).toBeUndefined();
+    for (const rowId of ["a", "b"]) add({ rowId, ...ask });
+    for (let i = 0; i < 3_000; i++) add({ kind: "notice", rowId: `n${i}`, level: "info", text: "x" });
+    state.trim(100, 2_900);
+    expect(state.ask?.id).toBe("a");
+    // What is saved has both, although they are far above its end.
+    expect(state.tail(10).open?.map(({ id }) => id)).toEqual(["a", "b"]);
+    add({ kind: "ask_end", rowId: "a", answer: "y" });
+    expect(state.ask?.id).toBe("b");
+    add({ kind: "ask_end", rowId: "b", answer: null });
+    expect(state.ask).toBeUndefined();
+  });
+
   it("knows the app of a tool, how long it took, and what waits for an answer", () => {
     const { state } = empty();
     const app = { account: "a-1", name: "Linear", tool: "get_issue" };

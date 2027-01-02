@@ -77,7 +77,7 @@ const RowView = memo(function RowView({ view, index, fold, bare, result }: { vie
         : row.type === "plan" ? <section className="plan-box" aria-label="Plan"><h2>Plan</h2><PlanList entries={row.entries} /></section>
         : row.type === "tool" ? <Tool sessionId={view.id} row={row} />
         // The key keeps a click for one approval from ever reaching another.
-        : row.type === "ask" ? <Ask key={row.id} sessionId={view.id} row={row} />
+        : row.type === "ask" ? entry.phone && row.state === "open" ? <Waits since={row.ts} words="Waiting for you" /> : <Ask key={row.id} sessionId={view.id} row={row} />
         : row.type === "question" ? <Asked row={row} />
         : row.type === "secret" ? <SecretLine row={row} />
         : row.type === "proposal" ? <ProposalLine row={row} />
@@ -166,12 +166,9 @@ function ViewerPlace() {
 
 /** A question in the chat. The card above the composer is where it is answered. */
 function Asked({ row }: { row: QuestionRow }) {
-  const since = useSyncExternalStore(subscribeNow, () => (row.state === "open" ? age(row.ts, getNow()) : ""));
   const folded = useSyncExternalStore(list.subscribe, () => list.getRange().folds.isKept(row.index));
   if (folded && row.state !== "open") return <Chosen row={row} />;
-  if (row.state === "open") {
-    return <div className="waiting"><Icon name="alert" /><span>Waiting for your answer</span><span className="since">{since}</span></div>;
-  }
+  if (row.state === "open") return <Waits since={row.ts} words="Waiting for your answer" />;
   return (
     <div className="asked" data-state={row.state}>
       <p>{row.message && showHidden(row.message).text}</p>
@@ -187,6 +184,12 @@ function Asked({ row }: { row: QuestionRow }) {
       ) : <p className="since">{row.state === "declined" ? "You let the agent decide" : "The question was cancelled"}</p>}
     </div>
   );
+}
+
+/** The card for it is above the composer. */
+function Waits({ since, words }: { since: number; words: string }) {
+  const time = useSyncExternalStore(subscribeNow, () => age(since, getNow()));
+  return <div className="waiting"><Icon name="alert" /><span>{words}</span><span className="since">{time}</span></div>;
 }
 
 type NoticeRow = Extract<Row, { type: "notice" }>;

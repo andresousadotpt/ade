@@ -2,7 +2,8 @@ import type { Image } from "@ade/client";
 import { describe, expect, it } from "vitest";
 import { imagesIn, refusal } from "../src/image-files.ts";
 import { filePath } from "../src/file-path.ts";
-import { aloneSize, groupHeight, pairLabels, smallHeight, tileFit } from "../src/image-layout.ts";
+import { aloneSize, groupHeight, pairLabels, pairShape, smallHeight, tileFit } from "../src/image-layout.ts";
+import { setMetrics } from "../src/metrics.ts";
 import { stepWords } from "../src/plan-words.ts";
 import { fileName, fitted, keepIn, zoomAt } from "../src/zoom.ts";
 
@@ -23,6 +24,17 @@ describe("images in the chat", () => {
     expect(groupHeight(some(4), 672)).toBeCloseTo(424);
     expect(groupHeight(some(40), 670)).toBe(groupHeight(some(6), 670));
     expect([smallHeight(1, 672), smallHeight(6, 672), smallHeight(7, 672)]).toEqual([104, 104, 208]);
+  });
+
+  it("shows before and after in their own shape on a phone", () => {
+    const pair = [image(400, 600, "before.png"), image(400, 900, "after.png")];
+    expect([pairShape(pair), pairShape([image(390, 844)]), pairShape([image(1_600, 400)]), pairShape([])]).toEqual([1.5, 1.8, 0.6, 1]);
+    const desktop = groupHeight(pair, 360);
+    setMetrics({ apart: true, scale: 2 });
+    expect([groupHeight(pair, 312), groupHeight(pair, 2_000)]).toEqual([150 * 1.5 + 48, 194 * 1.5 + 48]);
+    // Two other images are as they were.
+    expect(groupHeight([image(400, 600), image(400, 900)], 360)).toBe(desktop);
+    setMetrics({ apart: false, scale: 1 });
   });
 
   it("shows a phone whole and calls a pair before and after", () => {

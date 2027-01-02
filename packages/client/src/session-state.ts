@@ -19,7 +19,7 @@ function finished(row: Row): boolean {
   }
 }
 
-/** A card above the composer waits for the user because of this row. An approval is answered in the chat. */
+/** A card above the composer waits for the user because of this row. An approval is no such row: the desktop shows it in the chat. */
 function needsCard(row: Row): row is CardRow {
   return row.type === "question" ? row.state === "open" : (row.type === "secret" || row.type === "command" || row.type === "proposal") && row.state === "waiting";
 }
@@ -30,6 +30,7 @@ export type QuestionRow = Extract<Row, { type: "question" }>;
 export type SecretRow = Extract<Row, { type: "secret" }>;
 export type CommandRow = Extract<Row, { type: "command" }>;
 export type ProposalRow = Extract<Row, { type: "proposal" }>;
+export type AskRow = Extract<Row, { type: "ask" }>;
 export type CardRow = QuestionRow | SecretRow | CommandRow | ProposalRow;
 export type ApplyResult = "applied" | "ignored" | "gap";
 
@@ -57,6 +58,8 @@ export class SessionState {
   plan: PlanEntry[] | null = null;
   /** Indexes of the rows that have a card. They are never forgotten. */
   readonly #cards = new Set<number>();
+  /** The same for approvals that are open. */
+  readonly #asks = new Set<number>();
 
   #rows = new Map<number, Row>();
   #indexById = new Map<string, number>();
@@ -84,6 +87,12 @@ export class SessionState {
   get card(): CardRow | undefined {
     if (this.#cards.size === 0) return undefined;
     return this.#rows.get(Math.min(...this.#cards)) as CardRow;
+  }
+
+  /** The oldest approval that is open. */
+  get ask(): AskRow | undefined {
+    if (this.#asks.size === 0) return undefined;
+    return this.#rows.get(Math.min(...this.#asks)) as AskRow;
   }
 
   apply(event: AdeEvent): ApplyResult {
@@ -205,6 +214,8 @@ export class SessionState {
     this.dirtyRows.add(row.index);
     if (needsCard(row)) this.#cards.add(row.index);
     else this.#cards.delete(row.index);
+    if (row.type === "ask" && row.state === "open") this.#asks.add(row.index);
+    else this.#asks.delete(row.index);
   }
 
   #drop(index: number): void {
@@ -212,6 +223,7 @@ export class SessionState {
     if (!row) return;
     this.#rows.delete(index);
     this.#cards.delete(index);
+    this.#asks.delete(index);
     this.#indexById.delete(row.id);
   }
 
@@ -271,7 +283,7 @@ export class SessionState {
     if (this.#rows.size <= maxRows) return;
     const pages = new Map<number, number[]>();
     for (const index of this.#rows.keys()) {
-      if (index >= this.rowCount - TAIL_ROWS || this.#cards.has(index)) continue;
+      if (index >= this.rowCount - TAIL_ROWS || this.#cards.has(index) || this.#asks.has(index)) continue;
       const page = Math.floor(index / PAGE_SIZE);
       const list = pages.get(page);
       if (list) list.push(index);
@@ -295,7 +307,7 @@ export class SessionState {
     }
     rows.reverse();
     const first = rows[0]?.index ?? 0;
-    const open = [...this.#cards].filter((index) => index < first).map((index) => this.#rows.get(index)!);
+    const open = [...this.#cards, ...this.#asks].filter((index) => index < first).map((index) => this.#rows.get(index)!);
     return { rows, seq: this.lastSeq, rowCount: this.rowCount, plan: this.plan, ...(open.length > 0 ? { open } : {}) };
   }
 

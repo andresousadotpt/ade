@@ -1,6 +1,5 @@
 import type { Session } from "@ade/client";
-import { agentName } from "./app.ts";
-import { useServers } from "./core.ts";
+import { agentName, useServers } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { Menu } from "./menu.tsx";

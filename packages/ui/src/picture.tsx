@@ -1,7 +1,8 @@
 import type { Image } from "@ade/client";
 import { memo, useCallback, useEffect, useSyncExternalStore } from "react";
+import { entry } from "./core.ts";
 import { showHidden } from "./hidden-characters.ts";
-import { aloneSize, columns, MOST_TILES, pairLabels, SMALL, tileFit } from "./image-layout.ts";
+import { aloneSize, columns, MOST_TILES, PAIR, pairLabels, pairShape, SMALL, tileFit } from "./image-layout.ts";
 import { pictureOf, retryPicture, subscribePictures, usePictureOf, type Shape } from "./pictures.ts";
 import { openViewer } from "./viewer-store.ts";
 
@@ -50,6 +51,20 @@ export const ImageGroup = memo(function ImageGroup({ sessionId, row, images }: P
   }
   const across = columns(images.length);
   const labels = pairLabels(images);
+  if (labels && entry.phone) {
+    const width = (PAIR.room - PAIR.gap) / 2;
+    const shape = pairShape(images);
+    return (
+      <div className="pair">
+        {images.map((image, nth) => (
+          <figure key={nth}>
+            <figcaption>{labels[nth]}</figcaption>
+            <Tile sessionId={sessionId} row={row} image={image} nth={nth} shape={{ width, height: width * shape, cut: true }} style={{ aspectRatio: `1 / ${shape}` }} />
+          </figure>
+        ))}
+      </div>
+    );
+  }
   return (
     <div className="tiles" data-across={across}>
       {images.slice(0, MOST_TILES).map((image, nth) => {

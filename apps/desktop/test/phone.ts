@@ -97,6 +97,15 @@ const step = (page: Page) => page.locator(id("phone")).getAttribute("data-step")
 const freshness = async (page: Page) => (await page.locator(id("freshness")).textContent({ timeout: 100 }).catch(() => "")) ?? "";
 const connected = (page: Page) => page.waitForFunction(() => window.__adeBench?.stats().connected, null, { timeout: 15_000 });
 const option = (page: Page, name: string) => page.locator(`.card[data-state="open"] [data-option-id="${name}"]`);
+/** The card above the composer. One shows at a time. */
+const CARD = ".chat > .card";
+/** Opens what is behind … in the header of a session, and touches one of it. */
+async function inMenu(page: Page, what: string): Promise<void> {
+  await tap(page, id("more"));
+  await tap(page, id(what));
+}
+/** Nothing runs in the session any more. */
+const turnEnds = (page: Page, label: string, ms?: number) => until(label, async () => (await page.locator(id("stop")).count()) === 0 && (await page.locator(CARD).count()) === 0, ms);
 /** Touches an answer once touches count. */
 async function pick(button: Locator): Promise<void> {
   await until("the approval stands still", async () => (await button.getAttribute("aria-disabled")) === null && (await button.isEnabled()));
@@ -226,14 +235,13 @@ async function toEnd(page: Page): Promise<void> {
   await until("the chat is at its end", async () => (await fromEnd(page)) < 2);
 }
 
-async function scrolling(main: PhoneWindow, rate: number, card: (rowId: string) => void): Promise<void> {
+async function scrolling(main: PhoneWindow, rate: number, card: (rowId: string) => void, end: (rowId: string) => void): Promise<void> {
   const { page } = main;
   const speed = rate === 1 ? "" : `, ${rate} times slower`;
   // A new page knows no heights, so the list has corrections to make.
   await page.reload();
   await connected(page);
-  await page.locator(".card").last().waitFor();
-  // A new card at the end of the chat pushes the rows up, as it should. So it must be there before the watching starts.
+  await page.locator(id("row")).last().waitFor();
   await toEnd(page);
   await slower(page, rate);
   const stop = await watch(page);
@@ -248,18 +256,23 @@ async function scrolling(main: PhoneWindow, rate: number, card: (rowId: string) 
   // A finger that rests on the end of the chat, when a new card arrives
   await toEnd(page);
   const devtools = fingers.get(page)!;
-  const before = await page.evaluate(() => document.querySelector(".sizer")!.clientHeight);
+  const before = await page.locator(id("transcript")).evaluate((t) => t.clientHeight);
   const stopHeld = await watch(page);
   // Beside the cards, because lifting the finger from a button would answer.
   await devtools.send("Input.dispatchTouchEvent", { type: "touchStart", touchPoints: [{ x: 6, y: 300 }] });
   await sleep(50);
-  card(`held-${rate}-${cards++}`);
-  await until("the card is in the page", async () => (await page.evaluate(() => document.querySelector(".sizer")!.clientHeight)) > before + 100);
+  const rowId = `held-${rate}-${cards++}`;
+  card(rowId);
+  // It takes its place from the chat.
+  await until("the card is in the page", async () => (await page.locator(CARD).count()) === 1 && (await page.locator(id("transcript")).evaluate((t) => t.clientHeight)) < before - 100);
   await sleep(300);
   const held = await stopHeld();
   check(`a new card doesn't move what is under the finger${speed}`, held.frames > 10 && held.wrong === 0 && held.early + held.late === 0, held);
   await devtools.send("Input.dispatchTouchEvent", { type: "touchEnd", touchPoints: [] });
   await until(`the chat follows once the finger is gone${speed}`, async () => (await fromEnd(page)) < 2);
+  end(rowId);
+  await until("the card goes", async () => (await page.locator(CARD).count()) === 0);
+  await until(`and the chat is still at its end${speed}`, async () => (await fromEnd(page)) < 2);
   await slower(page, 1);
 }
 let cards = 0;
@@ -304,18 +317,18 @@ async function foldable(main: PhoneWindow, server: FakeServer, rate: number): Pr
   const answers = () => server.received.filter((m) => m.type === "answer").length;
   await main.size(...FOLDED);
   // This text needs the scroll bar of its box on the small screen only.
-  const command = `printf ${"word ".repeat(160)}`;
+  const command = `printf ${"word ".repeat(100)}`;
   server.texts.set(`fold-${rate}`, command);
   server.add("s1", { kind: "ask", rowId: `fold-${rate}`, title: "Run this command?", detail: command, detailBytes: command.length, options: OPTIONS });
   await page.fill(id("composer"), "half a thought");
   await toEnd(page);
-  await page.locator(".card", { hasText: "printf" }).last().waitFor();
+  await page.locator(CARD, { hasText: "printf" }).waitFor();
   await sleep(600);
   const [hellos, answered] = [server.received.filter((m) => m.type === "hello").length, answers()];
   await slower(page, rate);
 
   const rowId = `stream-${rate}`;
-  const notes = () => page.locator(".card", { hasText: "printf" }).last().locator(id("ask-size")).count();
+  const notes = () => page.locator(CARD).locator(id("ask-size")).count();
   check(`folded, a long command says that the box has more${speed}`, (await notes()) === 1);
   for (const [name, to, note] of [["unfolding", UNFOLDED, 0], ["folding", FOLDED, 1]] as const) {
     const end = await folding(main, to);
@@ -352,12 +365,15 @@ async function foldable(main: PhoneWindow, server: FakeServer, rate: number): Pr
   const { gaps, duplicates, maxRowsInDom } = await page.evaluate(() => window.__adeBench.stats());
   check(`nothing was lost or repeated${speed}`, gaps === 0 && duplicates === 0 && maxRowsInDom <= 150, { gaps, duplicates, maxRowsInDom });
   await page.fill(id("composer"), "");
+  server.add("s1", { kind: "ask_end", rowId: `fold-${rate}`, answer: null });
   await main.size(ANDROID.width, ANDROID.height);
 }
 
 /** Open and sideways: one column, with lines that are short enough to read. */
-async function wide(main: PhoneWindow): Promise<void> {
+async function wide(main: PhoneWindow, server: FakeServer): Promise<void> {
   const { page } = main;
+  server.add("s1", { kind: "ask", rowId: "wide", title: "Run this command?", detail: "git status", detailBytes: 10, options: OPTIONS });
+  await page.locator(CARD).waitFor();
   await toEnd(page);
   for (const [name, [width, height]] of [["unfolded", UNFOLDED], ["sideways", SIDEWAYS]] as const) {
     await main.size(width, height);
@@ -371,12 +387,18 @@ async function wide(main: PhoneWindow): Promise<void> {
     check(`${name}, everything fits`, await fits(page));
     await shot(page, `${name}-chat`);
   }
-  check("sideways, there is room for the chat", (await page.locator(id("transcript")).evaluate((t) => t.clientHeight)) > 200);
+  const room = () => page.locator(id("transcript")).evaluate((t) => t.clientHeight);
+  check("sideways, some of the chat stays above the card", (await room()) >= 60, await room());
   await main.size(915, 200);
   await tap(page, id("composer"));
   await sleep(500);
   const place = await page.evaluate(() => ({ send: document.querySelector('.composer-bar')!.getBoundingClientRect().bottom, chat: document.querySelector('[data-testid="transcript"]')!.clientHeight }));
   check("sideways with the keyboard, the composer and some of the chat are in view", place.send <= 200 && place.chat >= 60, place);
+  check("and no card that nobody could read", !(await page.locator(CARD).isVisible()));
+  await main.size(...SIDEWAYS);
+  await until("it is back after the keyboard", () => page.locator(CARD).isVisible());
+  server.add("s1", { kind: "ask_end", rowId: "wide", answer: null });
+  await until("sideways without a card, there is room for the chat", async () => (await room()) > 200);
   await page.evaluate(() => (document.activeElement as HTMLElement).blur());
   await main.size(ANDROID.width, ANDROID.height);
   await sleep(300);
@@ -395,6 +417,7 @@ async function page(): Promise<void> {
   }
   const long = `pnpm db:migrate --url=${"x".repeat(300)}\n${"echo step\n".repeat(40)}rm -rf build\u202E`;
   const ask = (rowId: string, detail: string) => server.add("s1", { kind: "ask", rowId, title: "Run this command?", detail: detail.slice(0, 200), detailBytes: Buffer.byteLength(detail), options: OPTIONS });
+  const end = (rowId: string) => server.add("s1", { kind: "ask_end", rowId, answer: null });
   server.add("s2", { kind: "user", rowId: "u1", text: "Another session" });
   server.texts.set("a1", long);
   ask("a1", long);
@@ -457,6 +480,23 @@ async function page(): Promise<void> {
     await until("and goes away", async () => (await page.locator(id("offer")).count()) === 0);
     check("everything in the list is large enough to touch", (await small(page, 48)).length === 0, await small(page, 48));
 
+    // Looking for one
+    await tap(page, id("search-open"));
+    await page.keyboard.type("no such session");
+    await until("a search without a result says so", async () => (await page.locator(id("nothing-found")).count()) === 1 && (await page.locator(".session").count()) === 0);
+    check("its buttons are large enough to touch", (await small(page, 44)).length === 0 && (await fits(page)), await small(page, 44));
+    await tap(page, id("search-close"));
+    await until("ending it shows all of them", async () => (await page.locator(".session").count()) === 2);
+    await tap(page, id("filter"));
+    await page.locator(id("filter-choice")).first().waitFor();
+    check("the filter is large enough to touch", (await small(page, 48, ".popover")).length === 0 && (await fits(page)), await small(page, 48, ".popover"));
+    await shot(page, "filter");
+    await tap(page, `${id("filter-choice")}[data-kind="state"][data-value="working"]`);
+    await until("a filter limits the list, and a line says to what", async () => (await page.locator(".session").count()) === 0 && (await page.locator(".filter-line").textContent())!.startsWith("Only "));
+    await shot(page, "filtered");
+    await tap(page, id("filter-clear"));
+    await until("and it can be taken away", async () => (await page.locator(".session").count()) === 2 && (await page.locator(".filter-line").count()) === 0);
+
     // Approving
     await tap(page, id("session-s1"));
     await page.locator('[data-testid="ask-size"][data-complete]').waitFor();
@@ -469,24 +509,30 @@ async function page(): Promise<void> {
     await until("the approval is in view", async () => (await option(page, "no").boundingBox())!.y < 915);
     await until("the buttons can be used", async () => (await option(page, "no").getAttribute("aria-disabled")) === null);
     await shot(page, "approval-long");
+    // One at a time, and the one that waits the longest comes first. Another one takes its place.
+    ask("a2", "git push");
+    await until("the chat says that another one waits", async () => (await page.locator(".row .waiting").count()) === 2);
+    check("but its card waits for the first one", (await page.locator(".card").count()) === 1 && !(await page.locator(CARD).textContent())!.includes("git push"));
     await page.evaluate(() => {
       const observer = new MutationObserver(() => {
-        const button = [...document.querySelectorAll(".card")].find((c) => c.textContent!.includes("git push"))?.querySelector<HTMLElement>('[data-option-id="yes"]');
+        const card = document.querySelector(".chat > .card");
+        const button = card?.textContent!.includes("git push") ? card.querySelector<HTMLElement>('[data-option-id="yes"]') : undefined;
         if (!button) return;
         observer.disconnect();
         requestAnimationFrame(() => { button.click(); (window as any).clicked = true; });
       });
-      observer.observe(document.body, { subtree: true, childList: true });
+      observer.observe(document.body, { subtree: true, childList: true, characterData: true });
     });
-    ask("a2", "git push");
+    await pick(option(page, "no"));
     await page.waitForFunction(() => (window as any).clicked);
     await sleep(100);
-    check("a touch right after it appears does not count", !server.received.some((m) => m.type === "answer"));
-    await pick(page.locator(".card", { hasText: "git push" }).locator('[data-option-id="yes"]'));
-    await until("the answer reaches the server", async () => server.received.some((m) => m.type === "answer" && m.rowId === "a2" && m.optionId === "yes"));
-    await until("the card says so", async () => (await page.locator('.card[data-state="answered"]').count()) === 1);
+    const given = () => server.received.filter((m) => m.type === "answer").map((m) => `${m.rowId} ${m.optionId}`).join();
+    check("a touch right after it appears does not count", given() === "a1 no", given());
+    await pick(option(page, "yes"));
+    await until("the answer reaches the server", async () => given() === "a1 no,a2 yes");
+    await until("the cards say so", async () => (await page.locator('.row .card[data-state="answered"]').count()) === 2 && (await page.locator(CARD).count()) === 0);
     await sleep(300);
-    check("the chat still follows its end after the card got shorter", (await fromEnd(page)) < 2, await fromEnd(page));
+    check("the chat still follows its end after the card is gone", (await fromEnd(page)) < 2, await fromEnd(page));
 
     // Writing, with the keyboard
     await tap(page, id("composer"));
@@ -511,20 +557,46 @@ async function page(): Promise<void> {
     await tap(page, id("stop"));
     await until("Stop reaches the server", async () => server.received.some((m) => m.type === "stop"));
 
-    // Stopping ended the old approval, so here is a new one.
+    // What to do instead. The agent reads it at the next step, so it is told no right after that.
+    server.about.set("s1", { ...server.about.get("s1"), steers: true, status: "needs_you" });
+    server.tell("s1", { steers: true, status: "needs_you", waiting: "approval" });
     ask("a3", "pnpm db:migrate");
+    await page.locator(CARD, { hasText: "pnpm db:migrate" }).waitFor();
+    const placeholder = () => page.locator(id("composer")).getAttribute("placeholder");
+    await until("the field says what it is for", async () => (await placeholder()) === "Tell it what to do instead");
+    await shot(page, "approval-short");
+    await tap(page, id("composer"));
+    await page.keyboard.type("Only show what it would do");
+    await until("and what sending does", async () => (await page.locator(id("instead")).textContent()) === "Rejects it, and sends this");
+    await shot(page, "instead");
+    await tap(page, id("send"));
+    await until("it refuses this one", async () => given() === "a1 no,a2 yes,a3 no");
+    const [sentText, sentNo] = [server.received.findIndex((m) => m.type === "prompt" && m.text === "Only show what it would do"), server.received.findIndex((m) => m.type === "answer" && m.rowId === "a3")];
+    check("and the text is there before the no", sentText >= 0 && sentText < sentNo, [sentText, sentNo]);
+    await until("the field is for messages again", async () => (await page.inputValue(id("composer"))) === "" && (await placeholder()) !== "Tell it what to do instead");
+
+    // Words that were begun before an approval came refuse nothing.
+    await page.keyboard.type("One more thing");
+    ask("a5", "git fetch");
+    await page.locator(CARD, { hasText: "git fetch" }).waitFor();
+    check("words from before are a message", (await page.locator(id("instead")).count()) === 0);
+    await tap(page, id("send"));
+    await until("they are sent", async () => server.received.some((m) => m.type === "prompt" && m.text === "One more thing"));
+    check("and the approval still waits", given() === "a1 no,a2 yes,a3 no" && (await page.locator(CARD).count()) === 1, given());
+    end("a5");
+    await page.evaluate(() => (document.activeElement as HTMLElement).blur());
+    await until("no card is left", async () => (await page.locator(CARD).count()) === 0);
 
     // Scrolling with a finger
-    await page.locator(".card", { hasText: "pnpm db:migrate" }).last().locator('[data-option-id="yes"]:not([disabled])').waitFor();
     const at = process.argv.indexOf("--times");
     const times = at > 0 ? Number(process.argv[at + 1]) : 1;
     for (let n = 0; n < times; n++) {
-      for (const rate of at > 0 ? [1, 4, 6] : [1, 4]) await scrolling(main, rate, (rowId) => ask(rowId, "git status"));
+      for (const rate of at > 0 ? [1, 4, 6] : [1, 4]) await scrolling(main, rate, (rowId) => ask(rowId, "git status"), end);
     }
     for (const rate of [1, 4]) await foldable(main, server, rate);
-    await wide(main);
+    await wide(main, server);
     ask("a4", "git status");
-    check("none of that answered an approval", server.received.filter((m) => m.type === "answer").length === 1);
+    check("none of that answered an approval", given() === "a1 no,a2 yes,a3 no", given());
     for (let i = 0; i < 4; i++) await main.fling(600);
     await sleep(500);
     const rested = await page.evaluate(() => ({ shift: document.querySelector<HTMLElement>(".rows")!.style.transform, rows: window.__adeBench.stats().maxRowsInDom }));
@@ -583,13 +655,13 @@ async function page(): Promise<void> {
     // An answer into the void
     door.wire.silent = true;
     await pick(option(page, "yes").last());
-    await until("the answer is on its way", async () => (await page.locator(".card", { hasText: "Sending" }).count()) === 1);
+    await until("the answer is on its way", async () => (await page.locator(CARD, { hasText: "Sending" }).count()) === 1);
     await until("a lost answer is noticed within 6 seconds", async () => (await freshness(page)) !== "", 6_500);
     door.wire.cut();
     door.wire.silent = false;
     await connected(page);
     await until("the approval can be answered again", async () => option(page, "yes").last().isEnabled());
-    check("the lost answer was not sent later", server.received.filter((m) => m.type === "answer").length === 1);
+    check("the lost answer was not sent later", given() === "a1 no,a2 yes,a3 no", given());
 
     // Starting again
     await page.evaluate(() => history.back());
@@ -731,6 +803,8 @@ async function chat(): Promise<void> {
     await until("images are shown on the phone", async () => (await page.locator(`${id("image")} img[src^="blob:"]`).count()) === 2);
     check("the card has the changes, and a button for them", (await page.locator(id("result")).count()) === 1 && (await page.locator(id("see-changes")).count()) === 1);
     check("everything fits", await fits(page));
+    const pair = await page.locator(".pair figure").evaluateAll((all) => all.map((one) => ({ words: one.querySelector("figcaption")!.textContent, ...one.querySelector(".tile")!.getBoundingClientRect().toJSON() })));
+    check("before and after stand side by side, in the shape of a phone", pair.map(({ words }) => words).join() === "Before,After" && pair[0].top === pair[1].top && pair[0].height > pair[0].width * 1.7 && pair[0].width > 170, pair);
     await shot(page, "4-phone-image");
     await tap(page, tiles.last());
     const viewer = page.locator(id("viewer"));
@@ -985,7 +1059,7 @@ async function more(): Promise<void> {
     await until("the phone keeps the chat", async () => (await saved(page)).includes("The page is there."));
     door.far.set("h1", "silent");
     other.drop();
-    await until("without the other server, its session says so", async () => (await page.locator(".chat > header").textContent())!.includes("Reconnecting"));
+    await until("without the other server, its session says so", async () => (await page.locator(".chat > header").textContent())!.includes("reconnecting"));
     await page.reload();
     await until("an app that opens then says it too", async () => (await text("freshness")).includes("hetzner-1 is offline"), 30_000);
     await until("its chat can still be read", async () => (await text("chat")).includes("The page is there."));
@@ -1026,10 +1100,12 @@ async function more(): Promise<void> {
 
     // Changes
     await tap(page, id("session-s1"));
-    await page.locator(id("see-all-changes")).waitFor();
-    check("the header has the counts", (await text("see-all-changes")).includes("+9"));
-    check("its button is large enough", (await small(page, 44, ".chat > header")).length === 0, await small(page, 44, ".chat > header"));
+    await page.locator(id("more")).waitFor();
+    check("after changed files, the field asks for more", (await page.locator(id("composer")).getAttribute("placeholder")) === "Ask for changes");
     await page.fill(id("composer"), "Not sent yet");
+    await tap(page, id("more"));
+    check("the menu has the counts", (await text("see-all-changes")).includes("+9"));
+    check("its buttons are large enough", (await small(page, 48, ".popover")).length === 0 && (await small(page, 44, ".chat > header")).length === 0, await small(page, 48, ".popover"));
     await shot(page, "23-phone-chat-header");
     await tap(page, id("see-all-changes"));
     await until("the changes open at the first file", async () => (await text("file-list")).includes("File 1 of 3"));
@@ -1055,11 +1131,27 @@ async function more(): Promise<void> {
     await main.size(ANDROID.width, ANDROID.height);
     await page.evaluate(() => history.back());
     await until("back leads to the chat", async () => (await page.locator(id("changes")).count()) === 0 && (await page.inputValue(id("composer"))) === "Not sent yet");
-    await tap(page, id("see-all-changes"));
+    await inMenu(page, "see-all-changes");
     await until("it remembers the file", async () => (await text("file-list")).includes("File 3 of 3"));
     await tap(page, id("changes-back"));
     await page.fill(id("composer"), "");
+
+    // Settling one
+    await inMenu(page, "settle");
+    await until("a phone can settle a session", async () => home.about.get("s1")?.settled === true);
     await tap(page, id("back"));
+    await page.locator(id("group-settled")).waitFor();
+    check("what is settled is folded away", (await page.locator(id("session-s1")).count()) === 0);
+    await tap(page, id("search-open"));
+    await page.keyboard.type("card tries");
+    await until("and a search finds it", async () => (await page.locator(".session").count()) === 1 && (await page.locator(id("session-s1")).count()) === 1);
+    await shot(page, "24-phone-search");
+    await tap(page, id("session-s1"));
+    await inMenu(page, "settle");
+    await until("it can be taken out again", async () => home.about.get("s1")?.settled === false);
+    await tap(page, id("back"));
+    await until("the search is still there", async () => (await page.inputValue(id("search-sessions"))) === "card tries");
+    await tap(page, id("search-close"));
 
     // A new session
     const setup = { id: "0123456789abcdef", by: "m", at: 1, name: "Nightly check", server: null, project: { name: "storefront", path: "/srv/storefront", machine: "m", roots: [], inside: "" }, agent: { id: "claude", name: "Claude Code" }, options: { model: "small" }, model: "Small", worktree: true, permission: "edits" as const, text: "Look at what CI found", apps: [{ id: "a", app: "GitHub", account: "work", place: "p" }], variables: ["DATABASE_URL"] };
@@ -1162,7 +1254,7 @@ async function more(): Promise<void> {
     await shot(page, "30-phone-no-connection");
     await tap(page, id("session-s1"));
     await until("a saved chat can be read", async () => (await text("chat")).includes("five times in ten minutes"));
-    await tap(page, id("see-all-changes"));
+    await inMenu(page, "see-all-changes");
     await until("changes say that they can't load", async () => (await text("changes")).includes("could not be loaded"), 30_000);
     await tap(page, id("changes-back"));
     door.wire.reachable = true;
@@ -1281,7 +1373,18 @@ async function server(): Promise<void> {
     await shot(page, "approval");
     await pick(first);
     await until("the agent goes on after the answer", async () => (await page.locator('.card[data-state="answered"]').count()) === 1);
-    await until("the turn ends", async () => (await page.locator(".chat > header .status").textContent()) === "Done");
+    await turnEnds(page, "the turn ends");
+    // What to do instead
+    await page.fill(id("composer"), "ask");
+    await tap(page, id("send"));
+    await page.locator(CARD).waitFor();
+    await page.fill(id("composer"), "hello");
+    await page.locator(id("instead")).waitFor();
+    await tap(page, id("send"));
+    await until("the agent reads the text, and then hears the no", async () => /Read: hello\s*Answer: reject/.test((await page.locator(".row.text").last().textContent()) ?? ""));
+    const asks = ((await ask("GET", `/sessions/${session.id}/rows?limit=200`)) as { rows: Row[] }).rows.filter((row) => row.type === "ask").map((row) => row.type === "ask" && row.answer);
+    check("the first one was allowed, and the second one refused", asks.join() === "allow-once,reject", asks);
+    await turnEnds(page, "the turn ends after that");
     // A question
     await page.fill(id("composer"), "question-one");
     await tap(page, id("send"));
@@ -1296,12 +1399,21 @@ async function server(): Promise<void> {
     await page.locator(`${id("question-submit")}:not([aria-disabled])`).waitFor();
     await tap(page, id("question-submit"));
     await until("the answer reaches the agent", async () => ((await page.locator(".row.text").last().textContent()) ?? "").includes('"question_0":"Replace it"'));
-    await until("the turn ends after the answer", async () => (await page.locator(".chat > header .status").textContent()) === "Done");
+    await turnEnds(page, "the turn ends after the answer");
+    await page.fill(id("composer"), "question-one");
+    await tap(page, id("send"));
+    await page.locator(id("question")).waitFor();
+    check("the field takes an own answer", (await page.locator(id("composer")).getAttribute("placeholder")) === "Or type your own answer");
+    await page.fill(id("composer"), "Ask the team first");
+    await tap(page, id("send"));
+    await until("an own answer reaches the agent", async () => ((await page.locator(".row.text").last().textContent()) ?? "").includes('"question_0_custom":"Ask the team first"'));
+    check("and the field is empty", (await page.inputValue(id("composer"))) === "");
+    await turnEnds(page, "the turn ends after the own answer");
     await page.fill(id("composer"), "hello");
     await tap(page, id("send"));
     await until("the agent answers the phone's message", async () => ((await page.locator(".row.text").last().textContent()) ?? "").includes("Olá, 日本 👋"));
     // Until then the buttons can move, and a touch would miss.
-    await until("this turn ends, too", async () => (await page.locator(".chat > header .status").textContent()) === "Done");
+    await turnEnds(page, "this turn ends, too");
 
     // Drops, while an agent writes
     await page.fill(id("composer"), "slow");
@@ -1314,14 +1426,14 @@ async function server(): Promise<void> {
     }
     await connected(page);
     await tap(page, id("stop")).catch(() => {});
-    await until("the turn ends after the drops", async () => (await page.locator(".chat > header .status").textContent()) === "Done", 30_000);
+    await turnEnds(page, "the turn ends after the drops", 30_000);
     await sleep(500);
     const stats = await page.evaluate(() => window.__adeBench.stats());
     check("100 drops lose and repeat nothing", stats.gaps === 0 && stats.duplicates === 0 && stats.reconnects > 20, stats);
     const { rows } = (await ask("GET", `/sessions/${session.id}/rows?limit=200`)) as { rows: Row[] };
     const drawn = await page.evaluate(() => [...document.querySelectorAll<HTMLElement>(".row.user")].map((r) => r.textContent));
     const sent = rows.filter((r) => r.type === "user").map((r) => (r as { text: string }).text);
-    check("the server has every message once", sent.join() === "ask,question-one,hello,slow", sent);
+    check("the server has every message once", sent.join() === "ask,ask,hello,question-one,question-one,hello,slow", sent);
     // The list only draws rows near the screen, so the first ones can be missing here.
     check("the page shows the same at the end", drawn.length > 1 && drawn.join() === sent.slice(-drawn.length).join(), drawn);
 
@@ -1334,7 +1446,8 @@ async function server(): Promise<void> {
     await page.locator(`${id("new-session-start")}:not([disabled])`).waitFor();
     await tap(page, id("new-session-start"));
     await until("the agent works in a copy of its own", async () => ((await page.locator(".row.text").last().textContent({ timeout: 200 }).catch(() => "")) ?? "").includes("The file is written."));
-    await tap(page, id("see-all-changes"));
+    await until("the session has changes", async () => (await page.locator(id("more")).count()) === 1 && (await page.locator(id("stop")).count()) === 0);
+    await inMenu(page, "see-all-changes");
     await until("the phone shows the new file", async () => ((await page.locator(`${id("file-lines")} .line.add`).first().textContent({ timeout: 200 }).catch(() => "")) ?? "").endsWith("first"));
     const started = ((await ask("GET", "/sessions")) as { sessions: { title: string; worktree: boolean; folder: string }[] }).sessions.find(({ title }) => title.startsWith("write"));
     check("the folder itself has nothing new", started?.worktree === true && started.folder !== work && !readdirSync(work).includes("notes.txt"), started);

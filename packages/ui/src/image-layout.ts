@@ -1,4 +1,5 @@
 import type { Image } from "@ade/client";
+import { metrics } from "./metrics.ts";
 
 // Sizes of images in the chat, so that their space is there before they are. The style sheet has the same shapes.
 
@@ -24,10 +25,18 @@ export function aloneSize({ width, height }: Pick<Image, "width" | "height">, ro
 
 export const columns = (count: number): 2 | 3 => (count === 2 || count === 4 ? 2 : 3);
 
+/**
+ * Before and after on a phone: side by side in the shape of the first one, because there the difference has to be seen
+ * without opening them. The words are above, in a line with the height of `LABEL`.
+ */
+export const PAIR = { room: 400, gap: 12, label: 24 } as const;
+export const pairShape = ([first]: readonly Pick<Image, "width" | "height">[]): number => (first ? Math.min(1.8, Math.max(0.6, first.height / first.width)) : 1);
+
 /** The height of a group of images in a space of this width. */
 export function groupHeight(images: readonly Image[], room: number): number {
   const count = Math.min(images.length, MOST_TILES);
   if (count === 0) return 0;
+  if (metrics.apart && pairLabels(images)) return ((Math.min(room, PAIR.room) - PAIR.gap) / 2) * pairShape(images) + PAIR.label * metrics.scale;
   if (count === 1) return aloneSize(images[0]!, room).height;
   const across = columns(count);
   const [width, height] = SHAPES[across];

@@ -3,6 +3,7 @@ import { askHeight, askTitle, changeParts, effect, isPlain, LONGEST_DETAIL, outc
 import { ClickGuard, SETTLE } from "../src/click-guard.ts";
 import { withoutSent } from "../src/drafts.ts";
 import { showHidden } from "../src/hidden-characters.ts";
+import { setMetrics } from "../src/metrics.ts";
 
 const bytes = (text: string) => new TextEncoder().encode(text).length;
 const ask = (part: Partial<AskRow> = {}): AskRow => ({
@@ -99,7 +100,22 @@ describe("askHeight", () => {
   });
 });
 
+describe("on a phone", () => {
+  it("is only a line in the chat while it is open, because its card is above the composer", () => {
+    setMetrics({ apart: true });
+    expect(askHeight(ask({ detail: "line\n".repeat(5_000) }), 360)).toBe(32);
+    expect(askHeight(ask({ state: "cancelled" }), 360)).toBeGreaterThan(60);
+    setMetrics({ apart: false });
+  });
+});
+
 describe("ClickGuard", () => {
+  it("starts again when what is in it was scrolled", () => {
+    const guard = new ClickGuard(0);
+    guard.at([0, 0, 50, 0], 0);
+    guard.again(1_000);
+    expect([guard.allows(1_000 + SETTLE - 1), guard.allows(1_000 + SETTLE)]).toEqual([false, true]);
+  });
   it("ignores clicks until it stood still for a while", () => {
     const guard = new ClickGuard(1_000);
     guard.at([10, 0, 50, 0], 1_000);

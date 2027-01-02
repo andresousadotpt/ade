@@ -18,16 +18,25 @@ export function useClickGuard(box: RefObject<HTMLElement | null>, buttons: strin
     const dim = (on: boolean) => {
       for (const button of element.querySelectorAll(buttons)) button.ariaDisabled = on ? "true" : null;
     };
-    const look = () => {
-      const { top, right, bottom, left } = element.getBoundingClientRect();
-      if (!guard.current!.at([top, right, bottom, left], performance.now())) return;
+    const wait = () => {
       dim(true);
       clearTimeout(timer);
       timer = setTimeout(() => dim(false), SETTLE);
     };
+    const look = () => {
+      const { top, right, bottom, left } = element.getBoundingClientRect();
+      if (guard.current!.at([top, right, bottom, left], performance.now())) wait();
+    };
     look();
     looks.current = look;
     const stop = list.onMoved(look);
+    // What scrolls inside of the box moves its buttons, and the box itself stands still.
+    const scrolled = ({ target }: Event) => {
+      if (!(target instanceof Element) || !element.contains(target) || ![...element.querySelectorAll(buttons)].some((button) => target.contains(button))) return;
+      guard.current!.again(performance.now());
+      wait();
+    };
+    document.addEventListener("scroll", scrolled, { capture: true, passive: true });
     let frame = 0;
     const next = () => {
       look();
@@ -36,6 +45,7 @@ export function useClickGuard(box: RefObject<HTMLElement | null>, buttons: strin
     if (alone) frame = requestAnimationFrame(next);
     return () => {
       stop();
+      document.removeEventListener("scroll", scrolled, { capture: true });
       cancelAnimationFrame(frame);
       clearTimeout(timer);
     };

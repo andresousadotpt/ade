@@ -11,7 +11,7 @@ export function HomeScreenFirst() {
   return (
     <section className="first" data-testid="home-screen">
       <h1>Add ADE to your Home Screen</h1>
-      <p>Then it opens like an app. Connect there, not here.</p>
+      <p>Then it opens like an app, and can tell you when an agent needs you. Connect there, not here.</p>
       <ol>
         <li>Tap Share. It can be behind the ••• button</li>
         <li>Choose Add to Home Screen</li>

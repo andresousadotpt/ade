@@ -1,7 +1,7 @@
-import type { FullText, Option, OptionKind, Row } from "@ade/client";
+import type { AskRow, FullText, Option, OptionKind } from "@ade/client";
 import { metrics } from "./metrics.ts";
 
-export type AskRow = Extract<Row, { type: "ask" }>;
+export type { AskRow };
 
 /** A longer command or change is not drawn. It can then only be refused. */
 export const LONGEST_DETAIL = 1_000_000;
@@ -115,22 +115,25 @@ export function wrappedLines(text: string, perLine: number, limit = 2_000): numb
   return lines;
 }
 
-// The same numbers as in styles.css.
+// The same numbers as in the style sheets. On a phone, the answers have to fit below an open one.
 const LINE = 18;
-const BOX = { open: 320, closed: 140 };
+const BOX = { open: 320, apart: 200, closed: 140 };
+const boxOf = (open: boolean) => (!open ? BOX.closed : metrics.apart ? BOX.apart : BOX.open);
 
 /** Does the box have to scroll? */
 export const isLong = (text: string, open: boolean): boolean =>
-  wrappedLines(text, metrics.perLine, 40) * LINE * metrics.scale + 20 > (open ? BOX.open : BOX.closed);
+  wrappedLines(text, metrics.perLine, 40) * LINE * metrics.scale + 20 > boxOf(open);
 
 /** A guess from the content, so that the chat hardly moves when the row is drawn. */
 export function askHeight(row: AskRow, width: number): number {
   const open = row.state === "open";
-  const { scale } = metrics;
+  const { scale, apart } = metrics;
+  // The card stands above the composer, and the chat only says that it is there.
+  if (open && apart) return 32 * scale;
   const text = Math.max(20, (width - 58) / 7.3 / scale);
   // A newline at the very end draws nothing.
   const lines = wrappedLines(row.detail.replace(/\n$/, ""), text, 40);
-  const box = Math.min(open ? BOX.open : BOX.closed, lines * LINE * scale + 20);
+  const box = Math.min(boxOf(open), lines * LINE * scale + 20);
   const note = isLong(row.detail, open) || !hasAll(row) ? 22 * scale + 4 : 0;
   let below = 0;
   if (open) below = 20 * scale + 12 + optionsHeight(row.options, width - 30);
@@ -138,13 +141,9 @@ export function askHeight(row: AskRow, width: number): number {
   return 16 + 28 + 22 * scale + 8 + box + note + below;
 }
 
-/** Buttons side by side on the desktop, and one below the other on a phone. */
+/** Buttons side by side, in as many lines as they need. */
 function optionsHeight(options: Option[], width: number): number {
-  const { scale, option, stacked, textWidth } = metrics;
-  if (stacked) {
-    const label = Math.max(20, (width - 170) / 7.2 / scale);
-    return options.reduce((sum, { name }) => sum + wrappedLines(name, label, 10) * 22 * scale + option, 0);
-  }
+  const { scale, textWidth } = metrics;
   let height = 0;
   let left = 0;
   for (const item of options) {

@@ -567,12 +567,12 @@ pub async fn session_commands(
     Ok(Json(json!({ "commands": commands })))
 }
 
-#[derive(Deserialize)]
-struct Settle {
+#[derive(Serialize, Deserialize)]
+pub struct Settle {
     settled: bool,
 }
 
-async fn settle(
+pub async fn settle(
     State(app): State<Arc<App>>,
     Path(id): Path<String>,
     request: Result<Json<Settle>, JsonRejection>,

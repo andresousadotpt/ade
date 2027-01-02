@@ -26,8 +26,8 @@ use crate::agents::folder_state;
 use crate::http::{
     Failure, Folder, MAX_MESSAGE, NewChosen, NewSession, add_image, agent_options, agents,
     ask_again, bring_in, copies_space, find_files, folder, image, output, projects, refuse, rows,
-    session_changes, session_commands, session_images, session_turns, sessions, start_chosen,
-    start_session,
+    session_changes, session_commands, session_images, session_turns, sessions, settle,
+    start_chosen, start_session,
 };
 use crate::lines::Line;
 use crate::phone_files::AppFiles;
@@ -160,6 +160,7 @@ fn router(app: &Arc<App>) -> Router {
                 .layer(DefaultBodyLimit::max(MAX_MESSAGE)),
         )
         .route("/sessions/{id}/ask-again", post(ask_again))
+        .route("/sessions/{id}/settle", post(settle))
         .route("/setups", get(setups::list))
         .route("/setups/check", post(setups::check_for_phone))
         .route("/sessions/{id}/changes", get(session_changes))

@@ -31,7 +31,7 @@ use tokio_tungstenite::tungstenite::{self, Message as FarMessage};
 
 use crate::agents::lock;
 use crate::http::{
-    BringIn, Failure, MAX_MESSAGE, NewChosen, NewSession, read_private_up_to, refuse,
+    BringIn, Failure, MAX_MESSAGE, NewChosen, NewSession, Settle, read_private_up_to, refuse,
 };
 use crate::lines::Line;
 use crate::phones::{Closing, Connection, Known, Presence};
@@ -131,6 +131,8 @@ enum Kind {
     /// A setup, which the other server looks at.
     Setup,
     AskAgain,
+    /// A finished session needs nothing more, or does again.
+    Settle,
 }
 
 /// The same requests as at the door for phones. `path` is without the first `/`.
@@ -164,6 +166,7 @@ fn kind_of(method: &Method, path: &str) -> Option<Kind> {
         (&Method::POST, ["sessions", "setup"]) => Some(Kind::Chosen),
         (&Method::POST, ["sessions", _, "bring-in"]) => Some(Kind::Bring),
         (&Method::POST, ["sessions", _, "ask-again"]) => Some(Kind::AskAgain),
+        (&Method::POST, ["sessions", _, "settle"]) => Some(Kind::Settle),
         (&Method::POST, ["setups", "check"]) => Some(Kind::Setup),
         _ => None,
     }
@@ -238,6 +241,13 @@ pub async fn ask(
             question.body = body.into();
         }
         Kind::AskAgain => {}
+        Kind::Settle => {
+            let read = Json::<Settle>::from_request(request, &()).await;
+            let bad = |error: JsonRejection| Failure(StatusCode::BAD_REQUEST, error.body_text());
+            let Json(wanted) = read.map_err(bad)?;
+            let body = serde_json::to_vec(&wanted).context("what is settled as JSON")?;
+            question.body = body.into();
+        }
         Kind::Setup => {
             let mut wanted: Value =
                 read_private_up_to(request.into_body(), setups::MAX_BODY).await?;
@@ -656,6 +666,8 @@ mod tests {
         let post = |path: &str| kind_of(&Method::POST, path);
         assert_eq!(post("sessions/setup"), Some(Kind::Chosen));
         assert_eq!(post("sessions/live-1/ask-again"), Some(Kind::AskAgain));
+        assert_eq!(post("sessions/live-1/settle"), Some(Kind::Settle));
+        assert_eq!(get("sessions/live-1/settle"), None);
         assert_eq!(post("setups/check"), Some(Kind::Setup));
         for path in ["setups", "setups/about", "setups/a/remove"] {
             assert_eq!(post(path), None, "{path}");

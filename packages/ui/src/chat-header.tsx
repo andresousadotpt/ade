@@ -7,6 +7,7 @@ import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { Menu } from "./menu.tsx";
 import { serverName } from "./server-words.ts";
+import { canSettle } from "./session-list.ts";
 
 export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: string | undefined }) {
   const session = useSession(sessionId);
@@ -16,7 +17,6 @@ export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: s
   const ended = useSyncExternalStore(client.onFrame, () => sessionId !== undefined && client.turnEnded(sessionId));
   if (!session) return <header className="panel-header" />;
   const { id, title, branch, project, folder, settled } = session;
-  const canSettle = settled || (session.live && !waits && (session.status === "done" || ((session.waiting === "value" || session.waiting === "command" || session.waiting === "proposal") && ended)));
   return (
     <header className="panel-header">
       <AgentIcon name={agent?.name ?? session.agent} icon={agent?.icon} />
@@ -29,7 +29,7 @@ export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: s
             <button type="button" role="menuitem" data-testid="find-open" onClick={() => { close(); openFind(); }}><span>Find in session</span><small>{isMac ? "⌘F" : "Ctrl+F"}</small></button>
             {session.live && session.changes && entry.openRequest && <button type="button" role="menuitem" data-testid="request-menu" onClick={() => { close(); entry.openRequest!({ sessionId: id }); }}>Create a pull request</button>}
             {session.live && !session.link && !session.asker && entry.saveSetup && <button type="button" role="menuitem" data-testid="setup-of-session" onClick={() => { close(); entry.saveSetup!(id); }}>Save as a setup</button>}
-            {canSettle && (
+            {canSettle(session, waits, ended) && (
               <button type="button" role="menuitem" data-testid="settle" onClick={() => { close(); void client.settle(id, !settled); }}>{settled ? "Move out of Settled" : "Settle"}</button>
             )}
             {folder && <button type="button" role="menuitem" data-testid="copy-folder" onClick={() => { copyText(folder); close(); }}>Copy folder path</button>}

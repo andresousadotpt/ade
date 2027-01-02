@@ -2,7 +2,7 @@ import type { Cache } from "./cache.ts";
 import { AdeClient, serverOf, type ClientOptions, type Link, type PromptOptions, type PromptResult, type SessionView, type WaitingList } from "./client.ts";
 import { FrameLoop, tell } from "./frame.ts";
 import type { CodeRef, Push, SeenPush, Agent, AgentCommand, AgentOption, Changes, CommandAnswer, Content, Endpoint, FileContent, Finds, Folder, FoundFiles, Image, Machine, PlacedImage, PlanEntry, SecretAnswer, Session, Shared, Waiting, Problem } from "./protocol.ts";
-import type { CardRow, Runs } from "./session-state.ts";
+import type { AskRow, CardRow, Runs } from "./session-state.ts";
 
 // Several servers in one app. `docs/servers.md` is the contract. Each server has a client of its own, and this looks
 // like one client for the rest of the app: what is about a session goes to the server of that session.
@@ -424,6 +424,7 @@ export class Fleet {
   problem = (id: string): string => this.of(id).problem(id);
   picked = (id: string, rowId: string): string | undefined => this.of(id).picked(id, rowId);
   card = (id: string): CardRow | undefined => this.of(id).card(id);
+  ask = (id: string): AskRow | undefined => this.of(id).ask(id);
   turnEnded = (id: string): boolean => this.of(id).turnEnded(id);
   waiting = (id: string): WaitingList => this.of(id).waiting(id);
   plan = (id: string): PlanEntry[] | null => this.of(id).plan(id);

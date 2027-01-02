@@ -1,16 +1,21 @@
-import { useSession } from "../src/core.ts";
+import { useSyncExternalStore } from "react";
+import { Ask } from "../src/ask.tsx";
+import { client, useSession } from "../src/core.ts";
 import { useAgentName, useCard } from "../src/use-card.ts";
 import { Icon } from "../src/icons.tsx";
 import { QuestionCard } from "../src/question.tsx";
 import { showHidden } from "../src/hidden-characters.ts";
 import { list } from "../src/variables.ts";
 
-/** A question can be answered here. Values and commands with secrets can't: the phone's door has no such request. */
+/** What waits the longest. An approval and a question can be answered here. Values and commands with secrets can't: the phone's door has no such request. */
 export function OpenCard({ sessionId }: { sessionId: string }) {
   const row = useCard(sessionId);
   const own = useAgentName(sessionId);
   const link = useSession(sessionId)?.link;
   const agent = link ? showHidden(link.name).text : own;
+  const ask = useSyncExternalStore(client.onFrame, () => client.ask(sessionId));
+  // The key keeps a touch for one approval from ever reaching another.
+  if (ask && !(row && row.index < ask.index)) return <Ask key={`${sessionId}:${ask.id}`} sessionId={sessionId} row={ask} />;
   if (!row) return null;
   if (row.type === "question") return <QuestionCard key={`${sessionId}:${row.id}`} sessionId={sessionId} row={row} />;
   if (row.type === "proposal") {

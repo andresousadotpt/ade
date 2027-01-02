@@ -18,11 +18,25 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 .phone h1, .phone h2 { margin: 0; }
 .icon { display: grid; place-items: center; flex: none; min-width: 48px; height: 48px; border-radius: 12px; font-size: 1.1rem; color: var(--dim); }
 .icon:active { background: var(--control); }
+/* A menu from the computer, for a thumb. */
+.list > header .icon-button { width: 48px; height: 48px; border-radius: 12px; }
+.list > header .icon-button .i { width: 20px; height: 20px; }
+.popover { max-width: calc(100vw - 16px); max-height: 60vh; border-radius: 14px; }
+.popover .menu-items button { min-height: 48px; text-align: left; }
+.popover .menu-items .i { width: 20px; height: 20px; }
+.popover .counts { flex: none !important; }
+/* A finger leaves its hover behind. */
+.quiet-button:hover:not(:active) { background: none; }
 .primary, .secondary, .refuse, .quiet-button { min-height: 48px; padding: 8px 16px; border-radius: 12px; }
 .unreachable { flex: none; margin: 0; padding: 8px 16px; font-size: 0.85rem; color: var(--warning); }
 .starting { padding: 24px 16px; color: var(--dim); }
 
 .list > header h1 { font-size: 1.6rem; line-height: 1.3; }
+.find { display: flex; flex: 1; align-items: center; gap: 10px; min-width: 0; padding-left: 12px; color: var(--dim); }
+.find input { flex: 1; min-width: 0; height: 48px; padding: 0; border: 0; outline: 0; font: inherit; font-size: max(16px, 1.05rem); color: var(--text); background: none; }
+.find .icon { margin-left: -10px; }
+.list > .filter-line { width: 100%; max-width: var(--widest); min-height: 44px; margin: 0 auto; padding: 0 4px 0 16px; font-size: 0.9rem; }
+.filter-line .icon-button { width: 48px; height: 44px; }
 .list > header p { flex: 1; margin: 0; padding-left: 8px; font-size: 0.85rem; color: var(--dim); }
 /* On an open foldable or a phone on its side, lines stay short enough to read. */
 .scroll > *, .list > header { width: 100%; max-width: var(--widest); margin-inline: auto; }
@@ -44,8 +58,8 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 .chat > header > div { flex: 1; min-width: 0; }
 .chat > header h1 { font-size: 1rem; line-height: 1.35; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .chat > header p { margin: 0; font-size: 0.85rem; line-height: 1.35; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.chat > header .status { flex: none; padding: 0 8px; font-size: 0.85rem; }
-.transcript { flex: 1; min-height: 0; overscroll-behavior: contain; outline: 0; }
+/* The chat stays in view over a long card. */
+.transcript { flex: 1; min-height: 60px; overscroll-behavior: contain; outline: 0; }
 
 /* The sizes here are also in app.ts, which guesses heights with them. */
 .row { max-width: var(--widest); padding-inline: 16px; }
@@ -57,7 +71,6 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 .output, .ask-detail { font: calc(12 * var(--u))/calc(18 * var(--u)) var(--mono); }
 .ask-note, .form-note, .ask-options .effect { font-size: calc(13 * var(--u)); line-height: 1.4; }
 .ask-note .quiet { min-height: 44px; padding: 0 8px; }
-.card[data-state="open"] { border-color: var(--warning); }
 .ask-folder, .since, .question-option small, .question-card > header, .question-body h2 small { font-size: calc(13 * var(--u)); line-height: 1.5; }
 .ask-options { display: grid; gap: 10px; max-width: 28rem; }
 .ask-options button { background: var(--control); min-height: 48px; flex-wrap: wrap; align-items: center; gap: 0 16px; padding: 8px 14px; border-radius: 12px; text-align: left; overflow-wrap: anywhere; }
@@ -67,8 +80,14 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 .ask-options button > :first-child { flex: 1 1 8em; }
 /* Apart from the rest, and it looks different, because a thumb covers what it touches. */
 .ask-options .primary { background: var(--strong); }
+/* An approval that waits. It is above the composer, as a question is. */
+.chat > .card { flex: 0 1 auto; width: calc(100% - 24px); max-width: calc(var(--widest) - 24px); max-height: 72%; margin: 8px auto 0; padding: 14px 16px; overflow-y: auto; overscroll-behavior: contain; border-color: var(--warning); border-radius: 16px; }
+/* The answers fit below it. The same number is in approval.ts. */
+.chat > .card .ask-detail.open { max-height: 200px; }
+.keyboard .chat > .card { max-height: 45%; }
 .ask-options button:not([data-option-kind^="reject"]) + [data-option-kind^="reject"] { margin-top: 14px; }
-.ask-options [data-option-kind^="reject"] { border: 1px solid var(--border); background: none; }
+.ask-options [data-option-kind^="reject"] { color: var(--dim); background: none; }
+.ask-options [data-option-kind^="reject"]:active { background: var(--control); }
 
 /* The mockup's card, for a thumb. */
 .question-card { flex: 0 1 auto; width: calc(100% - 24px); max-width: calc(var(--widest) - 24px); max-height: 72%; border-color: var(--warning); border-radius: 16px; }
@@ -107,6 +126,8 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
   .composer { display: flex; align-items: end; gap: 8px; margin-top: 4px; padding-block: 6px; }
   .composer-field { flex: 1; align-self: center; min-width: 0; }
   .composer-bar { max-width: 60%; }
+  /* No room for the card, the keyboard and the chat. It comes back after the keyboard. */
+  .keyboard .chat > .card { display: none; }
 }
 
 .first { display: flex; flex-direction: column; gap: 14px; height: 100%; max-width: 30rem; margin: 0 auto; padding: 12vh 24px var(--bottom); overflow-y: auto; }
@@ -136,6 +157,11 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 .fold-line { height: 44px; }
 .chosen { min-height: 40px; height: auto; }
 .tile.alone { max-width: 100%; }
+/* The same numbers are in image-layout.ts. */
+.pair { display: grid; grid-template-columns: repeat(2, minmax(0, 1fr)); gap: 12px; max-width: 400px; }
+.pair figure { min-width: 0; margin: 0; }
+.pair figcaption { height: calc(24 * var(--u)); font-size: calc(13 * var(--u)); line-height: calc(20 * var(--u)); color: var(--dim); }
+.pair .tile { width: 100%; }
 .above-composer { width: calc(100% - 32px); max-width: calc(var(--widest) - 32px); }
 .exposed { flex-wrap: wrap; font-size: calc(14 * var(--u)); line-height: 1.45; }
 .exposed > div { flex-basis: calc(100% - 40px); }
@@ -176,6 +202,8 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 .over > header p { margin: 0; font-size: 0.85rem; line-height: 1.35; color: var(--dim); overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .over > footer { display: flex; flex: none; align-items: center; justify-content: space-between; gap: 8px; width: 100%; max-width: var(--widest); margin-inline: auto; padding: 8px 16px var(--bottom); }
 .over > footer .primary { flex: 1; }
+.over > footer .quiet-button:not(.with-icon) { color: var(--text); }
+.over > footer .quiet-button:disabled { color: var(--dim); opacity: 1; }
 .fab { position: absolute; right: max(16px, env(safe-area-inset-right)); bottom: calc(var(--bottom) + 4px); display: grid; place-items: center; width: 56px; height: 56px; border-radius: 50%; color: var(--surface); background: var(--text); box-shadow: 0 4px 16px #0008; }
 /* The last row can be scrolled out from under the button. */
 .list .scroll { padding-bottom: calc(var(--bottom) + 72px); }
@@ -187,6 +215,7 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 .new-session textarea { width: 100%; min-height: 7rem; padding: 0; border: 0; outline: 0; resize: none; field-sizing: content; font: inherit; font-size: max(16px, 1.15rem); line-height: 1.5; color: var(--text); background: none; }
 /* The icons stand under the text, and not the edges of their buttons. */
 .new-session .attach-row { display: flex; gap: 4px; margin-left: -9px; }
+.new-session .attached li:not(.commented) { width: 75px; height: 100px; }
 .new-session .attach-row button { min-width: 44px; min-height: 44px; }
 .new-session .form-note { margin: 0; }
 .new-session .form-note:empty { display: none; }
@@ -226,7 +255,7 @@ button { user-select: none; text-align: center; touch-action: manipulation; }
 .notify-row > .i { flex: none; color: var(--dim); }
 
 /* The sign and the card about a server with a problem. */
-.icon.problem-sign { position: relative; color: var(--warning); }
+.icon.problem-sign { position: relative; color: var(--warning); background: radial-gradient(circle, var(--control) 18px, transparent 18.5px); }
 .icon.problem-sign.is-urgent { color: var(--error); }
 .icon.problem-sign.is-urgent::before { top: 12px; right: 12px; }
 /* A sheet at the bottom. Its name is only read out, because the card says it better. */

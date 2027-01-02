@@ -170,3 +170,13 @@ export const useServer = (sessionId?: string): Server | undefined => useSyncExte
 /** Undefined for a session that this server does not have. */
 export const useSession = (id: string | undefined) => useSyncExternalStore(client.subscribeSessions, () => client.sessions().find((s) => s.id === id));
 export const useConnected = (sessionId?: string): boolean => useSyncExternalStore(client.subscribeConnected, () => client.isConnected(sessionId));
+
+/** The name of an agent on one server, or on any when that one doesn't know it. */
+export function agentName(id: string, server = ""): string {
+  const all = [server, ...client.servers().map(({ key }) => key)];
+  for (const key of all) {
+    const agent = client.server(key)?.agents()?.find((agent) => agent.id === id);
+    if (agent) return agent.name;
+  }
+  return id;
+}

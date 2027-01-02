@@ -93,6 +93,8 @@ async fn a_question_should_wait_for_a_good_reply() {
     chat.reply(&question, split).await;
     chat.error().await;
     assert_eq!(chat.question_row()["state"], "open");
+    // It is known also to an app that has not loaded so far back.
+    assert_eq!(chat.page()["open"][0], chat.question_row());
 
     chat.reply(&question, good.clone()).await;
     chat.reply(&question, good.clone()).await;

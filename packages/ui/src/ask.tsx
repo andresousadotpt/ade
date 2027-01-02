@@ -53,7 +53,7 @@ export function Ask({ sessionId, row }: { sessionId: string; row: AskRow }) {
     <div className="card" role="group" aria-label={title} data-state={row.state}>
       <div className="ask-head">
         <span className="ask-title code-order">{title}</span>
-        {end ? <span className={`status ${end.tone}`}>{end.words}</span> : <span className="status with-icon needs_you"><Icon name="alert" size={14} />{`Waiting for you ${since}`.trim()}</span>}
+        {end ? <span className={`status ${end.tone}`}>{end.words}</span> : !entry.phone && <span className="status with-icon needs_you"><Icon name="alert" size={14} />{`Waiting for you ${since}`.trim()}</span>}
       </div>
       {open && <Folder sessionId={sessionId} />}
       <Detail text={visible.text} open={open} />

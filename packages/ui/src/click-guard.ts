@@ -24,6 +24,11 @@ export class ClickGuard {
     return true;
   }
 
+  /** Something else moved it. */
+  again(now: number): void {
+    this.#since = now;
+  }
+
   allows(clickedAt: number): boolean {
     return clickedAt - this.#since >= SETTLE;
   }

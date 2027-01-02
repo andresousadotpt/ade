@@ -292,6 +292,10 @@ textarea.value-field[data-secret] { -webkit-text-security: disc; }
 .exposed button { flex: none; padding-block: 2px; }
 
 /* A list of choices, in a menu or in a dialog. */
+.popover { position: fixed; inset: auto; width: max-content; min-width: 200px; max-width: 380px; max-height: 400px; margin: 0; padding: 6px; overflow-y: auto; border: 1px solid var(--border); border-radius: 12px; outline: 0; color: var(--text); background: var(--raised); box-shadow: 0 8px 24px rgb(0 0 0 / 40%); -webkit-app-region: no-drag; }
+.icon-button.on { color: var(--text); background: var(--control); }
+.filter-line { display: flex; flex: none; align-items: center; gap: 8px; margin: 0 16px 6px 22px; font-size: 13px; color: var(--dim); }
+.filter-line .cut { flex: 1; }
 .menu-items { display: grid; }
 .menu-items button { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 32px; padding: 5px 10px; border-radius: 8px; }
 .menu-items button:is(:hover, :focus-visible) { background: var(--control); outline: 0; }

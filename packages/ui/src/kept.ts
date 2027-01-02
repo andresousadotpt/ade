@@ -1,5 +1,6 @@
 import type { Exposed, FullText, ProjectFolder } from "@ade/client";
 import type { Draft } from "./answers.ts";
+import type { Filter } from "./session-list.ts";
 
 // Texts that outlive their elements. In memory only.
 
@@ -29,9 +30,13 @@ export const changedFiles = new Map<string, string>();
 /** On a phone: the projects of each server, as it said the last time. */
 export const knownProjects = new Map<string, ProjectFolder[]>();
 
+/** On a phone: what the user looks for in the list. It goes away while a session is open, and comes back as it was. */
+export const sessionSearch: { query: string; filter: Filter } = { query: "", filter: {} };
+
 /** Whether something was typed in a chat and not sent. */
 export const hasUnsent = (): boolean => questionDrafts.size > 0 || [...drafts.values()].some((text) => text.trim() !== "");
 
 export function forgetKept(): void {
   for (const map of [fullTexts, outputs, drafts, chosenFiles, openTurns, questionDrafts, seenExposed, changedFiles, knownProjects]) map.clear();
+  Object.assign(sessionSearch, { query: "", filter: {} });
 }

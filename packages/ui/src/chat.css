@@ -18,7 +18,8 @@
 .result strong { font-weight: 600; }
 .result-changes { display: flex; flex-wrap: wrap; align-items: center; gap: 4px 10px; min-height: 36px; }
 .result-changes > .counts { margin-right: auto; }
-.rows .checks { margin: 0 -8px; padding: 0; list-style: none; }
+/* The text of an answer has lists of its own. */
+.rows .result .checks { margin: 0 -8px; padding: 0; list-style: none; }
 .checks button, .no-checks { display: flex; align-items: center; gap: 10px; width: 100%; min-height: 30px; padding: 4px 8px; border-radius: 8px; }
 .checks button:hover { background: var(--control); }
 .checks .i { color: var(--warning); }

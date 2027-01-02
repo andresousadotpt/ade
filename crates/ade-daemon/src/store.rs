@@ -2092,7 +2092,7 @@ pub struct Page {
     pub rows: Vec<Row>,
     /// Of the running turn.
     pub plan: Option<Vec<Step>>,
-    /// The secrets and commands that wait for the user, also when they are not in `rows`.
+    /// What waits for the user, also when it is not in `rows`.
     pub open: Vec<Row>,
 }
 
@@ -2125,7 +2125,7 @@ pub fn read_rows(conn: &Connection, num: i64, start: Option<i64>, limit: i64) ->
     if session.live && session.status == Status::NeedsYou {
         let mut statement = tx.prepare_cached(
             "SELECT id, idx, first_seq, last_seq, ts, body FROM rows
-             WHERE session = ?1 AND body ->> 'state' = 'waiting' ORDER BY idx",
+             WHERE session = ?1 AND body ->> 'state' IN ('waiting', 'open') ORDER BY idx",
         )?;
         let mut found = statement.query([num])?;
         while let Some(row) = found.next()? {

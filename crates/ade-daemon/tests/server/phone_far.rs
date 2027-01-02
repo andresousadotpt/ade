@@ -239,6 +239,11 @@ async fn a_phone_should_use_another_server_through_its_own() {
         }))
         .await;
     far.watch(id).await.done().await;
+    let path = two.at(&format!("/sessions/{id}/settle"));
+    let settled = phone.post(&path, &json!({ "settled": true }));
+    assert_eq!(settled.json()["session"]["settled"], true);
+    assert_eq!(phone.post(&path, &json!({ "settled": 1 })).status, 400);
+    seen.push_str(&settled.body);
     has_no_secret(&two, &seen);
 
     // Its picture comes as a picture, and nothing else can.

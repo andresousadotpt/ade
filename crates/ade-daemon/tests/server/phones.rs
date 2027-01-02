@@ -628,7 +628,6 @@ async fn a_phone_should_have_only_the_listed_requests() {
         for path in [
             "/phones/code",
             &remove,
-            "/sessions/s1/settle",
             "/copies/remove",
             "/variables",
             "/variables/x",
@@ -1227,6 +1226,31 @@ async fn a_phone_should_follow_a_session_send_a_message_and_stop() {
         .await;
     chat.done().await;
     chat.closed_rows();
+}
+
+#[tokio::test]
+async fn a_phone_should_settle_only_what_is_done() {
+    let (_app, home) = home();
+    let phone = connect(&home.server, "phone");
+    let mut chat = home.start("ask").await;
+    let ask = chat.asks(1).await.remove(0);
+    let path = format!("/sessions/{}/settle", chat.id);
+    let settle = |settled: bool| phone.post(&path, &json!({ "settled": settled }));
+    let refused = settle(true);
+    assert_eq!(refused.status, 409, "{}", refused.body);
+    assert_eq!(state_of_ask(&chat).await["state"], "open");
+    chat.answer(&ask, "reject").await;
+    chat.done().await;
+    assert_eq!(settle(true).json()["session"]["settled"], true);
+    assert_eq!(settle(false).json()["session"]["settled"], false);
+    assert_eq!(phone.post(&path, &json!({})).status, 400);
+    let nobody = Phone {
+        cookie: String::new(),
+        ..phone.clone()
+    };
+    let path = format!("/sessions/{}/settle", chat.id);
+    assert_eq!(nobody.post(&path, &json!({ "settled": true })).status, 401);
+    assert_eq!(chat.page()["session"]["settled"], false);
 }
 
 #[tokio::test]

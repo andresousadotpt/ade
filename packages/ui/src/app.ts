@@ -359,15 +359,7 @@ export const openServerTerminal = (server: string): void => withPanels(() => {
   else requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-testid="terminal-${id}"] textarea`)?.focus());
 });
 
-/** The name of an agent on one server, or on any when that one doesn't know it. */
-export function agentName(id: string, server = ""): string {
-  const all = [server, ...client.servers().map(({ key }) => key)];
-  for (const key of all) {
-    const agent = client.server(key)?.agents()?.find((agent) => agent.id === id);
-    if (agent) return agent.name;
-  }
-  return id;
-}
+export { agentName } from "./core.ts";
 
 /** Only for a click of the user: this starts the agent on the server. */
 export const openSignIn = (agent: string, { sessionId, server = serverOf(sessionId ?? "") }: { sessionId?: string; server?: string } = {}): void => withPanels(() => {

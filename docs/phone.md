@@ -4,7 +4,9 @@ Step 3 of the [speed test](speed-test.md). It answers two questions: **can a pho
 
 This page is the agreement between the server and the app. The safety rules of the [speed test](speed-test.md) and of [real agents](real-agent.md) still apply. If a part needs something different, change this page first.
 
-The phone version is a **web app that you add to the Home Screen**. It works on Android and iPhone and needs no Apple account. **Android is tested first**, because that is the phone we have. It uses the same code as the desktop app, with a phone layout. Reports [16](research/16-phone-app.md) and [20](research/20-onboarding.md) explain the choices. The pictures are mockups 27, 28 and 38.
+The phone version is a **web app that you add to the Home Screen**. It works on Android and iPhone and needs no Apple account. **Android is tested first**, because that is the phone we have. It uses the same code as the desktop app, with a phone layout. Reports [16](research/16-phone-app.md) and [20](research/20-onboarding.md) explain the choices. The pictures are mockups 27, 28, 38 and 43.
+
+Different from the mockups: there is no dictation, no Face ID, no lock screen with progress, and no tabs for issues and servers. Creating a merge request and watching a desktop need the computer. The list has a third button, **This phone**, because there is no tab with settings.
 
 ## Results
 
@@ -58,7 +60,7 @@ ade-daemon … --phone-port 7422 --phone-origin https://<computer>.<tailnet>.ts.
 - Being on the same Tailscale network is not enough. Tailscale's identity headers are not trusted, because other programs on the computer can make them up.
 - The phone port answers only requests whose `Host` is the one of `--phone-origin`. Every `POST` and every WebSocket needs exactly that `Origin`. Any other `Origin` is refused, also for `GET`. If `Sec-Fetch-Site` is present on an API request, it must be `same-origin`.
 - Without a valid cookie, only the app's own files, `GET /health` and `POST /pair` answer.
-- **The server decides what a phone may do.** The phone port has only the requests and messages listed below. Hiding a button is not enough. A phone can't open a terminal, sign in to an agent, read or change a variable, change who is in the group, add phones or remove other phones. It can start a session, but only in a project that already has one.
+- **The server decides what a phone may do.** The phone port has only the requests and messages listed below. Hiding a button is not enough. A phone can't open a terminal, sign in to an agent, read or change a variable, change who is in the group, add phones or remove other phones. It can start a session, but only in a project that already has one. It can settle a session, but not delete it.
 - Removing a phone closes its connections at once, and ends the requests that it is still sending. A phone that has not connected for 90 days is removed, and gets no more notifications.
 - The port has at most 50 connections at a time, WebSockets included. When it is full, a phone that has more than 4 loses its oldest one, and then connects again.
 - Files: only those that are in the folder when the server starts, by exact name. No links that lead out of the folder, and no folder lists.
@@ -100,6 +102,7 @@ On the **phone's** port:
 | `POST /sessions` | As on the desktop, with a `folder` from `/projects`. For a project with Git, the agent always gets a separate copy. Added to start a session. A phone may write to an agent anyway, so this gives it no new rights, except in which project |
 | `GET /setups`, `POST /setups/check` | As on the desktop, see [setups.md](setups.md#for-the-app). Added to start from a saved setup. A phone can't save one, and one with a folder inside a project is "missing" for it |
 | `POST /sessions/setup` | As `POST /sessions` here, with the choices of a setup. With the permission to edit, files in the separate copy change without a yes |
+| `POST /sessions/:id/settle` | As on the desktop: `{settled: boolean}`. Added to keep the list short. It works only when nothing goes on in the session. It deletes nothing by itself, but a [clean-up on the computer](settings.md) looks at settled sessions, and asks there first |
 | `POST /sessions/:id/ask-again` | As on the desktop. It only takes a permission away |
 | `POST /sessions/:id/bring-in` | As on the desktop, see [helpers.md](helpers.md#for-the-app). It changes files in the folder of the session, only to what a helper of this session did, and only when they still fit. Added because the card of a helper is in the chat |
 | `GET /copies/space` | As on the desktop: how many separate copies there are, and the space that they use. Added for the [card about a full disk](problems.md). No names and no paths, and a phone can't delete one |
@@ -119,9 +122,21 @@ When a phone is removed, its WebSocket closes with code `4401`. The app then del
 
 - A second entry in `packages/ui`, built to its own folder, so the desktop's bundle stays the same. It shares the client, the chat, the approval card and the composer. It must run in Safari from iOS 17 and in current Chrome on Android.
 - **Code screen**, as in mockup 38. In a normal Safari tab on an iPhone, explain first how to add ADE to the Home Screen: the Home Screen app may not share the tab's storage, so connect inside it.
-- **Sessions**: groups "Needs you", "Working" and "Done", in that order. Saved rows show at once, with "Updating…" until the server answers.
-- **A session**: the chat, with the approval card, **Stop** and the composer. Back goes to the list, also with the system's own back gesture.
+- **Sessions**: groups "Needs you", "Done", "Working" and "Settled", in that order. What is settled starts closed. Saved rows show at once, with "Updating…" until the server answers.
+- **Search** looks for titles, projects and branches, as on the desktop, and also in what is settled. **Filter** limits the list to a server, a state, an agent or a project, and a line says what it is limited to. Both stay until the page ends.
+- **A session**: the chat, **Stop** and the composer. **…** has what is rare: **See changes** and **Settle**. The line below the title has the server and the branch, or that the server is away. Back goes to the list, also with the system's own back gesture.
 - **Approvals** keep every rule from the desktop: the full text before anything can be allowed, hidden characters visible, and the click guard. Buttons are full width and at least 48 pixels high, with **Reject** apart from the others. An answer is never saved to send later.
+  - **The card is above the composer,** and the chat has only a line for it. So it is there wherever the user has scrolled to. One card shows at a time, and the one that waits the longest comes first. The click guard starts again with each of them, and when somebody scrolls in the card.
+  - With a phone on its side and the keyboard open, there is no room for the card. It comes back after the keyboard.
+- **The field for messages says what it is for:**
+
+  | What waits | The field says | What sending does |
+  | --- | --- | --- |
+  | A question that takes an own answer | Or type your own answer | It is the answer to the question that shows. The card goes on to the next one, and after the last one the answers are sent |
+  | An approval with a choice to refuse once | Tell it what to do instead | It refuses this one, and sends the text. Under the field stands "Rejects it, and sends this" |
+  | Nothing, and the session changed files | Ask for changes | A message |
+
+  The text counts for what was there when the user began to type it. When a question or an approval comes in the meantime, it is still a message, and refuses nothing. It never allows anything.
 - **Can't reach the server:** keep the saved sessions readable and say "Can't reach <computer>. Tailscale may be off." The composer keeps its text. Nothing is sent by itself later.
 - **After sleep:** when the page becomes visible, treat the old connection as dead, connect at once, and catch up by number. Close the connection when the page has been hidden for 30 seconds.
 - Respect the safe areas, the on-screen keyboard, and text size. Fields use at least 16 pixels, so that iOS doesn't zoom. The page itself doesn't zoom or bounce, but the chat scrolls normally.
@@ -153,11 +168,16 @@ As in mockup 28: the task, and one row each for the server, the project, the age
 - With Git, the agent works in a separate copy, on its own branch. The phone says when changes that are not committed stay behind.
 - The last server, project and agent are chosen already. The text stays when the screen closes, until the page ends.
 - The same check for keys in the text as everywhere else.
-- **No mode can be chosen.** It is not offered on the desktop either.
+- A saved setup can be chosen, and what the agent may do without asking, as on the computer.
+- A photo shows as a small picture below the task.
 
 ## Changes
 
-A button in the chat's header shows the counts and opens the changes. One file at a time, as in mockup 27, with **Previous**, **Next** and a list of all files. Long lines wrap, because a finger can't scroll in two directions well. Back goes to the chat.
+**See changes** in the menu of a session opens the changes. One file at a time, as in mockup 28, with **Previous**, **Next** and a list of all files. Long lines wrap, because a finger can't scroll in two directions well. Back goes to the chat.
+
+## Before and after
+
+When an agent shows two images and calls them "before" and "after", they stand side by side with these words above, as in mockup 27. Both have the shape of the first one, at most 1.8 times as high as wide, and a taller one is cut at the bottom. Touching one opens all of it.
 
 ## Without a connection
 

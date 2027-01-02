@@ -15,6 +15,7 @@ import { imagesIn } from "./image-files.ts";
 import { chosenFiles, drafts, keepFiles } from "./kept.ts";
 import { checkKeys } from "./key-check.ts";
 import { Model } from "./model.tsx";
+import { aimNow, giveOwn, isInstead, refuse } from "./own-answer.ts";
 import { chipBefore, choose, Suggestions, type FieldText, type Item } from "./suggest.ts";
 import { SuggestionList } from "./suggestions.tsx";
 
@@ -39,6 +40,12 @@ function agentState(sessionId: string): AgentState {
 }
 
 const PLACEHOLDER: Record<AgentState, string> = { no: "Steer the agent", idle: "Ask anything", waits: "Ask anything", working: "Write the next message", steers: "Steer the agent" };
+/** On a phone, the field says what it is for: an own answer, other work than what waits for a yes, or changes of what was done. */
+function phoneWords(aim: string, agent: AgentState, changed: boolean): string {
+  if (isInstead(aim)) return "Tell it what to do instead";
+  if (aim !== "") return "Or type your own answer";
+  return agent === "idle" && changed ? "Ask for changes" : PLACEHOLDER[agent];
+}
 /** When the agent reads it: what Enter and the button do, and what Enter with Cmd does. */
 const SEND = {
   no: { now: "Send", other: undefined },
@@ -99,12 +106,18 @@ function Field({ sessionId }: { sessionId: string }) {
   const attached = useAttachments(sessionId).all.length > 0;
   const [hasText, setHasText] = useState(false);
   const [dragged, setDragged] = useState(false);
+  const aim = useSyncExternalStore(client.onFrame, () => aimNow(sessionId));
+  /** What the text was for when somebody began to type it. What waits now can be something that they have not seen. */
+  const meant = useRef<string>(undefined);
+  const changes = useSyncExternalStore(client.subscribeSessions, () => (sessionOf(sessionId)?.changes?.files ?? 0) > 0);
 
   /** After each change of the text. React draws only when the field becomes empty or stops being so. */
   const changed = () => {
     const element = field.current!;
     grow(element);
-    setHasText(element.value.trim() !== "");
+    const filled = element.value.trim() !== "";
+    meant.current = filled ? (meant.current ?? aimNow(sessionId)) : undefined;
+    setHasText(filled);
     drawChips(chips.current!, element, mentionsIn(element.value, filesOf(sessionId)));
     suggest();
   };
@@ -117,6 +130,7 @@ function Field({ sessionId }: { sessionId: string }) {
     const element = field.current!;
     element.value = drafts.get(sessionId) ?? "";
     element.dataset.session = sessionId;
+    meant.current = element.value.trim() === "" ? undefined : "";
     changed();
     const stop = composerIs({ sessionId, element, changed });
     return () => {
@@ -175,18 +189,28 @@ function Field({ sessionId }: { sessionId: string }) {
     const text = field.current!.value.trim();
     const ready = readyToSend(sessionId);
     if (client.isSending(sessionId) || (!text && !attached)) return;
+    const aim = aimNow(sessionId);
+    const isMeant = text !== "" && aim !== "" && meant.current === aim;
+    if (isMeant && !isInstead(aim) && !attached) {
+      // From here on, the card has it. It asks about keys, too.
+      field.current!.value = "";
+      changed();
+      return giveOwn(aim, text);
+    }
     if ("problem" in ready) return sayAbout(sessionId, ready.problem);
-    checkKeys([text, ...ready.comments.map((one) => one.text)], { session: sessionId }, project, (clean) => sendNow(text, ready, clean, other));
+    checkKeys([text, ...ready.comments.map((one) => one.text)], { session: sessionId }, project, (clean) => sendNow(text, ready, clean, other, isMeant && isInstead(aim) ? aim : ""));
   };
-  const sendNow = (text: string, { images, comments, keys }: Ready, clean: (text: string) => string, other: boolean) => {
+  const sendNow = (text: string, { images, comments, keys }: Ready, clean: (text: string) => string, other: boolean, instead: string) => {
     const files = [...new Set(mentionsIn(text, filesOf(sessionId)).map(({ path }) => path))];
     // The agent may have gone on while the user looked at a warning.
     const agent = agentState(sessionId);
     const works = agent === "working" || agent === "steers";
     const when = agent === "steers" && !other ? "next_step" : "after_turn";
     // The text stays until the server has it, so a refused message is never lost.
-    void sendPrompt(sessionId, clean(text), { images, files, comments: comments.map((one) => ({ ...one, text: clean(one.text) })), ...(works ? { when, now: agent === "working" && other } : {}) }, works).then(({ ok }) => {
+    void sendPrompt(sessionId, clean(text), { images, files, comments: comments.map((one) => ({ ...one, text: clean(one.text) })), ...(works ? { when, now: agent === "working" && (other || instead !== "") } : {}) }, works).then(({ ok }) => {
       if (!ok) return;
+      // The message is there already when the agent hears the no. One that reads none in between was stopped for it.
+      if (instead !== "" && agent === "steers") refuse(sessionId, instead);
       detach(sessionId, keys);
       const element = field.current?.dataset.session === sessionId ? field.current : undefined;
       const left = withoutSent(element?.value ?? drafts.get(sessionId) ?? "", text);
@@ -238,6 +262,7 @@ function Field({ sessionId }: { sessionId: string }) {
   };
   const full = hasText || attached;
   const words = SEND[agent];
+  const instead = hasText && isInstead(aim) && meant.current === aim;
   return (
     <div className="composer" data-dragged={dragged || undefined} onDragOver={drag} onDragLeave={drag} onDrop={drag}>
       {live && <Blind sessionId={sessionId} />}
@@ -245,13 +270,13 @@ function Field({ sessionId }: { sessionId: string }) {
       <div className="composer-field">
         <div ref={chips} className="chips" aria-hidden />
         <textarea
-          ref={field} data-testid="composer" aria-label="Message" placeholder={`${PLACEHOLDER[agent]}. @ files, / commands`} rows={1} spellCheck={entry.phone} onKeyDown={keyDown} onPaste={paste}
+          ref={field} data-testid="composer" aria-label="Message" placeholder={entry.phone ? phoneWords(aim, agent, changes) : `${PLACEHOLDER[agent]}. @ files, / commands`} rows={1} spellCheck={entry.phone} onKeyDown={keyDown} onPaste={paste}
           onInput={changed} onSelect={suggest} onBlur={() => suggestions.leave()} onScroll={() => (chips.current!.scrollTop = field.current!.scrollTop)} aria-autocomplete="list"
         />
       </div>
       <div className="composer-bar">
         {live && <AttachButtons draft={sessionId} />}
-        <span role="status">{problem || (connected || entry.phone ? "" : awayWords(server))}</span>
+        <span role="status">{problem || (instead ? <small data-testid="instead">Rejects it, and sends this</small> : connected || entry.phone ? "" : awayWords(server))}</span>
         {!entry.phone && live && <Model sessionId={sessionId} />}
         {(works || agent === "waits") && <Stop key={sessionId} sessionId={sessionId} connected={connected} />}
         {(!works || full) && (

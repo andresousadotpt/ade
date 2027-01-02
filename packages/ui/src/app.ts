@@ -68,6 +68,8 @@ export type Screen = {
   servers: ServersPage | undefined;
   /** The open page of Marketplace, in the same place. Never together with the two above. */
   market: MarketPage | undefined;
+  /** Whose agents the page of the agents shows first. */
+  marketServer: string | undefined;
   /** The open page of Issues and reviews, in the same place. Never together with the three above. */
   issues: IssuesPage | undefined;
   /** The open page of Schedules, in the same place. Never together with the four above. */
@@ -96,7 +98,7 @@ const LAST_SESSION = "ade:last-session";
 /** No page stands in front of the session. */
 const NO_PAGE = { settings: undefined, servers: undefined, market: undefined, issues: undefined, schedules: undefined, usage: undefined } as const;
 
-let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, settings: undefined, servers: undefined, market: undefined, issues: undefined, schedules: undefined, usage: undefined, request: undefined, adding: undefined, files: {}, terminals: [], front: {} };
+let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, settings: undefined, servers: undefined, market: undefined, marketServer: undefined, issues: undefined, schedules: undefined, usage: undefined, request: undefined, adding: undefined, files: {}, terminals: [], front: {} };
 let nextScreen = screen;
 const screenListeners = new Set<() => void>();
 export const getScreen = (): Screen => screen;
@@ -156,7 +158,8 @@ export const openServers = (page: ServersPage): void => withPart("Servers", () =
 export const closeServers = (): void => change({ servers: undefined });
 export const toggleServers = (): void => (nextScreen.servers ? closeServers() : openServers("all"));
 
-export const openMarket = (page: MarketPage): void => withPart("Market", () => change({ ...NO_PAGE, market: page }));
+/** `server`: whose agents the page shows first. */
+export const openMarket = (page: MarketPage, server?: string): void => withPart("Market", () => change({ ...NO_PAGE, market: page, marketServer: server }));
 export const closeMarket = (): void => change({ market: undefined });
 export const toggleMarket = (): void => (nextScreen.market ? closeMarket() : openMarket("apps"));
 

@@ -21,6 +21,7 @@
 .settings-page header p { margin: 0; color: var(--dim); }
 .settings-page section { margin-bottom: 24px; }
 .settings-page h2 { margin: 0 0 9px; font-size: 14px; line-height: 22px; font-weight: 600; }
+.find-agents { margin-top: 12px; }
 .settings-note { margin: 9px 0 0; font-size: 13px; line-height: 20px; color: var(--dim); }
 .settings-note:empty { display: none; }
 

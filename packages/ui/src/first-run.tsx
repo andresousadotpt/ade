@@ -1,8 +1,7 @@
 import type { BackupState, Tailnet } from "@ade/client";
 import { useCallback, useEffect, useState, useSyncExternalStore, type FormEvent, type ReactNode } from "react";
-import { AgentIcon } from "./agent-icon.tsx";
-import { computer, getScreen, openAdd, openMarket, openSignIn, subscribeScreen, type FirstScreen } from "./app.ts";
-import { client, useConnected } from "./core.ts";
+import { computer, openAdd, openMarket, type FirstScreen } from "./app.ts";
+import { client, useConnected, useServers } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
 import { Icon, type IconName } from "./icons.tsx";
 import { noTailnet } from "./install-words.ts";
@@ -12,6 +11,7 @@ import { RowView, SectionView, shown, words, type Row } from "./page.tsx";
 import Phones from "./phones.tsx";
 import { RestoreDialog } from "./restore-dialog.tsx";
 import { AGAIN } from "./role-dialog.tsx";
+import { ServerAgents } from "./server-agents.tsx";
 import { saveRole, saveStep, type Role } from "./role.ts";
 import "./first-run.css";
 import "./servers.css";
@@ -82,26 +82,19 @@ function ChooseRole() {
 
 function Ready() {
   const agents = useSyncExternalStore(client.subscribeAgents, client.home.agents);
-  const connected = useConnected();
-  const signedIn = useSyncExternalStore(subscribeScreen, () => getScreen().signedIn);
   const [phone, setPhone] = useState(false);
   const [problem, setProblem] = useState("");
   const end = () => void saveStep("done").catch((error: unknown) => setProblem(words(error)));
-  const rows = (agents ?? []).map(({ id, name, icon }): Row => ({
-    id: `agent-${id}`, testId: "first-agent", dataName: id, name, about: "Sign in starts the agent and asks it how", icon: <AgentIcon name={name} icon={icon} />,
-    ...(signedIn?.agent === id && signedIn.server === "" ? { state: { words: "Signed in", tone: "allowed" } as const } : {}),
-    control: <button type="button" className="secondary" data-testid="agent-sign-in" data-value={id} disabled={!connected} aria-label={`Sign in to ${shown(name)}`} onClick={() => openSignIn(id)}>Sign in</button>,
-  }));
+  const server = useServers().find(({ key }) => key === "");
   const none = agents?.length === 0;
   return (
     <>
       <div className="first-ready">
-        <Title name={`${computer} is ready`}>{none ? "It has no agents yet." : "Give an agent its first task."}</Title>
-        <SectionView section={{
-          title: "", rows,
-          note: none ? <p className="settings-note" data-testid="first-no-agents">Agents such as Claude Agent, Codex and OpenCode are in the Marketplace. <button type="button" className="text-button" data-testid="first-market" onClick={() => { end(); openMarket("agents"); }}>Choose one</button></p>
-            : agents ? undefined : <p className="settings-note">Looking for agents</p>,
-        }} />
+        <Title name={`${computer} is ready`}>{none ? "It has no agents yet." : "These agents are here already. Give one its first task."}</Title>
+        <section>
+          {server && agents ? <ServerAgents server={server} testId="first-agent" none={<p className="settings-note" data-testid="first-no-agents">Agents such as Claude Agent, Codex and OpenCode are in the Marketplace. <button type="button" className="text-button" data-testid="first-market" onClick={() => { end(); openMarket("agents"); }}>Choose one</button></p>} />
+            : <p className="settings-note">Looking for agents</p>}
+        </section>
         {!none && <NewSession first={end} />}
         <SectionView section={{
           title: "When you need it", rows: [

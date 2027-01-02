@@ -241,6 +241,59 @@ async fn the_methods_should_be_shown_and_checked() {
     assert_eq!(text(&chat.done().await), declared);
 }
 
+/// Waits until the list of agents says this about the last use of the first one.
+async fn last_use(home: &Home, how: &str) {
+    for _ in 0..500 {
+        let agents = home.server.get("/agents").json();
+        let last = &agents["agents"][0]["last"];
+        if last["how"] == how && last["at"].as_i64().unwrap() > 1_700_000_000_000 {
+            return;
+        }
+        tokio::time::sleep(Duration::from_millis(10)).await;
+    }
+    panic!("the last use is not {how}");
+}
+
+#[tokio::test]
+async fn the_list_should_say_how_the_last_use_of_an_agent_went() {
+    let mut home = Home::with(&[FILE, "--methods=browser", "--logout"], &[]);
+    let agents = home.server.get("/agents").json();
+    assert_eq!(agents["agents"][0]["last"], Value::Null);
+    let mut app = home.server.connect().await;
+    let mut chat = home.start("session").await;
+    chat.done().await;
+    last_use(&home, "signed_out").await;
+    while app.next().await.unwrap()["type"] != "market" {}
+
+    let mut dialog = Dialog::open(&home).await;
+    dialog.step("choose").await;
+    dialog.start("browser").await;
+    dialog.step("working").await;
+    dialog.step("done").await;
+    last_use(&home, "signed_in").await;
+    chat.command(json!({ "type": "retry" })).await;
+    chat.done().await;
+    last_use(&home, "answered").await;
+    // Also after a restart.
+    drop((app, chat, dialog));
+    home.restart();
+    last_use(&home, "answered").await;
+
+    let mut dialog = Dialog::open(&home).await;
+    dialog.step("choose").await;
+    dialog.send("sign_out", json!({})).await;
+    dialog.step("choose").await;
+    last_use(&home, "signed_out").await;
+}
+
+#[tokio::test]
+async fn an_agent_that_does_not_start_should_be_known() {
+    let home = Home::with(&["--other-version"], &[]);
+    let mut chat = home.start("session").await;
+    assert!(notices(&chat.done().await)[0].contains("another version"));
+    last_use(&home, "failed").await;
+}
+
 #[tokio::test]
 async fn success_should_let_the_waiting_message_go() {
     let mut home = Home::with(&[FILE, "--methods=browser"], &[]);

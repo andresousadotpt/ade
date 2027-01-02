@@ -78,7 +78,7 @@ The shell checks both values. Nothing else can come in this way.
 Each of them fills the window, without the bars at the sides. Closing the app goes on at the same one.
 
 1. **What will this computer do?** Two cards, and "Run agents here" is chosen. Continue saves the role. "Restore from a backup" opens the same dialog as [Shared settings](backup.md). A restored backup changes nothing about the role.
-2. **This Mac is ready**, for a server. The agents of this computer with a button to sign in, the form for the first task, and a way to add a phone or another computer. ADE can't know whether an agent is signed in before it starts, so it doesn't say that. A started task or "Skip and look around" ends the first run.
+2. **This Mac is ready**, for a server. The agents of this computer, the form for the first task, and a way to add a phone or another computer. ADE can't know whether an agent is signed in before it starts, so a new one says "Not used here yet", with a button to sign in. A started task or "Skip and look around" ends the first run.
 3. **No computer runs agents yet**, for a client. Install ADE on another computer over SSH, use an invitation, or run agents here instead. When all others in its group are clients, too, it has to leave the group before it can use an invitation, so there is a button for that. The line below says whether Tailscale is connected. This screen is there each time a client has no server, also after the first run. As soon as a server is in the group, the app opens, and the page of that server says what is missing when it doesn't let this app in.
 
 **Not there, and why:**

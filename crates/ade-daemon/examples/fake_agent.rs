@@ -124,6 +124,7 @@
 //! | `--steering=HOW` | `fail`: answers `failed` to every message. `late`: always answers `promptRequired`. `silent`: never answers |
 //! | `--no-tools` | Cannot use tool servers |
 //! | `--tool-permission=HOW` | How it asks before it calls a tool. `claude`, which is the default: with the name, the title and the arguments. `codex`: only with the id, and the rest is in the tool call before. `none`: not at all |
+//! | `--other-version` | Speaks another version of the protocol, so that it is of no use |
 //! | `--noisy` | Writes 1 MiB to standard error at the start |
 //!
 //! **Signing in.** Without these options it offers no methods and is always signed in. Nothing here
@@ -666,7 +667,7 @@ impl Agent {
                     auth["logout"] = json!({});
                 }
                 let result = json!({
-                    "protocolVersion": 1,
+                    "protocolVersion": if flag("--other-version") { 2 } else { 1 },
                     "_meta": { "steering": { "supported": !flag("--no-steering") } },
                     "agentCapabilities": {
                         "mcpCapabilities": { "http": !flag("--no-tools"), "sse": false },

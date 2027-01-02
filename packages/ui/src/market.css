@@ -97,7 +97,7 @@ img.app-icon.shipped { background: none; }
 .market-field > label:focus-within { border-color: var(--text); }
 .market-field > label > input { flex: 1; min-width: 0; padding: 4px 0; border: 0; outline: 0; font: inherit; color: var(--text); background: none; }
 .market-filters { display: flex; flex-wrap: wrap; gap: 4px; }
-.market-filters label { padding: 3px 10px; border-radius: 6px; color: var(--dim); cursor: pointer; }
+.market-filters label { position: relative; padding: 3px 10px; border-radius: 6px; color: var(--dim); cursor: pointer; }
 .market-filters label:hover { color: var(--text); }
 .market-filters label:has(:checked) { color: var(--text); background: var(--control); }
 .market-filters label:has(:focus-visible) { outline: 2px solid var(--info); outline-offset: 1px; }

@@ -2,9 +2,9 @@ import type { Machine, Server, Session, Shared } from "@ade/client";
 import { serverOf } from "@ade/client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { AgentIcon, useAgent } from "./agent-icon.tsx";
-import { closeServers, newSessionOn, openAdd, openMarket, openServers, openSession, openSignIn, type ServersPage } from "./app.ts";
+import { closeServers, newSessionOn, openAdd, openMarket, openServers, openSession, type ServersPage } from "./app.ts";
 import { few, nameWithKey } from "./backup-names.ts";
-import { getNow, subscribeNow } from "./clock.ts";
+import { useNow } from "./clock.ts";
 import { copiesSection, copiesSpace, RemoveCopy, useCopies } from "./copies.tsx";
 import { client, useSelf, useServers } from "./core.ts";
 import { LeaveQuestion } from "./leave-group.tsx";
@@ -12,9 +12,10 @@ import { Dialog } from "./dialog.tsx";
 import { EnvironmentPage } from "./environment.tsx";
 import { Icon } from "./icons.tsx";
 import { Menu } from "./menu.tsx";
-import { moveFocus, PageView, SectionView, shown, words, type Row } from "./page.tsx";
+import { moveFocus, PageView, SectionView, shown, words } from "./page.tsx";
 import { CarryHelp } from "./carry-help.tsx";
 import { InstallServer, type Wanted } from "./install.tsx";
+import { ServerAgents } from "./server-agents.tsx";
 import { isOlder } from "./install-words.ts";
 import { runsHere } from "./role.ts";
 import { useLooks, type Look } from "./server-looks.ts";
@@ -35,7 +36,6 @@ import "./servers.css";
 /** The list on the left has all of them. */
 const MOST_SESSIONS = 12;
 
-const useNow = () => useSyncExternalStore(subscribeNow, getNow);
 const useSessions = () => useSyncExternalStore(client.subscribeSessions, client.sessions);
 
 /** The version of the server of this app, which the others can get. It only changes with the app. */
@@ -234,7 +234,6 @@ function OneServer({ server, copies, servers, sessions, remove, install }: { ser
   const now = useNow();
   const look = useLooks([server]).get(server.key);
   const newest = useOwnVersion();
-  const agents = useSyncExternalStore(client.subscribeAgents, () => client.server(server.key)?.agents());
   const { needs_you, working, done } = groupSessions(sessions.filter(({ id }) => serverOf(id) === server.key));
   const own = [...needs_you, ...working, ...done];
   const home = server.key === "";
@@ -263,14 +262,10 @@ function OneServer({ server, copies, servers, sessions, remove, install }: { ser
         {own.length > 0 && <ul className="settings-rows">{own.slice(0, MOST_SESSIONS).map((session) => <OwnSession key={session.id} session={session} away={away} now={now} />)}</ul>}
         {own.length === 0 ? <p className="settings-note">There are none.</p> : own.length > MOST_SESSIONS && <p className="settings-note">And {own.length - MOST_SESSIONS} more, in the list of sessions.</p>}
       </section>
-      <SectionView section={{
-        title: "Agents on this server",
-        rows: (agents ?? []).map(({ id, name, icon }): Row => ({
-          id: `agent-${id}`, testId: "server-agent", dataName: id, name, about: "Sign in starts the agent there and asks it how", icon: <AgentIcon name={name} icon={icon} />,
-          control: <button type="button" className="secondary" data-testid="agent-sign-in" data-value={id} disabled={!ready} aria-label={`Sign in to ${shown(name)}`} onClick={() => openSignIn(id, { server: server.key })}>Sign in</button>,
-        })),
-        note: agents?.length ? undefined : <p className="settings-note">{agents ? <>It has no agents yet. <button type="button" className="text-button" onClick={() => openMarket("agents")}>Get one from the Marketplace</button></> : "ADE asks for them when it is connected."}</p>,
-      }} />
+      <section>
+        <h2>Agents on this server</h2>
+        <ServerAgents server={server} big testId="server-agent" none={<p className="settings-note">It has no agents yet. <button type="button" className="text-button" onClick={() => openMarket("agents", server.key)}>Get one from the Marketplace</button></p>} />
+      </section>
       {server.machine && <Card key={JSON.stringify([server.machine.name, server.machine.addresses])} server={server} />}
       <SeparateCopies key={`copies ${copies}`} server={server} asked={copies !== undefined} />
       {(ready || server.state === "connecting") && <Apps server={server} />}

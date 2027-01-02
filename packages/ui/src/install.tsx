@@ -1,8 +1,8 @@
 import type { Install, Server, Tailnet } from "@ade/client";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
-import { openServers } from "./app.ts";
+import { AgentsStep } from "./agents-step.tsx";
 import { CarryHelp } from "./carry-help.tsx";
-import { client } from "./core.ts";
+import { client, useServers } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
 import { Icon, type IconName } from "./icons.tsx";
 import { addressFor, hostName, isBusy, noTailnet, PORT, portOf, workHere } from "./install-words.ts";
@@ -262,10 +262,9 @@ function Log({ steps }: { steps: Install["steps"] }) {
 }
 
 function Ended({ wanted: { task }, job, name, close }: { wanted: Wanted; job: Install; name: string; close: () => void }) {
-  const open = () => {
-    close();
-    openServers({ server: job.machine! });
-  };
+  const server = useServers().find(({ key }) => key === job.machine);
+  const [agents, setAgents] = useState(false);
+  if (agents && server) return <AgentsStep server={server} close={close} />;
   const title = task === "install" ? `${name} is connected` : task === "update" ? `${name} is up to date` : `ADE is removed from ${name}`;
   return (
     <Dialog name="install" title={title} about={task === "remove" ? "It left the group of your computers, too" : "This app talks to it directly"} close={close}>
@@ -275,13 +274,12 @@ function Ended({ wanted: { task }, job, name, close }: { wanted: Wanted; job: In
             <Fact icon="check">It answers, and showed its key</Fact>
             <Fact icon="check" side="Not needed to run agents">SSH connection closed</Fact>
             {task === "install" && <Fact icon="check" side="Who else can is on its page">The app on this computer can use it</Fact>}
-            {task === "install" && <Fact icon="bot">It has no agents at first. You choose them in the Marketplace</Fact>}
           </>
         )}
       </ul>
       <div className="dialog-actions">
         <button type="button" className={task === "install" ? "secondary" : "primary"} data-testid="install-done" onClick={close}>Done</button>
-        {task === "install" && <button type="button" className="primary" data-testid="install-open" onClick={open}>Open {name}</button>}
+        {task === "install" && <button type="button" className="primary" data-testid="set-up-agents" disabled={!server} onClick={() => setAgents(true)}>Set up agents</button>}
       </div>
     </Dialog>
   );

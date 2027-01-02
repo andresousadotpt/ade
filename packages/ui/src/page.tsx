@@ -14,7 +14,7 @@ export type Row = {
   name: string;
   about: string;
   icon: ReactNode;
-  state?: { words: string; tone: "allowed" | "info" | "needs_you" };
+  state?: { words: string; tone: "allowed" | "info" | "needs_you" | "error" | "running" };
   control?: ReactNode;
   /** What else the search finds it by. */
   words?: string;
@@ -22,6 +22,7 @@ export type Row = {
   found?: true;
   testId?: string;
   dataName?: string;
+  version?: string | undefined;
 };
 export type Section = { title: string; rows: Row[]; note?: ReactNode };
 
@@ -62,12 +63,12 @@ export function SectionView({ section: { title, rows, note } }: { section: Secti
   );
 }
 
-export function RowView({ row: { id, name, about, icon, state, control, testId = "setting", dataName } }: { row: Row }) {
+export function RowView({ row: { id, name, version, about, icon, state, control, testId = "setting", dataName } }: { row: Row }) {
   return (
     <li className="setting" data-testid={testId} data-setting={id} data-name={dataName}>
       <span className={`setting-icon ${state?.tone === "info" ? "" : (state?.tone ?? "")}`}>{icon}</span>
       <div>
-        <p className="code-order">{shown(name)}</p>
+        <p className="code-order">{shown(name)}{version && <> <code>{shown(version)}</code></>}</p>
         {about && <p className="setting-about code-order">{shown(about)}</p>}
       </div>
       {state && <span className={`status ${state.tone}`}><span>{state.words}</span></span>}

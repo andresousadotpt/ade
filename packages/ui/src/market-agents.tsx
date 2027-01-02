@@ -1,8 +1,9 @@
-import type { MarketAgent, MarketAgents, Server } from "@ade/client";
+import type { Agent, MarketAgent, MarketAgents, Server } from "@ade/client";
 import { useCallback, useEffect, useRef, useState, type ReactNode } from "react";
 import { AgentPicture } from "./app-logo.tsx";
-import { openSignIn } from "./app.ts";
-import { client } from "./core.ts";
+import { alsoOn, lastWords, serversWith } from "./agent-words.ts";
+import { openAdd, openSignIn } from "./app.ts";
+import { client, useAgentsVersion } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
 import { Icon } from "./icons.tsx";
 import { OpenThere } from "./issue-detail.tsx";
@@ -48,9 +49,10 @@ function useMarketAgents(server: Server | undefined) {
 type Filter = "all" | "here" | "needs";
 const FILTERS: [Filter, string][] = [["all", "All"], ["here", "Installed"], ["needs", "Needs attention"]];
 
-export function AgentsPage({ servers, now }: { servers: Server[]; now: number }) {
+export function AgentsPage({ servers, first, now }: { servers: Server[]; /** Whose agents it shows at first. */ first: string | undefined; now: number }) {
+  useAgentsVersion();
   const able = servers.filter((server) => !isClient(server));
-  const [chosen, setChosen] = useState<string>();
+  const [chosen, setChosen] = useState(first);
   const server = able.find(({ key }) => key === chosen) ?? able.find(({ key }) => key === "") ?? able[0];
   const { list, problem, looking, look, load } = useMarketAgents(server);
   const [query, setQuery] = useState("");
@@ -59,15 +61,19 @@ export function AgentsPage({ servers, now }: { servers: Server[]; now: number })
   const [open, setOpen] = useState<MarketAgent>();
   const [said, setSaid] = useState("");
   const away = server !== undefined && server.state !== "ready";
-  const found = searchMarket(list?.agents ?? [], query, ({ id, name, about, authors }) => [id, name, about, ...authors]).filter((agent) => (filter === "all" ? true : filter === "here" ? hasAgent(agent) : agentNeedsUser(agent)));
+  const agentsOf = (key: string) => client.server(key)?.agents();
+  const lastOf = (id: string) => agentsOf(server?.key ?? "")?.find((one) => one.id === id);
+  const also = (id: string) => alsoOn(serversWith(id, server?.key ?? "", able, agentsOf).map(whereText));
+  const isOut = (id: string) => lastOf(id)?.last?.how === "signed_out";
+  const found = searchMarket(list?.agents ?? [], query, ({ id, name, about, authors }) => [id, name, about, ...authors]).filter((agent) => (filter === "all" ? true : filter === "here" ? hasAgent(agent) : agentNeedsUser(agent) || (hasAgent(agent) && isOut(agent.id))));
   const here = found.filter(hasAgent);
-  const others = filter === "needs" ? [] : searchMarket(list?.others ?? [], query, ({ id, name }) => [id, name]);
+  const others = searchMarket(list?.others ?? [], query, ({ id, name }) => [id, name]).filter(({ id }) => filter !== "needs" || isOut(id));
   const rest = found.filter((agent) => !hasAgent(agent));
   if (!server) return <PageView name="Agents" about="Agents from the ACP registry" testId="market-agents-page"><p className="settings-note">No computer of this group runs agents. Add a server first.</p></PageView>;
-  const row = (one: MarketAgent) => <AgentRow key={one.id} server={server} agent={one} canInstall={list!.canInstall && !away} open={() => { setSaid(""); setOpen(one); }} failed={setSaid} again={load} />;
+  const row = (one: MarketAgent) => <AgentRow key={one.id} server={server} agent={one} own={lastOf(one.id)} also={also(one.id)} now={now} canInstall={list!.canInstall && !away} open={() => { setSaid(""); setOpen(one); }} failed={setSaid} again={load} />;
   return (
-    <PageView name="Agents" about="Install coding agents from the ACP registry. Each server has its own." testId="market-agents-page" action={able.length > 1 && <ServerMenu testId="market-server" servers={able} chosen={server} disabled={false} pick={(key) => { setSaid(""); setChosen(key); }} />}>
-      <MarketSearch count={list ? `Search ${list.agents.length} agents` : "Search agents"} change={setQuery} filters={FILTERS} filter={filter} pick={setFilter} />
+    <PageView name="Agents" about="Install coding agents from the ACP registry. Each server has its own." testId="market-agents-page">
+      <MarketSearch count={list ? `Search ${list.agents.length} agents` : "Search agents"} change={setQuery} filters={FILTERS} filter={filter} pick={setFilter} action={<ServerMenu testId="market-server" on servers={able} chosen={server} disabled={false} pick={(key) => { setSaid(""); setChosen(key); }} add={() => openAdd("choose")} />} />
       {away && <p className="settings-note" role="status">{serverName(server)} is away. This is what it said last, and nothing can be changed now.</p>}
       {problem && <p className="settings-note" role="alert">{problem} <button type="button" className="quiet-button" onClick={load}>Try again</button></p>}
       {list && !list.canInstall && <p className="key-note market-warning" data-testid="market-closed"><Icon name="alert" /><span>{serverName(server)} was started with a token that an agent could read, so it installs none. The agents in its agents.json are not for this page.</span></p>}
@@ -77,7 +83,7 @@ export function AgentsPage({ servers, now }: { servers: Server[]; now: number })
           <h2>On {whereText(server)} <small>{here.length + others.length}</small></h2>
           <ul className="market-agents">
             {here.map(row)}
-            {others.map(({ id, name, icon }) => <li key={id} data-testid="market-agent" data-name={id}><AgentPicture name={name} icon={icon?.startsWith("data:image/svg+xml") ? icon : undefined} /><div className="app-name"><span className="code-order">{shown(name)}</span><small>Only in agents.json of this server</small></div><span className="status allowed"><span>From agents.json</span></span></li>)}
+            {others.map((one) => <OwnRow key={one.id} server={server} agent={one} own={lastOf(one.id)} also={also(one.id)} now={now} />)}
           </ul>
         </section>
       )}
@@ -101,28 +107,55 @@ export function MarketSearch<F extends string>({ count, change, filters, filter,
   );
 }
 
-function AgentRow({ server, agent, canInstall, open, failed, again }: { server: Server; agent: MarketAgent; canInstall: boolean; open: () => void; failed: (said: string) => void; again: () => void }) {
+/** One of agents.json that the registry doesn't know. */
+function OwnRow({ server, agent: { id, name, icon }, own, also, now }: { server: Server; agent: MarketAgents["others"][number]; own: Agent | undefined; also: string; now: number }) {
+  const last = own && lastWords(own, now);
+  const about = ["Only in agents.json of this server", own?.last !== undefined && last?.about, also].filter(Boolean).join(". ");
+  const state = last?.state ?? { words: "From agents.json", tone: "allowed" };
+  return (
+    <li data-testid="market-agent" data-name={id}>
+      <AgentPicture name={name} icon={icon?.startsWith("data:image/svg+xml") ? icon : undefined} />
+      <div className="app-name"><span className="code-order">{shown(name)}</span><small className="code-order">{shown(about)}</small></div>
+      <span className={`status ${state.tone}`}><span>{state.words}</span></span>
+      {own?.last?.how === "signed_out" && <SignInButton server={server} id={id} name={name} />}
+    </li>
+  );
+}
+const SignInButton = ({ server, id, name }: { server: Server; id: string; name: string }) => (
+  <button type="button" className="secondary" data-testid="market-sign-in" data-value={id} disabled={server.state !== "ready"} aria-label={`Sign in to ${shown(name)}`} onClick={() => openSignIn(id, { server: server.key })}>Sign in</button>
+);
+
+function AgentRow({ server, agent, own, also, now, canInstall, open, failed, again }: { server: Server; agent: MarketAgent; /** As this server can start it. */ own: Agent | undefined; also: string; now: number; canInstall: boolean; open: () => void; failed: (said: string) => void; again: () => void }) {
   const { id, name, version, about, job, installed, update, ofFile, needs, way } = agent;
-  const state = agentState(agent);
+  const isHere = (installed !== null || ofFile) && !job;
+  const last = isHere && own ? lastWords(own, now) : undefined;
+  const isOut = own?.last?.how === "signed_out";
+  // What went wrong with an installation counts more than how it was used before.
+  const state = last && !agent.failed ? last.state ?? (own!.last === null ? undefined : agentState({ ...agent, update: false })) : agentState(agent);
+  const more = isHere ? [update && `${shown(version)} is available`, ofFile && "From agents.json", own?.last !== undefined && last?.about, also].filter(Boolean).join(". ") : job ? "" : also;
+  const signIn = isHere && isOut && !agent.failed;
+  const isReady = last !== undefined && !last.signIn && !update && !agent.failed;
   const stop = () => void client.at(server.key).stopAgentInstall(id).catch((error: unknown) => failed(words(error)));
   const label = shown(name);
   const warns = agentWarnings(agent).length > 0;
   return (
     <li data-testid="market-agent" data-name={id} data-state={job ? job.stage : installed ? "installed" : "none"}>
       <AgentPicture name={name} icon={agent.icon} />
-      <button type="button" className="app-name" data-testid="market-agent-open" onClick={open}><span className="code-order">{label} <code>{shown(installed?.version ?? version)}</code></span><small className="code-order">{agent.failed && !job ? shown(agent.failed.words) : shown(about)}</small></button>
+      <button type="button" className="app-name" data-testid="market-agent-open" onClick={open}><span className="code-order">{label} <code>{shown(installed?.version ?? version)}</code></span><small className="code-order">{agent.failed && !job ? shown(agent.failed.words) : isHere && more ? shown(more) : [shown(about).replace(/\.$/, ""), shown(more)].filter(Boolean).join(". ")}</small></button>
       {warns && !state && <span className="status needs_you"><span>Look first</span></span>}
       {state && <span className={`status ${state.tone}`}><span>{shown(state.words)}</span></span>}
       {job ? job.stage !== "removes" && <button type="button" className="secondary" data-testid="market-stop" aria-label={`Stop ${label}`} onClick={stop}>Stop</button>
+        : signIn && !update ? <SignInButton server={server} id={id} name={name} />
+        : isReady ? null
         : installed || ofFile || way === null ? <button type="button" className="secondary" data-testid="market-agent-details" aria-label={`${update ? "Update" : "Details of"} ${label}`} onClick={open}>{update && canInstall && !ofFile ? "Update" : "Details"}</button>
-        : needs ? <button type="button" className="secondary" data-testid="market-again" aria-label={`Look again for ${label}`} onClick={again}>Look again</button>
+        : needs ? <button type="button" className="secondary" data-testid="market-again" aria-label={`Look again for ${label}`} onClick={again}>Retry</button>
         : canInstall && <button type="button" className="secondary with-icon" data-testid="market-install-open" aria-label={`Install ${label}`} onClick={open}><Icon name="download" />Install</button>}
     </li>
   );
 }
 
 /** Everything about it before it is installed, and what one can do with it after that. */
-function AgentDialog({ server, seen, newest, show, canInstall, close, finish, load }: { server: Server; seen: MarketAgent; newest: MarketAgent | undefined; show: (agent: MarketAgent) => void; canInstall: boolean; close: () => void; finish: (said: string) => void; load: () => void }) {
+export function AgentDialog({ server, seen, newest, show, canInstall, close, finish, load }: { server: Server; seen: MarketAgent; newest: MarketAgent | undefined; show: (agent: MarketAgent) => void; canInstall: boolean; close: () => void; finish: (said: string) => void; load: () => void }) {
   const { agent, changed } = openedAgent(seen, newest);
   const { id, name, version, authors, license, way, needs, installed, update, ofFile, failed, asks, job, print } = agent;
   const [asking, setAsking] = useState(false);
@@ -199,7 +232,7 @@ function AgentDialog({ server, seen, newest, show, canInstall, close, finish, lo
       {problem && <p className="dialog-error" role="alert" data-testid="market-problem">{problem}</p>}
       <div className="dialog-actions">
         {installed && !ofFile && job === null && <button type="button" className="quiet-button apart" data-testid="market-remove-open" disabled={busy || server.state !== "ready"} onClick={() => { setProblem(""); setAsking(true); }}>Remove</button>}
-        {needs !== null && isNew && !ofFile && <button type="button" className="secondary" data-testid="market-again" onClick={load}>Look again</button>}
+        {needs !== null && isNew && !ofFile && <button type="button" className="secondary" data-testid="market-again" onClick={load}>Retry</button>}
         {installed && !ofFile && !update && job === null && <button type="button" className="secondary" data-testid="market-sign-in" disabled={server.state !== "ready"} onClick={() => { close(); openSignIn(id, { server: server.key }); }}>Sign in</button>}
         <button type="button" className="refuse" disabled={busy} onClick={close}>{can ? "Cancel" : "Close"}</button>
         {can && <button type="button" className="primary" data-testid="market-install" disabled={busy} onClick={() => run(at.installAgent(id, print), () => finish(""))}>{update ? "Update" : "Install"}</button>}

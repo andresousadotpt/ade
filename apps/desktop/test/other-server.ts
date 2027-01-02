@@ -6,9 +6,9 @@ import { createInterface } from "node:readline";
 import type { Page } from "playwright-core";
 import { built, folder, proxy } from "./harness.ts";
 
-export const agentsFile = (name: string, title: string) => {
+export const agentsFile = (name: string, title: string, more: object = {}) => {
   const file = join(folder, `${name}.json`);
-  writeFileSync(file, JSON.stringify({ pretend: { name: title, command: built("examples/fake_agent"), args: [], askMode: "ask" } }));
+  writeFileSync(file, JSON.stringify({ pretend: { name: title, command: built("examples/fake_agent"), args: [], askMode: "ask" }, ...more }));
   return file;
 };
 export const project = (name: string) => {

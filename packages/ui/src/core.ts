@@ -158,6 +158,10 @@ export function frameStore(): { subscribe: (listener: () => void) => () => void;
 
 const keyIn = (sessionId: string | undefined) => (sessionId === undefined ? "" : serverOf(sessionId));
 export const serverByKey = (key: string): Server | undefined => client.servers().find((server) => server.key === key);
+/** Changes with the agents of any server. */
+let agentsVersion = 0;
+client.subscribeAgents(() => void agentsVersion++);
+export const useAgentsVersion = (): number => useSyncExternalStore(client.subscribeAgents, () => agentsVersion);
 export const useServers = (): Server[] => useSyncExternalStore(client.subscribeServers, client.servers);
 /** This computer, also when it is no server. */
 export const useSelf = (): Server => useSyncExternalStore(client.subscribeServers, client.self);

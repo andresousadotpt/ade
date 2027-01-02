@@ -22,6 +22,7 @@ use crate::describe::visible_line;
 use crate::git::{self, Git, Place};
 use crate::helpers::Helping;
 use crate::images::Images;
+use crate::last_use::LastUses;
 use crate::links::Links;
 use crate::mcp::{self, Told, ToolCall, Tools};
 use crate::model::{
@@ -228,6 +229,8 @@ pub struct Agents {
     pub alone: Arc<Alone>,
     /// The agents that work for another one now.
     pub helping: Arc<Helping>,
+    /// How each agent went the last time.
+    pub last_uses: Arc<LastUses>,
     room: Arc<Semaphore>,
     contacts: Mutex<HashMap<String, Contact>>,
     /// The last sign-in for each agent.
@@ -334,6 +337,7 @@ impl Agents {
             in_use: InUse::default(),
             images: parts.images,
             looks: Looks::default(),
+            last_uses: Arc::new(LastUses::new(Arc::clone(&parts.store), parts.tasks.clone())),
             store: parts.store,
             tasks: parts.tasks,
             stop: parts.stop,

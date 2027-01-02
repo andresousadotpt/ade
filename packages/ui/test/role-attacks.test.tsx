@@ -21,7 +21,7 @@ vi.mock("../src/core.ts", () => {
   const nothing = () => () => {};
   const empty: never[] = [];
   const client = { onFrame: nothing, requestFrame() {}, shared: () => held.shared, servers: () => held.servers, self: () => held.servers[0], server: () => undefined, at: () => ({ onShared: nothing, shared: () => new Promise(() => {}) }), subscribeAgents: nothing, subscribeSessions: nothing, subscribeServers: nothing, subscribeRequests: nothing, subscribeConnected: nothing, onRuns: nothing, sessions: () => empty, home: { agents: () => undefined, tailnet: () => new Promise(() => {}), backup: () => new Promise(() => {}), onShared: nothing } };
-  return { client, useServers: () => held.servers, useSelf: () => held.servers[0], useConnected: () => true, serverByKey: () => undefined };
+  return { client, useServers: () => held.servers, useSelf: () => held.servers[0], useConnected: () => true, useAgentsVersion: () => 0, serverByKey: () => undefined };
 });
 vi.mock("../src/app.ts", () => ({ isMac: false, computer: "This Mac", openServers() {}, openAdd() {}, closeServers() {}, newSessionOn() {}, openSession() {}, openSignIn() {}, agentName: (id: string) => id }));
 

@@ -29,6 +29,7 @@ use crate::comments;
 use crate::connected::{Entry, Who};
 use crate::describe::visible_line;
 use crate::helpers;
+use crate::last_use::How;
 use crate::mcp::{self, Access};
 use crate::mentions::{self, Part};
 use crate::model::{
@@ -812,8 +813,19 @@ impl Conversation {
             self.pause();
             self.halted = true;
         }
+        match &end {
+            End::Refused(problem) if problem.code == acp::AUTH_REQUIRED => {
+                self.note_last(How::SignedOut);
+            }
+            End::Reason(_) if !self.user_stops => self.note_last(How::Answered),
+            _ => {}
+        }
         self.finish(&end);
         Ok(())
+    }
+
+    fn note_last(&self, how: How) {
+        self.agents.last_uses.note(&self.agent_id(), how);
     }
 
     /// After the run of a schedule, a message of the user says that somebody is there.
@@ -897,6 +909,9 @@ impl Conversation {
         if self.agent.is_none()
             && let Err(end) = self.connect().await
         {
+            if self.agent.is_some() && matches!(end, End::Failed(_)) {
+                self.note_last(How::Failed);
+            }
             // It has no session, so it is of no use.
             self.end_agent().await;
             return Err(end);
@@ -1112,8 +1127,11 @@ impl Conversation {
             .filter_map(|(name, usable)| Some((name.as_str(), usable.value.as_ref()?.reveal())))
             .collect();
         let folder = Path::new(&live.folder);
-        let process = Process::start(&program, folder, &plain, place, Errors::Log)
-            .map_err(|error| End::Failed(format!("{} cannot start: {error}", program.name)))?;
+        let process =
+            Process::start(&program, folder, &plain, place, Errors::Log).map_err(|error| {
+                agents.last_uses.note(&agent_id, How::Failed);
+                End::Failed(format!("{} cannot start: {error}", program.name))
+            })?;
         self.agent = Some(Agent {
             process,
             access: None,

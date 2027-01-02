@@ -92,6 +92,8 @@ An agent comes in one of three ways. ADE takes the first that works on the serve
 
 **Logos.** ADE comes with the drawings of the agents that the registry had when this version was made, so an installed agent has its logo without a connection. Others are fetched with the list. The registry wants drawings of one colour. Claude's has its own colour in `agent-icons.json`.
 
+**Ready or not.** An installed agent says [how its last use went](real-agent.md), and on which other servers it is, as far as this app knows now. One that was signed out has **Sign in** in its row, and "Needs attention" shows it, too. The button beside the search says which server the list is about.
+
 **An agent from `agents.json`** comes first. The page shows it, and ADE doesn't change that file.
 
 **The mode that asks.** The registry doesn't say how an agent is told to ask before it changes something. For a few, ADE knows it, from `known-agents.json`. That counts only for the package or the address that stands there, and not for another program with the same id. All others begin with the notice from [real-agent.md](real-agent.md#safety-rules), **decides by itself when to ask**, and the dialog says it before.

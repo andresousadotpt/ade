@@ -1,4 +1,4 @@
-import type { SavedSetup } from "@ade/client";
+import type { SavedSetup, Server } from "@ade/client";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent } from "react";
 import { pickOption, useAgentOptions } from "./agent-options.ts";
 import { closeNewSession, getScreen, isMac, openAdd, openMarket, openSession, openSignIn, subscribeScreen } from "./app.ts";
@@ -125,6 +125,11 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
   const from = info?.branch == null ? "the current commit" : words(info.branch);
   const canEdit = info?.git === true && copy && agent?.asks === true;
   const choices = useChoices(server.key, info ? folder : undefined);
+  /** The chosen agent is there, and was signed out the last time. */
+  const outThere = ({ key, state }: Server) => {
+    const there = state === "ready" && client.server(key)?.agents()?.find(({ id }) => id === fields.agent);
+    return there && there.last?.how === "signed_out" ? `${words(there.name)} needs a sign-in there` : undefined;
+  };
   const isForAgent = ({ agents }: { agents?: string[] | null }) => !agents || agents.includes(fields.agent);
   const apps = choices?.apps.filter(isForAgent) ?? [];
   const others = choices?.apps.filter((app) => !isForAgent(app)).map(({ id }) => id) ?? [];
@@ -164,7 +169,7 @@ export function NewSession({ canClose = false, first }: { canClose?: boolean; fi
           </div>
         </div>
         <div className="choices where">
-          {(servers.length > 1 || !first) && <ServerMenu runs servers={servers} chosen={server} disabled={starting} pick={pickServer} add={first ? undefined : () => openAdd("choose")} />}
+          {(servers.length > 1 || !first) && <ServerMenu runs note={outThere} servers={servers} chosen={server} disabled={starting} pick={pickServer} add={first ? undefined : () => openAdd("choose")} />}
           <FolderMenu key={server.key} here={server.key === ""} folder={fields.folder} disabled={starting} change={(folder) => { change({ folder }); setError(""); }} failed={setError} />
           {info?.git && (
             <Menu testId="worktree" disabled={starting} button={<><Icon name={copy ? "branch" : "folder"} /><span className="cut">{copy ? `New worktree from ${from}` : "Work in this folder"}</span></>}>

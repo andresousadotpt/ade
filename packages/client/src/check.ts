@@ -74,7 +74,7 @@ const sessions = distinct(session);
 export const readSession = checked<Session>("a session", session);
 export const readSessions = checked<Session[]>("a list of sessions", sessions);
 const event = shape({ seq: number, ts: number, kind: text });
-const agents = distinct(shape({ id: text, name: text, icon: maybe(text), seesImages: maybe(flag), asks: optional(flag) }));
+const agents = distinct(shape({ id: text, name: text, icon: maybe(text), seesImages: maybe(flag), asks: optional(flag), last: optional(nullOr(shape({ how: oneOf("answered", "signed_in", "signed_out", "failed"), at: number }))) }));
 const words: Check = (value) => typeof value === "object" && value !== null && !Array.isArray(value) && Object.values(value).every(text);
 const setupProject = shape({ name: text, path: text, machine: text, roots: listOf(text), inside: text });
 const setupApps = nullOr(listOf(shape({ id: text, app: text, account: nullOr(text), place: text })));

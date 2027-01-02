@@ -1,6 +1,7 @@
 import type { Invitation } from "@ade/client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { openServers, type AddStep } from "./app.ts";
+import { AgentsStep } from "./agents-step.tsx";
+import type { AddStep } from "./app.ts";
 import { copyText } from "./copy.ts";
 import { client, useServers } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
@@ -24,7 +25,9 @@ export function AddServer({ first, close }: { first: AddStep; close: () => void 
   /** The servers from before, so that a new one is known when it is here. */
   const [before] = useState(() => new Set(servers.map(({ key }) => key)));
   const added = servers.find(({ key }) => !before.has(key));
-  if (step === "invite" && added) return <Added name={serverName(added)} refused={added.state === "refused"} ready={added.state === "ready"} open={() => { close(); openServers({ server: added.key }); }} close={close} />;
+  const [agents, setAgents] = useState(false);
+  if (agents && added) return <AgentsStep server={added} close={close} />;
+  if (step === "invite" && added) return <Added name={serverName(added)} refused={added.state === "refused"} ready={added.state === "ready"} open={() => setAgents(true)} close={close} />;
   if (step === "address") return <Address first={address ?? ""} door={home?.door ?? null} close={close} next={() => setStep("invite")} />;
   if (step === "invite") return <Invite close={close} />;
   if (step === "install") return <InstallServer wanted={{ task: "install" }} close={close} />;
@@ -132,7 +135,7 @@ function Added({ name, refused, ready, open, close }: { name: string; refused: b
       </ul>
       <div className="dialog-actions">
         <button type="button" className="secondary" onClick={close}>Done</button>
-        <button type="button" className="primary" data-testid="added-open" onClick={open}>Open {name}</button>
+        <button type="button" className="primary" data-testid="set-up-agents" disabled={!ready} onClick={open}>Set up agents</button>
       </div>
     </Dialog>
   );

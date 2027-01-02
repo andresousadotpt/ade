@@ -4,11 +4,13 @@ import { agentName, closeSignIn, finishSignIn, type SignInScreen } from "./app.t
 import { AgentPicture } from "./app-logo.tsx";
 import { isLong } from "./approval.ts";
 import { ClickGuard } from "./click-guard.ts";
-import { client } from "./core.ts";
+import { client, serverByKey } from "./core.ts";
 import { DialogHead } from "./dialog.tsx";
 import { showHidden } from "./hidden-characters.ts";
+import { Icon, type IconName } from "./icons.tsx";
 import { codeParts, readLink, showCommand } from "./links.ts";
 import { TerminalScreen, type Connect } from "./terminal.tsx";
+import { whereText } from "./tool-words.ts";
 import "./market.css";
 
 type Choose = Extract<SignInState, { step: "choose" }>;
@@ -32,6 +34,8 @@ export default function SignIn({ agent, sessionId, server }: SignInScreen) {
   const finished = useRef(false);
   const state = signIn?.state;
   const step = state?.step;
+  const link = useLink(state?.step === "working" ? state.link : null);
+  const own = serverByKey(server);
 
   useLayoutEffect(() => {
     const element = dialog.current!;
@@ -68,12 +72,13 @@ export default function SignIn({ agent, sessionId, server }: SignInScreen) {
     from.signIns.cancel(agent);
   };
   const begin = (method: SignInMethod) => {
+    link.forget();
     setPicked(method.id);
     setRun((old) => ({ method, before: state, attempt: (old?.attempt ?? 0) + 1 }));
     // A terminal method starts when its screen is there, because the server needs the size.
     if (method.type === "agent") from.signIns.start(agent, method);
   };
-  /** A terminal method ended without success, or never started. Its screen stays, because it may say why. */
+  /** The method ended without success, or never started. A terminal stays, because it may say why. */
   const failed = run !== undefined && state.step === "choose" && (state !== run.before || signIn.problem !== "");
   const inTerminal = run?.method.type === "terminal" && state.step !== "closed";
   const running = state.step === "working" || (inTerminal && !failed);
@@ -84,13 +89,34 @@ export default function SignIn({ agent, sessionId, server }: SignInScreen) {
     if (!running && !(event.target as Element).closest(".sign-in-terminal")) closeSignIn();
   };
 
+  const chosen = failed && state.step === "choose" ? state.methods.find(({ id, refused }) => id === run.method.id && refused === null) : undefined;
+  const several = run?.before.step === "choose" && run.before.methods.length > 1;
+  const kept = sessionId !== undefined && <Fact icon="comment">Your message is kept, and sent after you sign in</Fact>;
+  const failedActions = (
+    <Actions>
+      {several && <button type="button" className="secondary" data-testid="sign-in-other" onClick={back}>Other method</button>}
+      <button type="button" className="primary" data-testid="sign-in-again" disabled={!chosen} onClick={() => begin(chosen!)}>Try again</button>
+    </Actions>
+  );
+  const runningActions = (more?: ReactNode) => (
+    <Actions>
+      {several && !link.asks && <button type="button" className="quiet-button" data-testid="sign-in-other" onClick={cancel}>Other method</button>}
+      <button type="button" className="secondary" data-testid="sign-in-cancel" onClick={closeSignIn}>Cancel</button>
+      {more}
+    </Actions>
+  );
+
   let body: ReactNode;
+  let title = `Sign in to ${name}`;
   let about = "";
   if (state.step === "closed") {
     about = "The sign-in ended before it was finished";
     body = (
       <>
-        <Failure text={state.error ?? ""} />
+        <ul className="facts">
+          {state.error && <Fact icon="alert" warn testId="sign-in-error">{shown(state.error)}</Fact>}
+          {kept}
+        </ul>
         <Actions>
           <button type="button" className="secondary" onClick={closeSignIn}>Close</button>
           <button type="button" className="primary" data-testid="sign-in-again" onClick={() => { back(); from.signIns.open(agent); }}>Try again</button>
@@ -98,27 +124,38 @@ export default function SignIn({ agent, sessionId, server }: SignInScreen) {
       </>
     );
   } else if (inTerminal) {
-    const again = state.step === "choose" ? state.methods.find(({ id, refused }) => id === run.method.id && refused === null) : undefined;
-    about = failed ? "The login ended without success" : "Answer in the terminal";
+    about = failed ? "The login ended without success" : `Runs on ${own ? shown(whereText(own)) : "the server"}. Answer in the terminal`;
     body = (
       <>
         <LoginTerminal key={run.attempt} from={from} agent={agent} method={run.method} />
-        <p className="form-note">ADE doesn't save what you type here, or what it shows.</p>
         {failed && <Failure text={signIn.problem || ((state as Choose).error ?? "")} />}
-        <Actions>
-          {failed ? (
-            <>
-              <button type="button" className="secondary" onClick={back}>Other method</button>
-              <button type="button" className="primary" data-testid="sign-in-again" disabled={!again} onClick={() => begin(again!)}>Try again</button>
-            </>
-          ) : <button type="button" className="secondary" data-testid="sign-in-cancel" onClick={cancel}>Cancel</button>}
-        </Actions>
+        <ul className="facts">
+          <Fact icon="lock">ADE doesn't save what you type here, or what it shows</Fact>
+          {failed && kept}
+        </ul>
+        {failed ? failedActions : runningActions()}
       </>
     );
   } else if (state.step === "working") {
-    about = `${name} runs its own login`;
-    body = signIn.waiting || run?.method.type !== "agent" ? <p className="status running">Stopping</p>
-      : <Waiting from={from} agent={agent} name={name} link={state.link} cancel={cancel} />;
+    const stops = signIn.waiting || run?.method.type !== "agent";
+    if (!stops && !link.asks) title = "Finish in your browser";
+    about = link.asks || stops ? `${name} runs its own login` : link.last ? `You opened the page that ${name} asked for` : `${name} runs its own login, and can open your browser`;
+    body = stops ? <p className="status running">Stopping</p> : <Waiting from={from} agent={agent} name={name} link={link} actions={runningActions} />;
+  } else if (failed && state.step === "choose") {
+    // Not every agent says whether it is signed in. But a message that waits was refused for that.
+    const isOut = state.status === "signed_out" || (state.status === "unknown" && sessionId !== undefined);
+    const why = signIn.problem || state.error;
+    title = isOut ? `${name} isn't signed in` : "The sign-in didn't work";
+    about = "The sign-in ended before it was finished";
+    body = (
+      <>
+        <ul className="facts">
+          {why && <Fact icon="alert" warn testId="sign-in-error">{shown(why)}</Fact>}
+          {kept}
+        </ul>
+        {failedActions}
+      </>
+    );
   } else if (state.step === "choose") {
     // Someone signed in elsewhere, or it was never needed. Then a message that waits can go now.
     const ready = sessionId !== undefined && (state.status === "signed_in" || state.status === "not_needed");
@@ -133,13 +170,17 @@ export default function SignIn({ agent, sessionId, server }: SignInScreen) {
       ref={dialog} className={inTerminal ? "dialog wide" : "dialog"} data-testid="sign-in"
       data-step={state.step} aria-labelledby="sign-in-title" tabIndex={-1} onKeyDown={keyDown}
     >
-      <DialogHead id="sign-in-title" title={`Sign in to ${name}`} about={about} name="sign-in" picture={<AgentPicture name={name} icon={icon} />} close={closeSignIn} />
+      <DialogHead id="sign-in-title" title={title} about={about} name="sign-in" picture={<AgentPicture name={name} icon={icon} />} close={closeSignIn} />
       {body}
     </dialog>
   );
 }
 
 const Actions = ({ children }: { children: ReactNode }) => <div className="dialog-actions">{children}</div>;
+
+const Fact = ({ icon, warn = false, testId, children }: { icon: IconName; warn?: boolean; testId?: string; children: ReactNode }) => (
+  <li className={warn ? "warn" : undefined} role={warn ? "alert" : undefined} data-testid={testId}><Icon name={icon} /><span>{children}</span></li>
+);
 
 function Failure({ text }: { text: string }) {
   return text ? <p className="dialog-error" role="alert" data-testid="sign-in-error">{shown(text)}</p> : null;
@@ -153,7 +194,7 @@ function Methods({ from, agent, state, sendAgain, waiting, problem, picked, pick
   picked: string | undefined; pick: (id: string) => void; begin: (method: SignInMethod) => void;
 }) {
   const { methods, status, accounts } = state;
-  const method = methods.length === 1 ? methods[0] : methods.find(({ id }) => id === picked);
+  const method = methods.find(({ id }) => id === picked) ?? (methods.length === 1 ? methods[0] : methods.find(({ refused }) => refused === null));
   return (
     <>
       {status !== "unknown" && (
@@ -221,43 +262,55 @@ function LoginTerminal({ from, agent, method }: { from: AdeClient; agent: string
   return <div className="sign-in-terminal" data-testid="sign-in-terminal"><TerminalScreen from={from} connect={connect} /></div>;
 }
 
-/** An agent method runs: the agent may open the browser itself, or ask us to open a link. */
-function Waiting({ from, agent, name, link, cancel }: { from: AdeClient; agent: string; name: string; link: SignInLink | null; cancel: () => void }) {
-  // Stays after the answer, because the message can hold a code that the page asks for.
+/** The page that the agent asked for. It stays after the answer, because the message can hold a code that the page asks for. */
+function useLink(link: SignInLink | null) {
   const [last, setLast] = useState(link);
   if (link && link.id !== last?.id) setLast(link);
   const [answered, setAnswered] = useState<{ id: string; accept: boolean }>();
-  const [failed, setFailed] = useState(false);
   const answer = answered?.id === last?.id ? answered : undefined;
+  return {
+    /** Nothing when the user refused it. */
+    last: answer?.accept === false ? null : last,
+    /** It waits for the user. */
+    asks: last !== null && answer === undefined,
+    answer: (accept: boolean) => setAnswered({ id: last!.id, accept }),
+    forget: () => setLast(null),
+  };
+}
+
+/** An agent method runs: the agent may open the browser itself, or ask us to open a link. */
+function Waiting({ from, agent, name, link, actions }: { from: AdeClient; agent: string; name: string; link: ReturnType<typeof useLink>; actions: (more?: ReactNode) => ReactNode }) {
+  const [failed, setFailed] = useState(false);
+  const { last, asks } = link;
   const address = last ? readLink(last.url) : undefined;
 
   const open = () => {
     setFailed(false);
     window.ade!.openLink(address!.href).then((opened) => {
       setFailed(!opened);
-      if (!opened || answer) return;
-      setAnswered({ id: last!.id, accept: true });
+      if (!opened || !asks) return;
+      link.answer(true);
       from.signIns.answerLink(agent, last!.id, true);
     }, () => setFailed(true));
   };
   const refuse = () => {
-    setAnswered({ id: last!.id, accept: false });
+    link.answer(false);
     from.signIns.answerLink(agent, last!.id, false);
   };
-  const visible = last && answer?.accept !== false;
   return (
     <>
-      {visible && <LinkView message={last.message} address={address} />}
+      {last && <LinkView message={last.message} address={address} />}
       {failed && <p className="dialog-error" role="alert">The page could not be opened. You can copy the address instead</p>}
-      {(!visible || answer) && (
-        <p className="status running" data-testid="sign-in-waiting">Waiting for {name}{visible ? ". Finish in your browser" : ". It may open your browser"}</p>
+      <ul className="facts">
+        {!asks && <Fact icon="running" testId="sign-in-waiting">Waiting for {name}</Fact>}
+        <Fact icon="lock">{name} keeps your sign-in. ADE never reads it</Fact>
+      </ul>
+      {actions(
+        <>
+          {asks && <button type="button" className="secondary" data-testid="link-refuse" onClick={refuse}>Don't open</button>}
+          {last && address && <OpenButton key={last.id} again={!asks} open={open} />}
+        </>,
       )}
-      <p className="form-note">{name} keeps your sign-in. ADE never reads it.</p>
-      <Actions>
-        <button type="button" className="secondary" data-testid="sign-in-cancel" onClick={cancel}>Cancel</button>
-        {visible && !answer && <button type="button" className="secondary" data-testid="link-refuse" onClick={refuse}>Don't open</button>}
-        {visible && address && <OpenButton key={last.id} again={answer !== undefined} open={open} />}
-      </Actions>
     </>
   );
 }

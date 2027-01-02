@@ -87,7 +87,7 @@ try {
   const data = join(folder, "data");
   const work = join(folder, "acme-api");
   mkdirSync(work);
-  const env = { ADE_DAEMON: built("ade-daemon"), ADE_DATA: data, ADE_AGENTS: agentsFile("home", "Pretend agent"), ADE_MARKET_TEST: origin, PATH: bin };
+  const env = { ADE_DAEMON: built("ade-daemon"), ADE_DATA: data, ADE_AGENTS: agentsFile("home", "Pretend agent", { out: { name: "Signed-out agent", command: built("examples/fake_agent"), args: [`--signed-in=${join(folder, "signed-in")}`, "--methods=browser", "--status"], askMode: "ask" } }), ADE_MARKET_TEST: origin, PATH: bin };
   let { app, page } = await launch(env);
   apps.push(app);
   const row = (name: string) => page.locator(`${id("market-app")}[data-name="${name}"]`);
@@ -103,6 +103,7 @@ try {
 
   // A server knows the projects of its sessions.
   await typeFolder(page, work);
+  await chooseAgent(page, "pretend");
   await page.fill(id("new-session-text"), "text Hello");
   await page.click(id("new-session-start"));
   await until("it answers", async () => (await textOf(page, ".rows")).includes("Hello"));
@@ -218,7 +219,7 @@ try {
   list(acme("1.0.0"), { id: "packed", name: "Packed", version: "2.1.0", description: "Comes from npm", authors: ["Acme Inc."], license: "MIT", distribution: { npx: { package: "@acme/packed@2.1.0" } } }, { id: "other-claude", name: "Claud\u0435 Agent", version: "9.0.0", description: "Looks like another one", authors: ["Somebody"], distribution: { npx: { package: "other-claude@9.0.0" } } });
   await page.click(id("market-agents"));
   await until("the saved agents are there", async () => (await count(page, `${id("market-available")} ${id("market-agent")}`)) > 30);
-  check("with the one of agents.json", (await said(agent("pretend"))).includes("From agents.json"));
+  check("with the one of agents.json", (await said(agent("pretend"))).includes("Only in agents.json"));
   await look();
   await until("the new list has the others", async () => (await agent("acme").count()) === 1 && (await age()).includes("just now"));
   await until("and pictures", async () => (await count(page, `${id("market-agent")} .agent`)) > 30);
@@ -294,6 +295,22 @@ try {
   await page.click(id("rail-market"));
   await page.click(id("market-agents"));
   await look();
+  const isSaid = (name: string, ...parts: string[]) => until(`${name} says ${parts.join(", ")}`, async () => { const now = await said(agent(name)); return parts.every((part) => now.includes(part)); });
+  await isSaid("acme", "Ready", "Answered just now");
+  await isSaid("out", "Not used here yet");
+  await home(page, "POST", "/sessions", { agent: "out", folder: work, text: "hello" });
+  await isSaid("out", "Sign-in needed", "Was signed out just now");
+  await page.fill(id("market-search"), "");
+  await page.click(`label:has(${id("market-filter-needs")})`);
+  await until("it needs attention", async () => (await agent("out").count()) === 1 && (await agent("pretend").count()) === 0);
+  await shot(page, "15-sign-in-needed");
+  await agent("out").locator(id("market-sign-in")).click();
+  await page.locator(id("sign-in-method")).waitFor();
+  await page.click(id("sign-in-continue"));
+  await until("it is signed in", async () => (await count(page, id("sign-in"))) === 0);
+  await page.click(`label:has(${id("market-filter-all")})`);
+  await isSaid("out", "Ready", "Was signed in just now");
+  await page.fill(id("market-search"), "acme code");
   await until("there is an update", async () => (await said(agent("acme"))).includes("2.0.0 is available"));
   await agent("acme").locator(id("market-agent-details")).click();
   await until("it says both versions", async () => (await textOf(page, id("market-facts"))).includes("1.0.0 now, then 2.0.0"));
@@ -341,6 +358,7 @@ try {
   await page.locator(id("market-server")).click({ timeout: 30_000 });
   await page.locator('[role="menuitemradio"], [role="option"]').filter({ hasText: "hetzner-1" }).click();
   await until("the other server has its own list", async () => (await agent("acme").count()) === 1 && (await agent("acme").getAttribute("data-state")) === "none", 20_000);
+  await isSaid("acme", "Also on ");
   await shot(page, "19-other-server");
   await agent("acme").locator(id("market-install-open")).click();
   check("the dialog says where", (await dialog()).includes("It runs on hetzner-1"), await dialog());

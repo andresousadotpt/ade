@@ -2,7 +2,7 @@ import type { CodeAccount, MadeAccount, MarketApp, Server, ToolAccount, ToolApp 
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, useSyncExternalStore, type ReactNode } from "react";
 import { AccountDialog, ConnectDialog, RenewDialog } from "./account-dialogs.tsx";
 import { accountName, appState, needsYou, needsToken, place, programName, rightsWords, stateWords } from "./account-words.ts";
-import { closeMarket, computer, openMarket, type MarketPage } from "./app.ts";
+import { closeMarket, computer, getScreen, openMarket, type MarketPage } from "./app.ts";
 import { AppIcon } from "./app-icon.tsx";
 import { AppLogo } from "./app-logo.tsx";
 import { AppHead, Back, Columns, isList, pagesOf, type From } from "./app-parts.tsx";
@@ -130,7 +130,7 @@ export default function Market({ page }: { page: MarketPage }) {
           <button type="button" data-testid="market-agents" aria-current={page === "agents" || undefined} onClick={() => openMarket("agents")}><Icon name="bot" /><span>Agents</span></button>
         </div>
       </nav>
-      {page === "agents" ? <AgentsPage servers={servers} now={now} />
+      {page === "agents" ? <AgentsPage servers={servers} first={getScreen().marketServer} now={now} />
         : entry !== undefined ? <EntryPage key={entry} from={from} app={market.list?.apps.find(({ id }) => id === entry)} servers={ready} here={connectedFrom(market.list?.apps.find(({ id }) => id === entry), connected.all)} connect={() => setTaking(market.list?.apps.find(({ id }) => id === entry))} />
         : app ? <AppPage key={app.id} from={from} app={app} accounts={accounts?.filter(({ kind }) => kind === app.id)} now={now} trouble={trouble} done={done?.app === app.id ? done.said : ""} connect={() => connect(app)} clear={() => setDone(undefined)} say={(said) => say(app, said)} />
         : toolApp && at ? <ToolPage key={`${at.server.key} ${toolApp.id}`} server={at.server} several={servers.length > 1} app={toolApp} entry={find(toolApp.place)} from={from} projects={at.projects} now={now} trouble={unread} done={done?.app === toolApp.id ? done.said : ""} say={(said) => setDone({ app: toolApp.id, said })} /> : (

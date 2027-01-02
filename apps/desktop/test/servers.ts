@@ -114,7 +114,12 @@ try {
   await mini.ask("POST", "/shared/join", { invitation: await textOf(page, id("invitation")), name: "mac-mini", control: true });
   await page.locator(`${id("server-added")}[data-ready="true"]`).waitFor();
   await shot(page, "3-added");
-  await page.click(id("added-open"));
+  await page.click(id("set-up-agents"));
+  await until("it ends with its agents", async () => (await textOf(page, id("ready-agent"))).includes("Agent of mac-mini"));
+  check("nobody knows yet whether they are signed in", (await textOf(page, id("ready-agent"))).includes("Not used here yet"), await textOf(page, id("ready-agent")));
+  await shot(page, "3-agents");
+  await page.click(id("ready-done"));
+  await page.click(named("servers-one", "mac-mini"));
   await until("its page opens", async () => (await textOf(page, `${id("server-page")} h1`)) === "mac-mini");
   await until("its list is there", async () => (await page.locator(id("app-switch")).count()) === 2);
   check("its app is not let in here by that", (await page.locator(".switch:checked").count()) === 1);

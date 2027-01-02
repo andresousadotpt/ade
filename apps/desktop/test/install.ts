@@ -102,7 +102,12 @@ try {
   await carrier.listen(carried);
   await state(page, "done");
   await shot(page, "5-connected");
-  await page.click(id("install-open"));
+  await page.click(id("set-up-agents"));
+  await until("it ends with its agents", async () => (await page.locator(id("ready-agent")).count()) === 1);
+  check("with the next step", await page.locator(id("ready-session")).isEnabled());
+  await shot(page, "5-agents");
+  await page.click(id("ready-done"));
+  await page.click(named("servers-one", "hetzner-1"));
   await until("the app uses it directly", async () => (await page.locator(".server-facts").count()) === 1 && !(await textOf(page, ".server-facts")).includes("…"));
   await until("its agents are there", async () => (await page.locator(id("server-agent")).count()) === 1);
   check("the page doesn't call the same version old", (await page.locator(id("server-old")).count()) === 0);

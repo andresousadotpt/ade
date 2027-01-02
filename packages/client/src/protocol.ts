@@ -267,9 +267,11 @@ export type Row = { id: string; index: number; firstSeq: number; lastSeq: number
 
 /** `plan` is the plan of the running turn. `open` has every secret and command that waits, also when it is older than the page. */
 export type RowsPage = { session: Session; rows: Row[]; seq: number; plan?: PlanEntry[] | null; open?: Row[] };
+/** How the last use of an agent went, and when. `signed_out`: it asked for a sign-in, or said that it has none. */
+export type LastUse = { how: "answered" | "signed_in" | "signed_out" | "failed"; at: number };
 /** An agent that the server can start. The name is for people. The icon is a `data:` address. */
-/** `asks`: it has a mode that asks before each step. Missing: the server is older. */
-export type Agent = { id: string; name: string; icon?: string | null; seesImages?: boolean | null; asks?: boolean };
+/** `asks`: it has a mode that asks before each step. `last`: null before the first use. Missing: the server is older. */
+export type Agent = { id: string; name: string; icon?: string | null; seesImages?: boolean | null; asks?: boolean; last?: LastUse | null };
 /** A choice that the agent offers for a session: its model, or how hard it thinks. */
 export type AgentOption = {
   id: string;

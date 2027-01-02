@@ -107,7 +107,7 @@ type About = {
 - The list of sessions sorts all servers together. The filter can show one server.
 - When a server is removed, its saved data is deleted from this app: sessions, chats, and the last folder and agent. Its images are never saved. The port that led to it closes. After that, nothing that was meant for it goes to another server, also not from a dialog that is still open.
 
-**The page of a server** shows: the connection with its time there and back, the system, the processor, the memory, the disk, the version and how long it has been up; its sessions; its agents, with **Sign in**; its name and address; its [separate copies](problems.md#in-the-app), when the user asks for them; "Apps that can use it"; and **Remove**. The numbers are asked for every 5 seconds while the page is open, and only then.
+**The page of a server** shows: the connection with its time there and back, the system, the processor, the memory, the disk, the version and how long it has been up; its sessions; its agents with their version and [how their last use went](real-agent.md), with **Sign in** when that is the next step, and those that only other servers have, with **Install**; its name and address; its [separate copies](problems.md#in-the-app), when the user asks for them; "Apps that can use it"; and **Remove**. The numbers are asked for every 5 seconds while the page is open, and only then.
 
 **Waiting for you**, on the page with all servers, lists what waits for an answer, the oldest first. **Review** opens that session.
 

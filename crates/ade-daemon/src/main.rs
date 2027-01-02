@@ -27,6 +27,7 @@ mod http;
 mod image_header;
 mod images;
 mod install;
+mod last_use;
 mod lines;
 mod links;
 mod load;

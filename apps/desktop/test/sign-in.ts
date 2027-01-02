@@ -16,6 +16,7 @@ const id = (name: string) => `[data-testid="${name}"]`;
 const step = (page: Page) => page.locator(id("sign-in")).getAttribute("data-step", { timeout: 200 }).catch(() => null);
 const reaches = (page: Page, want: string | null) => until(`the dialog reaches "${want}"`, async () => (await step(page)) === want);
 const text = async (page: Page, name: string) => (await page.locator(id(name)).textContent()) ?? "";
+const title = async (page: Page) => (await page.locator("#sign-in-title").textContent()) ?? "";
 const method = (page: Page, name: string) => page.locator(`${id("sign-in-method")}[data-method-id="${name}"] input`);
 
 /** Takes the place of the user's browser, and remembers what it was asked to open. */
@@ -71,7 +72,7 @@ async function page(): Promise<void> {
     await page.locator(id("notice-sign-in")).waitFor();
     check("nothing starts without a click", sent("sign_in_open").length === 0);
     await open(choose([web, cli, bad], { status: "signed_in", accounts: ["person@example.com", "Example\u202E Org"], canSignOut: true }));
-    check("nothing is chosen for the user when there are several methods", (await page.locator(`${id("sign-in")} input:checked`).count()) === 0 && (await page.locator(id("sign-in-continue")).isDisabled()));
+    check("the first method is chosen, and waits for a click", (await method(page, "web").isChecked()) && !(await page.locator(id("sign-in-continue")).isDisabled()) && sent("sign_in_start").length === 0);
     check("the focus is in the dialog", await page.evaluate(() => document.activeElement?.closest("dialog") !== null));
     check("hidden characters in names and accounts are visible", (await page.locator(id("sign-in")).textContent())!.includes("Proxy<U+202E>") && (await page.locator(id("sign-in")).textContent())!.includes("Example<U+202E> Org"));
     await method(page, "bad").check();
@@ -176,7 +177,7 @@ async function page(): Promise<void> {
     check("the address opens exactly as shown", JSON.stringify(await opened(app)) === '["https://xn--exmple-4nf.com/device?from=ade"]' && sent("sign_in_link")[0].accept === true, await opened(app));
     say({ step: "working", methodId: "web", link: null });
     await sleep(200);
-    check("the code stays while the browser is open", (await text(page, "link-message")).includes("ABCD-1234") && (await text(page, "sign-in-waiting")).includes("Finish in your browser"));
+    check("the code stays while the browser is open", (await text(page, "link-message")).includes("ABCD-1234") && (await title(page)) === "Finish in your browser");
     say({ step: "working", methodId: "web", link: { id: "l2", url: "http://example.com/", message: "" } });
     await page.locator(id("link-refuse")).waitFor();
     check("an address without https can only be refused", (await page.locator(id("link-open")).count()) === 0);
@@ -184,6 +185,18 @@ async function page(): Promise<void> {
     await until("the refusal reaches the server", async () => sent("sign_in_link").length === 2 && sent("sign_in_link")[1].accept === false);
     const allowed = await page.evaluate(() => Promise.all(["http://example.com/", "file:///etc/hosts", "https://user:pass@example.com/", "https://EXAMPLE.com/", 5 as any].map((a) => window.ade.openLink(a))));
     check("the shell checks every address again", allowed.every((a) => a === false) && (await opened(app)).length === 1, allowed);
+
+    // It didn't work
+    say(choose([web], { status: "unknown", error: "The login was cancelled" }));
+    await page.locator(id("sign-in-error")).waitFor();
+    check("a failure says what happened, and that the message is kept", (await title(page)) === "Example Agent isn't signed in" && (await text(page, "sign-in-error")) === "The login was cancelled" && (await text(page, "sign-in")).includes("Your message is kept, and sent after you sign in"), await text(page, "sign-in"));
+    check("with one method there is no other one", (await page.locator(id("sign-in-other")).count()) === 0);
+    const starts = sent("sign_in_start").length;
+    await page.click(id("sign-in-again"));
+    await until("the same method starts again", async () => sent("sign_in_start").length === starts + 1 && sent("sign_in_start").at(-1).methodId === "web");
+    say({ step: "working", methodId: "web", link: null });
+    await page.locator(id("sign-in-waiting")).waitFor();
+    check("nothing of the first try is left", (await page.locator(id("link-message")).count()) === 0);
 
     // The end
     say({ step: "done" });
@@ -243,15 +256,21 @@ async function server(): Promise<void> {
 
     await begin("fail");
     await until("the agent's reason is shown", async () => ((await page.locator(id("sign-in-error")).textContent({ timeout: 200 }).catch(() => "")) ?? "").includes("The pretend login failed"));
+    check("the agent is signed out, and the message waits", (await title(page)) === "Pretend agent isn't signed in" && (await text(page, "sign-in")).includes("Your message is kept"), await text(page, "sign-in"));
+    await shot(page, "failed");
+    await page.click(id("sign-in-other"));
     await begin("wait");
     await reaches(page, "working");
-    await page.click(id("sign-in-cancel"));
-    await reaches(page, "choose");
+    await shot(page, "browser");
+    await page.click(id("sign-in-other"));
+    await method(page, "bad-link").waitFor();
     await begin("bad-link");
     await until("a link without https is declined", async () => (await step(page)) === "choose" && (await page.locator(id("sign-in-error")).count()) === 1);
+    await page.click(id("sign-in-other"));
     await begin("link");
     await page.locator(id("link-refuse")).click();
     await until("refusing the link ends the method", async () => (await step(page)) === "choose");
+    await page.click(id("sign-in-other"));
     await begin("link");
     await page.locator(id("link-open")).waitFor();
     check("the link and its message are shown in full", (await text(page, "link-address")) === "https://example.com/device?from=ade" && (await text(page, "link-message")) === "Enter the code ABCD-1234");

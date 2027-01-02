@@ -1,3 +1,4 @@
+import { useSyncExternalStore } from "react";
 import { client } from "./core.ts";
 
 const MINUTE = 60_000;
@@ -33,3 +34,4 @@ export function subscribeNow(listener: () => void): () => void {
     if (listeners.size === 0) clearTimeout(timer);
   };
 }
+export const useNow = (): number => useSyncExternalStore(subscribeNow, getNow);

@@ -8,10 +8,12 @@ import xtermLicence from "../node_modules/@xterm/xterm/LICENSE?raw";
 import markedLicence from "../node_modules/marked/LICENSE?raw";
 import reactLicence from "../node_modules/react/LICENSE?raw";
 import { AgentIcon } from "./agent-icon.tsx";
-import { closeSettings, computer as thisComputer, isMac, openMarket, openServers, openSettings, openSignIn } from "./app.ts";
+import { lastWords } from "./agent-words.ts";
+import { closeSettings, computer as thisComputer, isMac, openServers, openSettings, openSignIn } from "./app.ts";
+import { getNow } from "./clock.ts";
 import { copiesSection, copiesSpace, RemoveCopy, useCopies, type Copies } from "./copies.tsx";
 import { copyText } from "./copy.ts";
-import { client } from "./core.ts";
+import { client, useServers } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
 import { Icon, type IconName } from "./icons.tsx";
 import { shortPath } from "./links.ts";
@@ -19,6 +21,7 @@ import { notificationsOn, setNotifications } from "./news.ts";
 import { moveFocus, PageView, SectionView, shown, type Row, type Section } from "./page.tsx";
 import Phones from "./phones.tsx";
 import { AGAIN, RoleSwitch } from "./role-dialog.tsx";
+import { FindAgents, ServerAgents } from "./server-agents.tsx";
 import { runsHere, useSetup, type Setup } from "./role.ts";
 import "./settings.css";
 import { foundWords, searchSettings, space, type PageId } from "./settings-pages.ts";
@@ -236,15 +239,28 @@ const notificationsPage = ([on, set]: ReturnType<typeof useNotifications>): Page
 
 // Agents
 
+/** The search of the settings finds them by their names. */
 const useAgents = () => useSyncExternalStore(client.subscribeAgents, client.agents);
 const agentsPage = (agents: ReturnType<typeof useAgents>): Page => page("agents", "Agents", "The agents that this server can start.", "bot", [{
   title: "Agents",
-  rows: (agents ?? []).map(({ id, name, icon }) => ({
-    id: `agent-${id}`, name, about: "Sign in starts the agent and asks it how", icon: <AgentIcon name={name} icon={icon} />,
-    control: <button type="button" className="secondary" data-testid="agent-sign-in" data-value={id} aria-label={`Sign in to ${shown(name)}`} onClick={() => openSignIn(id)}>Sign in</button>,
-  })),
-  note: agents?.length === 0 ? <p className="settings-note">This server has no agents yet. <button type="button" className="text-button" onClick={() => openMarket("agents")}>Get one from the Marketplace</button></p> : undefined,
-}]);
+  rows: (agents ?? []).map((agent): Row => {
+    const { id, name, icon } = agent;
+    const { state, about } = lastWords(agent, getNow());
+    return {
+      id: `agent-${id}`, name, found: true, about, icon: <AgentIcon name={name} icon={icon} />, ...(state ? { state } : {}), words: "sign in account",
+      control: <button type="button" className="secondary" data-testid="agent-sign-in" data-value={id} aria-label={`Sign in to ${shown(name)}`} onClick={() => openSignIn(id)}>Sign in</button>,
+    };
+  }),
+}], <OwnAgents />);
+function OwnAgents() {
+  const server = useServers().find(({ key }) => key === "");
+  return server && (
+    <section>
+      <ServerAgents server={server} again testId="setting" none={<p className="settings-note">This server has no agents yet.</p>} />
+      <div className="dialog-actions find-agents"><FindAgents server="" /></div>
+    </section>
+  );
+}
 
 // Phones
 

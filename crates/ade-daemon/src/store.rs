@@ -138,6 +138,12 @@ CREATE TABLE IF NOT EXISTS abilities (
     steers      INTEGER NOT NULL,
     sees_images INTEGER NOT NULL
 );
+-- How the last use of each agent went, as JSON, and when.
+CREATE TABLE IF NOT EXISTS last_uses (
+    agent TEXT PRIMARY KEY,
+    how   TEXT NOT NULL,
+    at    INTEGER NOT NULL
+);
 -- The turns of live sessions, as JSON.
 CREATE TABLE IF NOT EXISTS turns (
     session INTEGER NOT NULL,

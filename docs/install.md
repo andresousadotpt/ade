@@ -62,6 +62,8 @@ Each step is one command of `ssh`. The app shows the command as it is run, its s
 5. **Start:** `sh .local/share/ade/install.sh start`.
 6. **Connect:** this server asks the other one directly, at its address. Until it answers, the app shows the address and the command that carries the port, and tries again every 2 seconds. SSH ended after the step before.
 
+At the end, **Set up agents** shows the agents of the new server. They have their own sign-ins, so each one that you want to use there needs one. Agents that only your other servers have are there with **Install**. The same step comes after an invitation.
+
 Nothing is undone when a step fails. The app says which one, and **Try again** starts at the first step. All steps can be done again.
 
 ### Joining without an invitation

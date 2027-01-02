@@ -31,6 +31,7 @@ use crate::agents::{Command, Task, folder_state, project_of};
 use crate::connected;
 use crate::conversation::{Approval, NotTaken, SecretAnswer, Taken};
 use crate::copies;
+use crate::last_use;
 use crate::lines::Line;
 use crate::load::Load;
 use crate::model::{Begun, Environment, Image, ProposalState};
@@ -334,7 +335,8 @@ pub async fn sessions(State(app): State<Arc<App>>) -> Json<Value> {
 }
 
 pub async fn agents(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
-    let abilities = app.store.read(store::read_all_abilities).await?;
+    let read = |conn: &_| Ok((store::read_all_abilities(conn)?, last_use::read_all(conn)?));
+    let (abilities, last) = app.store.read(read).await?;
     let agents: Vec<_> = app
         .agents
         .list()
@@ -343,7 +345,14 @@ pub async fn agents(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure>
             let sees_images = abilities.get(&id).map(|abilities| abilities.sees_images);
             let (name, icon) = (&known.program.name, known.icon);
             let asks = known.program.ask_mode.is_some();
-            json!({ "id": id, "name": name, "icon": icon, "seesImages": sees_images, "asks": asks })
+            json!({
+                "id": id,
+                "name": name,
+                "icon": icon,
+                "seesImages": sees_images,
+                "asks": asks,
+                "last": last.get(&id),
+            })
         })
         .collect();
     Ok(Json(json!({ "agents": agents })))

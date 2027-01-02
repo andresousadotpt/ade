@@ -85,7 +85,7 @@ Start a session in a folder, send a task, read the answer as it arrives, see too
 
 | Request | Answer |
 | --- | --- |
-| `GET /agents` | `{agents: {id: string; name: string}[]}`, from the file. Empty without `--agents` |
+| `GET /agents` | `{agents: {id: string; name: string}[]}`, from the file. More fields came later, such as `last` under "Ready or not". Empty without `--agents` |
 | `POST /sessions` | Body: `{agent, folder, text}`. Makes the session, starts the agent and sends `text`. Answers `{session}` at once. Later problems arrive as `notice` events. A bad folder or unknown agent is `400` with `{error}` in plain words |
 
 The title is the first line of `text`, at most 80 characters, and a longer one ends after a whole word with "…". An agent can give a better one with `session_info_update`. That counts only when ADE made the title out of the task, and not for a name from an issue, a schedule or another agent. `project` is the name of the folder. `agent` is any id from the file, not a fixed list. `Session` gets one new field: `live: boolean`, true when it belongs to a real agent.
@@ -227,6 +227,12 @@ type Method = { id: string; name: string; description: string; type: "agent" | "
 - The app ends a sign-in terminal with `sign_in_cancel` or `sign_in_close`, never with `term_close`.
 
 **Screens.** One dialog, as in mockup 42, opened from the notice or from the agent choice in the new-session form. It shows the methods, the command of a terminal method before it runs, the terminal, and a link with its full address and a button to open it. The shell opens links through the preload script (`openLink`), only for `https`, and only from our own page.
+
+- The first method that ADE can run is chosen. Nothing starts without a click on **Continue**.
+- While an `agent` method runs, the title is "Finish in your browser". **Other method** stops it and goes back to the list. **Cancel** ends the sign-in.
+- After a failure, the dialog says what the agent reported, with **Other method** and **Try again**. It says "isn't signed in" only when the agent said so, or when it refused a message for that reason. Otherwise it says that the sign-in didn't work. A message that waits is kept, and the dialog says so.
+
+**Ready or not.** ADE can't know whether an agent is signed in without starting it, and most agents don't say it even then. So the lists say **how its last use went, and when**: "Ready, answered 5 min ago", "Sign-in needed, was signed out 2 h ago", "Didn't start". An agent that was never used says "Not used here yet". The server keeps this in its database, for each agent the last one only, without any text. `GET /agents` gives it as `last: {how, at} | null`, with `how` one of `answered`, `signed_in`, `signed_out` and `failed`. "Ready" is no promise: a sign-in can end at any moment.
 
 **The pretend agent** gets options in its `args`, so that each test can choose what it offers: which methods, whether it supports `auth/status` and `logout`, and a file that stands for "signed in".
 

@@ -53,6 +53,7 @@ try {
   await isSaved("mac", "server", "start");
   await until("its agents are there", async () => (await count(page, id("first-agent"))) === 1);
   check("it says which", (await textOf(page, id("first-agent"))).includes("Agent at home"), await textOf(page, id("first-agent")));
+  check("and that nobody knows yet whether it is signed in", (await textOf(page, id("first-agent"))).includes("Not used here yet"), await textOf(page, id("first-agent")));
   check("the door for other computers is open now", (await shared(page)).door !== null);
   await shot(page, "3-ready");
   await page.click(id("first-phone"));

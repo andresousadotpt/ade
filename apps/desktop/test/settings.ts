@@ -134,6 +134,16 @@ try {
     await page.click(id(`settings-${name}`));
     await until(`the page ${name} has something in it`, async () => (await page.locator(id(`settings-${name}`)).getAttribute("aria-current")) !== null && (await page.locator(`${id("settings-page")} :is(${id("setting")}, ${id("phones")})`).count()) > 0);
   }
+  await page.click(id("settings-agents"));
+  await until("the agent that worked is ready", async () => (await textOf(page, `${id("setting")}[data-setting="agent-pretend"]`)).includes("Ready"));
+  await shot(page, "agents");
+  await page.fill(id("settings-search"), "pretend");
+  await until("the search finds it once", async () => (await page.locator(`${id("setting")}[data-setting="agent-pretend"]`).count()) === 1 && (await textOf(page, `${id("settings-page")} header`)).includes("1 setting found"));
+  await page.keyboard.press("Escape");
+  await page.click(id("find-agents"));
+  await until("more of them are in the Marketplace", async () => (await page.locator(id("market-agents-page")).count()) === 1);
+  await page.click(id("rail-settings"));
+  await page.click(id("settings-computer"));
   const row = (made: Made) => page.locator(id("setting"), { has: page.locator(`[data-path="${made.folder}"]`) });
   await until("both copies are listed", async () => (await page.locator(id("copy-remove")).count()) === 2);
   check("it says which copy has changes that are not committed", ((await row(first).textContent()) ?? "").includes("2 files not committed") && ((await row(second).textContent()) ?? "").includes("Everything is committed"), await page.locator(id("setting")).allTextContents());

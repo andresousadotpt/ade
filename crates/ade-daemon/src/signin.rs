@@ -21,6 +21,7 @@ use tokio::time::Instant;
 use crate::acp::{self, Broken, Elicitation, Message, RpcError};
 use crate::agents::{Agents, Claim, FULL};
 use crate::environment;
+use crate::last_use::How;
 use crate::methods::{Kind, Method, SignedIn, Status, check_link, label, paragraph, read_methods};
 use crate::process::{Errors, Process, Program};
 use crate::term::{self, Ended, Screen};
@@ -221,6 +222,7 @@ impl SignIn {
         self.show(match end {
             End::Done => {
                 self.agents.release(&self.claim.agent);
+                self.note(How::SignedIn);
                 State::Done
             }
             End::Closed(error) => State::Closed { error },
@@ -297,6 +299,7 @@ impl SignIn {
         {
             Ok(answer) => {
                 self.signed_in = crate::methods::read_status(answer.get()).unwrap_or_default();
+                self.note_status();
             }
             Err(Trouble::Closing) => return Err(End::Closed(None)),
             // It does not work, so do not wait for it again.
@@ -305,6 +308,19 @@ impl SignIn {
             Err(trouble @ Trouble::Broken(_)) => return Err(self.closed(trouble)),
         }
         Ok(())
+    }
+
+    /// What the agent itself says counts more than how its last turn went.
+    fn note_status(&self) {
+        match self.signed_in.status {
+            Status::SignedIn => self.note(How::SignedIn),
+            Status::SignedOut => self.note(How::SignedOut),
+            Status::NotNeeded | Status::Unknown => {}
+        }
+    }
+
+    fn note(&self, how: How) {
+        self.agents.last_uses.note(&self.claim.agent, how);
     }
 
     // ---- Choosing ----
@@ -379,6 +395,7 @@ impl SignIn {
             Err(trouble) => return Err(self.closed(trouble)),
         }
         self.agents.release(&self.claim.agent);
+        self.note(How::SignedOut);
         self.read_status().await?;
         Ok(None)
     }
@@ -669,6 +686,9 @@ impl SignIn {
             Message::AuthStatus(new) => {
                 let changed = self.signed_in != new;
                 self.signed_in = new;
+                if changed {
+                    self.note_status();
+                }
                 return Ok(changed);
             }
             Message::Elicitation { id, .. } => self.answer_link(&id, "decline")?,

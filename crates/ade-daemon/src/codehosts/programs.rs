@@ -16,9 +16,9 @@ use zeroize::Zeroizing;
 
 use super::check_token;
 use super::send::{Problem, Raw};
-use crate::environment;
 use crate::process::{LAST_OUTPUT, without_terminal};
 use crate::secret::Secret;
+use crate::{environment, log};
 
 const MAX_TOKEN_ANSWER: usize = 4 * 1024;
 const MAX_ANSWER: usize = 9 * 1024 * 1024;
@@ -147,7 +147,14 @@ impl Programs {
             // An older one knows no users. Whose token it is will be checked.
         }
         let said = run("gh", &arguments, None, MAX_TOKEN_ANSWER, kept().await).await?;
-        read_token(&said).ok_or(Problem::Ended)
+        read_token(&said).ok_or_else(|| {
+            // Never the text, because it can have a token in it.
+            let (bytes, how) = (said.text.len(), if said.is_ok { "well" } else { "badly" });
+            log(format_args!(
+                "gh gave no token: it ended {how}, with {bytes} bytes"
+            ));
+            Problem::Ended
+        })
     }
 
     /// Asks through `glab`, which prints the answer as it came.

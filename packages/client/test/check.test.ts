@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { readAbout, readAgents, readCodeAccount, readCodeChecks, readCodeComment, readCodeDetail, readCodeProject, readCommands, readComputer, readSpace, knownProblems, readFolder, readLinks, readMessage, readOptions, readPage, readPushable, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurn, readVariables } from "../src/check.ts";
+import { readAbout, readAgents, readCodeAccount, readCodeChecks, readCodeComment, readCodeDetail, readCodeProject, readCodeWatches, readCommands, readComputer, readSpace, knownProblems, readFolder, readLinks, readMessage, readOptions, readPage, readPushable, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurn, readVariables } from "../src/check.ts";
 import { FakeServer } from "./fake-server.ts";
 
 const without = (value: object, name: string) => Object.fromEntries(Object.entries(value).filter(([key]) => key !== name));
@@ -83,6 +83,14 @@ describe("what a server sends", () => {
     expect(readBrought({ error: "denied" })).toBeTruthy();
     expect(readBrought({ code: "a", iss: null })).toBeTruthy();
     for (const wrong of [{ error: "other" }, { code: 1, iss: null }, {}]) expect(() => readBrought(wrong)).toThrow("can't read");
+  });
+  it("is checked for requests that it watches", () => {
+    const item = { app: "github", address: "https://github.com", project: "acme/api", kind: "change", number: 12 };
+    const watch = { id: "a", session: "b", machine: null, item, account: "c", everyone: false, since: 1, lookedAt: null, toldAt: null, others: 0, problem: null, ended: null };
+    strict((value) => readCodeWatches([value])[0], watch);
+    for (const ended of ["merged", "account"]) expect(readCodeWatches([{ ...watch, ended }])).toHaveLength(1);
+    expect(() => readCodeWatches([{ ...watch, ended: "later" }])).toThrow("can't read");
+    expect(() => readCodeWatches([watch, watch])).toThrow("can't read");
   });
   it("is checked for the marketplace", () => {
     const field = { name: "KEY", about: "", required: true, secret: true, value: null, before: "", after: "" };

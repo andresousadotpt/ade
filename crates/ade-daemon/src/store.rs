@@ -223,6 +223,12 @@ CREATE TABLE IF NOT EXISTS phones (
     added_at     INTEGER NOT NULL,
     last_seen_at INTEGER NOT NULL
 );
+-- The requests that are looked at for a session. json has all of it.
+CREATE TABLE IF NOT EXISTS code_watches (
+    num  INTEGER PRIMARY KEY,
+    id   TEXT NOT NULL UNIQUE,
+    json TEXT NOT NULL
+);
 -- Accounts at GitHub and GitLab. sealed holds the token and everything that says what it is for,
 -- encrypted. It is empty when a program such as gh has the token.
 CREATE TABLE IF NOT EXISTS code_accounts (

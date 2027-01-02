@@ -1,5 +1,6 @@
 import { MoreCommits, type CodeAccount, type CodeItem, type Push } from "@ade/client";
 import { useEffect, useRef, useState, type FormEvent, type ReactNode } from "react";
+import { AccountMenu } from "./account-menu.tsx";
 import { accountName, hostName } from "./account-words.ts";
 import { AppIcon } from "./app-icon.tsx";
 import { openMarket } from "./app.ts";
@@ -7,10 +8,9 @@ import { HiddenNote, KeyNote, sendProblem } from "./comment-form.tsx";
 import { client, useServer, useSession } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
 import { Icon } from "./icons.tsx";
-import { asWhom, OpenThere } from "./issue-detail.tsx";
+import { OpenThere } from "./issue-detail.tsx";
 import { branchName, closes, numberName, openIn, projectAt, refKey, refOf, requestName } from "./issue-lists.ts";
 import { addListed } from "./issue-store.ts";
-import { Menu } from "./menu.tsx";
 import { shown, words } from "./page.tsx";
 import { serverName } from "./server-words.ts";
 import "./market.css";
@@ -144,7 +144,7 @@ function Form({ sessionId, found: { push, ways, open }, proposal, close }: { ses
         <ul className="facts">
           <li><Icon name="branch" /><span>To <span className="code-order" data-testid="request-place">{shown(push.place)}</span>, with the Git sign-in of {serverName(server)}</span></li>
           {open && <li><Icon name="link" /><span>Into the branch <strong className="code-order" data-testid="request-into-branch">{shown(open.from)}</strong> of {numberName({ ...open.item, app })}</span></li>}
-          {way && !open && <li><AppIcon app={app} /><span>The request is made by <strong className="code-order">{shown(accountName(way.account))}</strong> at {hostName(app)}</span>{ways.length > 1 && <Accounts ways={ways} way={way} pick={(way) => { setWay(way); if (way.main && into.current) { into.current.value = way.main; change({ to: way.main }); } }} />}</li>}
+          {way && !open && <li><AppIcon app={app} /><span>The request is made by <strong className="code-order">{shown(accountName(way.account))}</strong> at {hostName(app)}</span>{ways.length > 1 && <AccountMenu accounts={ways.map(({ account }) => account)} account={way.account} pick={(account) => { const way = ways.find((one) => one.account === account)!; setWay(way); if (way.main && into.current) { into.current.value = way.main; change({ to: way.main }); } }} />}</li>}
         </ul>
       )}
       <Commits {...going} />
@@ -197,18 +197,3 @@ function Commits({ commits, more, isNew = false }: { commits: Push["commits"]; m
   );
 }
 
-function Accounts({ ways, way, pick }: { ways: Way[]; way: Way; pick: (way: Way) => void }) {
-  return (
-    <Menu testId="request-account" className="secondary" button="Change">
-      {(close) => (
-        <div role="menu" aria-label="Account" className="menu-items">
-          {ways.map((one) => (
-            <button key={one.account.id} type="button" role="menuitemradio" aria-checked={one === way} data-testid="request-account-choice" onClick={() => { pick(one); close(); }}>
-              <AppIcon app={one.account.kind} /><span>{asWhom(one.account)}</span>{one === way && <Icon name="check" />}
-            </button>
-          ))}
-        </div>
-      )}
-    </Menu>
-  );
-}

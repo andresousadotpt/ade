@@ -1,8 +1,7 @@
 import { CodeError, type CodeAccount, type CodeComment, type CodeHostKind, type CodeRef } from "@ade/client";
 import { useEffect, useRef, useState, type FormEvent } from "react";
-import { hostName, problemWords } from "./account-words.ts";
+import { asWhom, hostName, problemWords } from "./account-words.ts";
 import { client } from "./core.ts";
-import { asWhom } from "./issue-detail.tsx";
 import { showHidden } from "./hidden-characters.ts";
 import { keysIn } from "./key-rules.ts";
 

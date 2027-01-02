@@ -1,7 +1,7 @@
 import type { Waiting } from "@ade/client";
 import { memo, useState, useSyncExternalStore } from "react";
 import { putBack } from "./composer-text.ts";
-import { client, list, useConnected } from "./core.ts";
+import { client, entry, list, useConnected } from "./core.ts";
 import { Exposed } from "./exposed.tsx";
 import { outsideWords } from "./outside-text.ts";
 import { HelperStrip } from "./helper-strip.tsx";
@@ -27,6 +27,7 @@ export const AboveComposer = memo(function AboveComposer({ sessionId }: { sessio
       <PermissionStrip key={`permission-${sessionId}`} sessionId={sessionId} />
       <SnoozeStrip key={`snooze-${sessionId}`} sessionId={sessionId} />
       <LimitStrip key={`limit-${sessionId}`} sessionId={sessionId} />
+      {entry.watchStrip?.(sessionId)}
       <PlanLine key={`plan-${sessionId}`} sessionId={sessionId} />
       <WaitingMessages key={`waiting-${sessionId}`} sessionId={sessionId} />
     </div>

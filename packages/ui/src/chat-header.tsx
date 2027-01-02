@@ -32,6 +32,7 @@ export const ChatHeader = memo(function ChatHeader({ sessionId }: { sessionId: s
           <div role="menu" aria-label="Session" className="menu-items">
             <button type="button" role="menuitem" data-testid="find-open" onClick={() => { close(); openFind(); }}><span>Find in session</span><small>{isMac ? "⌘F" : "Ctrl+F"}</small></button>
             {session.live && session.changes && entry.openRequest && <button type="button" role="menuitem" data-testid="request-menu" onClick={() => { close(); entry.openRequest!({ sessionId: id }); }}>{requestWords(session)}</button>}
+            {entry.watchItem?.(id, close)}
             {session.live && !session.link && !session.asker && entry.saveSetup && <button type="button" role="menuitem" data-testid="setup-of-session" onClick={() => { close(); entry.saveSetup!(id); }}>Save as a setup</button>}
             {canSnooze(session) && (session.snoozed
               ? <button type="button" role="menuitem" data-testid="wake-menu" onClick={() => { close(); void client.snooze(id, null); }}>Wake</button>

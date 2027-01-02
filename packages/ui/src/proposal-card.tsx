@@ -1,7 +1,6 @@
 import type { CodeAccount, CodeComment, ProposalRow } from "@ade/client";
 import { useEffect, useRef, useState, useSyncExternalStore, type FormEvent, type MouseEvent } from "react";
-import { hostName } from "./account-words.ts";
-import { asWhom } from "./issue-detail.tsx";
+import { asWhom, hostName } from "./account-words.ts";
 import { client, entry } from "./core.ts";
 import { HiddenNote, KeyNote, sendProblem } from "./comment-form.tsx";
 import { itemName } from "./issue-lists.ts";

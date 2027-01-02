@@ -21,7 +21,8 @@ A second agent did a [security review](#security-review) on the same day.
 3. **Start a session** from an item, or send its comments to a session that works on it.
 4. **Create a pull request or merge request** from a session.
 5. **Answer a comment**, by hand or with a text that the agent proposes.
-6. Nothing goes to GitHub or GitLab without a click on a button that stands below the whole text.
+6. **Watch** a request for a session: its agent hears of new comments, checks that failed, and conflicts.
+7. Nothing goes to GitHub or GitLab without a click on a button that stands below the whole text.
 
 **Left out:** merging, approving and closing (the button for it is on the page of GitHub or GitLab), new issues, labels, comments on lines that have none yet, logs of checks, pictures, forks, and all of it on a phone.
 
@@ -143,6 +144,48 @@ On the same port and with the same rules as the reading. The request and the ans
 - A title has at most 255 letters, and a text 60,000.
 - GitLab runs lines such as `/merge` and `/assign` in a text. ADE refuses a text with such a line, and says which one it is.
 - A token that only reads can't write. The app says so when GitHub or GitLab refuses. For GitHub, writing needs the rights to write issues and pull requests, and for GitLab `api`.
+
+## Watch a request
+
+After a pull request is made, somebody has to look again and tell the agent what failed. **Watch** in the menu of a session does that. It is there when the session belongs to a request, and when this computer has an account that can see it.
+
+**What ADE looks for,** every 2 minutes:
+
+| | When it is news |
+| --- | --- |
+| Comments | New ones since the start, of members of the project. Not those of the account itself: the agent could have written them with `gh`, and would answer itself |
+| Checks that failed | When nothing of that commit runs any more, or 15 minutes after the first failure. Each one once. Those that failed before the start count, too |
+| Conflicts | When they come. Also those from before the start |
+
+- **Comments of other people stay away from the agent.** Anybody can write one, and each message costs money. The line above the message box says how many wait, and the user can choose them on the page of the request. Before the start, the user can tick **Also comments of people outside the project**.
+- All that is new goes in **one message, and only when the session has nothing else to do:** its turn is over, no message waits, and no limit was reached. Until then it is collected. At most 10 messages in 24 hours.
+- The message is from ADE, with the same rules as any [text from outside](#text-from-outside). So **the session asks before each command from then on, for good.** The dialog says so before the start. An agent without a mode that asks can't be watched for.
+- The words of the task are fixed, and have only numbers in them. They tell the agent to propose what it wants to push or to answer. It gets no right to do that.
+- The [usage limits](settings.md#usage-limits) of the server count, because nobody is there.
+- **It ends** when the request is merged or closed, after 7 days without news, when the session is settled or deleted, when the account is disconnected, or with **Stop**. The line says why, until the user closes it.
+
+**Who does what.** The server on the computer with the accounts looks, and keeps what it has seen. So it looks only while that server runs: on a Mac as long as the app is open, or always when it is [installed](install.md). The token stays there. The server of the session gets the text and decides if it starts something. A server that doesn't know this yet is refused at the start.
+
+```ts
+type CodeWatch = {
+  id: string; session: string; machine: string | null   // null: on this server
+  item: CodeRef; account: string
+  everyone: boolean                                     // also comments of people outside the project
+  since: number; lookedAt: number | null; toldAt: number | null
+  others: number                                        // comments that the agent didn't get
+  problem: string | null                                // why it waits, in words of ADE
+  ended: "merged" | "closed" | "quiet" | "settled" | "gone" | "account" | null
+}
+```
+
+| Request | Answer |
+| --- | --- |
+| `GET /code/watches` | `{watches: CodeWatch[]}` |
+| `POST /code/watches` | `{session, machine, account, project, number, everyone}`. Looks at the request first. `{watch}`. At most 10 that have not ended, and one for each session: a second one takes its place |
+| `POST /code/watches/:id/stop` | `{ok: true}`. Also takes an ended one out of the list |
+| `POST /sessions/:id/news` | For the server that looks. `{outside: Outside \| null, comments, checks: number, conflicts: boolean}`. Without `outside`, it only says if it would take it. `{ok: true}`. `409`: later, with the reason. `410`: the session is settled. The same news twice start one turn |
+
+The first three are on the same port as the accounts, with the same rules. Desktop apps get `{type: "code"}` after a change. The last one is not for a phone.
 
 ## What an agent can propose
 

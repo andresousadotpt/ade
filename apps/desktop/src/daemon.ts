@@ -67,7 +67,7 @@ export type DaemonOptions = {
 
 /** The server refuses --agents together with --bench, so real agents win. */
 export function daemonArgs({ client, data, agents, worktrees, phones, servers, machinePort, codeTest, marketTest, diskTest, bench }: DaemonOptions): string[] {
-  const always = ["--port", "0", "--data", data, "--worktrees", worktrees, ...(servers ? ["--servers", servers] : []), ...(codeTest ? ["--code-test", codeTest] : []), ...(marketTest ? ["--market-test", marketTest] : []), ...(diskTest ? ["--disk-test", diskTest] : [])];
+  const always = ["--port", "0", "--data", data, "--worktrees", worktrees, ...(servers ? ["--servers", servers] : []), ...(codeTest ? ["--code-test", codeTest, "--watch-ms", "500"] : []), ...(marketTest ? ["--market-test", marketTest] : []), ...(diskTest ? ["--disk-test", diskTest] : [])];
   if (client) return [...always, "--client"];
   return [
     ...always, "--machine-port", machinePort,

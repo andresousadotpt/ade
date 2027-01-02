@@ -40,10 +40,11 @@ pub fn routes() -> Router<Arc<App>> {
         .route("/code/accounts/{id}/project", get(project))
         .route("/code/accounts/{id}/change", post(change))
         .route("/code/accounts/{id}/comment", post(comment))
+        .merge(super::watch::routes())
 }
 
 /// Anything that is no good answer.
-enum Wrong {
+pub enum Wrong {
     Code(Problem),
     Other(Failure),
 }
@@ -80,21 +81,18 @@ impl From<Refusal> for Wrong {
     }
 }
 
-fn bad(words: &str) -> Wrong {
+pub fn bad(words: &str) -> Wrong {
     Failure(StatusCode::BAD_REQUEST, words.to_owned()).into()
 }
 
-fn unknown() -> Wrong {
+pub fn unknown() -> Wrong {
     Failure(StatusCode::NOT_FOUND, "unknown account".to_owned()).into()
 }
 
-impl IntoResponse for Wrong {
-    fn into_response(self) -> Response {
-        let problem = match self {
-            Self::Other(failure) => return failure.into_response(),
-            Self::Code(problem) => problem,
-        };
-        let (status, code, words) = match problem {
+impl Problem {
+    /// The status, the code for the app, and the words for the user.
+    fn said(&self) -> (u16, &'static str, &'static str) {
+        match self {
             Problem::Ended => (403, "ended", "The code host refused this sign-in"),
             Problem::NoRights => (403, "no_rights", "The code host doesn't allow this"),
             Problem::NotFound => (
@@ -125,7 +123,26 @@ impl IntoResponse for Wrong {
                 "unsure",
                 "ADE sent it and got no answer. Look there before you send it again",
             ),
+        }
+    }
+}
+
+impl Wrong {
+    pub fn words(&self) -> String {
+        match self {
+            Self::Other(failure) => failure.1.clone(),
+            Self::Code(problem) => problem.said().2.to_owned(),
+        }
+    }
+}
+
+impl IntoResponse for Wrong {
+    fn into_response(self) -> Response {
+        let problem = match self {
+            Self::Other(failure) => return failure.into_response(),
+            Self::Code(problem) => problem,
         };
+        let (status, code, words) = problem.said();
         let mut body = json!({ "error": words, "code": code });
         if let Problem::Limited { until } = problem {
             body["until"] = until.into();
@@ -287,7 +304,7 @@ async fn remove(State(app): State<Arc<App>>, Path(id): Path<String>) -> Result<J
 // ---- Reading ----
 
 /// Asks a code host for an account, and notes when it refuses the sign-in or asks to wait.
-async fn ask<T>(
+pub async fn ask<T>(
     app: &App,
     id: &str,
     work: impl AsyncFnOnce(&Host<'_>, &Account) -> Result<T, Problem>,
@@ -347,7 +364,7 @@ async fn projects(
     Ok(page_of("projects", page.await?))
 }
 
-fn good_project(kind: Kind, path: &str) -> Result<(), Problem> {
+pub fn good_project(kind: Kind, path: &str) -> Result<(), Problem> {
     let parts = path.split('/').count();
     let fits = check_project(path) && (kind == Kind::Gitlab || parts == 2);
     if fits { Ok(()) } else { Err(Problem::NotFound) }

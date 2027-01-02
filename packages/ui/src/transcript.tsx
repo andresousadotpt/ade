@@ -87,7 +87,7 @@ const RowView = memo(function RowView({ view, index, fold, bare, result }: { vie
 
 /** What a row says, without its place in the chat. */
 export function RowContent({ view, row }: { view: SessionView; row: Row }) {
-  return row.type === "user" ? row.from === "ade" ? <FromAde sessionId={view.id} row={row} /> : row.from ? <FromAsker sessionId={view.id} row={row} /> : <UserMessage sessionId={view.id} row={row} />
+  return row.type === "user" ? row.from === "ade" ? <><FromAde sessionId={view.id} row={row} />{row.outside && <FromOutside rowKey={`${view.id}:${row.id}`} outside={row.outside} />}</> : row.from ? <FromAsker sessionId={view.id} row={row} /> : <UserMessage sessionId={view.id} row={row} />
     : row.type === "text" ? <Markdown text={row.text} />
     : row.type === "images" ? <ImageGroup sessionId={view.id} row={row.index} images={row.images} />
     : row.type === "plan" ? <section className="plan-box" aria-label="Plan"><h2>Plan</h2><PlanList entries={row.entries} /></section>

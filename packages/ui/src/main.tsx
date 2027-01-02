@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { AboveComposer } from "./above-composer.tsx";
-import { closeAdd, closeCommands, closeRequest, firstScreen, getScreen, loadPanels, ownerOf, panels, start, subscribeScreen } from "./app.ts";
+import { closeAdd, closeCommands, closeRequest, closeWatch, firstScreen, getScreen, loadPanels, ownerOf, panels, start, subscribeScreen } from "./app.ts";
 import { ChatHeader } from "./chat-header.tsx";
 import { Composer } from "./composer.tsx";
 import { useServers } from "./core.ts";
@@ -19,8 +19,8 @@ import { TerminalRuns } from "./terminal-run.tsx";
 import { Transcript } from "./transcript.tsx";
 
 function App() {
-  const { sessionId, creating, signIn, list, tool, find, settings, servers, market, issues, schedules, usage, request, commands, adding, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
-  const { SignIn, Settings, Servers, Market, Issues, Schedules, Usage, Request, Commands, FindBar, FirstRun, AddServer } = panels;
+  const { sessionId, creating, signIn, list, tool, find, settings, servers, market, issues, schedules, usage, request, watch, commands, adding, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
+  const { SignIn, Settings, Servers, Market, Issues, Schedules, Usage, Request, Watch, Commands, FindBar, FirstRun, AddServer } = panels;
   useSetup();
   useServers();
   const first = firstScreen();
@@ -56,6 +56,7 @@ function App() {
       {adding && AddServer && <Guard instead={null}><AddServer first={adding} close={closeAdd} /></Guard>}
       {commands && Commands && <Guard instead={null}><Commands {...commands} close={closeCommands} /></Guard>}
       {request && Request && <Guard instead={null}><Request key={request.sessionId} {...request} close={closeRequest} /></Guard>}
+      {watch !== undefined && Watch && <Guard instead={null}><Watch key={watch} sessionId={watch} close={closeWatch} /></Guard>}
       {signIn && SignIn && <Guard key={`${signIn.server} ${signIn.agent}`}><SignIn {...signIn} /></Guard>}
       <Guard instead={null}><TerminalRuns /></Guard>
       <KeyWarning />

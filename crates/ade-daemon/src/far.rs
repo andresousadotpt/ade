@@ -344,12 +344,32 @@ pub async fn small<T: DeserializeOwned>(
     machine: &str,
     target: String,
 ) -> Result<T, Failure> {
+    ask_small(app, machine, Method::GET, target, Bytes::new()).await
+}
+
+/// Sends something small, once.
+pub async fn small_post<T: DeserializeOwned>(
+    app: &App,
+    machine: &str,
+    target: String,
+    body: Bytes,
+) -> Result<T, Failure> {
+    ask_small(app, machine, Method::POST, target, body).await
+}
+
+async fn ask_small<T: DeserializeOwned>(
+    app: &App,
+    machine: &str,
+    method: Method,
+    target: String,
+    body: Bytes,
+) -> Result<T, Failure> {
     let question = Question {
         app,
         machine,
-        method: Method::GET,
+        method,
         target,
-        body: Bytes::new(),
+        body,
     };
     let asked = async {
         let answer = question.send(PATIENCE).await?;

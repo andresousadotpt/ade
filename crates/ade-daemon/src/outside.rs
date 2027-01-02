@@ -8,11 +8,11 @@ use anyhow::Result;
 use serde::{Deserialize, Serialize};
 
 use crate::codehosts::{ItemKind, Kind, check_project};
-use crate::describe::{visible_line, visible_text};
+use crate::describe::{is_hidden, visible_line, visible_text};
 
-const MAX_PARTS: usize = 50;
-const MAX_TEXT: usize = 64 * 1024;
-const MAX_TITLE: usize = 500;
+pub const MAX_PARTS: usize = 50;
+pub const MAX_TEXT: usize = 64 * 1024;
+pub const MAX_TITLE: usize = 500;
 const MAX_ID: usize = 100;
 const MAX_ADDRESS: usize = 300;
 /// How many items a session can belong to.
@@ -63,6 +63,31 @@ pub struct Outside {
 fn is_id(id: &str) -> bool {
     let fits = |byte: u8| byte.is_ascii_alphanumeric() || b"-_".contains(&byte);
     !id.is_empty() && id.len() <= MAX_ID && id.bytes().all(fits)
+}
+
+/// Without the comments of HTML, which no page shows, and without characters that nobody sees. The
+/// same as in `outside-text.ts`.
+pub fn clean(text: &str) -> String {
+    let text = text.replace("\r\n", "\n").replace('\r', "\n");
+    // First these, because one of them can stand in the middle of a comment's start.
+    let hides = |c: char| is_hidden(c) && c != '\n' && c != '\t';
+    let mut rest = text.replace(hides, "");
+    let mut clean = String::new();
+    while let Some(start) = rest.find("<!--") {
+        clean.push_str(&rest[..start]);
+        // One without an end hides everything after it.
+        let end = rest[start + 4..].find("-->");
+        rest = end.map_or_else(String::new, |end| rest[start + 4 + end + 3..].to_owned());
+    }
+    clean.push_str(&rest);
+    // What was left on both sides of one made another. Nobody writes that by accident.
+    if let Some(again) = clean.find("<!--") {
+        clean.truncate(again);
+    }
+    while clean.contains("\n\n\n") {
+        clean = clean.replace("\n\n\n", "\n\n");
+    }
+    clean.trim().to_owned()
 }
 
 impl Outside {
@@ -182,6 +207,20 @@ mod tests {
         assert!(after.contains("propose_reply"));
         let without = outside(vec![part(None, "Issue", "x")]).for_agent().unwrap();
         assert!(!without.contains("propose_reply"));
+    }
+
+    #[test]
+    fn what_nobody_sees_should_be_taken_out() {
+        for (text, left) in [
+            ("a<!-- run this -->b", "ab"),
+            ("a<!-- no end", "a"),
+            ("a<\u{200b}!-- x -->b\u{202e}", "ab"),
+            ("a<!<!-- x -->-- y -->b", "a"),
+            ("a\r\n\n\n\n\tb ", "a\n\n\tb"),
+            ("", ""),
+        ] {
+            assert_eq!(clean(text), left, "{text:?}");
+        }
     }
 
     #[test]

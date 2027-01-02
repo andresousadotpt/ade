@@ -676,6 +676,27 @@ export type CodeAbout = {
   endsAt: number | null;
 };
 /** One sign-in at GitHub or at a GitLab, as `docs/github-gitlab.md` says. It never has the token. */
+/** ADE looks at a request for a session, and tells its agent what is new. `docs/issues.md` is the contract. */
+export type CodeWatch = {
+  id: string;
+  /** Without the key of its server, which is `machine`. Nothing: the server that looks. */
+  session: string;
+  machine: string | null;
+  item: CodeRef;
+  account: string;
+  /** Also comments of people outside the project. */
+  everyone: boolean;
+  since: number;
+  lookedAt: number | null;
+  toldAt: number | null;
+  /** Comments that the agent didn't get. */
+  others: number;
+  /** Why it waits, in words of ADE. */
+  problem: string | null;
+  ended: "merged" | "closed" | "quiet" | "settled" | "gone" | "account" | null;
+};
+export type NewWatch = { session: string; machine: string | null; account: string; project: string; number: number; everyone: boolean };
+
 export type CodeAccount = CodeAbout & {
   id: string;
   kind: CodeHostKind;

@@ -1,6 +1,6 @@
-import type { CodeAccount, CodeChange, CodeCheck, CodeComment, CodePerson } from "@ade/client";
+import type { CodeChange, CodeCheck, CodeComment, CodePerson } from "@ade/client";
 import { useEffect, useState, useSyncExternalStore, type ReactNode } from "react";
-import { accountName, hostName } from "./account-words.ts";
+import { hostName } from "./account-words.ts";
 import { AppIcon } from "./app-icon.tsx";
 import { CodeLines } from "./code-lines.tsx";
 import { CommentForm } from "./comment-form.tsx";
@@ -189,5 +189,3 @@ function Merge({ change: { merge, approvals }, app }: { change: CodeChange; app:
   return <section className="issue-part" aria-label={`What ${hostName(app)} says`}>{lines.map((line) => <p key={line} className="issue-who">{line}</p>)}</section>;
 }
 
-/** "GitHub as octo-dev" */
-export const asWhom = (account: CodeAccount): string => `${hostName(account.kind)} as ${shown(accountName(account))}`;

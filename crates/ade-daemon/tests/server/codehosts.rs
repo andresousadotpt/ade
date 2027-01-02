@@ -1,6 +1,7 @@
 //! Accounts at GitHub and GitLab, against pretend ones. `docs/github-gitlab.md` is the contract.
 
 mod attacks;
+mod watching;
 mod writing;
 
 use std::collections::HashMap;

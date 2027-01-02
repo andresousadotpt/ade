@@ -40,6 +40,7 @@ mod mentions;
 mod methods;
 mod model;
 mod named;
+mod news;
 mod options;
 mod outgoing;
 mod outside;
@@ -191,6 +192,9 @@ struct ServeArgs {
     /// The time between two sessions that go on after a restart. Only for tests
     #[arg(long, hide = true, default_value_t = 1_000)]
     go_on_apart_ms: u64,
+    /// The time between two looks at a request that is watched. Only for tests
+    #[arg(long, hide = true, default_value_t = 120_000)]
+    watch_ms: u64,
     /// The address of a pretend GitHub, as http://localhost:<port>. A GitLab can then be on this
     /// computer too. Only for tests
     #[arg(long, hide = true)]
@@ -566,6 +570,8 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
     }
     app.tasks.spawn(after_limit::run(Arc::clone(&app), apart));
     app.tasks.spawn(snooze::run(Arc::clone(&app)));
+    let every = Duration::from_millis(args.watch_ms);
+    app.tasks.spawn(codehosts::watch(Arc::clone(&app), every));
 
     let mut ready = serde_json::json!({ "ready": true, "port": port });
     if let Some(made) = made.filter(|_| !args.service) {

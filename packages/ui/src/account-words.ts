@@ -1,4 +1,5 @@
 import { CodeError, type CodeAbout, type CodeAccount, type CodeHostKind } from "@ade/client";
+import { showHidden } from "./hidden-characters.ts";
 
 // What the app says about accounts at GitHub and GitLab. See docs/apps.md and docs/github-gitlab.md.
 
@@ -10,6 +11,8 @@ export const hostName = (kind: CodeHostKind): string => (kind === "github" ? "Gi
 export const programName = (kind: CodeHostKind): string => (kind === "github" ? "gh" : "glab");
 /** What the user calls it, or its login. */
 export const accountName = ({ givenName, login }: CodeAccount): string => givenName ?? login;
+/** "GitHub as octo-dev" */
+export const asWhom = (account: CodeAccount): string => `${hostName(account.kind)} as ${showHidden(accountName(account)).text}`;
 /** "github.com", or "git.acme.dev/gitlab" */
 export const place = (address: string): string => address.replace(/^https?:\/\//, "");
 /** What someone types for an address, often without its beginning. */

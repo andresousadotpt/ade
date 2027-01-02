@@ -88,6 +88,7 @@ fn routes() -> Router<Arc<App>> {
         .route("/sessions/{id}/helpers", get(named::offered))
         .route("/sessions/{id}/settle", post(settle))
         .route("/sessions/{id}/snooze", post(snooze))
+        .route("/sessions/{id}/news", post(crate::news::news))
         .route("/sessions/{id}/side", post(ask_side))
         .route("/sessions/{id}/side/end", post(end_side))
         .route("/sessions/{id}/bring-in", post(bring_in))

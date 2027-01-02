@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { Used, Cleaned, Cleanup, Processes, Tailnet, Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectCommands, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, AskedTool, BroughtBack, MadeAccount, MarketAgents, MarketApps, NamedAgent, NamedServer, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
+import type { Used, Cleaned, Cleanup, Processes, Tailnet, Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, CodeWatch, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectCommands, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, AskedTool, BroughtBack, MadeAccount, MarketAgents, MarketApps, NamedAgent, NamedServer, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -206,6 +206,12 @@ export const readCodeAccounts = checked<CodeAccount[]>("its accounts", distinct(
 export const readCodeAccount = checked<CodeAccount>("its accounts", codeAccount);
 export const readCodeAbout = checked<CodeAbout>("an account", shape(codeAbout));
 export const readCodeProgram = checked<CodeProgram>("its programs", shape({ state: oneOf("missing", "signed_out", "ready"), login: nullOr(text) }));
+
+const codeWatch = shape({
+  id: text, session: text, machine: nullOr(text), item: codeRef, account: text, everyone: flag, since: number, lookedAt: nullOr(number), toldAt: nullOr(number), others: number, problem: nullOr(text),
+  ended: nullOr(oneOf("merged", "closed", "quiet", "settled", "gone", "account")),
+});
+export const readCodeWatches = checked<CodeWatch[]>("the requests that it watches", distinct(codeWatch));
 
 const person = shape({ login: text, trust: oneOf("inside", "outside", "unknown") });
 const codeProject = shape({ path: text, name: text, url: text, private: flag, archived: flag, branch: nullOr(text) });

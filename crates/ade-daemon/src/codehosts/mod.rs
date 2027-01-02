@@ -11,6 +11,7 @@ mod http;
 mod programs;
 mod read;
 mod send;
+mod watch;
 
 use std::collections::HashMap;
 use std::path::{Path, PathBuf};
@@ -20,7 +21,7 @@ use anyhow::{Context, Result};
 use rusqlite::{Connection, OptionalExtension, Row, params};
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use tokio::sync::watch;
+use tokio::sync::{Notify, watch as channel};
 use zeroize::Zeroizing;
 
 use crate::agents::lock;
@@ -32,6 +33,7 @@ pub use http::routes;
 pub use read::{ItemKind, check_project};
 use send::{Live, Problem, Sender};
 pub use send::{connector, is_small};
+pub use watch::run as watch;
 
 const MAX_ACCOUNTS: usize = 20;
 const MAX_TOKEN: usize = 500;
@@ -149,7 +151,9 @@ pub struct CodeHosts {
     changing: tokio::sync::Mutex<()>,
     /// What is known of each account while the server runs, by its id.
     live: Mutex<HashMap<String, Arc<Live>>>,
-    changes: watch::Sender<u64>,
+    changes: channel::Sender<u64>,
+    /// There is another request to look at.
+    watching: Notify,
 }
 
 impl CodeHosts {
@@ -160,12 +164,13 @@ impl CodeHosts {
             sender: Sender::new(test)?,
             changing: tokio::sync::Mutex::default(),
             live: Mutex::default(),
-            changes: watch::Sender::new(0),
+            changes: channel::Sender::new(0),
+            watching: Notify::new(),
         })
     }
 
     /// Changes after every change of an account.
-    pub fn changes(&self) -> watch::Receiver<u64> {
+    pub fn changes(&self) -> channel::Receiver<u64> {
         self.changes.subscribe()
     }
 

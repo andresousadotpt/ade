@@ -99,7 +99,7 @@ pub enum Message {
     Other,
 }
 
-#[derive(Debug, Deserialize)]
+#[derive(Debug, Default, Deserialize)]
 pub struct RpcError {
     pub code: i64,
     #[serde(default)]
@@ -120,6 +120,8 @@ impl RpcError {
 }
 
 /// How many commands an agent may have, and how long their names and texts may be.
+/// How long the name of a point in the memory of an agent can be.
+const MAX_POINT: usize = 1024;
 const MAX_COMMANDS: usize = 200;
 const MAX_COMMAND_NAME: usize = 100;
 const MAX_COMMAND_TEXT: usize = 300;
@@ -167,6 +169,8 @@ pub enum Update {
         id: String,
         text: String,
     },
+    /// The agent can make a new session that knows what this one knows now, from this point.
+    Point(String),
     Other,
 }
 
@@ -428,6 +432,13 @@ fn update(params: &str) -> serde_json::Result<Message> {
     ) -> Result<Option<Option<T>>, D::Error> {
         Option::deserialize(value).map(Some)
     }
+    #[derive(Deserialize)]
+    #[serde(rename_all = "camelCase")]
+    struct Cursor {
+        cursor_id: String,
+        #[serde(default)]
+        capabilities: SessionCapabilities,
+    }
     let text = |block: Block| match block.read() {
         ToolContent::Text(text) => text,
         _ => String::new(),
@@ -502,6 +513,12 @@ fn update(params: &str) -> serde_json::Result<Message> {
                 text: text(said.content),
             },
             Err(_) => Update::Other,
+        },
+        "cursor_update" => match serde_json::from_str::<Cursor>(update) {
+            Ok(said) if said.capabilities.fork.is_some() && said.cursor_id.len() <= MAX_POINT => {
+                Update::Point(said.cursor_id)
+            }
+            _ => Update::Other,
         },
         _ => Update::Other,
     };
@@ -846,6 +863,8 @@ pub struct AuthCapabilities {
 #[serde(default)]
 pub struct SessionCapabilities {
     pub resume: Option<IgnoredAny>,
+    /// A new session out of a point of an earlier one. This is a draft of ACP.
+    pub fork: Option<IgnoredAny>,
 }
 
 #[derive(Deserialize)]

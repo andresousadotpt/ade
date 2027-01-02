@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { AllSaid, AllWritten, Used, Cleaned, Cleanup, Processes, Tailnet, Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, CodeWatch, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectCommands, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, AskedTool, BroughtBack, MadeAccount, MarketAgents, MarketApps, NamedAgent, NamedServer, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
+import type { AllSaid, AllWritten, Used, Cleaned, Cleanup, Processes, Tailnet, Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, CodeWatch, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectCommands, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, AskedTool, BroughtBack, MadeAccount, MarketAgents, MarketApps, NamedAgent, NamedServer, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables, WayBack } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -115,7 +115,7 @@ export const readAbout = checked<About>("facts", shape({ system: text, version: 
 /** The page keeps a height for each row up to the last one, so a false number would use up all memory. */
 const MAX_INDEX = 1_000_000;
 const index: Check = (value) => Number.isInteger(value) && (value as number) >= 0 && (value as number) < MAX_INDEX;
-const page = shape({ rows: distinct(shape({ id: text, type: text, index, firstSeq: number, lastSeq: number, ts: number })), seq: number });
+const page = shape({ rows: distinct(shape({ id: text, type: text, index, firstSeq: number, lastSeq: number, ts: number })), seq: number, back: optional(number) });
 export const readPage = checked<RowsPage>("a part of a chat", page);
 export const readSaved = checked<CachedRows>("a saved chat", (value) => page(value) && shape({ rowCount: index })(value) && (value as CachedRows).rows.every((row) => row.index < (value as CachedRows).rowCount));
 
@@ -184,6 +184,10 @@ export const readTailnet = checked<Tailnet>("the computers of Tailscale", shape(
 export const readAllSaid = checked<AllSaid>("what it found", shape({ finds: listOf(shape({ session: text, row: index, text })), more: flag }));
 export const readAllWritten = checked<AllWritten>("your messages", shape({
   messages: listOf(shape({ row: index, text, files: optional(listOf(text)), named: optional(listOf(shape({ text, agent: optional(text), model: optional(text), server: optional(text) }))) })), more: flag,
+}));
+export const readWayBack = checked<WayBack>("the way back", shape({
+  agent: oneOf("new", "same", "text"), last: text, why: optional(text),
+  files: nullOr(shape({ now: text, changed: listOf(shape({ path: text, how: oneOf("changed", "back", "gone") })), more: number, stay: listOf(text), stayMore: number })),
 }));
 export const readProjects = checked<ProjectFolder[]>("its projects", listOf(shape({ path: text, name: text })));
 export const readProjectCommands = checked<ProjectCommands>("the commands of a project", shape({

@@ -10,7 +10,7 @@ use crate::agents::{Chat, Home, text};
 use crate::changes::repository;
 
 /// A PNG file as far as the server looks at it.
-fn png(width: u32, height: u32) -> Vec<u8> {
+pub fn png(width: u32, height: u32) -> Vec<u8> {
     let mut file = b"\x89PNG\r\n\x1a\n\0\0\0\x0dIHDR".to_vec();
     file.extend(width.to_be_bytes());
     file.extend(height.to_be_bytes());

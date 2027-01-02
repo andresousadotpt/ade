@@ -243,6 +243,29 @@ async fn a_side_chat_should_go_on_after_a_restart() {
     assert!(home.says(&side).await.contains("Nothing new was said"));
 }
 
+/// The user went back to an earlier message, and the server ended right after that.
+#[tokio::test]
+async fn a_side_chat_that_knows_what_is_gone_should_end_at_the_start() {
+    let mut home = Home::new(&[]);
+    let chat = main_chat(&home).await;
+    let main = chat.id.clone();
+    let side = home.side(&main, "hello");
+    home.all_done(&side).await;
+    drop(chat);
+    home.restart();
+    assert!(home.has(&side));
+    let conn = rusqlite::Connection::open(home.folder.path().join("ade.sqlite3")).unwrap();
+    let changed = conn.execute(
+        "UPDATE sessions SET back = last_seq + 1 WHERE id = ?1",
+        [&main],
+    );
+    assert_eq!(changed.unwrap(), 1);
+    home.restart();
+    assert!(!home.has(&side));
+    let again = home.side(&main, "hello");
+    home.all_done(&again).await;
+}
+
 #[tokio::test]
 async fn not_every_session_should_have_a_side_chat() {
     let home = Home::new(&[]);

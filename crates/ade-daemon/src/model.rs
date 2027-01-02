@@ -897,6 +897,12 @@ pub enum EventBody {
     Status {
         status: Status,
     },
+    /// The user went back: this row and all that came after it are gone.
+    Back {
+        /// The message that was there.
+        row_id: String,
+        row: i64,
+    },
 }
 
 #[derive(Debug, Serialize)]

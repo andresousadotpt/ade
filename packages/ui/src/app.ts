@@ -10,6 +10,7 @@ import { commandFor } from "./keys.ts";
 import { measureText, setMetrics } from "./metrics.ts";
 import { pageLinks } from "./page-address.ts";
 import { places } from "./page-places.ts";
+import type { OwnRow } from "./back-dialog.tsx";
 import { watchForNotices } from "./news.ts";
 import { nextWaiting } from "./session-list.ts";
 import { foldHelpers } from "./helper-words.ts";
@@ -20,6 +21,7 @@ import { startKnowing } from "./cut-offs.ts";
 import { startSync } from "./synced.ts";
 import { showTextSize } from "./text-size.ts";
 import { CommandMenu } from "./command-menu.tsx";
+import { EditFrom } from "./edit-from.tsx";
 import { WatchItem, WatchStrip } from "./watch.tsx";
 import { ToolLogo } from "./tool-logo.tsx";
 import { forgetTools, rememberTool, toolOf, type Tool } from "./tools.ts";
@@ -37,6 +39,7 @@ entry.openFile = (sessionId, path, line) => openFile(sessionId, path, line);
 entry.openSession = (sessionId) => openSession(sessionId);
 entry.saveSetup = (sessionId) => void saveSetup(sessionId);
 entry.openRequest = (request) => openRequest(request);
+entry.editFrom = (view, row) => createElement(EditFrom, { view, row });
 entry.watchItem = (sessionId, close) => createElement(WatchItem, { sessionId, close });
 entry.watchStrip = (sessionId) => createElement(WatchStrip, { key: `watch-${sessionId}`, sessionId });
 entry.commands = (sessionId) => createElement(CommandMenu, { key: sessionId, sessionId });
@@ -61,6 +64,8 @@ export type SchedulesPage = { view: "all" | "needs_you" | "paused" | { server: s
 export type RequestScreen = { sessionId: string; proposal?: string };
 /** The commands of a project, by one of its folders or sessions. `server`: its key. */
 export type CommandsScreen = { server: string; of: { folder: string } | { session: string } };
+/** The message that the user goes back to. */
+export type BackScreen = { sessionId: string; row: OwnRow };
 export type Screen = {
   signIn: SignInScreen | undefined;
   /** The agent of the last sign-in from the form that succeeded. */
@@ -94,6 +99,8 @@ export type Screen = {
   request: RequestScreen | undefined;
   /** The session for which ADE should watch a request. */
   watch: string | undefined;
+  /** The dialog before an earlier message is edited. */
+  back: BackScreen | undefined;
   /** The session for which the dialog asks until when it is out of the way. */
   snooze: string | undefined;
   /** The field for everything is open. */
@@ -125,7 +132,7 @@ const LAST_SESSION = "ade:last-session";
 /** No page stands in front of the session. */
 const NO_PAGE = { settings: undefined, setting: undefined, servers: undefined, market: undefined, issues: undefined, schedules: undefined, usage: undefined } as const;
 
-let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, findFor: undefined, settings: undefined, setting: undefined, servers: undefined, market: undefined, marketServer: undefined, issues: undefined, schedules: undefined, usage: undefined, request: undefined, watch: undefined, snooze: undefined, everything: false, commands: undefined, adding: undefined, files: {}, pageTurn: 0, terminals: [], front: {} };
+let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, findFor: undefined, settings: undefined, setting: undefined, servers: undefined, market: undefined, marketServer: undefined, issues: undefined, schedules: undefined, usage: undefined, request: undefined, watch: undefined, back: undefined, snooze: undefined, everything: false, commands: undefined, adding: undefined, files: {}, pageTurn: 0, terminals: [], front: {} };
 let nextScreen = screen;
 const screenListeners = new Set<() => void>();
 export const getScreen = (): Screen => screen;
@@ -224,6 +231,8 @@ export const openCommands = (commands: CommandsScreen): void => withPart("Comman
 export const closeCommands = (): void => change({ commands: undefined });
 export const closeRequest = (): void => change({ request: undefined });
 export const openWatch = (watch: string): void => withPart("Watch", () => change({ watch }));
+export const openBack = (back: BackScreen): void => withPart("Back", () => change({ back }));
+export const closeBack = (): void => change({ back: undefined });
 export const closeWatch = (): void => change({ watch: undefined });
 
 export const openSnooze = (snooze: string): void => change({ snooze });
@@ -278,7 +287,7 @@ export const closeNewSession = (): void => change({ creating: false });
  * Panels are not needed for the first screen, so they load when the page has nothing to do.
  * React's lazy() is no help: it holds a panel back for 300 ms when it appears for the first time.
  */
-export const panels: { SideChat?: ComponentType<{ sessionId: string }>; Browser?: ComponentType<{ sessionId: string }>; Agents?: ComponentType<{ sessionId: string }>; Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<SignInScreen>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId; setting: Screen["setting"] }>; Servers?: ComponentType<{ page: ServersPage }>; Market?: ComponentType<{ page: MarketPage }>; Issues?: ComponentType<{ page: IssuesPage }>; Schedules?: ComponentType<{ page: SchedulesPage }>; Usage?: ComponentType<{ page: UsagePage }>; Request?: ComponentType<RequestScreen & { close: () => void }>; Watch?: ComponentType<{ sessionId: string; close: () => void }>; Commands?: ComponentType<CommandsScreen & { close: () => void }>; FindBar?: ComponentType<{ sessionId: string; asked: number; first: FindFor | undefined }>; Everything?: ComponentType; FirstRun?: ComponentType<{ screen: FirstScreen }>; AddServer?: ComponentType<{ first: AddStep; close: () => void }> } = {};
+export const panels: { SideChat?: ComponentType<{ sessionId: string }>; Browser?: ComponentType<{ sessionId: string }>; Agents?: ComponentType<{ sessionId: string }>; Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<SignInScreen>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId; setting: Screen["setting"] }>; Servers?: ComponentType<{ page: ServersPage }>; Market?: ComponentType<{ page: MarketPage }>; Issues?: ComponentType<{ page: IssuesPage }>; Schedules?: ComponentType<{ page: SchedulesPage }>; Usage?: ComponentType<{ page: UsagePage }>; Request?: ComponentType<RequestScreen & { close: () => void }>; Watch?: ComponentType<{ sessionId: string; close: () => void }>; Back?: ComponentType<BackScreen & { close: () => void }>; Commands?: ComponentType<CommandsScreen & { close: () => void }>; FindBar?: ComponentType<{ sessionId: string; asked: number; first: FindFor | undefined }>; Everything?: ComponentType; FirstRun?: ComponentType<{ screen: FirstScreen }>; AddServer?: ComponentType<{ first: AddStep; close: () => void }> } = {};
 let loading: Promise<void> | undefined;
 export function loadPanels(): Promise<void> {
   loading ??= Promise.all([import("./agents.tsx"), import("./diff.tsx"), import("./terminals.tsx"), import("./sign-in.tsx"), import("./side-chat.tsx")]).then(([agents, diff, terminals, signIn, sideChat]) => {
@@ -298,6 +307,7 @@ function withPanels(open: () => void): void {
 
 /** These load only when they are opened. */
 const parts = {
+  Back: async () => { panels.Back = (await import("./back-dialog.tsx")).default; },
   AddServer: async () => { panels.AddServer = (await import("./add-server.tsx")).AddServer; },
   Commands: async () => { panels.Commands = (await import("./commands-dialog.tsx")).default; },
   Everything: async () => { panels.Everything = (await import("./everything.tsx")).default; },
@@ -451,11 +461,12 @@ export function finishSignIn(): void {
 
 /** What belongs to a server that is not in the app any more. */
 function leaveGone(): void {
-  const { sessionId, terminals, servers, signIn, request, watch, snooze } = nextScreen;
+  const { sessionId, terminals, servers, signIn, request, watch, back, snooze } = nextScreen;
   const gone = (key: string) => client.server(key) === undefined;
   if (terminals.some((t) => !client.knows(t.sessionId))) change({ terminals: terminals.filter((t) => client.knows(t.sessionId)), front: Object.fromEntries(Object.entries(nextScreen.front).filter(([owner]) => client.knows(owner))) });
   if (request && !client.knows(request.sessionId)) change({ request: undefined });
   if (watch !== undefined && !client.knows(watch)) change({ watch: undefined });
+  if (back && !client.knows(back.sessionId)) change({ back: undefined });
   if (snooze !== undefined && !client.knows(snooze)) change({ snooze: undefined });
   if (signIn && gone(signIn.server)) change({ signIn: undefined });
   if (typeof servers === "object" && "server" in servers && gone(servers.server)) change({ servers: "all" });

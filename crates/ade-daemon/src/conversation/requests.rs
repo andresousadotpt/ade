@@ -1485,6 +1485,11 @@ impl Conversation {
         self.save_now().await
     }
 
+    /// A command or a helper runs for the agent, or waits for the user.
+    pub(super) fn has_commands(&self) -> bool {
+        !self.requests.commands.is_empty()
+    }
+
     /// Waits for the end of the commands that got a stop.
     pub(super) async fn end_commands(&mut self) {
         while !self.requests.commands.is_empty() {

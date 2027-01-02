@@ -75,7 +75,8 @@
 //! | `find TEXT` | Looks for the text in its own environment and arguments, and in what `ps` shows of the server. Answers with the places, or `nowhere` |
 //! | `files` | Answers with the numbers of its open files, one on each line |
 //! | `child` | Starts a program that ignores polite requests to end. Answers `child <pid>` and streams like `slow` |
-//! | `session` | Answers `new`, `resume` or `load`: how this process got its session |
+//! | `session` | Answers `new`, `resume`, `load` or `fork`: how this process got its session |
+//! | `remember` | Answers with the messages before this one that it knows, with ` / ` between them. It forgets them when it ends, but a fork knows those of its point |
 //! | `mode` | Answers with the mode that it is in |
 //! | `model` | Answers with its model and its effort |
 //! | `own-commands` | Announces only the command `/later` during the turn |
@@ -126,6 +127,8 @@
 //! | `--no-modes` | Offers no modes at all, and no models |
 //! | `--many-models` | Offers 30 more models, `extra-1` to `extra-30` |
 //! | `--ignore-model` | Accepts another model or effort, but stays with the old one |
+//! | `--no-fork` | Names no points of its session, and can't make a session out of one |
+//! | `--refuse-fork` | Names points, and refuses to make a session out of one |
 //! | `--no-images` | Cannot take images |
 //! | `--no-steering` | Does not support `_session/steering` |
 //! | `--steering=HOW` | `fail`: answers `failed` to every message. `late`: always answers `promptRequired`. `silent`: never answers |
@@ -220,6 +223,7 @@ fn main() {
         tools: None,
         apps: Vec::new(),
         last_command: String::new(),
+        memory: Vec::new(),
     };
     while let Some(message) = agent.receive(None) {
         agent.handle(&message);
@@ -469,6 +473,8 @@ struct Agent {
     apps: Vec<ToolServer>,
     /// The id of the last command that it heard of.
     last_command: String,
+    /// The messages of this session, each in short.
+    memory: Vec<String>,
 }
 
 /// The tools of ADE, as `mcpServers` describes them.
@@ -693,11 +699,14 @@ impl Agent {
             Some("initialize") => {
                 assert_eq!(params["protocolVersion"], 1);
                 let resume = !flag("--no-resume") && !flag("--no-continue");
-                let sessions = if resume {
+                let mut sessions = if resume {
                     json!({ "resume": {} })
                 } else {
                     json!({})
                 };
+                if !flag("--no-fork") {
+                    sessions["fork"] = json!({});
+                }
                 self.client = params["clientCapabilities"].clone();
                 let mut auth = json!({});
                 if flag("--status") || option("--status=").is_some() {
@@ -736,6 +745,23 @@ impl Agent {
             Some("session/new") => {
                 self.session = format!("fake-{}", std::process::id());
                 self.start(params, "new");
+                let mut result = self.settings();
+                result["sessionId"] = self.session.clone().into();
+                answer(id, result);
+                self.announce();
+            }
+            Some("session/fork") if flag("--refuse-fork") => {
+                refuse(id, -32602, "Unknown cursor");
+            }
+            Some("session/fork") => {
+                // The point has all of it, because the process that made it has gone.
+                let cursor = params["cursorId"].as_str().unwrap();
+                let known = BASE64_STANDARD.decode(cursor).unwrap();
+                let (of, memory) = serde_json::from_slice::<(String, Vec<String>)>(&known).unwrap();
+                assert_eq!(params["sessionId"], of);
+                self.memory = memory;
+                self.session = format!("fake-{}-fork", std::process::id());
+                self.start(params, "fork");
                 let mut result = self.settings();
                 result["sessionId"] = self.session.clone().into();
                 answer(id, result);
@@ -798,6 +824,17 @@ impl Agent {
                 };
                 let reason = self.turn(id, &text);
                 self.working = false;
+                let short = |text: &str| text.chars().take(40).collect();
+                self.memory
+                    .push(short(text.lines().next().unwrap_or_default()));
+                if !flag("--no-fork") && !self.client["session"]["cursors"].is_null() {
+                    let known = json!([self.session, self.memory]).to_string();
+                    self.update(json!({
+                        "sessionUpdate": "cursor_update",
+                        "cursorId": BASE64_STANDARD.encode(known),
+                        "capabilities": { "fork": {} },
+                    }));
+                }
                 if let Some(reason) = reason {
                     let reason = if self.stopped { "cancelled" } else { reason };
                     let mut result = json!({ "stopReason": reason });
@@ -1919,6 +1956,7 @@ impl Agent {
                 self.slow(false, MAX_PIECES);
             }
             "session" => self.text(self.started),
+            "remember" => self.text(&self.memory.join(" / ")),
             "mode" => self.text(&self.mode),
             "cut-off" => return Some("max_tokens"),
             "steps" => return Some("max_turn_requests"),

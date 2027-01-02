@@ -104,6 +104,8 @@ The title is the first line of `text`, at most 80 characters, and a longer one e
 
 `GET /sessions/:id/rows/:rowId/output` also gives the full text of an `ask` row.
 
+[Going back to an earlier message](going-back.md) adds the event `back`, two requests, and what ADE and an agent say to each other about points of a session.
+
 ## WebSocket
 
 | From the app | Meaning |

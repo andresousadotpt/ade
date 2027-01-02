@@ -93,6 +93,8 @@ type Waiting = { id: string; text: string; images: Image[]; when: "next_step" | 
 
 Enter sends with `next_step` when the agent can, and otherwise with `after_turn`. The button says which. Cmd+Enter does the other one: `after_turn`, or stop and send.
 
+**Edit from here.** An earlier message of yours can go back into the message box, and the chat continues from there. If you want, the files go back, too. It has [its own page](going-back.md).
+
 ## The message box
 
 Three small things on a computer. The phone has none of them yet: its keyboard has no such keys, and the system shows its own menu over a selection.

@@ -27,6 +27,7 @@ use tokio::time::Instant;
 
 use crate::acp::{self, Broken, Message, Settings, Steered, ToolContent, Update};
 use crate::agents::{Agents, BUSY, Command, FULL, Then, lock, short_title};
+use crate::back::{self, Back, Point};
 use crate::comments;
 use crate::connected::{Entry, Who};
 use crate::describe::visible_line;
@@ -35,8 +36,8 @@ use crate::last_use::How;
 use crate::mcp::{self, Access};
 use crate::mentions::{self, Part};
 use crate::model::{
-    Action, AgentCommand, Allowed, Author, Environment, Level, OptionKind, Permission, Queue,
-    Queued, Said, Session, When,
+    Action, AgentCommand, Allowed, Author, Environment, EventBody, Level, OptionKind, Permission,
+    Queue, Queued, Said, Session, When,
 };
 use crate::options::{self, Category, Chosen, Offer};
 use crate::outside::CodeRef;
@@ -59,6 +60,8 @@ const STOP_TIME: Duration = Duration::from_secs(10);
 const PAUSE: Duration = Duration::from_millis(500);
 /// An agent and this server that end within this time got the same signal.
 const AT_ONCE: Duration = Duration::from_millis(300);
+/// How often a session looks whether the files of its folder are back.
+const LOOK_AGAIN: Duration = Duration::from_millis(50);
 /// How much may wait for the disk before the server stops reading from the agent.
 const MAX_UNSAVED: usize = 64;
 const MAX_UNSAVED_BYTES: usize = 8 * 1024 * 1024;
@@ -96,6 +99,8 @@ struct Agent {
     /// It can read a message in the middle of a turn.
     steers: bool,
     sees_images: bool,
+    /// It can begin a new session at a point of an earlier one.
+    forks: bool,
     /// It started when the session had text that other people wrote, so nothing is left of what
     /// the user allowed before.
     guarded: bool,
@@ -228,6 +233,10 @@ pub struct Conversation {
     chosen: Chosen,
     /// Empty while the commands for the new copy still have to run. Then what the agent hears of them.
     prepare: Option<String>,
+    /// The user went back to an earlier message, and the agent has not heard of it.
+    back: Option<Back>,
+    /// The last point that the agent named, when nothing came after it.
+    point: Option<String>,
     /// The commands that the agent announced last, since this started.
     announced: Option<Vec<AgentCommand>>,
     /// The title that the agent gave last, since this started.
@@ -288,6 +297,8 @@ impl Conversation {
             guard: None,
             chosen: Chosen::new(),
             prepare: None,
+            back: None,
+            point: None,
             look,
         }
     }
@@ -298,6 +309,7 @@ impl Conversation {
                 self.main_chosen.clone_from(&live.chosen);
                 self.chosen = live.chosen;
                 self.prepare = live.prepare;
+                self.back = live.back;
             }
             None => log(format_args!("{}: cannot read its settings", self.id)),
         }
@@ -479,6 +491,11 @@ impl Conversation {
                         self.end_agent().await;
                     }
                     let _ = reply.send(settled);
+                    Ok(())
+                }
+                Ok(Next::Command(Command::GoBack { seen, now, reply })) => {
+                    *lock(&self.idle) = None;
+                    let _ = reply.send(self.go_back(&seen, now).await);
                     Ok(())
                 }
                 Ok(Next::Command(Command::CleanUp)) => self.clean_up().await,
@@ -797,6 +814,20 @@ impl Conversation {
                 Next::Message(message, bytes) => self.follow(message, bytes).await?,
             }
         }
+    }
+
+    /// Another session puts the files of this folder back. Nobody may write into them until then.
+    async fn wait_for_files(&mut self) -> Result<(), End> {
+        let session = self.agents.session(&self.id);
+        let folder = session.and_then(|session| session.folder);
+        let Some(folder) = folder.map(PathBuf::from) else {
+            return Ok(());
+        };
+        while self.agents.in_use.goes_back(&folder) {
+            self.start = Some(Instant::now() + LOOK_AGAIN);
+            self.wait_for_start().await?;
+        }
+        Ok(())
     }
 
     // ---- Messages that wait ----
@@ -1249,8 +1280,11 @@ impl Conversation {
     async fn work(&mut self, said: &Said, received: std::time::Instant) -> Result<End, End> {
         self.wait_for_start().await?;
         self.check_folder()?;
+        self.wait_for_files().await?;
         self.prepare().await?;
         self.hear_main().await?;
+        // While the agent starts. It gets its message when this is done.
+        let noted = self.note_files(said);
         let guarded = self.is_guarded();
         if guarded {
             self.transcript.guard();
@@ -1283,6 +1317,18 @@ impl Conversation {
         if let (Some(text), Some(blocks)) = (&self.prepare, prompt.as_array_mut()) {
             blocks.push(json!({ "type": "text", "text": text }));
         }
+        if let (Some(text), Some(blocks)) = (self.went_back().await?, prompt.as_array_mut()) {
+            blocks.push(json!({ "type": "text", "text": text }));
+        }
+        if let Some(noted) = noted
+            && let Ok(Some(noted)) = noted.await
+        {
+            self.queue_work(Work {
+                noted: Some(noted),
+                ..Work::default()
+            });
+        }
+        self.point = None;
         let params = json!({ "sessionId": self.agent()?.session, "prompt": prompt });
         // First, so that no agent gets a message twice after a crash. An agent that ran already has
         // this from the commit of its message, because one more would take time.
@@ -1435,7 +1481,7 @@ impl Conversation {
         let store = &self.agents.store;
         let read = store.read(move |conn| {
             let live = store::read_live(conn, num)?;
-            Ok((live, side::told(conn, num, heard)?))
+            Ok((live, side::told(conn, num, heard, None)?))
         });
         let (live, told) = read.await.map_err(|error| {
             log(format_args!("{}: cannot read {main}: {error:#}", self.id));
@@ -1455,6 +1501,91 @@ impl Conversation {
             self.main_chosen.clone_from(&chosen);
             self.chosen = chosen;
         }
+        Ok(())
+    }
+
+    /// Notes what is in the files right before a message of the user.
+    fn note_files(&self, said: &Said) -> Option<tokio::task::JoinHandle<Option<back::Noted>>> {
+        let is_own = said.from.is_none() && said.outside.is_none();
+        let session = self.agents.session(&self.id)?;
+        let folder = session
+            .folder
+            .filter(|_| is_own && !session.side && session.link.is_none())?;
+        let agents = Arc::clone(&self.agents);
+        Some(tokio::spawn(back::note(agents, folder.into())))
+    }
+
+    /// What the agent has to hear after the user went back.
+    async fn went_back(&mut self) -> Result<Option<String>, End> {
+        let Some(back) = self.back.clone() else {
+            return Ok(None);
+        };
+        let failed = || End::NotAccepted("ADE cannot read this chat".to_owned());
+        let told = if back.point.is_some() {
+            None
+        } else {
+            let (num, before) = {
+                let sessions = self.agents.store.sessions();
+                let sessions = sessions.borrow();
+                let entry = sessions.get(&self.id).ok_or_else(failed)?;
+                let turn = entry.turn.as_ref();
+                (entry.num, turn.map(|last| last.turn.start))
+            };
+            let store = &self.agents.store;
+            let told = store.read(move |conn| side::told(conn, num, 0, before));
+            Some(told.await.map_err(|_| failed())?.text)
+        };
+        let text = back::for_agent(&back, told.as_deref());
+        text.map(Some).map_err(|_| failed())
+    }
+
+    /// The user edits an earlier message: it leaves the chat, with all that came after it. An error
+    /// is for the user to read, and then nothing has changed.
+    async fn go_back(&mut self, seen: &back::Seen, now: Option<String>) -> Result<(), String> {
+        if self.transcript.has_open_rows() || !self.queue.messages.is_empty() {
+            return Err(BUSY.to_owned());
+        }
+        if self.has_commands() {
+            let text = "Something that this session began still runs. Wait until it is done, or \
+                        stop it";
+            return Err(text.to_owned());
+        }
+        let target = back::find_seen(&self.agents, &self.id, seen).await?;
+        // First, so that nothing of it writes into the files any more.
+        self.end_agent().await;
+        self.settle().await?;
+        let mut said = None;
+        if let Some(now) = &now {
+            said = back::put_files(&self.agents, &self.id, &target, now).await?;
+        }
+        let (files, moved) = (now.is_some(), said.is_some());
+        let mut transcript = Transcript::default();
+        transcript.set_thinking(self.thinking.clone());
+        if let Some(text) = said {
+            transcript.notice(Level::Info, text);
+        }
+        let back = target.back(files);
+        let mut work = transcript.take();
+        work.back = Some(back.clone());
+        work.returning = moved.then_some(None);
+        work.bodies.insert(
+            0,
+            EventBody::Back {
+                row_id: target.row_id,
+                row: seen.row,
+            },
+        );
+        let saved = self.agents.store.save_now(&self.id, work).await;
+        saved.map_err(|problem| match now.filter(|_| moved) {
+            Some(now) => format!(
+                "The files went back, but the chat did not: {problem}. {}",
+                back::until_now(&now)
+            ),
+            None => problem,
+        })?;
+        self.transcript = transcript;
+        (self.back, self.remember, self.point) = (back, None, None);
+        (self.worked, self.halted) = (false, false);
         Ok(())
     }
 
@@ -1592,15 +1723,16 @@ impl Conversation {
             offers: Vec::new(),
             steers: false,
             sees_images: false,
+            forks: false,
             guarded: self.is_guarded(),
             asks: false,
         });
 
         // Links are only for signing in, which has a process of its own. With `terminal_output`,
         // adapters say the exit code of a command. Without it, a check has no result. With `compaction`,
-        // they say when they make the context smaller.
+        // they say when they make the context smaller. With `cursors`, they name points to go back to.
         let params = acp::initialize(&json!({ "elicitation": { "form": {} },
-            "session": { "tokenUsage": {}, "compaction": {} },
+            "session": { "tokenUsage": {}, "compaction": {}, "cursors": {} },
             "_meta": { "terminal_output": true },
         }));
         let started: acp::Initialized = self.call("initialize", params).await?;
@@ -1615,6 +1747,11 @@ impl Conversation {
         };
         let agent = self.agent()?;
         (agent.steers, agent.sees_images) = (abilities.steers, abilities.sees_images);
+        agent.forks = started
+            .agent_capabilities
+            .session_capabilities
+            .fork
+            .is_some();
         self.queue_work(Work {
             abilities: Some(abilities),
             ..Work::default()
@@ -1644,6 +1781,9 @@ impl Conversation {
         }
         let mut params = json!({ "cwd": live.folder, "mcpServers": servers });
         let is_new = live.agent_session.is_none();
+        if is_new && let Some(settings) = self.fork(&params).await? {
+            return self.begin_with(&settings, false);
+        }
         let settings: Settings = match live.agent_session {
             None => {
                 let mut settings: Settings = self.call("session/new", params).await?;
@@ -1652,7 +1792,7 @@ impl Conversation {
                 self.remember = Some(session.clone());
                 self.worked = false;
                 self.agent()?.session = session;
-                if program.ask_mode.is_none() {
+                if program.ask_mode.is_none() && self.back.is_none() {
                     let text = format!("{} decides by itself when to ask", program.name);
                     self.transcript.notice(Level::Info, text);
                     self.save();
@@ -1670,10 +1810,60 @@ impl Conversation {
                 self.call(method, params).await?
             }
         };
+        self.begin_with(&settings, is_new)
+    }
+
+    /// After the user went back: makes a new session that knows what the earlier one knew at that
+    /// point. Nothing when the agent can't, and then it gets the text of the chat.
+    async fn fork(&mut self, params: &Value) -> Result<Option<Settings>, End> {
+        let point = self.back.as_ref().and_then(|back| back.point.clone());
+        let Some(Point { session, cursor }) = point else {
+            return Ok(None);
+        };
+        let mut params = params.clone();
+        (params["sessionId"], params["cursorId"]) = (session.into(), cursor.into());
+        let made = match self.agent()?.forks {
+            true => self.call::<Settings>("session/fork", params).await,
+            false => Err(End::Refused(acp::RpcError::default())),
+        };
+        let problem = match made {
+            Ok(mut settings) => {
+                let session = settings.session_id.take();
+                let session = session.ok_or(End::from(Broken::Unreadable))?;
+                self.remember = Some(session.clone());
+                self.worked = false;
+                self.agent()?.session = session;
+                return Ok(Some(settings));
+            }
+            Err(End::Refused(problem)) if problem.code != acp::AUTH_REQUIRED => problem,
+            Err(end) => return Err(end),
+        };
+        log(format_args!(
+            "{}: the agent cannot go back: {}",
+            self.id,
+            shown_error(&problem.message)
+        ));
+        if let Some(back) = &mut self.back {
+            back.point = None;
+        }
+        self.queue_work(Work {
+            back: Some(self.back.clone()),
+            ..Work::default()
+        });
+        let text = format!(
+            "{} could not go back to this point, so it gets the text of the chat",
+            self.agent_name()
+        );
+        self.transcript.notice(Level::Info, text);
+        self.save();
+        Ok(None)
+    }
+
+    fn begin_with(&mut self, settings: &Settings, is_new: bool) -> Result<(), End> {
         let agent = self.agent()?;
         agent.mode_option = settings.mode_option().map(|option| option.id);
         agent.mode = settings.modes.as_ref().map(|m| m.current_mode_id.clone());
-        self.take_settings(&settings, is_new)
+        self.take_settings(settings, is_new)
     }
 
     /// The project of this session, and the name of ADE's tools. An older session gets them now.
@@ -2095,6 +2285,13 @@ impl Conversation {
                         | Update::Picture { .. }
                         | Update::Tool { .. }
                 );
+                // What comes now is not before the last point.
+                if !matches!(
+                    update,
+                    Update::Tokens { .. } | Update::State { .. } | Update::Title(_) | Update::Other
+                ) {
+                    self.point = None;
+                }
                 match update {
                     Update::Text { text, message_id } => self.transcript.text(&text, message_id),
                     Update::Thought(text) => self.transcript.thought(&text),
@@ -2125,6 +2322,7 @@ impl Conversation {
                     }
                     Update::Compaction(patch) => self.transcript.compact(patch),
                     Update::CompactionText { id, text } => self.transcript.compact_text(&id, &text),
+                    Update::Point(point) => self.point = Some(point),
                     Update::Other => {}
                 }
             }
@@ -2322,6 +2520,7 @@ impl Conversation {
             | Command::GoOn { reply, .. }
             | Command::AfterLimit { reply, .. }
             | Command::Settle { reply }
+            | Command::GoBack { reply, .. }
             | Command::EndRun { reply }
             | Command::Guard { reply } => {
                 let _ = reply.send(Err(BUSY.to_owned()));
@@ -2499,6 +2698,7 @@ impl Conversation {
         if work.turn_ends {
             let ms = self.transcript.busy().as_millis();
             work.used = self.meter.take(Some(i64::try_from(ms).unwrap_or(i64::MAX)));
+            work.after = self.end_point();
         }
         if self.worked {
             work.agent_session = self.remember.take();
@@ -2507,6 +2707,16 @@ impl Conversation {
         if self.transcript.take_look() {
             self.look.notify_one();
         }
+    }
+
+    /// Where the memory of the agent is now, when it can go back to that.
+    fn end_point(&mut self) -> Option<Point> {
+        let cursor = self.point.take()?;
+        let agent = self.agent.as_ref().filter(|agent| agent.forks)?;
+        Some(Point {
+            session: agent.session.clone(),
+            cursor,
+        })
     }
 
     /// The messages that wait, if they are not on disk like this.

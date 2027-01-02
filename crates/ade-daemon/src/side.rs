@@ -13,6 +13,7 @@ use tokio::sync::oneshot;
 use crate::agents::{Agents, Command};
 use crate::describe::{visible_line, visible_text};
 use crate::helpers;
+use crate::log;
 use crate::model::{Begun, RowBody, Said, Session, Status, Value, When};
 use crate::store::{self, NewSession, Work, join_text};
 use crate::transcript::Transcript;
@@ -173,6 +174,32 @@ pub async fn forget(agents: &Arc<Agents>, main: &str) -> Result<Result<(), Strin
     Ok(Ok(()))
 }
 
+/// Deletes the side chats that know something which has left the main chat. The server ended before
+/// it could do that.
+pub async fn forget_old(agents: &Arc<Agents>) {
+    let old: Vec<String> = {
+        let sessions = agents.store.sessions();
+        let sessions = sessions.borrow();
+        let sides = sessions.values().filter(|entry| entry.session.side);
+        let old = sides.filter_map(|side| {
+            let main = side.session.asker.as_ref()?;
+            let back = sessions.get(main)?.back;
+            (side.side_heard > 0 && side.side_heard < back).then(|| main.clone())
+        });
+        old.collect()
+    };
+    for main in old {
+        if let Ok(Err(problem)) | Err(problem) = forget(agents, &main)
+            .await
+            .map_err(|error| format!("{error:#}"))
+        {
+            log(format_args!(
+                "{main}: cannot delete the side chat: {problem}"
+            ));
+        }
+    }
+}
+
 /// What comes after each question. The text of the main chat can have anything in it, so it stands
 /// between two lines that nobody can know before.
 pub fn for_agent(told: &str) -> Result<String> {
@@ -204,8 +231,8 @@ pub struct Told {
     pub guarded: bool,
 }
 
-/// What was said in a chat after an event, without any output, value or image.
-pub fn told(conn: &Connection, num: i64, after: i64) -> Result<Told> {
+/// What was said in a chat after an event and before a row, without any output, value or image.
+pub fn told(conn: &Connection, num: i64, after: i64, before: Option<i64>) -> Result<Told> {
     // All of it from one moment, so that no text comes without its mark.
     let tx = conn.unchecked_transaction()?;
     let (last, guarded) = tx
@@ -213,9 +240,9 @@ pub fn told(conn: &Connection, num: i64, after: i64) -> Result<Told> {
         .query_row([num], |row| Ok((row.get(0)?, row.get(1)?)))?;
     let mut rows = tx.prepare_cached(
         "SELECT id, first_seq, last_seq, body FROM rows
-         WHERE session = ?1 AND last_seq > ?2 ORDER BY idx DESC",
+         WHERE session = ?1 AND last_seq > ?2 AND idx < ?3 ORDER BY idx DESC",
     )?;
-    let mut rows = rows.query(params![num, after])?;
+    let mut rows = rows.query(params![num, after, before.unwrap_or(i64::MAX)])?;
     let (mut parts, mut room) = (Vec::new(), MAX_TOLD);
     while let Some(row) = rows.next()? {
         let mut body: RowBody = serde_json::from_str(row.get_ref(3)?.as_str()?)?;

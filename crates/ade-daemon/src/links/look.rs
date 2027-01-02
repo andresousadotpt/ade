@@ -99,7 +99,7 @@ async fn sessions(app: &App, key: &str) -> Result<String, String> {
     all.sort_by_key(|session| std::cmp::Reverse(session.updated_at));
     all.truncate(MAX_SESSIONS);
     let titles = all.iter().map(|session| session.title.clone()).collect();
-    let titles = exposed::titles_for_link(&app.agents, titles).await?;
+    let titles = exposed::without_values(&app.agents, titles).await?;
     let lines = all.iter().zip(titles).map(|(session, title)| {
         let state = match session.status {
             Status::Running => "running",

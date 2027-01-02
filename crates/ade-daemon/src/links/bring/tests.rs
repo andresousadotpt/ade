@@ -58,7 +58,7 @@ impl Project {
     }
 
     async fn bring(&self) -> Result<(), String> {
-        bring(&self.top, &self.begins, &self.work, false).await
+        bring(&self.top, &self.begins, &self.work, From::Here).await
     }
 
     fn state(&self) -> String {
@@ -162,7 +162,7 @@ async fn every_kind_of_change_should_come_in() {
     );
     fs::set_permissions(project.top.join("run"), Permissions::from_mode(0o400)).unwrap();
     let inside = project.top.join("in");
-    bring(&inside, &project.begins, &project.work, true)
+    bring(&inside, &project.begins, &project.work, From::Far)
         .await
         .unwrap();
     assert_eq!(read(&project.top, "a.win"), "1\r\n3\r\n");
@@ -292,7 +292,7 @@ fn swap_while(saved: &[&str]) -> (tempfile::TempDir, Result<(), String>) {
         is_gone: path == "leaves",
         is_folder: false,
     });
-    let swap = Swap::new(root.clone(), home.path(), wanted.into()).unwrap();
+    let swap = Swap::new(root.clone(), PathBuf::new(), home.path(), wanted.into()).unwrap();
     for name in ["a", "b", "c", "d/new"] {
         // Git makes a new file, too.
         let _ = fs::remove_file(swap.new_files().join(name));
@@ -337,7 +337,7 @@ fn what_the_user_saves_at_this_moment_should_stay() {
         is_gone: true,
         is_folder: false,
     }];
-    let swap = Swap::new(root.clone(), home.path(), wanted).unwrap();
+    let swap = Swap::new(root.clone(), PathBuf::new(), home.path(), wanted).unwrap();
     fs::write(root.join("a"), "more words").unwrap();
     assert!(swap.run().is_err());
     assert_eq!(read(&root, "a"), "more words");
@@ -355,7 +355,7 @@ fn both_should_stay_when_the_user_saves_on_top_of_the_work() {
         is_gone: false,
         is_folder: false,
     });
-    let mut swap = Swap::new(root.clone(), home.path(), wanted.into()).unwrap();
+    let mut swap = Swap::new(root.clone(), PathBuf::new(), home.path(), wanted.into()).unwrap();
     for name in ["a", "b"] {
         fs::remove_file(swap.new_files().join(name)).unwrap();
         write(&swap.new_files(), name, "work");
@@ -418,7 +418,7 @@ fn two_names_for_one_file_should_not_empty_it() {
         is_gone,
         is_folder: false,
     });
-    let swap = Swap::new(root.clone(), home.path(), wanted.into());
+    let swap = Swap::new(root.clone(), PathBuf::new(), home.path(), wanted.into());
     assert_eq!(read(&root, "read"), "old", "{:?}", swap.err());
 }
 

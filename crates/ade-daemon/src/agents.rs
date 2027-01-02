@@ -38,7 +38,9 @@ use crate::schedules::Alone;
 use crate::store::{self, Cut, NewSession, Store, Work};
 use crate::transcript::{Thinking, Transcript};
 use crate::variables::Variables;
-use crate::{branch, environment, files, log, project, project_commands, rules, side, worktrees};
+use crate::{
+    back, branch, environment, files, log, project, project_commands, rules, side, worktrees,
+};
 
 /// How many agents may run at the same time.
 const MAX_PROCESSES: usize = 4;
@@ -178,6 +180,13 @@ pub enum Command {
     /// Gives up what is open, and forgets what counts only for this session, because the user
     /// settles it. An error when it works.
     Settle {
+        reply: Reply,
+    },
+    /// The user edits an earlier message, so what came after it goes. With `now`, the files go back,
+    /// too. An error when it works.
+    GoBack {
+        seen: back::Seen,
+        now: Option<String>,
         reply: Reply,
     },
     /// Runs the commands that clean up, after the user has settled it. Not when it works again.

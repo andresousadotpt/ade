@@ -211,9 +211,9 @@ pub struct WithValues {
     pub names: BTreeSet<PathBuf>,
 }
 
-/// Titles for another server. A title was cut, so it can also have the start of a value at its end.
-/// Nothing for one that has a value in it.
-pub async fn titles_for_link(
+/// Titles for another server, or names of files. A title was cut, so it can also have the start of a
+/// value at its end. Nothing for one that has a value in it.
+pub async fn without_values(
     agents: &Agents,
     titles: Vec<String>,
 ) -> Result<Vec<Option<String>>, String> {
@@ -254,8 +254,12 @@ pub async fn with_values(
             }
             let file = match files::open_file(&folder, &path) {
                 Ok(file) => file,
-                // It is gone, or it has no content of its own.
-                Err(_) if !is_plain(&folder.join(&path)) => continue,
+                // It is gone, or it has no content of its own. Nobody takes what is behind a link.
+                Err(_)
+                    if files::is_behind_link(&folder, &path) || !is_plain(&folder.join(&path)) =>
+                {
+                    continue;
+                }
                 Err(_) => {
                     return Err(format!(
                         "ADE cannot read {}, so it cannot look for secrets in it",

@@ -254,6 +254,8 @@ export type AdeEvent = { seq: number; ts: number } & (
   | ({ kind: "proposal"; rowId: string } & Proposal)
   | { kind: "proposal_end"; rowId: string; state: ProposalEnd; url: string | null }
   | { kind: "status"; status: SessionStatus }
+  /** The user went back to this message: its row and all after it are gone. */
+  | { kind: "back"; rowId: string; row: number }
 );
 
 export type Row = { id: string; index: number; firstSeq: number; lastSeq: number; ts: number } & (
@@ -298,7 +300,9 @@ export type Row = { id: string; index: number; firstSeq: number; lastSeq: number
 );
 
 /** `plan` is the plan of the running turn. `open` has every secret and command that waits, also when it is older than the page. */
-export type RowsPage = { session: Session; rows: Row[]; seq: number; plan?: PlanEntry[] | null; open?: Row[] };
+export type RowsPage = { session: Session; rows: Row[]; seq: number; plan?: PlanEntry[] | null; open?: Row[]; /** The last event of the kind `back`, or 0. Missing: this server can't go back. */ back?: number };
+/** What going back to a message would do. `agent`: it begins anew, knows what it knew, or gets the text of the chat. `now` is what the list is about. See docs/going-back.md. */
+export type WayBack = { agent: "new" | "same" | "text"; /** The id of the last row. */ last: string; files: { now: string; changed: { path: string; how: "changed" | "back" | "gone" }[]; /** So many more change. */ more: number; /** These stay as they are. */ stay: string[]; stayMore: number } | null; /** Why the files can't go back. */ why?: string };
 /** How the last use of an agent went, and when. `signed_out`: it asked for a sign-in, or said that it has none. */
 export type LastUse = { how: "answered" | "signed_in" | "signed_out" | "failed"; at: number };
 /** An agent that the server can start. The name is for people. The icon is a `data:` address. */

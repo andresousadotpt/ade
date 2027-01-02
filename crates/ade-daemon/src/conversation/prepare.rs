@@ -50,8 +50,14 @@ impl Conversation {
         Ok(())
     }
 
-    /// The agent knows now what ran in its copy.
+    /// The agent knows now what ran in its copy, and that the user went back.
     pub(super) fn has_heard(&mut self) {
+        if self.back.take().is_some() {
+            self.queue_work(Work {
+                back: Some(None),
+                ..Work::default()
+            });
+        }
         if self.prepare.take().is_some() {
             self.queue_work(Work {
                 prepared: Some(None),

@@ -87,7 +87,7 @@ const RowView = memo(function RowView({ view, index, fold, bare, result }: { vie
 
 /** What a row says, without its place in the chat. */
 export function RowContent({ view, row }: { view: SessionView; row: Row }) {
-  return row.type === "user" ? row.from === "ade" ? <><FromAde sessionId={view.id} row={row} />{row.outside && <FromOutside rowKey={`${view.id}:${row.id}`} outside={row.outside} />}</> : row.from ? <FromAsker sessionId={view.id} row={row} /> : <UserMessage sessionId={view.id} row={row} />
+  return row.type === "user" ? row.from === "ade" ? <><FromAde sessionId={view.id} row={row} />{row.outside && <FromOutside rowKey={`${view.id}:${row.id}`} outside={row.outside} />}</> : row.from ? <FromAsker sessionId={view.id} row={row} /> : <UserMessage view={view} row={row} />
     : row.type === "text" ? <Markdown text={row.text} />
     : row.type === "images" ? <ImageGroup sessionId={view.id} row={row.index} images={row.images} />
     : row.type === "plan" ? <section className="plan-box" aria-label="Plan"><h2>Plan</h2><PlanList entries={row.entries} /></section>
@@ -103,12 +103,14 @@ export function RowContent({ view, row }: { view: SessionView; row: Row }) {
     : <Notice view={view} row={row} />;
 }
 
-function UserMessage({ sessionId, row }: { sessionId: string; row: Extract<Row, { type: "user" }> }) {
+function UserMessage({ view, row }: { view: SessionView; row: Extract<Row, { type: "user" }> }) {
+  const sessionId = view.id;
   return (
     <>
       {row.images && <SmallImages sessionId={sessionId} row={row.index} images={row.images} />}
       {row.comments && <SaidComments comments={row.comments} images={row.images ?? []} />}
-      {(row.text !== "" || !row.images) && <div className="bubble">{row.files || row.named ? <WithChips sessionId={sessionId} text={row.text} files={row.files} named={row.named} /> : row.text}</div>}
+      {(row.text !== "" || !row.images) && <div className="bubble">{row.files || row.named ? <WithChips sessionId={sessionId} text={row.text} files={row.files} named={row.named} /> : row.text}{entry.editFrom?.(view, row)}</div>}
+      {row.text === "" && row.images && entry.editFrom?.(view, row)}
       {row.outside && <FromOutside rowKey={`${sessionId}:${row.id}`} outside={row.outside} />}
     </>
   );

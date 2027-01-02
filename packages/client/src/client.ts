@@ -1,11 +1,11 @@
 import type { Cache } from "./cache.ts";
-import { readUsed, readCleaned, readCleanup, readProcesses, readTailnet, knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readCodeWatches, readMore, readPushable, readBackupFiles, readCommands, readOffered, readFolder, readOptions, readGroup, readLinks, readPage, readProjectCommands, readAllSaid, readAllWritten, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readAsked, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
+import { readUsed, readCleaned, readCleanup, readProcesses, readTailnet, knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readCodeWatches, readMore, readPushable, readBackupFiles, readCommands, readOffered, readFolder, readOptions, readGroup, readLinks, readPage, readProjectCommands, readAllSaid, readAllWritten, readWayBack, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readAsked, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { NamesOf } from "./names.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { AllSaid, AllWritten, AfterLimit, Used, Cleaned, Cleanup, Processes, CopiesSpace, Problem, Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, CodeWatch, NewWatch, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Named, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectCommand, ProjectCommands, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, AskedTool, ToolPlace, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { AllSaid, AllWritten, WayBack, AfterLimit, Used, Cleaned, Cleanup, Processes, CopiesSpace, Problem, Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, CodeWatch, NewWatch, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Named, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectCommand, ProjectCommands, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, AskedTool, ToolPlace, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type AskRow, type CardRow, type QuestionRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -866,7 +866,7 @@ export class AdeClient {
         if (!current()) return;
         const page = readPage(answer);
         const last = page.rows.at(-1);
-        this.#load(view, { rows: page.rows, seq: page.seq, rowCount: last ? last.index + 1 : 0, plan: page.plan ?? null, ...(page.open ? { open: page.open } : {}) }, "server");
+        this.#load(view, { rows: page.rows, seq: page.seq, rowCount: last ? last.index + 1 : 0, plan: page.plan ?? null, ...(page.open ? { open: page.open } : {}), ...(page.back === undefined ? {} : { back: page.back }) }, "server");
         this.#confirm(view, page.rows);
         this.#saveLater(view);
         snapshot = false;
@@ -1101,6 +1101,14 @@ export class AdeClient {
   /** What the user wrote in a session before that row, or at its end. */
   written = async (sessionId: string, before?: number): Promise<AllWritten> =>
     readAllWritten(await this.#look(`/sessions/${encodeURIComponent(sessionId)}/written${before === undefined ? "" : `?before=${before}`}`));
+
+  /** What would happen if the user went back to the message in this row. */
+  wayBack = async (sessionId: string, row: number): Promise<WayBack> =>
+    readWayBack(await this.#look(`/sessions/${encodeURIComponent(sessionId)}/back?row=${row}`));
+  /** That message and all after it leave the chat. `last` is the last row that the user saw. `now`: the files go back, too, and this is what the user saw the list for. */
+  goBack = async (sessionId: string, row: { index: number; id: string }, last: string, now: string | null): Promise<void> => {
+    await this.#post(`/sessions/${encodeURIComponent(sessionId)}/back`, { row: row.index, rowId: row.id, last, now });
+  };
 
   /** Looks for what was said in all sessions of this server, the newest first. */
   searchAll = async (text: string, signal?: AbortSignal): Promise<AllSaid> => {
@@ -1564,6 +1572,8 @@ export class AdeClient {
       if (event.kind === "status") {
         this.#setStatus(view.id, event.status, event.ts, view.asked);
         this.#setProblem(view, "");
+      } else if (event.kind === "back") {
+        view.turns.cut(event.row);
       } else if (event.kind === "user") {
         const { sending, taking } = view;
         if (sending && !event.from && event.seq > sending.afterSeq && sameMessage(sending, event.text, event.images)) this.#sent(view, { ok: true });

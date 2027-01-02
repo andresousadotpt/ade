@@ -24,6 +24,7 @@ use rusqlite::{Connection, OptionalExtension, params};
 use tokio::sync::{Notify, oneshot, watch};
 
 use crate::agents::lock;
+use crate::back::{Back, Noted, Point};
 use crate::backup;
 use crate::clean;
 use crate::git;
@@ -69,6 +70,7 @@ const MAX_JOINED: usize = 64 * 1024;
 
 const SCHEMA: &str = "
 -- side: the last event of the asker that a side chat heard of. Without one, it is no side chat.
+-- back: the last event with which the user went back to an earlier message, or 0.
 CREATE TABLE IF NOT EXISTS sessions (
     num        INTEGER PRIMARY KEY,
     id         TEXT NOT NULL UNIQUE,
@@ -97,7 +99,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     schedule   TEXT,
     items      TEXT,
     limited    TEXT,
-    snoozed    TEXT
+    snoozed    TEXT,
+    back       INTEGER NOT NULL DEFAULT 0
 );
 -- json is the complete event, exactly as it is sent.
 CREATE TABLE IF NOT EXISTS events (
@@ -136,6 +139,8 @@ CREATE TABLE IF NOT EXISTS outputs (
 -- waits. process is the number of the last agent process and its start, in seconds.
 -- prepare: empty while the commands for a new copy still have to run, then what the agent hears of
 -- them, and nothing when it has. cleans: 1 while the commands still have to clean up after it.
+-- back: the user went back to an earlier message, and the agent has not heard of it. JSON.
+-- going_back: the files go back at this moment, and this commit has what was in them until then.
 -- own_title: ADE made the title out of the task, and the agent can give a better one.
 CREATE TABLE IF NOT EXISTS live (
     session       INTEGER PRIMARY KEY,
@@ -158,7 +163,9 @@ CREATE TABLE IF NOT EXISTS live (
     cut           INTEGER NOT NULL DEFAULT 0,
     process       TEXT,
     prepare       TEXT,
-    cleans        INTEGER NOT NULL DEFAULT 0
+    cleans        INTEGER NOT NULL DEFAULT 0,
+    back          TEXT,
+    going_back    TEXT
 );
 -- Which file this was, so that a copy is known as one. ended_at is when a server last ended by itself.
 CREATE TABLE IF NOT EXISTS last_server (
@@ -390,6 +397,9 @@ const NEW_COLUMNS: &[(&str, &str, &str)] = &[
     ("sessions", "waiting", "TEXT"),
     ("sessions", "limited", "TEXT"),
     ("sessions", "snoozed", "TEXT"),
+    ("sessions", "back", "INTEGER NOT NULL DEFAULT 0"),
+    ("live", "back", "TEXT"),
+    ("live", "going_back", "TEXT"),
     ("sessions", "settled", "INTEGER NOT NULL DEFAULT 0"),
     ("sessions", "branch", "TEXT"),
     ("sessions", "worktree", "INTEGER NOT NULL DEFAULT 0"),
@@ -455,6 +465,8 @@ pub struct Entry {
     pub tool_server: Option<String>,
     /// The last event of its asker that a side chat heard of.
     pub side_heard: i64,
+    /// The last event with which the user went back to an earlier message, or 0.
+    pub back: i64,
 }
 
 impl Entry {
@@ -469,6 +481,7 @@ impl Entry {
             project_key: None,
             tool_server: None,
             side_heard: 0,
+            back: 0,
         }
     }
 }
@@ -532,6 +545,16 @@ pub struct Work {
     /// The commands for the new copy have run, and this is what the agent hears of them. Nothing in
     /// it when it has heard.
     pub prepared: Option<Option<String>>,
+    /// The user went back to an earlier message, and this is what the agent needs for it. Nothing in
+    /// it when it has heard.
+    pub back: Option<Option<Back>>,
+    /// The files go back from now on, and this commit has what was in them. Nothing in it when that
+    /// is over.
+    pub returning: Option<Option<String>>,
+    /// What was in the files right before the message of this turn.
+    pub noted: Option<Noted>,
+    /// Where the memory of the agent is at the end of this turn.
+    pub after: Option<Point>,
     /// The turn ends with the last of these events.
     pub turn_ends: bool,
     /// What the turn used, or what came after the last one.
@@ -656,6 +679,10 @@ impl Work {
             && !self.rests
             && self.process.is_none()
             && self.prepared.is_none()
+            && self.back.is_none()
+            && self.returning.is_none()
+            && self.noted.is_none()
+            && self.after.is_none()
             && self.stage.is_none()
             && self.used.is_none()
             && self.abilities.is_none()
@@ -710,6 +737,8 @@ pub struct LiveSession {
     pub chosen: Chosen,
     /// Empty while the commands for the new copy still have to run, and then what the agent hears.
     pub prepare: Option<String>,
+    /// The user went back to an earlier message, and the agent has not heard of it.
+    pub back: Option<Back>,
 }
 
 /// A limit that a session has reached.
@@ -1343,6 +1372,15 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &mut [Append]) -> Res
                 tx.prepare_cached("UPDATE live SET prepare = ?2 WHERE session = ?1")?
                     .execute(params![entry.num, prepared])?;
             }
+            if let Some(back) = &job.work.back {
+                let back = back.as_ref().map(serde_json::to_string).transpose()?;
+                tx.prepare_cached("UPDATE live SET back = ?2 WHERE session = ?1")?
+                    .execute(params![entry.num, back])?;
+            }
+            if let Some(commit) = &job.work.returning {
+                tx.prepare_cached("UPDATE live SET going_back = ?2 WHERE session = ?1")?
+                    .execute(params![entry.num, commit])?;
+            }
             if let Some(stage) = job.work.stage {
                 tx.prepare_cached("UPDATE live SET stage = ?2 WHERE session = ?1")?
                     .execute(params![entry.num, stage as i64])?;
@@ -1367,6 +1405,10 @@ fn save(conn: &mut Connection, sessions: &Sessions, batch: &mut [Append]) -> Res
             }
             if job.work.turn_starts || job.work.turn_ends {
                 turns::save(&tx, entry, job.work.turn_ends.then_some(now))?;
+            }
+            if job.work.noted.is_some() || job.work.after.is_some() {
+                let (noted, after) = (job.work.noted.as_ref(), job.work.after.as_ref());
+                turns::note_way_back(&tx, entry, noted, after)?;
             }
             if let Some(used) = &job.work.used {
                 usage::note(&tx, entry, used, now)?;
@@ -1930,6 +1972,7 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions, path: &Path) 
         turns::save(&tx, entry, Some(now_ms()))?;
         save_session(&tx, entry)?;
     }
+    say_half_returned(&tx, sessions, last_end.is_none())?;
     // The agents in a copy belong to the server of the first one.
     let left = if last_end.is_none() {
         tx.execute("UPDATE live SET process = NULL, cleans = 0", [])?;
@@ -1949,6 +1992,33 @@ fn end_interrupted(conn: &mut Connection, sessions: &mut Sessions, path: &Path) 
     cut.sort_by_key(|(at, _)| std::cmp::Reverse(*at));
     let cut = cut.into_iter().map(|(_, one)| one).collect();
     Ok(Ended { lost, cut, left })
+}
+
+/// The server ended while it put files back, so some can be as they were and others not.
+fn say_half_returned(conn: &Connection, sessions: &mut Sessions, is_copy: bool) -> Result<()> {
+    let half: HashMap<i64, String> = conn
+        .prepare("SELECT session, going_back FROM live WHERE going_back IS NOT NULL")?
+        .query_map([], |row| Ok((row.get(0)?, row.get(1)?)))?
+        .collect::<rusqlite::Result<_>>()?;
+    if half.is_empty() {
+        return Ok(());
+    }
+    conn.execute("UPDATE live SET going_back = NULL", [])?;
+    // The files belong to the server of the first one.
+    for entry in sessions.values_mut().filter(|_| !is_copy) {
+        let Some(commit) = half.get(&entry.num) else {
+            continue;
+        };
+        let body = EventBody::Notice {
+            row_id: row_id("notice"),
+            level: Level::Error,
+            text: crate::back::half_done(commit),
+            action: None,
+        };
+        apply(conn, entry, now_ms(), body)?;
+        save_session(conn, entry)?;
+    }
+    Ok(())
 }
 
 /// Whether the end of the server cuts off something that the agent of this session does, or waits
@@ -2383,6 +2453,8 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             }
             finish_row(conn, num, row_id, seq, &row)?;
         }
+        // The user went back to before it, just now.
+        EventBody::Helper { row_id, .. } if index_of(conn, num, row_id)?.is_none() => return Ok(()),
         EventBody::Helper { row_id, helper } => {
             let mut row = read_body(conn, num, row_id)?;
             let RowBody::Command { place, .. } = &mut row else {
@@ -2415,6 +2487,15 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
             problem.clone_from(why);
             finish_row(conn, num, row_id, seq, &row)?;
         }
+        EventBody::Back { row, .. } => {
+            let row = *row;
+            session.row_count = row;
+            session.settled = false;
+            session.limit = None;
+            entry.back = seq;
+            go_back(conn, num, row, ts)?;
+            turns::go_back(conn, entry, row)?;
+        }
         EventBody::Status { status } => {
             if session.status != *status {
                 session.status_at = ts;
@@ -2432,8 +2513,32 @@ pub fn apply(conn: &Connection, entry: &mut Entry, ts: i64, mut body: EventBody)
     let json = serde_json::to_string(&Event { seq, ts, body })?;
     conn.prepare_cached("INSERT INTO events (session, seq, json) VALUES (?1, ?2, ?3)")?
         .execute(params![num, seq, json])?;
-    session.last_seq = seq;
-    session.updated_at = ts;
+    entry.session.last_seq = seq;
+    entry.session.updated_at = ts;
+    Ok(())
+}
+
+/// Deletes this row and all that came after it. The events stay.
+fn go_back(conn: &Connection, num: i64, row: i64, now: i64) -> Result<()> {
+    // The user can send them again, so they count as new.
+    conn.prepare_cached(
+        "UPDATE images SET added_at = ?3 WHERE id IN
+            (SELECT image FROM image_uses WHERE session = ?1 AND idx >= ?2)",
+    )?
+    .execute([num, row, now])?;
+    for sql in [
+        "DELETE FROM outputs WHERE session = ?1
+            AND row_id IN (SELECT id FROM rows WHERE session = ?1 AND idx >= ?2)",
+        "DELETE FROM image_uses WHERE session = ?1 AND idx >= ?2",
+        "DELETE FROM rows WHERE session = ?1 AND idx >= ?2",
+    ] {
+        conn.prepare_cached(sql)?.execute([num, row])?;
+    }
+    conn.prepare_cached(
+        "UPDATE live SET agent_session = NULL, stage = 0, cut = 0, tries = 0, alone = 0
+         WHERE session = ?1",
+    )?
+    .execute([num])?;
     Ok(())
 }
 
@@ -2515,14 +2620,15 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
              (num, id, title, project, agent, worktree, status, last_seq, row_count, updated_at,
               status_at, waiting, settled, branch, changes, model, steers, sees_images, exposed,
               guarded, items, link, asker, begun, schedule, side, limited,
-              snoozed)
+              snoozed, back)
          VALUES (?1, ?2, ?3, ?4, ?5, ?6, ?7, ?8, ?9, ?10, ?11, ?12, ?13, ?14, ?15, ?16, ?17, ?18,
-             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28)
+             ?19, ?20, ?21, ?22, ?23, ?24, ?25, ?26, ?27, ?28, ?29)
          ON CONFLICT (num) DO UPDATE SET status = ?7, last_seq = ?8, row_count = ?9,
              updated_at = ?10, status_at = ?11, waiting = ?12, settled = ?13, branch = ?14,
              changes = ?15, model = ?16, steers = ?17, sees_images = ?18,
              exposed = ?19, guarded = ?20, items = ?21, title = ?3, begun = ?24,
-             schedule = ?25, side = ?26, limited = ?27, snoozed = ?28",
+             schedule = ?25, side = ?26, limited = ?27, snoozed = ?28,
+             back = ?29",
     )?
     .execute(params![
         entry.num,
@@ -2571,6 +2677,7 @@ pub fn save_session(conn: &Connection, entry: &Entry) -> Result<()> {
         s.snoozed
             .map(|snoozed| serde_json::to_string(&snoozed))
             .transpose()?,
+        entry.back,
     ])?;
     Ok(())
 }
@@ -2608,7 +2715,7 @@ const SESSION_COLUMNS: &str =
      (SELECT project_key FROM live WHERE live.session = sessions.num) AS project_key,
      (SELECT tool_server FROM live WHERE live.session = sessions.num) AS tool_server,
      status_at, waiting, settled, branch, worktree, changes, model, steers, sees_images, exposed,
-     guarded, items, link, asker, begun, schedule, side, limited, snoozed";
+     guarded, items, link, asker, begun, schedule, side, limited, snoozed, back";
 
 fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
     let status: String = row.get("status")?;
@@ -2634,6 +2741,7 @@ fn read_entry(row: &rusqlite::Row<'_>) -> rusqlite::Result<Entry> {
         project_key: row.get("project_key")?,
         tool_server: row.get("tool_server")?,
         side_heard: side.unwrap_or_default(),
+        back: row.get("back")?,
         ..Entry::new(
             row.get("num")?,
             Session {
@@ -2720,6 +2828,8 @@ pub struct Page {
     pub plan: Option<Vec<Step>>,
     /// What waits for the user, also when it is not in `rows`.
     pub open: Vec<Row>,
+    /// The last event with which the user went back, or 0.
+    pub back: i64,
 }
 
 /// Of what waits for the user, so many approvals come with their whole text. An app asks for the
@@ -2732,12 +2842,11 @@ const ASK_START: usize = 200;
 pub fn read_rows(conn: &Connection, num: i64, start: Option<i64>, limit: i64) -> Result<Page> {
     // One transaction, so that the session, the rows and the streaming text agree.
     let tx = conn.unchecked_transaction()?;
-    let session = tx
+    let Entry { session, back, .. } = tx
         .prepare_cached(&format!(
             "SELECT {SESSION_COLUMNS} FROM sessions WHERE num = ?1"
         ))?
-        .query_row([num], read_entry)?
-        .session;
+        .query_row([num], read_entry)?;
     let start = start.unwrap_or(session.row_count - limit).max(0);
     let mut statement = tx.prepare_cached(
         "SELECT id, idx, first_seq, last_seq, ts, body FROM rows
@@ -2787,6 +2896,7 @@ pub fn read_rows(conn: &Connection, num: i64, start: Option<i64>, limit: i64) ->
         rows,
         plan,
         open,
+        back,
     })
 }
 
@@ -2904,6 +3014,7 @@ pub fn read_live(conn: &Connection, num: i64) -> Result<Option<LiveSession>> {
                 offers: serde_json::from_str(&json(row, "offers")?).ok(),
                 chosen: serde_json::from_str(&json(row, "chosen")?).unwrap_or_default(),
                 prepare: row.get("prepare")?,
+                back: serde_json::from_str(&json(row, "back")?).ok(),
             })
         })
         .optional()?)

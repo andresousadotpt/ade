@@ -48,8 +48,8 @@ use crate::store::Work;
 use crate::variables::{self, Kind, New, Refusal};
 use crate::ws::Visitor;
 use crate::{
-    App, branch, changes, content, files, find, images, log, mcp, memory, named, project_commands,
-    side, store, terminal, turns, written, ws,
+    App, back, branch, changes, content, files, find, images, log, mcp, memory, named,
+    project_commands, side, store, terminal, turns, written, ws,
 };
 
 const ORIGINS: [&str; 2] = ["app://ade", "http://localhost:5173"];
@@ -87,6 +87,7 @@ fn routes() -> Router<Arc<App>> {
         .route("/sessions/{id}/commands", get(session_commands))
         .route("/sessions/{id}/helpers", get(named::offered))
         .route("/sessions/{id}/settle", post(settle))
+        .route("/sessions/{id}/back", get(back::show).post(back::go))
         .route("/sessions/{id}/snooze", post(snooze))
         .route("/sessions/{id}/news", post(crate::news::news))
         .route("/sessions/{id}/side", post(ask_side))
@@ -812,6 +813,7 @@ pub async fn rows(
         "rows": page.rows,
         "plan": page.plan,
         "open": page.open,
+        "back": page.back,
     })))
 }
 

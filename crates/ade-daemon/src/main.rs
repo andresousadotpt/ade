@@ -5,6 +5,7 @@ mod about;
 mod acp;
 mod after_limit;
 mod agents;
+mod back;
 mod backup;
 mod branch;
 mod changes;
@@ -564,6 +565,7 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
     // Before anybody gets an answer here.
     processes::end_left(app.store.take_left()).await;
     let apart = Duration::from_millis(args.go_on_apart_ms);
+    side::forget_old(&app.agents).await;
     restart::go_on(&app.agents, app.client, app.store.take_cut(), apart).await;
     if !app.client {
         let agents = Arc::clone(&app.agents);

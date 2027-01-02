@@ -36,7 +36,7 @@ export type CardRow = QuestionRow | SecretRow | CommandRow | ProposalRow;
 export type ApplyResult = "applied" | "ignored" | "gap";
 
 /** A saved copy of the end of a session. Rows, number and count always belong together. */
-export type Snapshot = { rows: Row[]; seq: number; rowCount: number; plan?: PlanEntry[] | null; /** Rows that wait for the user, also when they are older than `rows`. */ open?: Row[] };
+export type Snapshot = { rows: Row[]; seq: number; rowCount: number; plan?: PlanEntry[] | null; /** Rows that wait for the user, also when they are older than `rows`. */ open?: Row[]; /** The last time that the user went back, as the number of its event. */ back?: number };
 
 /**
  * The rows of one session that are in memory, by index. Most of a long session is missing.
@@ -55,6 +55,10 @@ export class SessionState {
   /** Changed since the last takeChanges(). */
   readonly dirtyRows = new Set<number>();
   countChanged = false;
+  /** The last event with which the user went back to an earlier message, or 0. Undefined when this server can't do that. */
+  back: number | undefined;
+  /** Rows from this one on are not those from before that event. */
+  #cut = 0;
   /** The plan of the running turn. */
   plan: PlanEntry[] | null = null;
   /** Indexes of the rows that have a card. They are never forgotten. */
@@ -125,6 +129,12 @@ export class SessionState {
       return;
     }
     const { seq, ts, rowId } = event;
+    if (event.kind === "back") {
+      // All of them, because a page can have brought some that no event has made yet.
+      for (const index of [...this.#rows.keys()]) if (index >= event.row) { this.#drop(index); this.dirtyRows.add(index); }
+      [this.rowCount, this.countChanged, this.plan, this.back, this.#cut] = [event.row, true, null, seq, event.row];
+      return;
+    }
     if (event.kind === "user") {
       this.#append({ id: rowId, index: 0, firstSeq: seq, lastSeq: seq, ts, type: "user", text: event.text, ...(event.images?.length ? { images: event.images } : {}), ...(event.files?.length ? { files: event.files } : {}), ...(event.named?.length ? { named: event.named } : {}), ...(event.comments?.length ? { comments: event.comments } : {}), ...(event.from ? { from: event.from } : {}), ...(event.outside ? { outside: event.outside } : {}) });
       return;
@@ -224,6 +234,8 @@ export class SessionState {
   }
 
   #put(row: Row): void {
+    const before = this.#rows.get(row.index);
+    if (before && before.id !== row.id) this.#indexById.delete(before.id);
     this.#rows.set(row.index, row);
     this.#indexById.set(row.id, row.index);
     this.dirtyRows.add(row.index);
@@ -244,7 +256,7 @@ export class SessionState {
 
   /** Start from the last rows of a session. Used for the cache, the first load and after `reset`. */
   loadTail(snapshot: Snapshot): void {
-    const older = this.loaded && snapshot.seq >= this.lastSeq && snapshot.rowCount >= this.rowCount;
+    const older = this.loaded && snapshot.seq >= this.lastSeq && snapshot.rowCount >= this.rowCount && (snapshot.back ?? 0) <= this.lastSeq;
     for (const [index, row] of [...this.#rows]) {
       // Finished rows never change, so keep them for a reader who scrolled up.
       if (!older || !finished(row)) {
@@ -255,6 +267,7 @@ export class SessionState {
     this.lastSeq = snapshot.seq;
     this.rowCount = snapshot.rowCount;
     this.plan = snapshot.plan ?? null;
+    [this.back, this.#cut] = [snapshot.back, 0];
     this.loaded = true;
     this.countChanged = true;
     this.#touched.clear();
@@ -277,9 +290,14 @@ export class SessionState {
    * Add a page of older rows. Call before the function from beginRequest().
    * Returns false when a row missed an event on the way and the page must be fetched again.
    */
-  addPage(page: Pick<RowsPage, "rows">): boolean {
+  addPage(page: Pick<RowsPage, "rows"> & { seq?: number }): boolean {
     let fresh = true;
+    const isOld = page.seq !== undefined && page.seq < (this.back ?? 0);
     for (const row of page.rows) {
+      if (isOld && row.index >= this.#cut) {
+        fresh = false;
+        continue;
+      }
       // Rows this state has not reached yet are created by their own events.
       if (row.index >= this.rowCount) continue;
       const have = this.#rows.get(row.index);
@@ -323,7 +341,7 @@ export class SessionState {
     rows.reverse();
     const first = rows[0]?.index ?? 0;
     const open = [...this.#cards, ...this.#asks].filter((index) => index < first).map((index) => this.#rows.get(index)!);
-    return { rows, seq: this.lastSeq, rowCount: this.rowCount, plan: this.plan, ...(open.length > 0 ? { open } : {}) };
+    return { rows, seq: this.lastSeq, rowCount: this.rowCount, plan: this.plan, ...(open.length > 0 ? { open } : {}), ...(this.back === undefined ? {} : { back: this.back }) };
   }
 
   takeChanges(): { rows: number[]; count: boolean } {

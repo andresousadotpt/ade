@@ -32,6 +32,13 @@ export class Turns {
     this.version++;
   }
 
+  /** The rows from this one on are gone, and the turns that began there. */
+  cut(row: number): void {
+    // An answer that is on its way still has them.
+    this.#asked++;
+    if (this.all) this.set(this.all.filter(({ start }) => start < row));
+  }
+
   /** One turn started or ended. Returns true when it is a new one. */
   put(turn: Turn): boolean {
     this.#news.push(turn);

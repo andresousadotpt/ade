@@ -495,7 +495,7 @@ async fn go(
     let folder = session.folder.ok_or("This session has no folder")?;
     let folder = Path::new(&folder);
     let again = job.hands.as_ref().and_then(|hands| hands.again.as_ref());
-    let Snapshot { code, inside } = match again {
+    let Snapshot { code, inside, .. } = match again {
         // It works with what it has already.
         Some((_, commit)) => Snapshot {
             code: SentCode {
@@ -505,6 +505,9 @@ async fn go(
                 more: 0,
             },
             inside: PathBuf::new(),
+            root: PathBuf::new(),
+            left: Vec::new(),
+            unnamed: std::collections::BTreeSet::new(),
         },
         None => {
             let search = |root, paths| exposed::with_values(agents, root, paths);
@@ -526,7 +529,7 @@ async fn go(
         }
     };
     let in_project = |path: &str| inside.join(path).to_string_lossy().into_owned();
-    let titles = exposed::titles_for_link(agents, vec![session.title]).await;
+    let titles = exposed::without_values(agents, vec![session.title]).await;
     let title = titles.ok().and_then(|mut titles| titles.pop().flatten());
     let title = title.unwrap_or_else(|| "A session".to_owned());
     let start = json!({

@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { AboveComposer } from "./above-composer.tsx";
-import { closeAdd, closeCommands, closeRequest, closeSnooze, closeWatch, firstScreen, getScreen, loadAhead, ownerOf, panels, start, subscribeScreen } from "./app.ts";
+import { closeAdd, closeBack, closeCommands, closeRequest, closeSnooze, closeWatch, firstScreen, getScreen, loadAhead, ownerOf, panels, start, subscribeScreen } from "./app.ts";
 import { ChatHeader } from "./chat-header.tsx";
 import { Composer } from "./composer.tsx";
 import { useServers } from "./core.ts";
@@ -21,8 +21,8 @@ import { TerminalRuns } from "./terminal-run.tsx";
 import { Transcript } from "./transcript.tsx";
 
 function App() {
-  const { sessionId, creating, signIn, list, tool, find, findFor, settings, setting, servers, market, issues, schedules, usage, request, watch, snooze, everything, commands, adding, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
-  const { SignIn, Settings, Servers, Market, Issues, Schedules, Usage, Request, Watch, Commands, FindBar, Everything, FirstRun, AddServer } = panels;
+  const { sessionId, creating, signIn, list, tool, find, findFor, settings, setting, servers, market, issues, schedules, usage, request, watch, back, snooze, everything, commands, adding, terminals } = useSyncExternalStore(subscribeScreen, getScreen);
+  const { SignIn, Settings, Servers, Market, Issues, Schedules, Usage, Request, Watch, Back, Commands, FindBar, Everything, FirstRun, AddServer } = panels;
   useSetup();
   useServers();
   const first = firstScreen();
@@ -58,6 +58,7 @@ function App() {
       {adding && AddServer && <Guard instead={null}><AddServer first={adding} close={closeAdd} /></Guard>}
       {commands && Commands && <Guard instead={null}><Commands {...commands} close={closeCommands} /></Guard>}
       {request && Request && <Guard instead={null}><Request key={request.sessionId} {...request} close={closeRequest} /></Guard>}
+      {back && Back && <Guard instead={null}><Back key={`${back.sessionId} ${back.row.id}`} {...back} close={closeBack} /></Guard>}
       {watch !== undefined && Watch && <Guard instead={null}><Watch key={watch} sessionId={watch} close={closeWatch} /></Guard>}
       {snooze !== undefined && <Guard instead={null}><SnoozeDialog key={snooze} sessionId={snooze} close={closeSnooze} /></Guard>}
       {everything && Everything && <Guard instead={null}><Everything /></Guard>}

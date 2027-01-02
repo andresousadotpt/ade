@@ -44,6 +44,12 @@
 .chat > .panel-header { padding-left: 24px; }
 .chat > .transcript { flex: 1; min-height: 0; }
 .chat > .composer { flex: none; }
+.bubble { position: relative; }
+/* Beside the message, so that no row changes its height. */
+.edit-from { position: absolute; right: calc(100% + 4px); bottom: 6px; opacity: 0; }
+.row.user:has(> .edit-from, > .under > .edit-from) { position: relative; }
+.row.user > .edit-from, .row.user > .under > .edit-from { right: 20px; bottom: 0; width: 28px; height: 16px; }
+.row.user:hover .edit-from, .edit-from:focus-visible { opacity: 1; }
 .reply-to { position: fixed; z-index: 6; display: flex; align-items: center; gap: 8px; height: 32px; padding: 0 12px 0 10px; border: 1px solid var(--border); border-radius: 10px; font-size: 13px; white-space: nowrap; background: var(--raised); box-shadow: 0 8px 24px rgb(0 0 0 / 40%); }
 .reply-to:hover { background: var(--control); }
 /* In front of the chat, so that nothing there moves when it opens. */

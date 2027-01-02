@@ -645,7 +645,11 @@ pub async fn bring_in(app: &Arc<App>, id: &str, row_id: String) -> Result<usize,
     if helper.withheld {
         take_over(agents, id).await?;
     }
-    bring::bring(&folder, &begins, &work.commit, is_far).await?;
+    let from = match is_far {
+        true => bring::From::Far,
+        false => bring::From::Here,
+    };
+    bring::bring(&folder, &begins, &work.commit, from).await?;
     let files = work.files;
     work.brought = true;
     let note = store::Work {

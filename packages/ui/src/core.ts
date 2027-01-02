@@ -1,4 +1,4 @@
-import { Fleet, IndexedDbCache, serverOf, type Endpoint, type KnownServer, type PromptOptions, type PromptResult, type Server } from "@ade/client";
+import { Fleet, IndexedDbCache, serverOf, type Endpoint, type KnownServer, type PromptOptions, type PromptResult, type Row, type Server, type SessionView } from "@ade/client";
 import { useSyncExternalStore, type ReactNode } from "react";
 import { flushSync } from "react-dom";
 import { markPainted } from "./bench.ts";
@@ -29,6 +29,8 @@ export type Entry = {
   /** The line in the menu of a session about its pull request, and the one above the composer. A phone has none. */
   watchItem?: (sessionId: string, close: () => void) => ReactNode;
   watchStrip?: (sessionId: string) => ReactNode;
+  /** The button beside an own message that goes back to it. A phone has none. */
+  editFrom?: (view: SessionView, row: Extract<Row, { type: "user" }>) => ReactNode;
   /** The button for the commands of the project of a session. */
   commands?: (sessionId: string) => ReactNode;
   /** Shows a file of the session. The path is relative to its folder. */

@@ -96,6 +96,8 @@ pub struct InUse {
     removing: Mutex<HashSet<PathBuf>>,
     terminals: Mutex<Vec<Arc<Place>>>,
     commands: Mutex<Vec<Arc<Running>>>,
+    /// The repositories whose files go back to how they were.
+    returning: Mutex<Vec<PathBuf>>,
     /// One copy at a time.
     turn: tokio::sync::Mutex<()>,
 }
@@ -148,6 +150,29 @@ impl InUse {
         (!self.is_going(folder)).then_some(running)
     }
 
+    /// Notes that files of this repository go back. Nothing when others do that there already. A
+    /// session looks at `goes_back` when it is visible to `others_work`, and who asks for this must
+    /// ask `others_work` afterwards. So one of them always sees the other one.
+    pub fn go_back(&self, root: &Path) -> Option<Returning<'_>> {
+        let mut returning = lock(&self.returning);
+        let is_other = |other: &PathBuf| !other.starts_with(root) && !root.starts_with(other);
+        if !returning.iter().all(is_other) {
+            return None;
+        }
+        returning.push(root.to_owned());
+        Some(Returning {
+            in_use: self,
+            root: root.to_owned(),
+        })
+    }
+
+    /// Whether files around this folder go back at this moment.
+    pub fn goes_back(&self, folder: &Path) -> bool {
+        lock(&self.returning)
+            .iter()
+            .any(|root| folder.starts_with(root))
+    }
+
     fn has_command(&self, top: &Path) -> bool {
         lock(&self.commands)
             .iter()
@@ -158,6 +183,18 @@ impl InUse {
         let mut terminals = lock(&self.terminals);
         terminals.retain(is_open);
         terminals.iter().any(|place| place.folder.starts_with(top))
+    }
+}
+
+/// Until the files are back.
+pub struct Returning<'a> {
+    in_use: &'a InUse,
+    root: PathBuf,
+}
+
+impl Drop for Returning<'_> {
+    fn drop(&mut self) {
+        lock(&self.in_use.returning).retain(|root| *root != self.root);
     }
 }
 

@@ -136,6 +136,12 @@ pub fn open_inside(folder: &Path, path: &Path) -> Result<OwnedFd> {
     open(folder, path, OFlags::DIRECTORY)
 }
 
+/// Whether a folder above this path is a link. Then what is there is not in this folder.
+pub fn is_behind_link(folder: &Path, path: &Path) -> bool {
+    let mut above = path.ancestors().skip(1);
+    above.any(|part| !part.as_os_str().is_empty() && folder.join(part).is_symlink())
+}
+
 /// Opens a regular file.
 pub fn open_file(folder: &Path, path: &Path) -> Result<File> {
     // Opening a pipe must not wait for the other end.

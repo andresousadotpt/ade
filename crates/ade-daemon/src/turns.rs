@@ -7,6 +7,7 @@ use anyhow::Result;
 use rusqlite::{Connection, OptionalExtension, params};
 use serde::{Deserialize, Serialize};
 
+use crate::back::{Noted, Point};
 use crate::checks::Checks;
 use crate::describe::MAX_TARGET;
 use crate::model::{
@@ -30,6 +31,12 @@ pub struct LastTurn {
     base_rev: Option<i64>,
     /// The row with its plan.
     pub plan: Option<String>,
+    /// What was in the files right before the agent got its message.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub files: Option<Noted>,
+    /// Where the memory of the agent was at its end.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub after: Option<Point>,
 }
 
 /// Starts a turn at the next row. `save` must follow.
@@ -51,7 +58,55 @@ pub fn start(entry: &mut Entry, now: i64) {
         },
         base_rev: entry.session.changes.map(|changes| changes.rev),
         plan: None,
+        files: None,
+        after: None,
     }));
+}
+
+/// Remembers how to go back to the start of this turn, or to the start of the next one.
+pub fn note_way_back(
+    conn: &Connection,
+    entry: &mut Entry,
+    files: Option<&Noted>,
+    after: Option<&Point>,
+) -> Result<()> {
+    if let Some(last) = entry.turn.as_mut() {
+        let last = Arc::make_mut(last);
+        last.files = files.cloned().or(last.files.take());
+        last.after = after.cloned().or(last.after.take());
+        write(conn, entry.num, last)?;
+    }
+    Ok(())
+}
+
+/// The turn that began with this row, and the one before it.
+pub fn at(
+    conn: &Connection,
+    session: i64,
+    row: i64,
+) -> Result<Option<(LastTurn, Option<LastTurn>)>> {
+    let read = |sql: &str, by: i64| -> Result<Option<LastTurn>> {
+        let json = conn
+            .prepare_cached(sql)?
+            .query_row([session, by], |row| row.get::<_, String>(0));
+        let json = json.optional()?;
+        Ok(json.map(|json| serde_json::from_str(&json)).transpose()?)
+    };
+    let sql = "SELECT json FROM turns WHERE session = ?1 AND json -> 'turn' ->> 'start' = ?2";
+    let Some(turn) = read(sql, row)? else {
+        return Ok(None);
+    };
+    let sql = "SELECT json FROM turns WHERE session = ?1 AND num < ?2 ORDER BY num DESC LIMIT 1";
+    let before = read(sql, turn.num)?;
+    Ok(Some((turn, before)))
+}
+
+/// Forgets the turns that began with this row or later.
+pub fn go_back(conn: &Connection, entry: &mut Entry, row: i64) -> Result<()> {
+    let sql = "DELETE FROM turns WHERE session = ?1 AND json -> 'turn' ->> 'start' >= ?2";
+    conn.prepare_cached(sql)?.execute([entry.num, row])?;
+    entry.turn = read_last(conn, entry.num)?.map(Arc::new);
+    Ok(())
 }
 
 /// Counts what is in the running turn, and ends it if there is a time for that.

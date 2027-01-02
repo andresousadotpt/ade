@@ -13,6 +13,7 @@ use std::time::Duration;
 use super::pack;
 use crate::describe::{shorten, visible_line};
 use crate::exposed::WithValues;
+use crate::files::is_behind_link;
 use crate::git::{Git, Problem, TOO_MUCH};
 use crate::log;
 use crate::model::SentCode;
@@ -59,6 +60,12 @@ pub struct Snapshot {
     pub code: SentCode,
     /// The folder of the session in the repository.
     pub inside: PathBuf,
+    /// The top folder of the repository.
+    pub root: PathBuf,
+    /// All files that stay behind.
+    pub left: Vec<PathBuf>,
+    /// Those of them with the value of a secret in their name.
+    pub unnamed: BTreeSet<PathBuf>,
 }
 
 fn failed(problem: Problem) -> String {
@@ -172,7 +179,14 @@ pub async fn snapshot<S: Future<Output = Result<WithValues, String>>>(
             let Some(work) = made else { continue };
             code.commit = work.commit;
         }
-        return Ok(Snapshot { code, inside });
+        let left = left.into_iter().map(PathBuf::from).collect();
+        return Ok(Snapshot {
+            code,
+            inside,
+            root: place.root,
+            left,
+            unnamed: exposed.names,
+        });
     }
     Err(CHANGES.to_owned())
 }
@@ -295,13 +309,8 @@ async fn look_at(root: &Path, paths: Vec<PathBuf>) -> Result<Searched, String> {
     let all = tokio::task::spawn_blocking(move || {
         let look = |path: &Path| {
             // What is behind a link is not in this project, and Git doesn't take it either.
-            let mut above = path.ancestors().skip(1);
-            let is_behind = above.any(|folder| {
-                let is_part = !folder.as_os_str().is_empty();
-                is_part && root.join(folder).is_symlink()
-            });
             let found = root.join(path).symlink_metadata().ok();
-            let found = found.filter(|_| !is_behind)?;
+            let found = found.filter(|_| !is_behind_link(&root, path))?;
             let time = [found.ctime(), found.ctime_nsec()];
             Some((found.dev(), found.ino(), found.size(), time))
         };

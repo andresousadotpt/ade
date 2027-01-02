@@ -10,7 +10,7 @@ use std::ffi::OsStr;
 use std::fs::{self, Metadata, Permissions};
 use std::io::{Error, ErrorKind};
 use std::os::unix::ffi::OsStrExt;
-use std::os::unix::fs::{MetadataExt, symlink};
+use std::os::unix::fs::{MetadataExt, PermissionsExt, symlink};
 use std::path::{Component, Path, PathBuf};
 
 use super::code::{BIG_FILE, MAX_PACK, TIME};
@@ -20,25 +20,33 @@ use crate::log;
 
 const LINK: &[u8] = b"120000";
 /// The mode of a file that the work deletes.
-const GONE: &[u8] = b"000000";
+pub const GONE: &[u8] = b"000000";
 /// The mode of another repository inside of this one. It is an empty folder here.
-const OTHER: &[u8] = b"160000";
+pub const OTHER: &[u8] = b"160000";
 const NOTHING: &str = "so nothing changed";
+
+/// Who made the files that come into a folder.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub enum From {
+    /// Another server.
+    Far,
+    /// An agent on this one.
+    Here,
+    /// They were in this folder before.
+    Before,
+}
 
 /// Changes the files in the repository of this folder as `commit` did: all, or none. No branch and
 /// no list of files changes. An error is for the user to read.
-pub async fn bring(
-    folder: &Path,
-    begins: &str,
-    commit: &str,
-    is_foreign: bool,
-) -> Result<(), String> {
+pub async fn bring(folder: &Path, begins: &str, commit: &str, from: From) -> Result<(), String> {
     let gone = |problem: Problem| format!("ADE cannot read this work any more: {problem}");
     let git = Git::new(folder, TIME).await.map_err(gone)?;
     let place = git.place().await.map_err(gone)?;
     let root = place.ok_or("The folder of this session has no Git")?.root;
+    let inside = folder.strip_prefix(&root).unwrap_or(Path::new(""));
+    let inside = inside.to_owned();
     let mut git = Git::new(&root, TIME).await.map_err(gone)?;
-    if is_foreign {
+    if from == From::Far {
         git.without_filters();
     }
     for (name, value) in [
@@ -59,7 +67,8 @@ pub async fn bring(
     let listed = git.answer(args.into_iter().chain([begins, commit])).await;
     let listed = listed.map_err(gone)?;
     let changes = changes(&listed).ok_or("ADE cannot read this work any more")?;
-    for change in changes.iter().filter(|change| change.mode == LINK) {
+    let is_new = |change: &&Change| change.mode == LINK && from != From::Before;
+    for change in changes.iter().filter(is_new) {
         let target = git.answer(["cat-file", "blob", change.id]).await;
         if !stays_inside(change.path, &target.map_err(gone)?) {
             return Err(format!(
@@ -93,7 +102,7 @@ pub async fn bring(
     });
     let paths = paths.collect();
     let place = data.clone();
-    let swap = blocking(move || Swap::new(root, &place, paths)).await??;
+    let swap = blocking(move || Swap::new(root, inside, &place, paths)).await??;
     git.use_files(swap.new_files(), data);
     let made = git.ask(["apply", "-"], Some(&patch), 64 * 1024).await;
     blocking(move || {
@@ -117,27 +126,35 @@ fn shown(path: &Path) -> String {
 }
 
 /// One file that is different.
-struct Change<'a> {
+pub struct Change<'a> {
+    /// As it was before the work.
+    pub was: &'a [u8],
     /// As it is after the work.
-    mode: &'a [u8],
-    id: &'a str,
-    path: &'a Path,
+    pub mode: &'a [u8],
+    pub id: &'a str,
+    pub path: &'a Path,
 }
 
 /// Reads `diff-tree --raw -z`: ":<mode> <mode> <id> <id> <letter>", and then the path.
-fn changes(listed: &[u8]) -> Option<Vec<Change<'_>>> {
+pub fn changes(listed: &[u8]) -> Option<Vec<Change<'_>>> {
     let mut parts = listed.split(|&byte| byte == 0);
     let mut all = Vec::new();
     while let Some(about) = parts.next().filter(|about| !about.is_empty()) {
         let path = Path::new(OsStr::from_bytes(parts.next()?));
-        let mut about = about.split(|&byte| byte == b' ').skip(1);
+        let mut about = about.split(|&byte| byte == b' ');
+        let was = about.next()?.strip_prefix(b":")?;
         let (mode, id) = (about.next()?, about.nth(1)?);
         let is_plain = path.components().all(|c| matches!(c, Component::Normal(_)));
         if !is_plain || path.as_os_str().is_empty() {
             return None;
         }
         let id = std::str::from_utf8(id).ok()?;
-        all.push(Change { mode, id, path });
+        all.push(Change {
+            was,
+            mode,
+            id,
+            path,
+        });
     }
     Some(all)
 }
@@ -192,6 +209,8 @@ enum Step {
 /// The change of all files.
 struct Swap {
     root: PathBuf,
+    /// The folder of the session in it. It stays, because the session goes on there.
+    inside: PathBuf,
     /// Of ADE, and on the same disk. It has `new` with the new files, and `old` with the old ones,
     /// each with its number in `wanted` as a name.
     folder: PathBuf,
@@ -234,7 +253,12 @@ fn above(path: &Path) -> impl Iterator<Item = &Path> {
 
 impl Swap {
     /// Gives Git what it needs to make the new files. An error is for the user.
-    fn new(root: PathBuf, data: &Path, wanted: Vec<Wanted>) -> Result<Self, String> {
+    fn new(
+        root: PathBuf,
+        inside: PathBuf,
+        data: &Path,
+        wanted: Vec<Wanted>,
+    ) -> Result<Self, String> {
         let leaving: BTreeSet<&Path> = wanted
             .iter()
             .filter(|wanted| wanted.is_gone)
@@ -270,6 +294,7 @@ impl Swap {
         };
         let swap = Self {
             root,
+            inside,
             folder,
             wanted,
             old,
@@ -386,7 +411,8 @@ impl Swap {
             self.away(number, wanted)?;
             for folder in above(&wanted.path) {
                 // Git does not know empty folders.
-                if !self.without_folder(folder).unwrap_or(false) {
+                if self.inside.starts_with(folder) || !self.without_folder(folder).unwrap_or(false)
+                {
                     break;
                 }
             }
@@ -407,6 +433,9 @@ impl Swap {
                 continue;
             }
             let from = self.new_files().join(&wanted.path);
+            if let Some(Some(old)) = self.old.get(number) {
+                keep_mode(&from, old).map_err(failed)?;
+            }
             let stamp = Stamp::of(&fs::symlink_metadata(&from).map_err(failed)?);
             match without_loss(&from, &self.root.join(&wanted.path)) {
                 Ok(()) => {
@@ -429,6 +458,12 @@ impl Swap {
         };
         let failed = |error| format!("ADE cannot delete {}: {error}", shown(&wanted.path));
         if old.is_dir() {
+            if self.inside.starts_with(&wanted.path) {
+                return Err(format!(
+                    "{} is the folder of this session",
+                    shown(&wanted.path)
+                ));
+            }
             self.without_folder(&wanted.path).map_err(failed)?;
             return Ok(());
         }
@@ -542,6 +577,21 @@ impl Swap {
         let _ = fs::remove_file(out);
         Err(Error::other("somebody else has changed it"))
     }
+}
+
+/// Git knows only whether a file can be run. Who else can read it stays as it was.
+fn keep_mode(new: &Path, old: &Metadata) -> std::io::Result<()> {
+    let found = fs::symlink_metadata(new)?;
+    if !old.is_file() || !found.is_file() || (found.dev(), found.ino()) == (old.dev(), old.ino()) {
+        return Ok(());
+    }
+    let was = old.mode() & 0o777;
+    let mode = match (found.mode() & 0o111 != 0, was & 0o111 != 0) {
+        (true, false) => was | (was & 0o444) >> 2,
+        (false, true) => was & !0o111,
+        _ => was,
+    };
+    fs::set_permissions(new, Permissions::from_mode(mode))
 }
 
 fn changed(path: &Path) -> String {

@@ -289,3 +289,50 @@ describe("pages and memory", () => {
     expect(state.tail().rows.map((r) => r.index)).toEqual([190, 191, 192, 193, 194, 195, 196, 197, 198, 199]);
   });
 });
+
+describe("going back to an earlier message", () => {
+  const back = (seq: number, row: number): AdeEvent => ({ seq, ts: 0, kind: "back", rowId: `r${row}`, row });
+  const user = (seq: number, rowId: string): AdeEvent => ({ seq, ts: 0, kind: "user", rowId, text: rowId });
+
+  it("forgets the message and all after it", () => {
+    const { state } = empty();
+    state.loadTail({ rows: range(0, 6), seq: 12, rowCount: 6, back: 0 });
+    state.takeChanges();
+    expect(state.apply(back(13, 4))).toBe("applied");
+    expect(state.rowCount).toBe(4);
+    expect(state.row(4)).toBeUndefined();
+    expect(state.row(3)).toBeDefined();
+    expect(state.back).toBe(13);
+    expect(state.takeChanges()).toEqual({ rows: [4, 5], count: true });
+    state.apply(user(14, "new"));
+    expect(state.row(4)).toMatchObject({ id: "new", type: "user" });
+    // The one that was there is gone for good.
+    state.apply(delta(15, "r4", "late"));
+    expect(state.row(4)).toMatchObject({ id: "new" });
+  });
+
+  it("does not take rows from before it", () => {
+    const { state } = empty();
+    state.loadTail({ rows: range(0, 2), seq: 400, rowCount: 200, back: 0 });
+    state.apply(back(401, 50));
+    for (let i = 0; i < 10; i++) state.apply(user(402 + i, `new${i}`));
+    state.trim(0, 0);
+    // The answer was on its way when the user went back.
+    expect(state.addPage({ seq: 400, rows: range(48, 53) })).toBe(false);
+    expect(state.row(49)).toMatchObject({ id: "r49" });
+    expect(state.row(50)).toMatchObject({ id: "new0" });
+  });
+
+  it("keeps nothing when it missed it", () => {
+    const { state } = empty();
+    state.loadTail({ rows: range(0, 100), seq: 200, rowCount: 100, back: 0 });
+    // By now, the session is as long as it was.
+    const rows = Array.from({ length: 50 }, (_, i) => text(100 + i, { id: `new${i}`, firstSeq: 300 + i, lastSeq: 300 + i } as Partial<Row>));
+    state.loadTail({ rows, seq: 400, rowCount: 150, back: 250 });
+    expect(state.row(80)).toBeUndefined();
+    expect(state.addPage({ seq: 240, rows: range(0, 100) })).toBe(false);
+    expect(state.row(80)).toBeUndefined();
+    expect(state.addPage({ seq: 400, rows: range(0, 100) })).toBe(true);
+    expect(state.tail().back).toBe(250);
+  });
+});

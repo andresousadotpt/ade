@@ -9,7 +9,7 @@ use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 
 use crate::shared::{Machine, Pretend, count, machine_of};
-use crate::support::{PATIENCE, folder_contains};
+use crate::support::{PATIENCE, PATIENCE_FOR_CLIENTS, folder_contains};
 
 const ID: &str = "00112233445566aa";
 const NAME: &str = "DATABASE_URL";
@@ -60,7 +60,7 @@ async fn until_names(machine: &Machine, wanted: &[&str]) {
 }
 
 async fn until(what: &str, is_so: impl Fn() -> bool) {
-    let end = Instant::now() + PATIENCE;
+    let end = Instant::now() + PATIENCE_FOR_CLIENTS;
     while !is_so() {
         assert!(Instant::now() < end, "it never was: {what}");
         tokio::time::sleep(Duration::from_millis(10)).await;

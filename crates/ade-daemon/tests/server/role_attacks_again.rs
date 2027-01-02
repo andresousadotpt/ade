@@ -7,7 +7,7 @@ use base64::prelude::BASE64_STANDARD;
 use serde_json::{Value, json};
 
 use crate::shared::{Machine, machine_of};
-use crate::support::PATIENCE;
+use crate::support::PATIENCE_FOR_CLIENTS;
 
 const ID: &str = "00112233445566aa";
 
@@ -45,7 +45,7 @@ fn names(machine: &Machine) -> Vec<String> {
 }
 
 async fn until_names(machine: &Machine, wanted: &[&str]) {
-    let end = Instant::now() + PATIENCE;
+    let end = Instant::now() + PATIENCE_FOR_CLIENTS;
     while names(machine) != wanted {
         assert!(
             Instant::now() < end,

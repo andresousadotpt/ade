@@ -17,6 +17,8 @@ use tokio_tungstenite::{MaybeTlsStream, WebSocketStream};
 pub const TOKEN: &str = "made-up-token-for-tests";
 const PROGRAM: &str = env!("CARGO_BIN_EXE_ade-daemon");
 pub const PATIENCE: Duration = Duration::from_secs(20);
+/// Nobody can reach a computer that only controls others. It asks for news every 30 seconds.
+pub const PATIENCE_FOR_CLIENTS: Duration = Duration::from_secs(50);
 
 /// A port that is still free when a server starts for the second time. The system gives ports above
 /// 32768 to others, so one of those can be gone in between.

@@ -57,8 +57,10 @@ try {
   await open();
   await page.click(`${id("snooze-choice")}[data-value="hour"]`);
   await until("an hour is an hour", async () => Math.abs(((await newest())?.snoozed?.until ?? 0) - Date.now() - 3_600_000) < 60_000);
+  // Closing it gives the keyboard back to its button.
+  await page.locator(id("snooze-dialog")).waitFor({ state: "detached" });
   await page.fill(id("composer"), "hello");
-  await page.keyboard.press("Enter");
+  await page.press(id("composer"), "Enter");
   await until("a message brings it back", async () => (await newest())?.snoozed === null && (await page.locator(id("group-snoozed")).count()) === 0);
   await home(page, "POST", `/sessions/${session.id}/snooze`, { until: Date.now() + 1_500 });
   await page.locator(id("group-snoozed")).waitFor();

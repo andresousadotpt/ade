@@ -180,7 +180,9 @@ impl Transcript {
 
     /// What the row of a tool call says.
     fn label(&self, tool: &Tool) -> Label {
-        let Some((app, tool)) = mcp::app_tool(&self.apps, &[tool.call()]) else {
+        // A command must not look like the tool of an app.
+        let of_app = (!tool.is_work()).then(|| mcp::app_tool(&self.apps, &[tool.call()]));
+        let Some((app, tool)) = of_app.flatten() else {
             return Label {
                 verb: tool.verb(),
                 target: tool.target(&self.folder),
@@ -272,6 +274,23 @@ impl Transcript {
             this.add(body);
             this.own.push(OwnRow { row_id, waits_for });
         });
+    }
+
+    /// The open row of this tool of an app. Nothing when there are several, and nobody knows which.
+    pub fn app_row(&self, account: &str, name: &str) -> Option<String> {
+        let mut same = self.tools.iter().filter(|open| {
+            let app = self.label(&open.tool).app;
+            app.is_some_and(|app| app.account == account && app.tool == name)
+        });
+        let only = same.next().filter(|_| same.next().is_none())?;
+        Some(only.row_id.clone())
+    }
+
+    /// The user answered what this tool waited for. That time is not the time that it took.
+    pub fn goes_on(&mut self, row_id: &str) {
+        for open in self.tools.iter_mut().filter(|open| open.row_id == row_id) {
+            open.since = Instant::now();
+        }
     }
 
     /// The user allowed a command.

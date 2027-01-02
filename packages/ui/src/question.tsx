@@ -1,6 +1,7 @@
 import type { Field, QuestionRow } from "@ade/client";
 import { useLayoutEffect, useRef, useState, useSyncExternalStore, type KeyboardEvent, type MouseEvent } from "react";
 import { changeTyped, OWN, read, readAll, startDraft, type Draft } from "./answers.ts";
+import { withoutMark } from "./approval.ts";
 import { SETTLE } from "./click-guard.ts";
 import { client, entry } from "./core.ts";
 import { grow } from "./grow.ts";
@@ -12,8 +13,6 @@ import { useClickGuard } from "./use-click-guard.ts";
 
 const words = (text: string) => showHidden(text).text;
 const SAVED = "Don't type passwords or keys here. The answer is saved in the chat.";
-/** ACP has no field for it, so agents write it at the end of the answer. */
-const RECOMMENDED = /\s*\(recommended\)\s*$/i;
 const YES_NO = [{ value: "true", title: "Yes", description: "" }, { value: "false", title: "No", description: "" }];
 
 /**
@@ -168,8 +167,8 @@ function Input({ field, draft, name, off, mayChoose, changed, next }: InputProps
       {options.map(({ value, title, description }) => (
         <label key={value} className="question-option" data-testid="question-option" data-value={value} onClick={guard}>
           <input {...choice} checked={picked.includes(value)} onChange={() => toggle(value)} />
-          <span>{words(title.replace(RECOMMENDED, ""))}{description && <small>{words(description)}</small>}</span>
-          {RECOMMENDED.test(title) && <small className="recommended">Recommended</small>}
+          <span>{words(withoutMark(title))}{description && <small>{words(description)}</small>}</span>
+          {withoutMark(title) !== title && <small className="recommended">Recommended</small>}
         </label>
       ))}
       {own && (

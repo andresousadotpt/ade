@@ -23,6 +23,12 @@ const changed = () => {
   for (const listener of listeners) listener();
 };
 
+/** A server that was left and joined again is another one. */
+client.subscribeServers(() => {
+  const now = new Set(client.servers().map(({ key }) => key));
+  for (const [key, one] of known) if (!now.has(key)) { one.stop(); known.delete(key); }
+});
+
 function want(key: string): void {
   if (!market) {
     market = [];

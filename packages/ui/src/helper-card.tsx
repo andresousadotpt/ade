@@ -1,11 +1,12 @@
 import type { CommandRow, Helper, SessionView } from "@ade/client";
-import { useMemo, useRef, useState, useSyncExternalStore } from "react";
+import { useLayoutEffect, useRef, useState, useSyncExternalStore } from "react";
 import { AgentIcon, useAgent } from "./agent-icon.tsx";
 import type { AskRow } from "./approval.ts";
 import { Ask } from "./ask.tsx";
 import { Clock } from "./away-card.tsx";
 import { client, entry, useConnected, useServer, useServers, useSession } from "./core.ts";
-import { helperLines, helperStatus, idOn } from "./helper-words.ts";
+import { Guard } from "./guard.tsx";
+import { askerOf, helperLines, helperStatus, idOn } from "./helper-words.ts";
 import { showHidden } from "./hidden-characters.ts";
 import { Icon } from "./icons.tsx";
 import { Markdown } from "./markdown.tsx";
@@ -26,7 +27,9 @@ export function HelperCard({ sessionId, row, helper }: { sessionId: string; row:
   const server = row.server ? servers.find(({ id }) => id === row.server!.machine) : here;
   const raw = row.server ? row.server.session : helper.session;
   const id = raw !== null && server && (!row.server || server.state === "ready") ? idOn(server.key, raw) : undefined;
-  const session = useSession(id);
+  const found = useSession(id);
+  // The server of this chat names the session. That one has to say the same, or it is somebody else's approval.
+  const session = found && askerOf(found, servers) === sessionId ? found : undefined;
   const agent = useAgent(helper.agent, server ? idOn(server.key, "") : undefined);
   const runs = row.state === "running";
   const status = helperStatus(row);
@@ -54,7 +57,7 @@ export function HelperCard({ sessionId, row, helper }: { sessionId: string; row:
       {session && entry.openSession
         ? <button type="button" className="helper-head" data-testid="helper-open" title="Open its chat" onClick={() => entry.openSession!(session.id)}>{head}<Icon name="right" /></button>
         : <div className="helper-head">{head}</div>}
-      {session?.status === "needs_you" && session.waiting === "approval" && <HelperAsks sessionId={session.id} />}
+      {session?.status === "needs_you" && session.waiting === "approval" && <Guard key={session.id}><HelperAsks sessionId={session.id} /></Guard>}
       {lines.length > 0 && <ul>{lines.map(({ icon, tone, words, side }) => <li key={words} className={tone}><Icon name={icon} /><span>{words}</span>{side && <small>{side}</small>}</li>)}</ul>}
       {!runs && (canBring || row.state === "done") && (
         <footer>
@@ -71,18 +74,26 @@ export function HelperCard({ sessionId, row, helper }: { sessionId: string; row:
 
 /** The helper's approvals, so that the user can answer them here. It is the same card as in its own chat. */
 function HelperAsks({ sessionId }: { sessionId: string }) {
-  const view = useMemo(() => client.follow(sessionId), [sessionId]);
+  useLayoutEffect(() => client.hold(sessionId), [sessionId]);
   const known = useRef<AskRow[]>([]);
   const asks = useSyncExternalStore(client.onFrame, () => {
-    const now = openAsks(view);
+    const now = openAsks(client.follow(sessionId));
     if (now.length !== known.current.length || now.some((row, i) => row !== known.current[i])) known.current = now;
     return known.current;
   });
-  return <>{asks.map((row) => <Ask key={row.id} sessionId={sessionId} row={row} />)}</>;
+  const isLoaded = useSyncExternalStore(client.onFrame, () => client.follow(sessionId).state.loaded);
+  const problem = useSyncExternalStore(client.onFrame, () => client.problem(sessionId));
+  return (
+    <>
+      {asks.map((row) => <Ask key={`${sessionId} ${row.id}`} sessionId={sessionId} row={row} />)}
+      {isLoaded && asks.length === 0 && <p className="form-note" data-testid="helper-elsewhere">It waits for your answer in its own chat.</p>}
+      {asks.length > 0 && problem && <p className="form-note error" role="alert">{shown(problem)}</p>}
+    </>
+  );
 }
 
-/** An approval that waits stands at the end of the chat. */
-const LATEST = 60;
+/** In the rows that are in memory. Other steps can go on after an approval. */
+const LATEST = 1_500;
 function openAsks({ state }: SessionView): AskRow[] {
   const asks: AskRow[] = [];
   for (let i = Math.max(0, state.rowCount - LATEST); i < state.rowCount; i++) {

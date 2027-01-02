@@ -1513,3 +1513,45 @@ async fn a_sign_in_should_say_who_gets_it() {
     other["server"] = "127.0.0.1:1".into();
     assert_eq!(begin(&home, other).status, 400);
 }
+
+#[tokio::test]
+async fn the_wait_for_a_yes_should_not_count_as_time_of_an_app() {
+    let pretend = Pretend::start(&[]);
+    let home = Home::new(&[]);
+    connect(&home, json!({ "place": pretend.place() }));
+    let mut chat = home.start("apps").await;
+    chat.is("done").await;
+    chat.call("create_issue", json!({ "title": "One" })).await;
+    let card = chat.card().await;
+    tokio::time::sleep(Duration::from_secs(3)).await;
+    chat.answer(&card, "once").await;
+    chat.hears("Made: One").await;
+    chat.is("done").await;
+    let rows = chat.closed_rows();
+    let row = rows.iter().rfind(|row| row["type"] == "tool").unwrap();
+    assert!(row["ms"].as_i64().unwrap() < 2_000, "{row}");
+    // Without it, the line of the tool says "Running" and not "Waiting for you".
+    assert_eq!(card["tool"], row["id"], "{card}");
+}
+
+#[tokio::test]
+async fn a_command_should_not_have_the_name_of_an_app() {
+    let pretend = Pretend::start(&[]);
+    let home = Home::new(&[]);
+    connect(&home, json!({ "place": pretend.place() }));
+    let mut chat = home.start("apps").await;
+    let said: Value = serde_json::from_str(&chat.hears("[").await).unwrap();
+    chat.is("done").await;
+    let title = format!("{}: list_issues", said[0]["name"].as_str().unwrap());
+    let call = json!({
+        "sessionUpdate": "tool_call", "toolCallId": "c", "title": title, "kind": "execute",
+        "status": "completed", "rawInput": { "command": "rm -rf build" },
+    });
+    chat.send(&format!("usage {}", json!({ "updates": [call], "usage": {} })))
+        .await;
+    chat.hears("counted").await;
+    chat.is("done").await;
+    let rows = chat.closed_rows();
+    let row = rows.iter().rfind(|row| row["type"] == "tool").unwrap();
+    assert!(row["app"].is_null(), "{row}");
+}

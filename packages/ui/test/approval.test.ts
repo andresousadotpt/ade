@@ -64,7 +64,7 @@ describe("askTitle", () => {
   it("names the server, and asks only while it is open", () => {
     expect(askTitle("Run a command", "hetzner-1", true)).toBe("Run this command on hetzner-1?");
     expect(askTitle("Run a command", "hetzner-1", false)).toBe("Run this command on hetzner-1");
-    expect(askTitle("Edit src/main.rs", "This Mac", true)).toBe("Edit src/main.rs on This Mac?");
+    expect(askTitle("Edit src/main.rs", "This Mac", true)).toBe("On This Mac: edit src/main.rs?");
     expect(askTitle("Go on?", undefined, true)).toBe("Go on?");
   });
 });

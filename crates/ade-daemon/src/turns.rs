@@ -307,7 +307,8 @@ fn small_step(row: &rusqlite::Row) -> Result<NearStep> {
     })
 }
 
-/// How long a small step took. Nothing for other rows, and for one that is not over.
+/// How long a small step took. Nothing for other rows, and for one that is not over. A page from the
+/// web is none: its address can carry something out.
 fn took(body: &RowBody) -> Option<i64> {
     match body {
         RowBody::Tool {
@@ -315,8 +316,9 @@ fn took(body: &RowBody) -> Option<i64> {
             state: ToolState::Ok,
             ms,
             images,
+            exit_code: None | Some(0),
             ..
-        } if images.is_empty() && ["Read", "Search", "Fetch", "Think"].contains(&verb.as_str()) => {
+        } if images.is_empty() && ["Read", "Search", "Think"].contains(&verb.as_str()) => {
             Some(ms.unwrap_or(0))
         }
         _ => None,

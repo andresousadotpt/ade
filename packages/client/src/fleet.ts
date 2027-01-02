@@ -398,6 +398,7 @@ export class Fleet {
   }
 
   follow = (sessionId: string): SessionView => this.of(sessionId).follow(sessionId);
+  hold = (sessionId: string): (() => void) => this.of(sessionId).hold(sessionId);
 
   /** Whether the server of this session is there. Without one, home. */
   isConnected = (sessionId = ""): boolean => this.of(sessionId).isConnected();

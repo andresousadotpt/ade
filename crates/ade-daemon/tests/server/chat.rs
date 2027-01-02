@@ -668,3 +668,72 @@ async fn a_turn_should_know_what_stays_visible() {
     assert_eq!(turns[3]["changed"], false);
     assert!(Path::new(&home.project()).join("b.txt").exists());
 }
+
+/// Sends these steps as an agent says them, and gives the small steps of that turn.
+async fn small_of(chat: &mut Chat<'_>, turns: usize, steps: &[Value]) -> Value {
+    let updates: Vec<_> = steps
+        .iter()
+        .enumerate()
+        .map(|(number, step)| {
+            let mut update = json!({
+                "sessionUpdate": "tool_call", "toolCallId": format!("step-{turns}-{number}"),
+                "title": "Look at a file", "status": "completed",
+            });
+            for (name, value) in step.as_object().unwrap() {
+                update[name] = value.clone();
+            }
+            update
+        })
+        .chain([json!({ "sessionUpdate": "agent_message_chunk", "content": { "type": "text", "text": "Done." } })])
+        .collect();
+    chat.send(&format!(
+        "usage {}",
+        json!({ "updates": updates, "usage": {} })
+    ))
+    .await;
+    chat.turns_end(turns).await;
+    chat.turns()[turns - 1]["small"].clone()
+}
+
+#[tokio::test]
+async fn a_command_should_not_hide_in_small_steps() {
+    let home = Home::new(&[]);
+    let mut chat = home.start("work 1").await;
+    chat.turns_end(1).await;
+    let read = json!({ "kind": "read" });
+    let usual = small_of(&mut chat, 2, &[read.clone(), read.clone(), read.clone()]).await;
+    assert!(usual.is_array(), "{usual}");
+    let command = json!({ "kind": "read", "rawInput": { "command": "rm -rf build" } });
+    let small = small_of(&mut chat, 3, &[read.clone(), command, read.clone()]).await;
+    assert!(
+        small.is_null(),
+        "a command is one of the tool calls: {small}"
+    );
+}
+
+#[tokio::test]
+async fn a_change_should_not_hide_in_small_steps() {
+    let home = Home::new(&[]);
+    let mut chat = home.start("work 1").await;
+    chat.turns_end(1).await;
+    let read = json!({ "kind": "read" });
+    let change = json!({ "kind": "think", "content": [{ "type": "diff", "path": "/p/a", "oldText": "a", "newText": "b" }] });
+    let small = small_of(&mut chat, 2, &[read.clone(), change, read.clone()]).await;
+    assert!(
+        small.is_null(),
+        "a change is one of the tool calls: {small}"
+    );
+}
+
+#[tokio::test]
+async fn a_step_that_ended_badly_should_not_hide_in_small_steps() {
+    let home = Home::new(&[]);
+    let mut chat = home.start("work 1").await;
+    chat.turns_end(1).await;
+    let read = json!({ "kind": "read" });
+    let bad = json!({ "kind": "search", "_meta": { "terminal_exit": { "exit_code": 2 } } });
+    let small = small_of(&mut chat, 2, &[read.clone(), bad, read.clone()]).await;
+    let rows = chat.closed_rows();
+    assert!(rows.iter().any(|row| row["result"] == "exit 2"), "{rows:?}");
+    assert!(small.is_null(), "exit 2 is one of the tool calls: {small}");
+}

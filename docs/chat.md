@@ -117,7 +117,7 @@ type Turn = { start: number; end: number | null     // indexes of the first and 
 - `start` tells turns apart, so a turn that comes again replaces the one before. That happens when the look at the files after its end finds changes. A turn without any row has `end` one before `start`.
 - A finished turn with more than 3 hidden rows is folded into one line: "Worked for 21 min", and at the right "64 steps, 8 images". A click opens it, and each session remembers what is open.
 - A turn that the user watches folds only when they come back to the session or send the next message, so that nothing moves while they read.
-- **Small steps** are one line, also while the agent works: "7 tool calls", and at the right "14 s". They are 3 or more steps in a row that only read, searched, fetched or thought, that ended well and have no images. The newest row is never part of them, so one sees what goes on. A click opens them. They are shown while a turn runs, and in a finished one that isn't folded. The server sends the turn again when they change.
+- **Small steps** are one line, also while the agent works: "7 tool calls", and at the right "14 s". They are 3 or more steps in a row that only read, searched or thought, that ended well and have no images. A step with a command or a change is none of them, whatever the agent calls it. A page from the web is none either, because its address can carry something out. The newest row is never part of them, so one sees what goes on. A click opens them. They are shown while a turn runs, and in a finished one that isn't folded. The server sends the turn again when they change.
 - Somebody who opens a fold at the end of the chat and closes it again follows the end as before.
 - The virtual list gives hidden rows no height and never draws them. Opening or closing a fold keeps the clicked line in its place. Made-up sessions have no turns, so the speed test doesn't change.
 - After the last text of the latest turn, when it changed files or ran checks: a card with "4 files changed +31 −58", **See changes**, **Create pull request**, and the checks. With GitLab it is **Create merge request**, and **Push** when the session has a request already.
@@ -131,10 +131,10 @@ type Turn = { start: number; end: number | null     // indexes of the first and 
 
 - A step that is over says what it did: "Edited", "Ran", "Searched". One that runs or failed says "Edit" or "Search". A command says "Ran" in both cases, and its exit code.
 - "Wrote" is for a whole file. Agents say the same of a new file and of one that they replace, so ADE doesn't say "Created".
-- A command, a page from the web and the tool of an app say how long they took, from 0.1 s on. The wait for your answer doesn't count.
-- The tool of a connected app has the logo and the name of the app. On the phone it has a sign for tools.
-- While a tool waits for your answer, its line says "Waiting for you". The question names the server, and stands in the chat where it was asked. The mockups 05 and 11 have it above the field.
-- ACP has no field for a recommended answer. Agents write "(Recommended)" at its end, and the app shows that at the right.
+- A command, a page from the web and the tool of an app say how long they took, from 0.1 s on. The wait for your answer doesn't count. When an agent calls the same tool of an app twice at once, ADE can't tell which one waits, and then it does count.
+- The tool of a connected app has the logo and the name of the app. A command or a change never has them. On the phone it has a sign for tools.
+- While a tool waits for your answer, its line says "Waiting for you". The question names the server, for a file before its name: "On hetzner-1: change src/limits.ts?" It stands in the chat where it was asked. The mockups 05 and 11 have it above the field.
+- ACP has no field for a recommended answer. Agents write "(Recommended)" at its end, and the app shows that at the right. It is the word of the agent, and not of ADE.
 
 ### Checks
 

@@ -63,13 +63,24 @@ export function outcome(row: AskRow): { words: string; tone: "allowed" | "refuse
   return { words: OUTCOME[option.kind] ?? "Answered", tone: isAllow(option.kind) ? "allowed" : "refused", option };
 }
 
-/** "Run this command on hetzner-1?" The server says what it is about, and this adds where. */
+/**
+ * "Run this command on hetzner-1?", or "On hetzner-1: change src/main.rs?" The server says what it is about, and this adds
+ * where. It stands before the name of a file, because such a name could end like the name of a server.
+ */
 export function askTitle(title: string, server: string | undefined, open: boolean): string {
   const command = "Run a command";
   const where = server ? ` on ${server}` : "";
-  const words = title.startsWith(command) ? `Run this command${where}${title.slice(command.length)}` : `${title}${where}`;
+  const words = title.startsWith(command) ? `Run this command${where}${title.slice(command.length)}` : server ? `On ${server}: ${title.charAt(0).toLowerCase()}${title.slice(1)}` : title;
   return open && !words.endsWith("?") ? `${words}?` : words;
 }
+
+/** ACP has no field for it, so agents write it at the end of the answer. */
+const RECOMMENDED = /\(recommended\)$/i;
+/** An answer that is nothing else keeps it. */
+export const withoutMark = (title: string): string => {
+  const end = title.trimEnd();
+  return RECOMMENDED.test(end) ? end.replace(RECOMMENDED, "").trimEnd() || title : title;
+};
 
 export type Part = { sign: "add" | "del" | "same"; text: string };
 

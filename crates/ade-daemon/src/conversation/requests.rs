@@ -174,6 +174,8 @@ struct OpenCall {
     call: AppCall,
     /// The name of the tool for the agent.
     name: String,
+    /// The row of the tool that waits, if ADE knows it.
+    tool: Option<String>,
     waiter: Option<oneshot::Sender<Verdict>>,
 }
 
@@ -1119,6 +1121,7 @@ impl Conversation {
             ..
         } = asked;
         let row_id = row_id("ask");
+        let tool = self.transcript.app_row(&call.account, &call.tool);
         let mut detail = match &call.arguments {
             Value::Object(given) if given.is_empty() => "No arguments".to_owned(),
             given => serde_json::to_string_pretty(given).unwrap_or_default(),
@@ -1152,7 +1155,7 @@ impl Conversation {
             detail: start_of(&detail, MAX_DETAIL).to_owned(),
             detail_bytes: detail.len() as i64,
             options,
-            tool: None,
+            tool: tool.clone(),
         };
         self.transcript
             .open_own(row_id.clone(), body, Some(Waiting::Approval));
@@ -1162,6 +1165,7 @@ impl Conversation {
             row_id,
             call,
             name,
+            tool,
             waiter: Some(waiter),
         });
         Verdict::Later(verdict)
@@ -1184,6 +1188,9 @@ impl Conversation {
         let position = calls.iter().position(|open| open.row_id == row_id);
         let open = calls.remove(position.ok_or("This approval is no longer open")?);
         self.end_app_call(row_id, Some(option.to_owned()));
+        if let Some(tool) = &open.tool {
+            self.transcript.goes_on(tool);
+        }
         if option == SESSION {
             let tool = AppTool::of(&open.call);
             if !self.requests.allowed_tools.contains(&tool) {

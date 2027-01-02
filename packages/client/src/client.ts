@@ -246,6 +246,8 @@ export class AdeClient {
   /** Warm sessions, oldest use first. */
   #views = new Map<string, SessionView>();
   #active: SessionView | undefined;
+  /** Sessions that something in the open one shows, and how often. They are not closed. */
+  #held = new Map<string, number>();
 
   #queue: { sessionId: string; events: AdeEvent[] }[] = [];
   #queued = 0;
@@ -467,6 +469,15 @@ export class AdeClient {
     this.#closeOld(view);
     return view;
   }
+  /** Keeps a followed session until the returned function runs. */
+  hold(sessionId: string): () => void {
+    this.#held.set(sessionId, (this.#held.get(sessionId) ?? 0) + 1);
+    return () => {
+      const left = this.#held.get(sessionId)! - 1;
+      if (left > 0) this.#held.set(sessionId, left);
+      else this.#held.delete(sessionId);
+    };
+  }
 
   #newView(sessionId: string): SessionView {
     const view = new SessionView(new SessionState(sessionId, this.#options.maxRows ?? 1_500, this.ledger));
@@ -480,7 +491,7 @@ export class AdeClient {
     const limit = this.#options.maxWarmSessions ?? 8;
     for (const old of this.#views.values()) {
       if (this.#views.size <= limit) break;
-      if (old !== view && old !== this.#active && !old.sending && !old.taking) this.#close(old);
+      if (old !== view && old !== this.#active && !this.#held.has(old.id) && !old.sending && !old.taking) this.#close(old);
     }
   }
 

@@ -255,6 +255,9 @@ impl Tool {
 
     pub fn verb(&self) -> &'static str {
         match self.kind.as_str() {
+            // What it does counts, and not only what the agent calls it.
+            "read" | "search" | "think" | "fetch" if self.diffs().next().is_some() => "Edit",
+            "read" | "search" | "think" | "fetch" if self.input().command.is_some() => "Run",
             "read" => "Read",
             // Some agents say of an old file, too, that nothing was there before.
             "edit" if self.writes_whole_files() => "Write",
@@ -269,11 +272,16 @@ impl Tool {
         }
     }
 
+    /// Whether it runs a command or changes a file, as far as the agent says.
+    pub fn is_work(&self) -> bool {
+        self.input().command.is_some() || self.diffs().next().is_some()
+    }
+
     /// The path inside the folder, the command, or the agent's title.
     pub fn target(&self, folder: &str) -> String {
-        let target = match (self.kind.as_str(), self.paths.as_slice()) {
-            ("read" | "edit" | "delete" | "move", [path, ..]) => shown_path(path, folder),
-            ("execute", _) => match self.input().command {
+        let target = match (self.verb(), self.paths.as_slice()) {
+            ("Read" | "Edit" | "Write" | "Delete" | "Move", [path, ..]) => shown_path(path, folder),
+            ("Run", _) => match self.input().command {
                 Some(command) => visible_text(&command).into_owned(),
                 None => visible_line(&self.title).into_owned(),
             },

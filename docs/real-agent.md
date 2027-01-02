@@ -120,7 +120,7 @@ New rows:
 
 - `detail` is the full command, or the change as a unified diff without line numbers. It holds at most 16 KiB. `detailBytes` is the size of the full text, so the app can tell when there is more.
 - The heading of an approval (`title`) is made by the server from the kind of action and the path, such as "Run a command" or "Change src/main.rs". It is not the agent's own title.
-- `verb` comes from the ACP kind: Read, Edit, Delete, Move, Search, Run, Think, Fetch, Use. `target` is the path inside the folder, the command, or the agent's title.
+- `verb` comes from the ACP kind: Read, Edit, Write (a whole file), Delete, Move, Search, Run, Think, Fetch, Use. An agent that calls a command or a change something else gets Run or Edit. `target` is the path inside the folder, the command, or the agent's title.
 - Thinking is not shown or saved.
 - Text from the agent can arrive in tiny pieces. The server joins what arrives within 8 ms into one event.
 

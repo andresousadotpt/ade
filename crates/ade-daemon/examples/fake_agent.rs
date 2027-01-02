@@ -1472,7 +1472,9 @@ impl Agent {
                         "toolCallId": call,
                         "status": if matches!(code, "0" | "-") { "completed" } else { "failed" },
                     });
-                    if let Ok(code) = code.parse::<i64>() {
+                    // Like the real adapters, only for an app that asked for it.
+                    let asked = self.client["_meta"]["terminal_output"] == true;
+                    if let (Ok(code), true) = (code.parse::<i64>(), asked) {
                         end["_meta"] =
                             json!({ "terminal_exit": { "exit_code": code, "terminal_id": "t" } });
                     }

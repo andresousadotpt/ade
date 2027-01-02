@@ -1126,9 +1126,11 @@ impl Conversation {
             asks: false,
         });
 
-        // Links are only for signing in, which has a process of its own.
+        // Links are only for signing in, which has a process of its own. With `terminal_output`,
+        // adapters say the exit code of a command. Without it, a check has no result.
         let params = acp::initialize(&json!({ "elicitation": { "form": {} },
             "session": { "tokenUsage": {} },
+            "_meta": { "terminal_output": true },
         }));
         let started: acp::Initialized = self.call("initialize", params).await?;
         if started.protocol_version != 1 {

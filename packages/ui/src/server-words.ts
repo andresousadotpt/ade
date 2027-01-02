@@ -1,4 +1,4 @@
-import type { About, Server, ServerState, Session, Shared } from "@ade/client";
+import type { About, Server, Row, ServerState, Session, Shared, Tailnet } from "@ade/client";
 import { showHidden } from "./hidden-characters.ts";
 import { age } from "./session-list.ts";
 import { space } from "./settings-pages.ts";
@@ -89,11 +89,30 @@ export function menuWords({ state, lastSeen }: Server, sessions: readonly Sessio
   return about ? `${count}, ${gib(Math.max(0, about.memory.total - about.memory.used))} GB memory free` : count;
 }
 
+/** What one agent uses, with what it started. */
+export const usedWords = (bytes: number): string => `${bytes / GIB < 0.95 ? `${Math.max(1, Math.round(bytes / 1_048_576))} MB` : `${gib(bytes)} GB`} memory`;
+
+const MOST_LETTERS = 90;
+/** One line of what an agent sent, with a mark when something is missing. */
+function oneLine(text: string): string {
+  const [line = "", ...more] = showHidden(text.trim()).text.split(/\r?\n/);
+  return line.length > MOST_LETTERS ? `${line.slice(0, MOST_LETTERS).trimEnd()}…` : more.length > 0 ? `${line} …` : line;
+}
+/** After the name of an agent: "wants to run pnpm db:migrate". Another server sent it, so nothing is sure to be there. */
+export function wantWords(row: Row | undefined): string | undefined {
+  if (row?.type === "question") return typeof row.message === "string" && row.message.trim() ? `asks: ${oneLine(row.message)}` : undefined;
+  if (row?.type !== "ask" || typeof row.title !== "string") return undefined;
+  const { title, detail } = row;
+  if (title === "Run a command" && typeof detail === "string" && detail.trim()) return `wants to run ${oneLine(detail)}`;
+  if (title.startsWith("Change ")) return `wants to change ${oneLine(title.slice("Change ".length))}`;
+  return title.trim() ? `wants your approval: ${oneLine(title)}` : undefined;
+}
+
 /** The row of facts on the page of a server. */
-export function facts(about: About | undefined, ms: number | undefined, now: number): [name: string, value: string][] {
+export function facts(about: About | undefined, ms: number | undefined, now: number, direct?: boolean): [name: string, value: string][] {
   const later = "…";
   return [
-    ["Connection", ms === undefined ? later : ms < 1 ? "Under 1 ms" : `${Math.round(ms)} ms`],
+    ["Connection", ms === undefined ? later : pathWords(direct, ms)],
     ["System", about?.system ?? later],
     ["CPU", about ? `${cpuWords(about)} of ${about.cpu.cores} ${about.cpu.cores === 1 ? "core" : "cores"}` : later],
     ["Memory", about ? memoryWords(about) : later],
@@ -106,6 +125,36 @@ export function facts(about: About | undefined, ms: number | undefined, now: num
 export function addressProblem(text: string): string | undefined {
   const [, name = "", port = ""] = /^http:\/\/([A-Za-z0-9.-]{1,253}):([1-9]\d{0,4})$/.exec(text) ?? [];
   return name !== "" && Number(port) <= 65_535 ? undefined : "An address looks like http://mac-mini:41830";
+}
+const hostOf = (address: string): string => /^http:\/\/([^:/]+)/.exec(address)?.[1]?.toLowerCase() ?? "";
+/** Its name or number says it. A short name could be anything. */
+export function viaTailscale(address: string | undefined): boolean {
+  const host = hostOf(address ?? "");
+  const [first, second] = /^\d+(?:\.\d+){3}$/.test(host) ? host.split(".").map(Number) : [];
+  return host.endsWith(".ts.net") || (first === 100 && second! >= 64 && second! <= 127);
+}
+/** "hetzner-1, via Tailscale", or the address. The whole one is on the page of the server. */
+export function wayWords(address: string | undefined): string {
+  if (address === undefined || !viaTailscale(address)) return addressWords(address);
+  const host = hostOf(address);
+  return `${host.endsWith(".ts.net") ? host.slice(0, host.indexOf(".")) : host}, via Tailscale`;
+}
+/** This computer in the user's own Tailscale network, as Tailscale on this one says. */
+export const inTailnet = (address: string | undefined, tailnet: Tailnet | undefined): Tailnet["machines"][number] | undefined =>
+  (viaTailscale(address) ? tailnet?.machines.find((one) => one.address.toLowerCase() === hostOf(address!)) : undefined);
+/** Whether the way to it has no relay. Undefined when Tailscale doesn't say it. */
+export const isDirect = ({ machine }: Server, tailnet: Tailnet | undefined): boolean | undefined => inTailnet(machine?.addresses[0], tailnet)?.direct ?? undefined;
+/** A port of that computer on this one, with the user's own ssh. */
+export function forwardCommand({ machine }: Server, port: number): string {
+  const host = (machine?.host ?? "").replace(/^ssh\s+/, "");
+  const to = /^[\w@.:+/ -]+$/.test(host) ? host : hostOf(machine?.addresses[0] ?? "");
+  return `ssh -N -L ${port}:127.0.0.1:${port} ${to}`;
+}
+const msWords = (ms: number): string => (ms < 1 ? "under 1 ms" : `${Math.round(ms)} ms`);
+/** "Direct, 38 ms". */
+export function pathWords(direct: boolean | undefined, ms: number): string {
+  const words = `${direct === undefined ? "" : direct ? "direct, " : "through a relay, "}${msWords(ms)}`;
+  return words.charAt(0).toUpperCase() + words.slice(1);
 }
 export const addressWords = (address: string | undefined): string => (address === undefined ? "No address yet" : showHidden(address.replace(/^http:\/\//, "")).text);
 

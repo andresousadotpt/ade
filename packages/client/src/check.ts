@@ -1,5 +1,5 @@
 import type { CachedRows } from "./cache.ts";
-import type { Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, AskedTool, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
+import type { Processes, Tailnet, Computer, CopiesSpace, Problem, Usage, Year, Run, Schedules, About, AboutSetup, FoundSetup, SavedSetup, SetupChoices, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeItem, CodeProgram, CodeProject, Push, Agent, AgentCommand, AgentOption, BackupFiles, BackupState, FolderInfo, Links, ProjectFolder, PushState, Restored, RowsPage, ServerMessage, Session, Shared, AskedTool, BroughtBack, MadeAccount, MarketAgents, MarketApps, SignInState, StartedSignIn, TerminalRun, ToolApps, Turn, Variables } from "./protocol.ts";
 
 // Another server can answer whatever it likes. What is on screen for all servers together is checked here before the
 // app keeps it, so that one wrong answer never stops the rest. See docs/servers.md.
@@ -168,6 +168,11 @@ export const readGroup = (answer: unknown): Shared => {
     machines: machines.map(({ id, name, lastSeen, client }) => ({ id, name, lastSeen, client: client === true, addresses: [], lastChange: null, missing: null, problem: null, control: false })),
   };
 };
+export const readProcesses = checked<Processes>("its programs", shape({
+  sessions: (value) => typeof value === "object" && value !== null && Object.values(value).every(number),
+  ports: listOf(shape({ port: number, open: flag, program: text, session: nullOr(text), own: flag })), more: flag,
+}));
+export const readTailnet = checked<Tailnet>("the computers of Tailscale", shape({ state: text, machines: listOf(shape({ name: text, address: text, system: text, online: flag, ssh: optional(flag), direct: maybe(flag) })) }));
 export const readProjects = checked<ProjectFolder[]>("its projects", listOf(shape({ path: text, name: text })));
 export const readPush = checked<PushState>("its notifications", shape({ key: text, on: flag }));
 

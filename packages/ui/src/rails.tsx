@@ -62,7 +62,7 @@ export function RightRail() {
       <RailButton testId="open-diff" name="Changes" icon="changes" on={tool === "changes"} keys={option("D")} click={() => toggleTool("changes")} />
       <RailButton testId="open-terminal" name="Terminal" icon="terminal" on={tool === "terminal"} keys={option("T")} click={() => toggleTool("terminal")} />
       <RailButton testId="open-files" name="Files" icon="file" on={tool === "files"} keys={option("F")} click={() => toggleTool("files")} />
-      {probe && <button type="button" data-testid="open-flood" aria-label="Terminal that prints without end" data-tip="Flood" disabled={isFull(screen)} onClick={openFlood}>F</button>}
+      {probe && <button type="button" data-testid="open-flood" aria-label="Terminal that prints without end" data-tip="Flood" disabled={isFull(screen, screen.sessionId)} onClick={openFlood}>F</button>}
     </nav>
   );
 }

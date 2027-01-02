@@ -11,6 +11,7 @@ use super::{
     COMMAND, Conversation, DELETING, MAX_COMMAND, News, OpenCommand, RUN_TIME, Task, Values,
     inside, now, shown_command, shown_id, wrong,
 };
+use crate::checks::judge;
 use crate::copies::Running;
 use crate::describe::visible_line;
 use crate::exposed::check_for_link;
@@ -155,6 +156,7 @@ impl Conversation {
                 stage: Stage::Sends,
                 session: None,
             }),
+            check: task.write.is_none().then(|| judge(&task.command)).flatten(),
             ..Place::default()
         };
         let row_id = row_id(COMMAND);
@@ -300,10 +302,9 @@ impl Conversation {
         let again = !call.allowed && call.remember.is_some() && task.write.is_none();
         let place = Place {
             write: task.write.as_deref().map(shown_path),
-            server: None,
             code: Some(call.code),
             again,
-            helper: None,
+            ..Place::default()
         };
         let row_id = row_id(COMMAND);
         let mut open = self.opened(row_id.clone(), task, place);

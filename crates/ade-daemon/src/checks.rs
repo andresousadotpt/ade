@@ -90,6 +90,25 @@ impl Checks {
     }
 }
 
+/// What the exit code of one command says about the checks in it.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+pub struct Judge {
+    pub kinds: Vec<Kind>,
+    /// The exit code 0 says that all of them passed.
+    pub passes: bool,
+    /// Another one says that one of them failed.
+    pub fails: bool,
+}
+
+/// Nothing when it is no check.
+pub fn judge(command: &str) -> Option<Judge> {
+    find(command).map(|found| Judge {
+        kinds: found.kinds,
+        passes: found.passes,
+        fails: found.fails,
+    })
+}
+
 struct Found {
     kinds: Vec<Kind>,
     command: String,

@@ -1,4 +1,5 @@
 import type { CommandRow, OnServer, SentCode } from "@ade/client";
+import { judge } from "./checks.ts";
 import { showHidden } from "./hidden-characters.ts";
 import type { IconName } from "./icons.tsx";
 import { commandWords, list } from "./variables.ts";
@@ -29,7 +30,7 @@ export function taskWords(row: CommandRow, server: OnServer): { title: string; s
     }
     if (server.stage === "runs") add({ icon: "running", tone: "running", words: isFile ? "Writing" : "Running", code: what });
     else if (row.code) add({ icon: "running", tone: "running", words: `${name} makes its copy ready` });
-    return { title: `Working on ${name}`, steps };
+    return { title: `${row.check ? "Checking" : "Working"} on ${name}`, steps };
   }
   if (row.state === "refused") {
     add({ icon: "close", tone: "", words: isFile ? "You didn't allow writing" : "You didn't allow", code: what });
@@ -44,6 +45,11 @@ export function taskWords(row: CommandRow, server: OnServer): { title: string; s
     return { title: `Wrote a file on ${name}`, steps };
   }
   const { end, failed } = commandWords(row);
+  const check = judge(row);
+  if (check) {
+    add({ icon: check.failed ? "alert" : "check", tone: check.failed ? "failed" : "good", words: check.title, code: what, side: end });
+    return { title: check.failed ? `Checked on ${name}: 1 problem` : `Checked on ${name}`, steps };
+  }
   add({ icon: failed ? "alert" : "check", tone: failed ? "failed" : "good", words: "Ran", code: what, side: end });
   return { title: failed ? `Ran on ${name}, with an error` : `Ran on ${name}`, steps };
 }

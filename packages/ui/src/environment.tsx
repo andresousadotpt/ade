@@ -10,7 +10,7 @@ import { Icon } from "./icons.tsx";
 import { PageView, SectionView, shown, words, type Row, type Section } from "./page.tsx";
 import { takeAway } from "./save-variables.ts";
 import { awayWords, isClient, serverName } from "./server-words.ts";
-import { useAllVariables } from "./use-variables.ts";
+import type { Known } from "./use-variables.ts";
 import { VariableDialogs, where, type Open } from "./variable-dialogs.tsx";
 import { list, PROMISE, whenWords } from "./variables.ts";
 
@@ -18,8 +18,7 @@ import { list, PROMISE, whenWords } from "./variables.ts";
 
 const MOST_USES = 50;
 
-export function EnvironmentPage({ servers }: { servers: Server[] }) {
-  const book = useAllVariables(servers);
+export function EnvironmentPage({ servers, book }: { servers: Server[]; book: Known }) {
   const { answers, shared, all, choices, allowed, problems, unread, load } = book;
   const sessions = useSyncExternalStore(client.subscribeSessions, client.sessions);
   useSyncExternalStore(client.subscribeAgents, client.home.agents); // for the icons

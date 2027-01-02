@@ -2,7 +2,7 @@
 // All of them are real, with a pretend agent. No real agent is started.
 // Usage: cargo build && cargo build --example fake_agent, build the app, then:
 // node test/servers.ts [--target <cargo target folder>] [--app <folder with the built app>] [--shots <folder>]
-import { existsSync, rmSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { join } from "node:path";
 import type { ElectronApplication, Page } from "playwright-core";
 import { built, check, chooseAgent, chosenAgent, finish, folder, launch, shot, sleep, typeFolder, until } from "./harness.ts";
@@ -11,6 +11,7 @@ import { agentsFile, home, Other, project } from "./other-server.ts";
 const PICTURE = Buffer.from("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAIAAACQd1PeAAAADElEQVR4nGP4z8AAAAMBAQDJ/pLvAAAAAElFTkSuQmCC", "base64");
 const id = (name: string) => `[data-testid="${name}"]`;
 const named = (testId: string, name: string) => `${id(testId)}[data-name="${name}"]`;
+const tabOf = (tab: string) => `${id("server-tab")}[data-tab="${tab}"]`;
 const textOf = async (page: Page, selector: string) => (await page.locator(selector).first().textContent()) ?? "";
 /** The row of a session by its title. */
 const row = (page: Page, title: string) => page.locator(".session", { has: page.locator(".title", { hasText: title }) });
@@ -121,6 +122,7 @@ try {
   await page.click(id("ready-done"));
   await page.click(named("servers-one", "mac-mini"));
   await until("its page opens", async () => (await textOf(page, `${id("server-page")} h1`)) === "mac-mini");
+  await page.click(tabOf("settings"));
   await until("its list is there", async () => (await page.locator(id("app-switch")).count()) === 2);
   check("its app is not let in here by that", (await page.locator(".switch:checked").count()) === 1);
 
@@ -158,7 +160,8 @@ try {
   // What waits, from all servers
   await openServers(page);
   await until("both wait for the user", async () => (await page.locator(id("waiting")).count()) === 2);
-  check("the one that waits longest is first", (await textOf(page, id("waiting"))).includes("Agent of mac-mini wants your approval") && (await textOf(page, id("waiting"))).includes("homelab on mac-mini"), await page.locator(id("waiting")).allTextContents());
+  await until("they say what they want", async () => (await page.locator(id("waiting")).allTextContents()).every((text) => text.includes("wants to run cargo test")));
+  check("the one that waits longest is first", (await textOf(page, id("waiting"))).includes("Agent of mac-mini wants to run cargo test --workspace") && (await textOf(page, id("waiting"))).includes("homelab on mac-mini"), await page.locator(id("waiting")).allTextContents());
   check("the list on the left counts them", (await textOf(page, named("servers-one", "mac-mini"))).includes("1 needs you"));
   await until("all three have numbers", async () => (await page.locator(id("server")).allTextContents()).every((text) => text.includes("CPU")));
   await shot(page, "5-servers");
@@ -301,9 +304,53 @@ try {
 
   // The own switch, and removing
   await page.click(named("servers-one", "hetzner-1"));
-  await page.locator(id("app-switch")).first().waitFor();
   await until("the page has everything", async () => !(await textOf(page, ".server-facts")).includes("…"));
+  await until("its sessions say what they use", async () => /, [\d.]+ [MG]B memory/.test(await textOf(page, id("server-session"))));
   await shot(page, "9-one-server");
+
+  // Its tabs
+  await page.click(tabOf("projects"));
+  await until("its projects are there", async () => (await page.locator(named("server-project", "acme-api")).count()) === 1);
+  await shot(page, "9-projects");
+  await page.click(`${named("server-project", "acme-api")} ${id("project-session")}`);
+  await until("a new session begins in that folder", async () => (await page.locator(id("new-session-server")).textContent())!.includes("hetzner-1") && (await page.locator(".new-session").textContent())!.includes("acme-api"));
+  await openServers(page);
+  await page.click(named("servers-one", "hetzner-1"));
+  await page.click(tabOf("apps"));
+  await until("no app is connected there", async () => (await textOf(page, id("server-page"))).includes("No app is connected on hetzner-1"));
+  await page.click(tabOf("ports"));
+  await until("its own ports are there", async () => (await page.locator(id("server-port"), { hasText: "ADE's server" }).count()) > 0);
+  await shot(page, "9-ports");
+
+  // A terminal there, without a session. It goes on behind other pages.
+  await page.click(tabOf("overview"));
+  await page.click(id("server-terminal"));
+  const pty = page.locator(".pty:not([hidden])");
+  await pty.waitFor();
+  await pty.locator("textarea").focus();
+  const proof = join(folder, "terminal-proof");
+  await page.keyboard.type(`echo abc > '${proof}'\n`);
+  await until("the shell there did it", async () => existsSync(proof) && readFileSync(proof, "utf8") === "abc\n");
+  await page.keyboard.press("Escape");
+  check("Escape belongs to the terminal", (await page.locator(id("server-page")).count()) === 1);
+  await shot(page, "9-terminal");
+  // The shell takes Escape and the next letter as one key.
+  await page.keyboard.press("Control+C");
+  await page.keyboard.type("proof=still-here\n");
+  await page.click(named("servers-one", "mac-mini"));
+  await until("another server has its own", async () => (await page.locator(".pty:not([hidden])").count()) === 0);
+  await openList(page);
+  await openServers(page);
+  await page.click(named("servers-one", "hetzner-1"));
+  await pty.waitFor();
+  await pty.locator("textarea").focus();
+  await page.keyboard.type(`echo $proof > '${proof}'\n`);
+  await until("it is the same shell as before", async () => readFileSync(proof, "utf8") === "still-here\n");
+  await page.click(id("close-terminal"));
+  await until("closing it closes the panel", async () => (await page.locator(id("close-terminal")).count()) === 0);
+
+  await page.click(tabOf("settings"));
+  await page.locator(id("app-switch")).first().waitFor();
   const switchOf = (name: string) => page.locator(`${named("app-switch", name)} .switch`);
   await switchOf("mac-mini").click();
   const question = await textOf(page, id("let-in"));
@@ -340,6 +387,7 @@ try {
   check("nothing was deleted there", (await hetzner.sessions()).length > 0);
   await openServers(page);
   await page.click(named("servers-one", here));
+  await page.click(tabOf("settings"));
   await page.click(id("group-leave"));
   await page.click(id("group-leave-sure"));
   await until("after leaving, this computer is alone", async () => (await page.locator(id("servers-one")).count()) === 1);

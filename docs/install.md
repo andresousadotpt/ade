@@ -85,7 +85,7 @@ Nobody has to reach anybody for it, because `ssh` carries it, and both ends trus
 
 ## The tailnet
 
-`tailscale status --json` runs on this computer when the user opens **Install over SSH**. ADE reads the names, the systems and who is online. It changes nothing.
+`tailscale status --json` runs on this computer when the user opens **Install over SSH**, and when the page of a server that is reached through Tailscale opens. ADE reads the names, the systems, who is online, who lets people in with Tailscale SSH, and whether the way there is direct. It changes nothing.
 
 | State | The app shows |
 | --- | --- |
@@ -117,7 +117,8 @@ Only on the desktop's port. Not for phones, and not on the door for machines: an
 ```ts
 type Tailnet = {
   state: "missing" | "signed-out" | "stopped" | "ready" | "unknown"
-  machines: { name: string; address: string; system: string; online: boolean }[]   // without this one
+  // Without this one. `ssh`: it offers Tailscale SSH. `direct`: true without a relay, false through one, null when nothing went there lately
+  machines: { name: string; address: string; system: string; online: boolean; ssh: boolean; direct: boolean | null }[]
 }
 type Install = {
   id: string

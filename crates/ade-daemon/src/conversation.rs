@@ -39,6 +39,7 @@ use crate::model::{
 use crate::options::{self, Category, Chosen, Offer};
 use crate::outside::CodeRef;
 use crate::process::{Errors, Process};
+use crate::processes::Runs;
 use crate::questions;
 use crate::store::{self, Abilities, Options, Saved, Work};
 use crate::transcript::{Closed, TooMuch, Transcript, no_answer, no_reply};
@@ -73,6 +74,8 @@ struct Steering {
 /// The agent of a session, ready for prompts.
 struct Agent {
     process: Process,
+    /// Says that it runs.
+    _runs: Runs,
     /// Lets it use ADE's tools. Nothing when it does not take tools.
     access: Option<Access>,
     /// The apps whose tools it got.
@@ -1133,6 +1136,7 @@ impl Conversation {
                 End::Failed(format!("{} cannot start: {error}", program.name))
             })?;
         self.agent = Some(Agent {
+            _runs: agents.running.add(&self.id, process.id()),
             process,
             access: None,
             apps: Vec::new(),

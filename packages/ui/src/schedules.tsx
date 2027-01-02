@@ -113,7 +113,7 @@ function ServerRow({ server, answer, on, pick }: { server: Server; answer: Answe
   const now = useNow();
   return (
     <button type="button" data-testid="schedule-server" data-name={server.name} aria-current={on || undefined} title={answer?.problem && shown(answer.problem)} onClick={pick}>
-      <Icon name="server" /><span className="cut">{serverName(server)}</span><small>{timerWords(server, answer, now)}</small>
+      <Icon name={server.key === "" ? "laptop" : "server"} /><span className="cut">{serverName(server)}</span><small>{timerWords(server, answer, now)}</small>
     </button>
   );
 }
@@ -137,7 +137,7 @@ function ScheduleRow({ at: { server, one }, waits, open, click }: { at: At; wait
       <span className="issue-title cut">{shown(one.name)}</span>
       <span className="issue-age">{one.next === null ? "Not scheduled" : nextWords(one.next, now)}</span>
       <span className="issue-about">
-        <Icon name="server" />
+        <Icon name={server.key === "" ? "laptop" : "server"} />
         <span className="cut">{shown(one.setup.project.name)} on {serverName(server)}</span>
         <span className="issue-label cut">{shortTimes(one.when)}</span>
       </span>

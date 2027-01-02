@@ -3,7 +3,7 @@ import { useSyncExternalStore } from "react";
 import { createRoot } from "react-dom/client";
 import { flushSync } from "react-dom";
 import { AboveComposer } from "./above-composer.tsx";
-import { closeAdd, closeRequest, firstScreen, getScreen, loadPanels, panels, start, subscribeScreen } from "./app.ts";
+import { closeAdd, closeRequest, firstScreen, getScreen, loadPanels, ownerOf, panels, start, subscribeScreen } from "./app.ts";
 import { ChatHeader } from "./chat-header.tsx";
 import { Composer } from "./composer.tsx";
 import { useServers } from "./core.ts";
@@ -24,6 +24,7 @@ function App() {
   useSetup();
   useServers();
   const first = firstScreen();
+  const at = typeof servers === "object" && "server" in servers ? ownerOf(servers.server) : undefined;
   const covered = creating || settings !== undefined || servers !== undefined || market !== undefined || issues !== undefined || schedules !== undefined || usage !== undefined;
   return (
     <>
@@ -48,7 +49,7 @@ function App() {
                 {sessionId && <Composer sessionId={sessionId} />}
               </section>
             )}</Guard>
-          <Guard key="side" shows={`${sessionId} ${tool}`}><Side tool={covered ? undefined : tool} sessionId={sessionId} terminals={terminals.length > 0} loaded={tool === "files" ? panels.Files !== undefined : panels.Diff !== undefined} /></Guard>
+          <Guard key="side" shows={`${at ?? sessionId} ${tool}`}><Side tool={at !== undefined && terminals.some((shell) => shell.sessionId === at) ? "terminal" : covered ? undefined : tool} sessionId={at ?? sessionId} terminals={terminals.length > 0} loaded={tool === "files" ? panels.Files !== undefined : panels.Diff !== undefined} /></Guard>
         </div>
         <RightRail />
       </main>}

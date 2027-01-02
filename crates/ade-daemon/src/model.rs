@@ -3,7 +3,7 @@
 
 use std::collections::BTreeMap;
 
-use crate::checks::Check;
+use crate::checks::{Check, Judge};
 use crate::comments::Comment;
 use crate::outside::{CodeRef, Outside};
 use serde::{Deserialize, Serialize};
@@ -207,6 +207,9 @@ pub struct Place {
     /// It is a task for another agent.
     #[serde(default, skip_serializing_if = "Option::is_none")]
     pub helper: Option<Helper>,
+    /// It is a check, such as the tests.
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub check: Option<Judge>,
 }
 
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]

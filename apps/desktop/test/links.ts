@@ -11,6 +11,7 @@ import { agentsFile, home, Other, project } from "./other-server.ts";
 
 const id = (name: string) => `[data-testid="${name}"]`;
 const named = (testId: string, name: string) => `${id(testId)}[data-name="${name}"]`;
+const tabOf = (tab: string) => `${id("server-tab")}[data-tab="${tab}"]`;
 const linkOf = (testId: string, from: string, to: string) => `${id(testId)}[data-link="${from} to ${to}"]`;
 const textOf = async (page: Page, selector: string) => (await page.locator(selector).first().textContent({ timeout: 2_000 }).catch(() => "")) ?? "";
 const count = (page: Page, selector: string) => page.locator(selector).count();
@@ -88,6 +89,7 @@ try {
   await page.click(id("link-read"));
   await page.keyboard.press("ArrowDown");
   check("the arrow keys only go through the rules", (await page.locator(id("link-ask")).isChecked()) && (await home<Links>(page, "GET", "/links")).links.length === 0);
+  await page.click(id("link-projects-change"));
   await page.click(id("link-only"));
   check("it needs a project then", await page.locator(id("link-save")).isDisabled());
   await page.click(named("link-project", "storefront"));
@@ -220,10 +222,11 @@ try {
   check("a click in the moment of a change does nothing: it waits, and the old rule counts", (await home<Links>(page, "GET", "/links")).links[0]?.level === "ask" && (await textOf(page, id("link-yes"))).includes("It asks for this itself"), await textOf(page, id("link-yes")));
   await shot(page, "11-waits");
   await page.click(named("servers-one", here));
-  await page.locator(`${id("server-visitors")} ${id("link-yes")}`).waitFor();
+  await page.locator(`${id("server-page")} ${id("link-yes")}`).waitFor();
   // A click counts only when the question has stood still, so not right after the page scrolled to it.
   await page.locator(id("link-yes-no")).scrollIntoViewIfNeeded();
   await page.click(`${id("link-yes-no")}:not([aria-disabled])`);
+  await page.click(tabOf("settings"));
   await until("a no is kept", async () => (await count(page, id("link-yes"))) === 0 && (await count(page, named("server-visitor", "hetzner-1"))) === 1);
   check("and nothing changed", (await home<Links>(page, "GET", "/links")).links[0]?.level === "ask");
 

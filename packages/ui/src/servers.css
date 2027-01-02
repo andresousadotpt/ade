@@ -61,3 +61,9 @@ label.server-way:has(:disabled) { opacity: 0.45; cursor: default; }
 .kit-words li::marker { color: var(--dim); }
 .settings-page section > .form-note { margin-top: 9px; }
 .settings-page section > .form-note > button { margin: 8px 8px 0 0; }
+.page-tabs { display: flex; flex-wrap: wrap; gap: 4px; margin: -4px 0 22px; }
+.page-tabs button { padding: 2px 10px; border-radius: 6px; color: var(--dim); }
+.page-tabs button:hover { color: var(--text); }
+.page-tabs button[aria-selected="true"] { color: var(--text); background: var(--control); }
+.settings-rows + .server-box { margin-top: 8px; }
+.facts li.bad > .i { color: var(--error); }

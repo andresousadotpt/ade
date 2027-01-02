@@ -41,8 +41,8 @@ describe("a machine of the group that calls itself a client", () => {
   });
 
   it("can be removed from the group somewhere in the app", () => {
-    const pages = (["all", "shared", "environment", { server: "" }, { server: "h" }] as const).map((page) => renderToStaticMarkup(<Servers page={page} />));
-    // The check itself works: an ordinary server has its button.
+    const pages = (["all", "shared", "environment", { server: "" }, { server: "h", copies: 1 }] as const).map((page) => renderToStaticMarkup(<Servers page={page} />));
+    // The check itself works: an ordinary server has its button, in its settings.
     expect(pages[4]).toContain("server-remove");
     const near = pages.flatMap((html) => html.split("<li").filter((row) => row.includes("homelab")));
     expect(near.length, "it is shown").toBeGreaterThan(0);

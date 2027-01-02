@@ -123,9 +123,9 @@ A session has `link: {machine, name, session, title} | null`. The row of a comma
 ## In the app
 
 - **Servers, Map:** this app, the servers with their state, and an arrow for each link with its rule. Drag from **+** to another server to add one. The same as a list, with the keyboard, and with **Add link**.
-- **The panel of a link:** the five rules, the projects, when it was last used, the commands that run without asking, and **Remove link**. When the app can use the server that is opened up, a change counts at once. Otherwise it says that it waits for a yes there.
+- **The panel of a link:** the five rules, the projects with **Change**, when it was last used, the commands that run without asking, and **Remove link**. When the app can use the server that is opened up, a change counts at once. Otherwise it says that it waits for a yes there.
 - **A yes that waits** is on the page of the server, and on the map.
-- **The card of a task** in the chat of the agent: the code, which files stayed, the command, its result, and **Stop**. While it waits for a yes there, a button opens the session there.
+- **The card of a task** in the chat of the agent: the code, which files stayed, the command, its result, and **Stop**. While it waits for a yes there, a button opens the session there. When the command is a check and its exit code says enough, the card says so: "Checked on mac-mini: 1 problem", "Tests failed". Otherwise it says only that the command ran.
 - **The card that asks** is in the session on the server that is opened up. On a phone, it says to answer on a computer, as for commands with secrets.
 
 ## What this protects, and what it doesn't

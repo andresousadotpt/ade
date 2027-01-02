@@ -64,6 +64,7 @@ app  ========= HTTP and WebSocket with the pass ========================>  the d
 | `POST /servers/:id/pass` | Only here, and not on the door. `{pass, expiresAt, address}`. The address is the one where that server showed its key, so the pass may only go there. `403`: that server does not let this app in. `404`: not in the group. `502`: it does not answer, or something else has its address. All with `{error}` |
 | `POST /shared/control` | `{machine, allowed}`. Whether the app of that machine may use this server |
 | `GET /about` | What this computer is, and how busy. See below |
+| `GET /processes` | What the agents use, and the ports where programs listen. See below |
 
 `GET /shared` gets `control: boolean` for each machine. `POST /shared/join` gets `control: boolean`, for the machine that made the invitation.
 
@@ -107,9 +108,38 @@ type About = {
 - The list of sessions sorts all servers together. The filter can show one server.
 - When a server is removed, its saved data is deleted from this app: sessions, chats, and the last folder and agent. Its images are never saved. The port that led to it closes. After that, nothing that was meant for it goes to another server, also not from a dialog that is still open.
 
-**The page of a server** shows: the connection with its time there and back, the system, the processor, the memory, the disk, the version and how long it has been up; its sessions; its agents with their version and [how their last use went](real-agent.md), with **Sign in** when that is the next step, and those that only other servers have, with **Install**; its name and address; its [separate copies](problems.md#in-the-app), when the user asks for them; "Apps that can use it"; and **Remove**. The numbers are asked for every 5 seconds while the page is open, and only then.
+**The page of a server** has five tabs:
 
-**Waiting for you**, on the page with all servers, lists what waits for an answer, the oldest first. **Review** opens that session.
+| Tab | Content |
+| --- | --- |
+| Overview | The connection with its time there and back, the system, the processor, the memory, the disk, the version and how long it has been up. Its sessions, with the memory of each agent that runs. Its agents with their version and [how their last use went](real-agent.md), with **Sign in** when that is the next step, and those that only other servers have, with **Install** |
+| Projects | The folders where agents worked, the last used first, with **New session** |
+| Apps | The connected apps there, with their state |
+| Ports | Where programs listen, whose agent started them, and whether other computers could come in. For another server, **Copy command** gives `ssh -N -L …`, which opens the port on this computer. ADE doesn't run it |
+| Settings | Its name and address, its [separate copies](problems.md#in-the-app), when the user asks for them, "Apps that can use it", what agents of other servers may do there, **Remove** and **Uninstall** |
+
+- The numbers are asked for every 5 seconds while the page is open, and only then.
+- "via Tailscale" is there when the address ends with `.ts.net`, or is a number of Tailscale. "Direct" and "Through a relay" come from Tailscale on this computer.
+- **Open terminal** starts a shell in the home folder of that computer, beside the page. It goes on when the page closes, and ends with the app.
+- When access for agents of another server waits for a yes, the question stands above every tab.
+
+```ts
+type Processes = {
+  sessions: Record<string, number>   // the memory of each agent that runs, with everything that it started, in bytes
+  ports: {
+    port: number
+    open: boolean                    // it listens not only for programs on that computer
+    program: string
+    session: string | null           // whose agent started it
+    own: boolean                     // it is ADE's server
+  }[]                                // at most 200
+  more: boolean
+}
+```
+
+ADE sees only the programs of its own user. What two programs share counts for both, so the memory can look larger than it is. On Linux this comes from `/proc`. On a Mac, `lsof` says it, and that isn't tested. A program that left its agent, such as one in the background with a new parent, has no session. Phones, and agents of other servers, can't ask for it.
+
+**Waiting for you**, on the page with all servers, lists what waits for an answer, the oldest first, and says what it is: "wants to run pnpm db:migrate". **Review** opens that session.
 
 **Add server** has two ways, because either computer can start:
 

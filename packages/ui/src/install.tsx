@@ -6,9 +6,12 @@ import { client, useServers } from "./core.ts";
 import { Dialog } from "./dialog.tsx";
 import { Icon, type IconName } from "./icons.tsx";
 import { addressFor, hostName, isBusy, noTailnet, PORT, portOf, workHere } from "./install-words.ts";
+import { OpenPage } from "./open-page.tsx";
 import { shown, words } from "./page.tsx";
-import { addressProblem, countSessions, serverName } from "./server-words.ts";
+import { useLooks } from "./server-looks.ts";
+import { addressProblem, countSessions, inTailnet, pathWords, serverName, viaTailscale } from "./server-words.ts";
 import { space } from "./settings-pages.ts";
+import { useTailnet } from "./use-processes.ts";
 
 // A server on another computer, over the user's own ssh. docs/install.md is the contract, and the picture is mockup 09.
 
@@ -73,18 +76,17 @@ export function InstallServer({ wanted, close }: { wanted: Wanted; close: () => 
   const { state, found, steps } = job;
   const title = state === "failed" ? `${name} isn't ready` : TITLES[wanted.task](name);
   const logs = steps.length > 0 && (log || state === "failed") && <Log steps={steps} />;
-  const see = state !== "failed" && <button type="button" className="quiet-button apart" data-testid="install-log-button" aria-expanded={log} onClick={() => setLog(!log)}>{log ? "Hide log" : "View log"}</button>;
+  const see = state !== "failed" && <button type="button" className="quiet-button" data-testid="install-log-button" aria-expanded={log} onClick={() => setLog(!log)}>{log ? "Hide log" : "View log"}</button>;
 
   if (state === "looked" && found) {
     return <Looked wanted={wanted} job={job} name={name} goal={goal} problem={problem} log={logs} see={see} other={clear} close={close} go={(next) => { setGoal(next); void go(wanted.task, next); }} />;
   }
   if (state === "done") return <Ended wanted={wanted} job={job} name={name} close={close} />;
   if (state === "reaching") {
+    if (job.problem) return <Unreached job={job} problem={job.problem} name={name} log={logs} see={see} close={close} />;
     return (
       <Dialog name="install" title={`Connecting to ${name}`} about="ADE's server is installed there and runs" close={close}>
-        <p className="status running" role="status" data-testid="install-state" data-state={state}>{job.problem ? `Trying again every 2 seconds. ${job.problem}` : "Asking it directly, without SSH"}</p>
-        {job.problem && <CarryHelp port={PORT} at={portOf(job.address)} where={name} />}
-        {job.problem && <p className="form-note">This computer looks for it at <span className="code-order">{shown(job.address ?? "")}</span>. If the command runs there already, the access rules of your network may close this port.</p>}
+        <p className="status running" role="status" data-testid="install-state" data-state={state}>Asking it directly, without SSH</p>
         {logs}
         <div className="dialog-actions">{see}<button type="button" className="secondary" data-testid="install-later" onClick={close}>Close</button></div>
         <p className="form-note">You can close this. {name} is in the list of servers, and ADE goes on trying.</p>
@@ -105,6 +107,34 @@ export function InstallServer({ wanted, close }: { wanted: Wanted; close: () => 
         {state === "looking" && <button type="button" className="secondary" onClick={close}>Cancel</button>}
         {state === "working" && <button type="button" className="secondary" data-testid="install-stop" onClick={close}>Stop</button>}
       </div>
+    </Dialog>
+  );
+}
+
+/** The server runs there, and this computer can't open its port. It goes on trying. */
+function Unreached({ job, problem, name, log, see, close }: { job: Install; problem: string; name: string; log: ReactNode; see: ReactNode; close: () => void }) {
+  const [tailnet, setTailnet] = useState<Tailnet>();
+  const address = job.address ?? undefined;
+  const port = portOf(job.address);
+  const there = inTailnet(address, tailnet);
+  useEffect(() => {
+    if (viaTailscale(address)) client.home.tailnet().then(setTailnet, () => {});
+  }, []);
+  return (
+    <Dialog name="install" title={`Can't reach ${name}`} about="ADE's server is installed there and runs" close={close}>
+      <ul className="facts" role="status" data-testid="install-state" data-state={job.state}>
+        {there && <Fact icon={there.online ? "check" : "alert"} warn={!there.online} side={there.online ? "Online" : "Offline"}>{there.online ? "It is in your Tailscale network" : "It is in your Tailscale network, but not online now"}</Fact>}
+        <li className="bad"><Icon name="alert" /><span>This computer can't open port {port} at <span className="code-order">{shown(address?.replace(/^http:\/\/|:\d+$/g, "") ?? "")}</span>. {shown(problem)}</span></li>
+      </ul>
+      <CarryHelp port={PORT} at={port} where={name} />
+      {viaTailscale(address) && <p className="form-note">If the command runs there already, the access rules of your Tailscale network may close this port.</p>}
+      {log}
+      <div className="dialog-actions">
+        {see}
+        {viaTailscale(address) && <OpenPage address="https://login.tailscale.com/admin/acls" testId="tailscale-rules">Open Tailscale rules</OpenPage>}
+        <button type="button" className="secondary" data-testid="install-later" onClick={close}>Close</button>
+      </div>
+      <p className="form-note">ADE tries again every 2 seconds. You can close this: {name} is in the list of servers, and ADE goes on trying.</p>
     </Dialog>
   );
 }
@@ -141,10 +171,10 @@ function Host({ wanted, first, problem, start, close }: { wanted: Wanted; first:
         <form className="variable-form" onSubmit={submit}>
           {!tailnet ? <p className="status running">Asking Tailscale</p> : (
             <div className="server-ways" role="radiogroup" aria-label="Computers">
-              {list.map(({ name, address, system, online }) => (
+              {list.map(({ name, address, system, online, ssh }) => (
                 <label key={address} className="server-way" data-testid="tailnet-machine" data-name={name}>
                   <input type="radio" name="tailnet-machine" disabled={!online} checked={chosen === address} onChange={() => setChosen(address)} />
-                  <span>{shown(name)}<small>{online ? system : "Turn it on to add it"}</small></span>
+                  <span>{shown(name)}<small>{online ? `${system}, signs in with ${ssh ? "Tailscale SSH" : "your own ssh"}` : "Turn it on to add it"}</small></span>
                   <small>{online ? "Online" : "Offline"}</small>
                 </label>
               ))}
@@ -264,14 +294,18 @@ function Log({ steps }: { steps: Install["steps"] }) {
 function Ended({ wanted: { task }, job, name, close }: { wanted: Wanted; job: Install; name: string; close: () => void }) {
   const server = useServers().find(({ key }) => key === job.machine);
   const [agents, setAgents] = useState(false);
+  const ms = useLooks(server ? [server] : []).get(server?.key ?? "")?.ms;
+  const tailnet = useTailnet(server ? [server] : []);
   if (agents && server) return <AgentsStep server={server} close={close} />;
+  const found = inTailnet(server?.machine?.addresses[0], tailnet);
   const title = task === "install" ? `${name} is connected` : task === "update" ? `${name} is up to date` : `ADE is removed from ${name}`;
   return (
     <Dialog name="install" title={title} about={task === "remove" ? "It left the group of your computers, too" : "This app talks to it directly"} close={close}>
       <ul className="facts" data-testid="install-state" data-state="done">
         {task === "remove" ? <Fact icon="check">The program, its service and its data are deleted there</Fact> : (
           <>
-            <Fact icon="check">It answers, and showed its key</Fact>
+            <Fact icon="check" {...(ms === undefined ? {} : { side: pathWords(undefined, ms) })}>{found?.direct === true ? "Direct connection" : found?.direct === false ? "Connection through a relay of Tailscale" : "It answers"}, and it showed its key</Fact>
+            {found && <Fact icon="check" side="Tailscale">Encrypted from end to end</Fact>}
             <Fact icon="check" side="Not needed to run agents">SSH connection closed</Fact>
             {task === "install" && <Fact icon="check" side="Who else can is on its page">The app on this computer can use it</Fact>}
           </>

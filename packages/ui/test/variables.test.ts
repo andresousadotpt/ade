@@ -147,6 +147,23 @@ describe("lines in the chat", () => {
     expect(taskWords(command({ names: [], code }), server("runs")).steps.map(({ side }) => side)).toEqual(["1 file not committed yet", "exit 0, 4.1 s, 1 value hidden"]);
     expect([leftWords(code), leftWords({ ...code, leftOut: [".env", "a.pem"], more: 3 })]).toEqual(["Stayed here: .env", "Stayed here: .env, a.pem and 3 more"]);
   });
+  it("say for a check how it ended, and only what its exit code proves", () => {
+    const server: OnServer = { machine: "m", name: "mac-mini", stage: "runs", session: null };
+    const words = (part: Partial<CommandRow>) => {
+      const { title, steps } = taskWords(command({ names: [], hidden: 0, command: "pnpm test", ...part }), server);
+      return [title, steps.at(-1)!.words, steps.at(-1)!.tone];
+    };
+    const check = { kinds: ["tests" as const], passes: true, fails: true };
+    expect(words({ check })).toEqual(["Checked on mac-mini", "Tests passed", "good"]);
+    expect(words({ check, exitCode: 1 })).toEqual(["Checked on mac-mini: 1 problem", "Tests failed", "failed"]);
+    expect(words({ check: { ...check, kinds: ["types", "build"] } })[1]).toBe("Type check and build passed");
+    expect(words({ check: { ...check, passes: false } })).toEqual(["Ran on mac-mini", "Ran", "good"]);
+    expect(words({ check: { ...check, fails: false }, exitCode: 1 })).toEqual(["Ran on mac-mini, with an error", "Ran", "failed"]);
+    expect(words({ check, exitCode: null })[0]).toBe("Ran on mac-mini, with an error");
+    expect(words({ check, state: "running" })[0]).toBe("Checking on mac-mini");
+    // Another server can send anything.
+    for (const wrong of [{}, { kinds: "tests" }, { kinds: ["constructor"], passes: true }, null]) expect(words({ check: wrong as never })[1]).toBe("Ran");
+  });
   it("say when", () => {
     const now = new Date(2027, 0, 3, 15, 0).getTime();
     expect([now - 5_000, now - 240_000, new Date(2027, 0, 3, 9, 2).getTime(), new Date(2027, 0, 1, 14, 2).getTime()].map((at) => whenWords(at, now))).toEqual(["just now", "4 min ago", "today at 09:02", "1 Jan at 14:02"]);

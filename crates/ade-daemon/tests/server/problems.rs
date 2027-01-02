@@ -206,3 +206,20 @@ async fn a_phone_should_hear_it_from_both_servers() {
     let status = two.phone.post(&two.at("/copies/remove"), &body).status;
     assert_eq!(status, 404);
 }
+
+#[tokio::test]
+async fn a_running_agent_should_say_how_much_memory_it_uses() {
+    let home = Home::new(&[]);
+    let found = home.server.get("/processes").json();
+    assert_eq!(found["sessions"], json!({}));
+    let own = found["ports"].as_array().unwrap();
+    let own: Vec<_> = own.iter().filter(|port| port["own"] == true).collect();
+    assert!(!own.is_empty() && own.iter().all(|port| port["open"] == false));
+    let mut chat = home.start("hello").await;
+    chat.done().await;
+    let found = home.server.get("/processes").json();
+    let used = found["sessions"][chat.session()["id"].as_str().unwrap()]
+        .as_u64()
+        .unwrap();
+    assert!(used > 500_000, "{found}");
+}

@@ -81,7 +81,7 @@ export default function Usage({ page }: { page: UsagePage }) {
           </button>
           {servers.map((server) => (
             <button key={server.key} type="button" data-testid="usage-server" data-name={server.name} aria-current={(year === undefined && only === server.key) || undefined} title={answers.get(server.key)?.problem} onClick={() => showUsage({ ...page, year: undefined, server: server.key })}>
-              <Icon name="server" /><span className="cut">{serverName(server)}</span><small>{amount(answers.get(server.key)?.value?.total)}</small>
+              <Icon name={server.key === "" ? "laptop" : "server"} /><span className="cut">{serverName(server)}</span><small>{amount(answers.get(server.key)?.value?.total)}</small>
             </button>
           ))}
           {yearsSince(everything.since, now).map((one) => (

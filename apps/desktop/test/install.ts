@@ -9,6 +9,7 @@ import { built, check, finish, folder, launch, root, shot, typeFolder, until } f
 
 const id = (name: string) => `[data-testid="${name}"]`;
 const named = (testId: string, name: string) => `${id(testId)}[data-name="${name}"]`;
+const tabOf = (tab: string) => `${id("server-tab")}[data-tab="${tab}"]`;
 const textOf = async (page: Page, selector: string) => (await page.locator(selector).first().textContent()) ?? "";
 
 const far = join(folder, "far");
@@ -18,7 +19,7 @@ for (const path of [data, project]) mkdirSync(path, { recursive: true });
 writeFileSync(join(data, "agents.json"), JSON.stringify({ pretend: { name: "Pretend", command: built("examples/fake_agent"), args: [], askMode: "ask" } }));
 const tailnet = join(folder, "tailnet.json");
 const peer = (name: string, OS: string, Online: boolean) => ({ DNSName: `${name}.example.ts.net.`, OS, Online });
-writeFileSync(tailnet, JSON.stringify({ BackendState: "Running", Self: peer("hetzner-1", "linux", true), Peer: { a: peer("hetzner-1", "linux", true), b: peer("mac-mini", "macOS", true), c: peer("old-laptop", "linux", false) } }, null, 2));
+writeFileSync(tailnet, JSON.stringify({ BackendState: "Running", Self: peer("hetzner-1", "linux", true), Peer: { a: { ...peer("hetzner-1", "linux", true), sshHostKeys: ["ssh-ed25519 AAAA"] }, b: peer("mac-mini", "macOS", true), c: peer("old-laptop", "linux", false) } }, null, 2));
 
 /** Below the ports that the system gives to others, so it is still free when the server starts again. */
 const freePort = (): Promise<number> => new Promise((done) => {
@@ -71,6 +72,7 @@ try {
   await open();
   await page.locator(named("tailnet-machine", "hetzner-1")).waitFor();
   check("the computers of the network are there, and one that is off can't be chosen", (await page.locator(id("tailnet-machine")).count()) === 3 && await page.locator(`${named("tailnet-machine", "old-laptop")} input`).isDisabled());
+  check("it says how each one signs in", (await textOf(page, named("tailnet-machine", "hetzner-1"))).includes("Linux, signs in with Tailscale SSH") && (await textOf(page, named("tailnet-machine", "mac-mini"))).includes("signs in with your own ssh"));
   await page.click(named("tailnet-machine", "hetzner-1"));
   await shot(page, "1-tailnet");
 
@@ -97,6 +99,7 @@ try {
   await page.click(id("install-go"));
   await state(page, "reaching");
   await until("it says how to carry the port", async () => (await page.locator(".carry-help").count()) === 1);
+  check("it says what is wrong", (await textOf(page, id("install"))).includes("Can't reach hetzner-1") && (await textOf(page, id("install-state"))).includes(`can't open port ${carried}`), await textOf(page, id("install-state")));
   check("with the command for that port", (await textOf(page, ".carry-help code")) === `tailscale serve --bg --tcp=${carried} tcp://127.0.0.1:41830`);
   await shot(page, "4-reaching");
   await carrier.listen(carried);
@@ -146,6 +149,7 @@ try {
   // Removing it
   await page.click(id("rail-servers"));
   await page.click(named("servers-one", "hetzner-1"));
+  await page.click(tabOf("settings"));
   await page.click(id("server-uninstall"));
   await page.locator(id("install-looked")).waitFor();
   await shot(page, "8-uninstall");

@@ -26,8 +26,10 @@ function Panel({ title, close, children }: { title: string; close: () => void; c
 function Rules({ from, to, now, projects, action, save }: { from: Server; to: Server; now: Access; /** Those of the server that is opened up, if it has said them. */ projects: LinkProject[] | undefined; action: string; save: (access: Access) => Promise<unknown> }) {
   const [level, setLevel] = useState<Level | undefined>(now.level === "none" ? undefined : now.level);
   const [only, setOnly] = useState(now.projects);
+  const [choosing, setChoosing] = useState(false);
   const [busy, setBusy] = useState(false);
   const [said, setSaid] = useState<{ words: string; bad: boolean }>();
+  const isNew = now.level === "none";
   const counts = JSON.stringify(now);
   // It can change while the panel is open, such as by another app.
   const known = useRef(counts);
@@ -66,16 +68,21 @@ function Rules({ from, to, now, projects, action, save }: { from: Server; to: Se
         ))}
       </fieldset>
       {(level === "auto" || level === "full") && <p className="form-note warning" data-testid="link-warning"><Icon name="alert" size={14} /><span>{level === "full" ? `As good as a login on ${toName}: a command can do everything that you can do there.` : `After a yes, an agent can send other code to the same command. For the projects you choose, that is as good as a login on ${toName}.`}</span></p>}
-      <fieldset>
+      {choosing ? <fieldset>
         <legend>Projects</legend>
         <label className="tick"><input type="radio" name="link-projects" data-testid="link-all" checked={only === null} onChange={() => { setOnly(null); setSaid(undefined); }} /><span>All projects<small>Also those that come later</small></span></label>
         <label className="tick"><input type="radio" name="link-projects" data-testid="link-only" disabled={all.length === 0} checked={only !== null} onChange={() => { setOnly(now.projects ?? []); setSaid(undefined); }} /><span>Only these{all.length === 0 && <small>{projects ? `${toName} has no projects yet` : `ADE asks for them when ${toName} is connected`}</small>}</span></label>
         {only !== null && <div className="link-projects">{all.map((project) => <label key={project.id} className="tick"><input type="checkbox" data-testid="link-project" data-name={project.name} checked={only.some(({ id }) => id === project.id)} onChange={(event) => tick(project, event.target.checked)} /><span>{shown(project.name)}</span></label>)}</div>}
-      </fieldset>
-      <div className="link-save">
+      </fieldset> : (
+        <div className="link-line">
+          <Icon name="project" /><span>Projects</span><small data-testid="link-projects-now">{projectWords(next)}</small>
+          <button type="button" className="text-button" data-testid="link-projects-change" aria-label="Change the projects" onClick={() => setChoosing(true)}>Change</button>
+        </div>
+      )}
+      {(isNew || changed || busy || only?.length === 0 || said) && <div className="link-save">
         <button type="submit" className="primary" data-testid="link-save" disabled={!changed || busy || only?.length === 0}>{busy ? "Saving" : action}</button>
         {said && <p className={said.bad ? "form-note error" : "form-note"} role={said.bad ? "alert" : "status"} data-testid="link-said">{said.words}</p>}
-      </div>
+      </div>}
     </form>
   );
 }
@@ -95,7 +102,6 @@ export function LinkPanel({ link, from, to, servers, look, now, close, reload }:
       {link.wants && <Yes wants={link.wants} from={from} to={to} servers={servers} done={reload} />}
       <Rules from={from} to={to} now={link.access} projects={look?.links.projects} action="Save" save={save} />
       <ul className="facts link-facts">
-        <li><Icon name="project" /><span>Projects</span><small>{link.access.level === "none" ? "None yet" : projectWords(link.access)}</small></li>
         <li><Icon name="clock" /><span>Last used</span><small>{!link.sure ? "Not known now" : link.lastUsed === null ? "Never" : `${span(link.lastUsed, now)} ago`}</small></li>
         <li><Icon name="lock" /><span>{toName} enforces this rule. {fromName} can't allow itself more{to.state !== "ready" && `. ${toName} can't be asked now, so this is what your computers wrote down`}.</span></li>
       </ul>

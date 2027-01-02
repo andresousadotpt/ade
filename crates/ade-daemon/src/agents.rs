@@ -32,6 +32,7 @@ use crate::model::{
 use crate::options::{self, Chosen, Offer};
 use crate::outside::Outside;
 use crate::process::Program;
+use crate::processes::Running;
 use crate::schedules::Alone;
 use crate::store::{self, NewSession, Store, Work};
 use crate::transcript::Transcript;
@@ -231,6 +232,8 @@ pub struct Agents {
     pub helping: Arc<Helping>,
     /// How each agent went the last time.
     pub last_uses: Arc<LastUses>,
+    /// The process of each agent that runs.
+    pub running: Arc<Running>,
     room: Arc<Semaphore>,
     contacts: Mutex<HashMap<String, Contact>>,
     /// The last sign-in for each agent.
@@ -338,6 +341,7 @@ impl Agents {
             images: parts.images,
             looks: Looks::default(),
             last_uses: Arc::new(LastUses::new(Arc::clone(&parts.store), parts.tasks.clone())),
+            running: Arc::default(),
             store: parts.store,
             tasks: parts.tasks,
             stop: parts.stop,

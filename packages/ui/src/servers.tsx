@@ -1,8 +1,8 @@
-import type { Machine, Server, Session, Shared } from "@ade/client";
+import type { Machine, Row, Server, Session, Shared } from "@ade/client";
 import { serverOf } from "@ade/client";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState, useSyncExternalStore, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { AgentIcon, useAgent } from "./agent-icon.tsx";
-import { closeServers, newSessionOn, openAdd, openMarket, openServers, openSession, type ServersPage } from "./app.ts";
+import { closeServers, computer, newSessionOn, openAdd, openMarket, openServers, openServerTerminal, openSession, type ServersPage } from "./app.ts";
 import { few, nameWithKey } from "./backup-names.ts";
 import { useNow } from "./clock.ts";
 import { copiesSection, copiesSpace, RemoveCopy, useCopies } from "./copies.tsx";
@@ -19,11 +19,13 @@ import { ServerAgents } from "./server-agents.tsx";
 import { isOlder } from "./install-words.ts";
 import { runsHere } from "./role.ts";
 import { useLooks, type Look } from "./server-looks.ts";
-import { addressProblem, addressWords, awayWords, behindWords, clientsOf, countSessions, countWords, cpuWords, facts, isClient, keyWords, memoryWords, seenWords, serverName, span, STATES } from "./server-words.ts";
+import { addressProblem, addressWords, awayWords, behindWords, clientsOf, countSessions, countWords, cpuWords, facts, isClient, keyWords, memoryWords, seenWords, serverName, span, STATES, usedWords, wantWords, wayWords, isDirect } from "./server-words.ts";
 import { Yes } from "./link-panel.tsx";
-import { countLinks, linkKey, linksOf, linkWords, projectWords, type LinkLook } from "./server-links.ts";
+import { countLinks, linkKey, linksOf, linkWords, projectWords, type LinkLook, type MapLink } from "./server-links.ts";
 import { MapPage } from "./server-map.tsx";
+import { ConnectedApps, Ports, Projects, TABS, type ServerTab } from "./server-tabs.tsx";
 import { useLinks } from "./use-links.ts";
+import { useProcesses, useTailnet } from "./use-processes.ts";
 import { SharedPage } from "./shared-page.tsx";
 import { groupSessions } from "./session-list.ts";
 import { space } from "./settings-pages.ts";
@@ -52,6 +54,7 @@ export default function Servers({ page }: { page: ServersPage }) {
   const servers = useServers();
   const self = useSelf();
   const sessions = useSessions();
+  const book = useAllVariables(servers);
   const [removing, setRemoving] = useState<Server>();
   const [installing, setInstalling] = useState<Wanted>();
   const nav = useRef<HTMLElement>(null);
@@ -61,7 +64,7 @@ export default function Servers({ page }: { page: ServersPage }) {
   useLayoutEffect(() => nav.current!.querySelector<HTMLElement>("[aria-current]")?.focus(), []);
   useEffect(() => {
     const keyDown = (event: globalThis.KeyboardEvent) => {
-      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || document.querySelector("dialog[open]")) return;
+      if (event.key !== "Escape" || event.isComposing || event.defaultPrevented || document.querySelector("dialog[open]") || (event.target as Element | null)?.closest?.(".pty")) return;
       event.preventDefault();
       closeServers();
       document.querySelector<HTMLElement>('[data-testid="rail-servers"]')?.focus();
@@ -78,8 +81,8 @@ export default function Servers({ page }: { page: ServersPage }) {
   );
   const side = (server: Server) => {
     if (server.state !== "ready") return STATES[server.state].words;
-    const { waiting } = countSessions(sessions.filter(({ id }) => serverOf(id) === server.key));
-    return waiting > 0 ? `${waiting} ${waiting === 1 ? "needs" : "need"} you` : "";
+    const { waiting, running } = countSessions(sessions.filter(({ id }) => serverOf(id) === server.key));
+    return waiting > 0 ? `${waiting} ${waiting === 1 ? "needs" : "need"} you` : running > 0 ? `${running} running` : "";
   };
   return (
     <div className="settings" data-testid="servers">
@@ -89,13 +92,13 @@ export default function Servers({ page }: { page: ServersPage }) {
           {item("All servers", "servers", "all", page === "all", "servers-all", String(servers.length))}
           {item("Map", "link", "map", onMap, "servers-map", countLinks(linksOf(servers, client.shared()?.items, NO_LOOKS).length))}
           {item("Shared settings", "sync", "shared", page === "shared", "servers-shared", behindWords(servers))}
-          {item("Environment", "key", "environment", page === "environment", "servers-environment", "")}
+          {item("Environment", "key", "environment", page === "environment", "servers-environment", book.all.length > 0 ? String(book.all.length) : "")}
           {servers.map((server) => item(serverName(server), server.key === "" ? "laptop" : "server", { server: server.key }, on === server, "servers-one", side(server)))}
           {!runsHere() && item(serverName(self), "laptop", { server: "" }, isSelf, "servers-self", "")}
         </div>
       </nav>
       {onMap ? <MapOfServers servers={servers} sessions={sessions} open={typeof page === "object" && "link" in page ? page.link : undefined} />
-        : page === "environment" ? <EnvironmentPage servers={servers} />
+        : page === "environment" ? <EnvironmentPage servers={servers} book={book} />
         : page === "shared" ? <SharedPage servers={servers} remove={setRemoving} />
         : isSelf ? <ThisClient self={self} />
         : on ? <OneServer key={on.key} server={on} copies={typeof page === "object" && "server" in page ? page.copies : undefined} servers={servers} sessions={sessions} remove={() => setRemoving(on)} install={(task) => setInstalling({ task, server: on })} />
@@ -112,15 +115,17 @@ function MapOfServers({ servers, sessions, open }: { servers: Server[]; sessions
   return <MapPage servers={servers} sessions={sessions} looks={useLooks(servers)} open={open} now={useNow()} />;
 }
 
-/** The links that lead to this server, and more access that waits for a yes here. */
-function Visitors({ server, servers }: { server: Server; servers: Server[] }) {
-  const { links, reload } = useLinks(servers);
-  const own = links.filter(({ to }) => to === server.id);
+/** More access of other servers that waits for a yes here. */
+function Wants({ server, servers, links, reload }: Visits) {
+  return links.map((link) => link.wants && <Yes key={link.from} wants={link.wants} from={servers.find(({ id }) => id === link.from)!} to={server} servers={servers} done={reload} />);
+}
+/** The links that lead to this server. */
+type Visits = { server: Server; servers: Server[]; links: MapLink[]; reload: () => Promise<void> };
+function Visitors({ server, servers, links: own }: Omit<Visits, "reload">) {
   const nameOf = (id: string) => servers.find((one) => one.id === id)!;
   return (
     <section data-testid="server-visitors">
       <h2>Agents of other servers</h2>
-      {own.map((link) => link.wants && <Yes key={link.from} wants={link.wants} from={nameOf(link.from)} to={server} servers={servers} done={reload} />)}
       {own.some(({ access }) => access.level !== "none") && (
         <ul className="settings-rows">
           {own.filter(({ access }) => access.level !== "none").map((link) => (
@@ -151,7 +156,7 @@ function AllServers({ servers, sessions, add, remove }: { servers: Server[]; ses
   const clients = clientsOf(servers, client.shared()).filter(({ id }) => id !== self.id).map(({ id, name }, _, all) => shown(nameWithKey(id!, name, [...servers, ...all])));
   return (
     <PageView
-      name="Servers" about="Computers that run your agents. Their sessions go on when this app is closed there or here." testId="servers-page"
+      name="Servers" about={runsHere() ? `Computers that run your agents. Sessions on the other ones go on when ${computer.replace(/^T/, "t")} is off.` : "Computers that run your agents. Their sessions go on when this one is off."} testId="servers-page"
       action={<button type="button" className="primary with-icon" data-testid="server-add" onClick={add}><Icon name="plus" />Add server</button>}
     >
       {removed && servers.length === 1 && <p className="form-note warning" data-testid="servers-removed">Another computer removed this one from the group. Its own sessions and settings are still here.</p>}
@@ -179,7 +184,7 @@ function ServerRow({ server, sessions, look, now, remove }: { server: Server; se
   const { words: state, tone } = STATES[server.state];
   const away = isAway(server);
   const name = serverName(server);
-  const about = server.key === "" ? look?.about.system ?? "" : addressWords(server.machine?.addresses[0]);
+  const about = server.key === "" ? look?.about.system ?? "" : wayWords(server.machine?.addresses[0]);
   const newest = useOwnVersion();
   const load = server.state === "ready" ? (look && server.key !== "" && isOlder(look.about.version, newest) ? `ADE ${shown(look.about.version)} is older than this app` : look ? `CPU ${cpuWords(look.about)}, ${memoryWords(look.about)} memory` : "")
     : server.state === "reconnecting" ? "Connection lost, trying again"
@@ -209,9 +214,21 @@ const WANTS = { approval: "wants your approval", question: "has a question", val
 function WaitingRow({ session, server, now }: { session: Session; server: Server; now: number }) {
   const agent = useAgent(session.agent, session.id);
   const name = agent?.name ?? session.agent;
+  const { id, statusAt, waiting, link } = session;
+  const [row, setRow] = useState<Row>();
+  useEffect(() => {
+    setRow(undefined);
+    if (link || (waiting !== "approval" && waiting !== "question")) return;
+    let on = true;
+    // Without it, the line says less.
+    client.of(id).openRow(id).then((next) => on && setRow(next), () => {});
+    return () => {
+      on = false;
+    };
+  }, [id, statusAt, waiting, link !== undefined]);
   return (
     <SessionLine
-      testId="waiting" session={session} title={`${shown(name)} ${session.link ? "wants to use this server" : session.waiting ? WANTS[session.waiting] : "needs you"}`} about={`${shown(session.title)}, ${shown(session.project)} on ${serverName(server)}`}
+      testId="waiting" session={session} title={`${shown(name)} ${link ? "wants to use this server" : waiting ? (wantWords(row) ?? WANTS[waiting]) : "needs you"}`} about={`${shown(session.title)}, ${shown(session.project)} on ${serverName(server)}`}
       icon={<AgentIcon name={name} icon={agent?.icon} />} state={span(session.statusAt, now)} tone="needs_you" button="Review"
     />
   );
@@ -230,25 +247,43 @@ function SessionLine({ testId, session, title, about, icon, state, tone, button 
 
 // One server
 
-function OneServer({ server, copies, servers, sessions, remove, install }: { server: Server; /** The user asked for them, and how often. */ copies: number | undefined; servers: Server[]; sessions: Session[]; remove: () => void; install: (task: "update" | "remove") => void }) {
+type Visited = { server: Server; /** The user asked for them, and how often. */ copies: number | undefined; servers: Server[]; sessions: Session[]; remove: () => void; install: (task: "update" | "remove") => void };
+function OneServer({ server, copies, servers, sessions, remove, install }: Visited) {
   const now = useNow();
   const look = useLooks([server]).get(server.key);
+  const { processes, problem: unseen } = useProcesses(server);
+  const direct = isDirect(server, useTailnet([server]));
+  const { links, reload } = useLinks(servers);
+  const visits = links.filter(({ to }) => to === server.id);
+  const [tab, setTab] = useState<ServerTab>(copies === undefined ? "overview" : "settings");
+  useEffect(() => {
+    if (copies !== undefined) setTab("settings");
+  }, [copies]);
   const newest = useOwnVersion();
   const { needs_you, working, done } = groupSessions(sessions.filter(({ id }) => serverOf(id) === server.key));
+  const all = sessions.filter(({ id }) => serverOf(id) === server.key);
   const own = [...needs_you, ...working, ...done];
   const home = server.key === "";
   const ready = server.state === "ready";
   const away = isAway(server);
   const old = !home && look !== undefined && isOlder(look.about.version, newest);
-  const about = home ? "The server of this app" : addressWords(server.machine?.addresses[0]);
+  const about = home ? "The server of this app" : wayWords(server.machine?.addresses[0]);
   const problem = ready ? undefined
-    : server.state === "refused" ? `The app on ${serverName(server)} has not let this app in. Open Servers there, choose that computer, and turn on this one under "Apps that can use it".`
+    : server.state === "refused" ? `The app on ${serverName(server)} has not let this app in. Open Servers there, choose that computer, and turn on this one in its Settings, under "Apps that can use it".`
     : `${awayWords(server)}. ${seenWords(server.lastSeen, now)}. What is saved here can still be read.`;
   return (
     <PageView
       name={serverName(server)} about={about} testId="server-page"
-      action={<button type="button" className="primary with-icon" data-testid="server-new-session" disabled={!ready} onClick={() => newSessionOn(server.key)}><Icon name="plus" />New session here</button>}
+      action={(
+        <>
+          <button type="button" className="secondary with-icon" data-testid="server-terminal" disabled={!ready} onClick={() => openServerTerminal(server.key)}><Icon name="terminal" />Open terminal</button>
+          <button type="button" className="primary with-icon" data-testid="server-new-session" disabled={!ready} onClick={() => newSessionOn(server.key)}><Icon name="plus" />New session here</button>
+        </>
+      )}
     >
+      <div className="page-tabs" role="tablist" aria-label={serverName(server)} onKeyDown={(event) => moveAcross(event)}>
+        {TABS.map(([id, name]) => <button key={id} type="button" role="tab" data-testid="server-tab" data-tab={id} aria-selected={tab === id} tabIndex={tab === id ? undefined : -1} onClick={() => setTab(id)}>{name}</button>)}
+      </div>
       {problem && <p className={server.state === "connecting" ? "settings-note" : "form-note warning"} role="status" data-testid="server-away">{problem}</p>}
       {old && (
         <div className="server-box update-box" data-testid="server-old">
@@ -256,36 +291,55 @@ function OneServer({ server, copies, servers, sessions, remove, install }: { ser
           <button type="button" className="secondary" data-testid="server-update" onClick={() => install("update")}>Update</button>
         </div>
       )}
-      {!away && <dl className="server-facts">{facts(look?.about, look?.ms, now).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{shown(value)}</dd></div>)}</dl>}
-      <section>
-        <h2>Sessions</h2>
-        {own.length > 0 && <ul className="settings-rows">{own.slice(0, MOST_SESSIONS).map((session) => <OwnSession key={session.id} session={session} away={away} now={now} />)}</ul>}
-        {own.length === 0 ? <p className="settings-note">There are none.</p> : own.length > MOST_SESSIONS && <p className="settings-note">And {own.length - MOST_SESSIONS} more, in the list of sessions.</p>}
-      </section>
-      <section>
-        <h2>Agents on this server</h2>
-        <ServerAgents server={server} big testId="server-agent" none={<p className="settings-note">It has no agents yet. <button type="button" className="text-button" onClick={() => openMarket("agents", server.key)}>Get one from the Marketplace</button></p>} />
-      </section>
-      {server.machine && <Card key={JSON.stringify([server.machine.name, server.machine.addresses])} server={server} />}
-      <SeparateCopies key={`copies ${copies}`} server={server} asked={copies !== undefined} />
-      {(ready || server.state === "connecting") && <Apps server={server} />}
-      {servers.length > 1 && <Visitors server={server} servers={servers} />}
-      {!home && (
+      <Wants server={server} servers={servers} links={visits} reload={reload} />
+      {tab === "projects" && <Projects server={server} sessions={all} />}
+      {tab === "apps" && <ConnectedApps server={server} />}
+      {tab === "ports" && <Ports server={server} processes={processes} problem={unseen} sessions={all} />}
+      {tab === "overview" && <>
+        {!away && <dl className="server-facts">{facts(look?.about, look?.ms, now, direct).map(([name, value]) => <div key={name}><dt>{name}</dt><dd>{shown(value)}</dd></div>)}</dl>}
         <section>
-          <h2>Remove</h2>
-          <div className="server-box">
-            <p>{serverName(server)} leaves the group of your computers, and its sessions go away here.</p>
-            <button type="button" className="secondary error" data-testid="server-remove" onClick={remove}>Remove</button>
-          </div>
-          <div className="server-box">
-            <p>ADE's server and its data are deleted there, over SSH.</p>
-            <button type="button" className="secondary error" data-testid="server-uninstall" onClick={() => install("remove")}>Uninstall</button>
-          </div>
+          <h2>Sessions</h2>
+          {own.length > 0 && <ul className="settings-rows">{own.slice(0, MOST_SESSIONS).map((session) => <OwnSession key={session.id} session={session} used={away ? undefined : processes?.sessions[session.id]} away={away} now={now} />)}</ul>}
+          {own.length === 0 ? <p className="settings-note">There are none.</p> : own.length > MOST_SESSIONS && <p className="settings-note">And {own.length - MOST_SESSIONS} more, in the list of sessions.</p>}
         </section>
-      )}
-      {home && <Leave />}
+        <section>
+          <h2>Agents on this server</h2>
+          <ServerAgents server={server} big testId="server-agent" none={<p className="settings-note">It has no agents yet. <button type="button" className="text-button" onClick={() => openMarket("agents", server.key)}>Get one from the Marketplace</button></p>} />
+        </section>
+      </>}
+      {tab === "settings" && <>
+        {server.machine && <Card key={JSON.stringify([server.machine.name, server.machine.addresses])} server={server} />}
+        <SeparateCopies key={`copies ${copies}`} server={server} asked={copies !== undefined} />
+        {(ready || server.state === "connecting") && <Apps server={server} />}
+        {servers.length > 1 && <Visitors server={server} servers={servers} links={visits} />}
+        {!home && (
+          <section>
+            <h2>Remove</h2>
+            <div className="server-box">
+              <p>{serverName(server)} leaves the group of your computers, and its sessions go away here.</p>
+              <button type="button" className="secondary error" data-testid="server-remove" onClick={remove}>Remove</button>
+            </div>
+            <div className="server-box">
+              <p>ADE's server and its data are deleted there, over SSH.</p>
+              <button type="button" className="secondary error" data-testid="server-uninstall" onClick={() => install("remove")}>Uninstall</button>
+            </div>
+          </section>
+        )}
+        {home && <Leave />}
+      </>}
     </PageView>
   );
+}
+
+/** The arrow keys go through the tabs, and open them. */
+function moveAcross(event: KeyboardEvent<HTMLElement>): void {
+  const step = { ArrowRight: 1, ArrowLeft: -1 }[event.key];
+  const tabs = [...event.currentTarget.querySelectorAll<HTMLElement>("button")];
+  const next = step === undefined ? undefined : tabs[tabs.indexOf(document.activeElement as HTMLElement) + step];
+  if (!next) return;
+  event.preventDefault();
+  next.focus();
+  next.click();
 }
 
 /** Git looks at each of them, so the server is asked only when the user wants to see them. */
@@ -345,7 +399,7 @@ function ThisClient({ self }: { self: Server }) {
   );
 }
 
-function OwnSession({ session, away, now }: { session: Session; away: boolean; now: number }) {
+function OwnSession({ session, used, away, now }: { session: Session; /** The memory of its agent, while that runs. */ used: number | undefined; away: boolean; now: number }) {
   const agent = useAgent(session.agent, session.id);
   const name = agent?.name ?? session.agent;
   const waits = session.status === "needs_you";
@@ -353,7 +407,7 @@ function OwnSession({ session, away, now }: { session: Session; away: boolean; n
   const state = session.status === "done" ? "Done" : since[0]!.toUpperCase() + since.slice(1);
   return (
     <SessionLine
-      testId="server-session" session={session} title={shown(session.title)} about={`${shown(name)} in ${shown(session.project)}`} icon={<AgentIcon name={name} icon={agent?.icon} />}
+      testId="server-session" session={session} title={shown(session.title)} about={`${shown(name)} in ${shown(session.project)}${used === undefined ? "" : `, ${usedWords(used)}`}`} icon={<AgentIcon name={name} icon={agent?.icon} />}
       state={state} tone={away || session.status === "done" ? "info" : waits ? "needs_you" : "running"} button={waits && !away ? "Review" : "Open"}
     />
   );

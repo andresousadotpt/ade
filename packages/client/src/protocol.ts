@@ -143,6 +143,8 @@ export type CommandPlace = {
   again?: boolean;
   /** It is a task for another agent, and the command is its text. */
   helper?: Helper;
+  /** It is a check, such as the tests. `passes`: the exit code 0 says that all passed. `fails`: another one says that one failed. */
+  check?: { kinds: Check["kinds"]; passes: boolean; fails: boolean };
 };
 /** An agent that works for the one of this session. `agent` is its id on its server. `session` is on this server; on another one it is in `server`. */
 export type Helper = {
@@ -852,10 +854,19 @@ export type Push = {
   /** Why ADE can't push. */
   problem: string | null;
 };
+/** What the agents use of a server, and where its programs listen. Only programs of the user of that server count. */
+export type Processes = {
+  /** The memory of each agent that runs, in bytes, by the id of its session. */
+  sessions: Record<string, number>;
+  ports: { port: number; /** Not only for programs on that computer. */ open: boolean; program: string; /** Whose agent started the program. */ session: string | null; /** It is ADE itself. */ own: boolean }[];
+  /** There were more. */
+  more: boolean;
+};
 /** The computers of the user's Tailscale network, as `docs/install.md` says. */
 export type Tailnet = {
   state: "missing" | "signed-out" | "stopped" | "ready" | "unknown";
-  machines: { name: string; /** Its full name there. */ address: string; system: string; online: boolean }[];
+  /** `ssh`: it lets people in with Tailscale SSH. `direct`: whether the way there has no relay, or null when nothing went there lately. Both are missing on older servers. */
+  machines: { name: string; /** Its full name there. */ address: string; system: string; online: boolean; ssh?: boolean; direct?: boolean | null }[];
 };
 /** What is on a computer that ssh reached. */
 export type LookedAt = {

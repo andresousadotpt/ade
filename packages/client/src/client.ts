@@ -1,10 +1,10 @@
 import type { Cache } from "./cache.ts";
-import { knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readAsked, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
+import { readProcesses, readTailnet, knownProblems, readComputer, readSpace, readUsage, readYear, readNext, readRunsOf, readSchedules, readAbout, readAboutSetup, readFoundSetup, readSetupChoices, readSetups, readAgents, readBackup, readCodeAbout, readCodeAccount, readCodeAccounts, readCodeChecks, readCodeComment, readCodeComments, readCodeDetail, readCodeItem, readCodeItems, readCodeProgram, readCodeProject, readCodeProjects, readMore, readPushable, readBackupFiles, readCommands, readFolder, readOptions, readGroup, readLinks, readPage, readProjects, readPush, readRestored, readRuns, readSaved, readSession, readSessions, readShared, readBrought, readFoundApps, readAsked, readMade, readMarketAgents, readMarketApps, readStarted, readToolApps, readTurns, readVariables } from "./check.ts";
 import { Commands } from "./commands.ts";
 import { Connection, type SocketLike } from "./connection.ts";
 import { FrameLoop, tell, type FrameHost } from "./frame.ts";
 import { Options } from "./options.ts";
-import type { CopiesSpace, Problem, Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, AskedTool, ToolPlace, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
+import type { Processes, CopiesSpace, Problem, Access, Usage, Year, Run, Schedule, Schedules, Times, AllowedCommand, Links, CodeAbout, CodeAccount, CodeChecks, CodeComment, CodeDetail, CodeHostKind, CodeItem, CodeList, CodeProgram, CodeProject, CodeRef, CodeWanted, NewChange, NewComment, NewGuarded, NewChosen, AboutSetup, FoundSetup, SavedSetup, Setup, SetupChoices, Outside, Push, SeenPush, About, AdeEvent, Agent, BackupFiles, BackupState, Changes, ClientMessage, CommandAnswer, Computer, Content, DiffFile, Endpoint, FileContent, Finds, Folder, FolderInfo, FoundFiles, FoundSecrets, Image, ImageComment, Install, Invitation, NewSession, NewVariable, PhoneCode, Phones, PlacedImage, PlanEntry, ProjectFolder, PushState, Restored, Row, RunAnswer, SealedBox, SecretAnswer, ServerMessage, Session, Shared, Signed, Tailnet, TerminalRuns, AskedTool, ToolPlace, BroughtBack, MadeAccount, MarketAgents, MarketApps, NewTool, StartedSignIn, ToolApps, ToolRule, ToolSignIn, Variable, Variables, Waiting, When } from "./protocol.ts";
 import { PAGE_SIZE, SessionState, TAIL_ROWS, type CardRow, type Runs, type Snapshot } from "./session-state.ts";
 import { SignIns } from "./sign-ins.ts";
 import { Ledger } from "./stats.ts";
@@ -999,7 +999,7 @@ export class AdeClient {
     return readFolder(await this.#look(`/folder?path=${encodeURIComponent(path)}`, signal));
   }
 
-  /** The projects with a session there, the last used first. Only a phone asks, because it can't look for folders. */
+  /** The projects with a session there, the last used first. A phone asks, because it can't look for folders. */
   projects = async (): Promise<ProjectFolder[]> => readProjects((await this.#look<{ projects: unknown }>("/projects")).projects);
 
   // Notifications. Only a phone may ask.
@@ -1094,6 +1094,12 @@ export class AdeClient {
   /** Runs when that list may have changed, also after a new connection. */
   onRuns = (listener: Listener) => subscribeTo(this.#runListeners, listener);
 
+  /** The approval or the question at the end of a session that waits for the user. Undefined when it isn't among the last rows. */
+  async openRow(sessionId: string): Promise<Extract<Row, { type: "ask" | "question" }> | undefined> {
+    const { rows } = readPage(await this.#json(`/sessions/${encodeURIComponent(sessionId)}/rows?limit=${TAIL_ROWS}`));
+    return rows.findLast((row) => row.type === "ask" || row.type === "question" ? row.state === "open" : false) as Extract<Row, { type: "ask" | "question" }> | undefined;
+  }
+
   /** What is different in the folder of a session since it started. */
   changes = (sessionId: string): Promise<Changes> => this.#json(`/sessions/${encodeURIComponent(sessionId)}/changes`);
 
@@ -1133,7 +1139,7 @@ export class AdeClient {
 
   // A server on another computer, over the user's own ssh. Only the server of this app does this, and only for it.
 
-  tailnet = (): Promise<Tailnet> => this.#look("/tailnet");
+  tailnet = async (): Promise<Tailnet> => readTailnet(await this.#look("/tailnet"));
   /** Connects, and looks at it. `machine` is a server of the group that should be there. */
   lookAt = (host: string, machine?: string): Promise<Install> => this.#post("/installs", { host, machine });
   install = (id: string): Promise<Install> => this.#look(`/installs/${encodeURIComponent(id)}`);
@@ -1258,6 +1264,14 @@ export class AdeClient {
   restoreBackup = async (parts: { settings: { item: string; content: string }[]; variables: NewVariable[] }): Promise<Restored> => readRestored(await this.#post("/backup/restore", parts));
 
   about = async (): Promise<About> => readAbout(await this.#look("/about"));
+  /** What the agents use, and where programs listen. An older server doesn't know it. */
+  processes = async (): Promise<Processes> => {
+    const { sessions, ports, more } = readProcesses(await this.#look("/processes"));
+    return {
+      sessions: Object.fromEntries(Object.entries(sessions).map(([id, bytes]) => [this.#in(id), bytes])),
+      ports: ports.map((port) => ({ ...port, session: port.session === null ? null : this.#in(port.session) })), more,
+    };
+  };
 
   /** Throws an error whose message can be shown. */
   async #post<T>(path: string, content?: object, signal?: AbortSignal): Promise<T> {

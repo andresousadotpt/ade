@@ -37,6 +37,7 @@ use crate::load::Load;
 use crate::model::{Begun, Environment, Image, ProposalState};
 use crate::options::Chosen;
 use crate::outside::{CodeRef, Outside};
+use crate::processes;
 use crate::search::{self, Finds};
 use crate::secret::Secret;
 use crate::shared;
@@ -113,6 +114,7 @@ fn routes() -> Router<Arc<App>> {
         .route("/phones/code", post(phone_code))
         .route("/phones/{id}/remove", post(remove_phone))
         .route("/about", get(about))
+        .route("/processes", get(processes))
         .merge(shared::app::routes())
         .merge(crate::links::app::routes())
         .merge(connected::routes())
@@ -328,6 +330,11 @@ async fn far_web_socket(
 async fn about(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
     let about = tokio::task::spawn_blocking(move || app.meter.read(&app.data));
     Ok(Json(json!(about.await.map_err(|error| anyhow!(error))??)))
+}
+
+async fn processes(State(app): State<Arc<App>>) -> Result<Json<Value>, Failure> {
+    let read = tokio::task::spawn_blocking(move || processes::read(&app.agents.running));
+    Ok(Json(json!(read.await.map_err(|error| anyhow!(error))??)))
 }
 
 pub async fn sessions(State(app): State<Arc<App>>) -> Json<Value> {

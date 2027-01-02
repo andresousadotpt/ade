@@ -81,13 +81,14 @@ export type Screen = {
   adding: AddStep | undefined;
   /** The file that is open in the files of each session. */
   files: Record<string, OpenFile>;
-  /** Of all sessions. Those of other sessions are hidden and keep running. */
+  /** Of all sessions and servers. Those that are not in front are hidden and keep running. */
   terminals: Shell[];
-  /** The terminal in front, by session. */
+  /** The terminal in front, by what it belongs to. */
   front: Record<string, number>;
 };
 export type AddStep = "choose" | "install" | "join";
 export type OpenFile = { path: string; /** Where to start reading. */ line: number | undefined };
+/** `sessionId` is the session that it belongs to, or a server as `ownerOf()` says it. */
 export type Shell = { id: number; sessionId: string; flood: boolean };
 /** For each session, and for the connection. */
 const MAX_TERMINALS = { session: 4, all: 16 };
@@ -217,11 +218,12 @@ async function saveSetup(sessionId: string): Promise<void> {
   await openFormOf(session, server);
   newSessionForm();
 }
-export function newSessionOn(server: string): void {
+export function newSessionOn(server: string, folder?: string): void {
   if (newSession.server !== server) {
     changeServer(server);
     uploadAgain();
   }
+  if (folder !== undefined) newSession.folder = folder;
   newSessionForm();
 }
 let example = "";
@@ -324,12 +326,12 @@ export const openFlood = (): void => withPanels(() => {
   showTool("terminal");
   addTerminal(true);
 });
-export const isFull = ({ terminals, sessionId }: Screen): boolean =>
+export const isFull = ({ terminals }: Screen, sessionId: string | undefined): boolean =>
   terminals.length >= MAX_TERMINALS.all || terminals.filter((t) => t.sessionId === sessionId).length >= MAX_TERMINALS.session;
 
-export function addTerminal(flood: boolean): void {
-  const { sessionId, terminals, front } = nextScreen;
-  if (sessionId === undefined || isFull(nextScreen)) return;
+export function addTerminal(flood: boolean, sessionId = nextScreen.sessionId): void {
+  const { terminals, front } = nextScreen;
+  if (sessionId === undefined || isFull(nextScreen, sessionId)) return;
   const id = client.of(sessionId).terminals.nextId();
   change({ terminals: [...terminals, { id, sessionId, flood }], front: { ...front, [sessionId]: id } });
 }
@@ -340,9 +342,20 @@ export function closeTerminal({ id, sessionId }: Shell): void {
   const { [sessionId]: front, ...others } = nextScreen.front;
   if (left.length === 0) {
     change({ terminals, front: others });
-    showTool(undefined);
+    // The one of a server is beside its page for as long as there is one.
+    if (sessionId === nextScreen.sessionId) showTool(undefined);
   } else change({ terminals, front: front === id ? { ...others, [sessionId]: left.at(-1)!.id } : nextScreen.front });
 }
+
+/** What the terminals of a server itself belong to. `serverOf()` reads it like the id of a session, and no session has it. */
+export const ownerOf = (server: string): string => (server === "" ? "" : `${server}~`);
+/** A shell in the home folder there. It is beside the page of the server, and goes on when that page closes. */
+export const openServerTerminal = (server: string): void => withPanels(() => {
+  const owner = ownerOf(server);
+  const id = nextScreen.front[owner];
+  if (id === undefined) addTerminal(false, owner);
+  else requestAnimationFrame(() => document.querySelector<HTMLElement>(`[data-testid="terminal-${id}"] textarea`)?.focus());
+});
 
 /** The name of an agent on one server, or on any when that one doesn't know it. */
 export function agentName(id: string, server = ""): string {

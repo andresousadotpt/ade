@@ -59,6 +59,8 @@
 
 /* Environment, from the mockups 32 and 33. */
 .settings-page header { display: flex; align-items: center; justify-content: space-between; gap: 16px; }
+.settings-page header > div { flex: 1; min-width: 0; }
+.settings-page header > button { flex: none; }
 .with-icon:is(button) { display: flex; flex: none; align-items: center; gap: 8px; }
 .setting .icon-button { margin-left: -4px; }
 .filters { display: flex; align-items: start; justify-content: space-between; gap: 16px; margin-bottom: 20px; }

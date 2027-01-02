@@ -38,6 +38,10 @@ pub struct Machine {
     pub address: String,
     pub system: String,
     pub online: bool,
+    /// It lets people in with Tailscale SSH, so without keys.
+    pub ssh: bool,
+    /// Whether the way there is direct, or goes through a relay. Nothing when nothing went there lately.
+    pub direct: Option<bool>,
 }
 
 #[derive(Deserialize)]
@@ -57,6 +61,13 @@ struct Peer {
     #[serde(rename = "OS")]
     os: String,
     online: bool,
+    active: bool,
+    #[serde(rename = "CurAddr")]
+    direct_address: String,
+    relay: String,
+    peer_relay: String,
+    #[serde(rename = "sshHostKeys")]
+    ssh_keys: Option<Vec<String>>,
 }
 
 pub async fn look() -> Tailnet {
@@ -123,6 +134,14 @@ fn machine(peer: Peer) -> Option<Machine> {
         address: address.to_owned(),
         system: system.to_owned(),
         online: peer.online,
+        ssh: peer.ssh_keys.is_some_and(|keys| !keys.is_empty()),
+        direct: if !peer.direct_address.is_empty() {
+            Some(true)
+        } else if peer.active && !(peer.relay.is_empty() && peer.peer_relay.is_empty()) {
+            Some(false)
+        } else {
+            None
+        },
     })
 }
 
@@ -166,5 +185,39 @@ mod tests {
         assert_eq!(names, ["hetzner-1", "mac-mini", "old-laptop"]);
         assert_eq!(found.machines[0].address, "hetzner-1.example.ts.net");
         assert!(!found.machines[2].online);
+        assert_eq!(
+            (found.machines[0].ssh, found.machines[0].direct),
+            (false, None)
+        );
+    }
+
+    #[test]
+    fn the_way_to_a_computer_should_be_known() {
+        let way = |more: serde_json::Value| {
+            let mut peer =
+                json!({ "DNSName": "hetzner-1.example.ts.net.", "OS": "linux", "Online": true });
+            let more = more.as_object().unwrap().clone();
+            peer.as_object_mut().unwrap().extend(more);
+            let found = said(&json!({ "BackendState": "Running", "Peer": { "a": peer } }));
+            (found.machines[0].ssh, found.machines[0].direct)
+        };
+        assert_eq!(
+            way(json!({ "CurAddr": "203.0.113.24:41641", "Relay": "fra", "Active": true })),
+            (false, Some(true))
+        );
+        assert_eq!(
+            way(json!({ "CurAddr": "", "Relay": "fra", "Active": true })),
+            (false, Some(false))
+        );
+        // Before the first packet, nobody knows it.
+        assert_eq!(
+            way(json!({ "CurAddr": "", "Relay": "fra", "Active": false })),
+            (false, None)
+        );
+        assert_eq!(
+            way(json!({ "sshHostKeys": ["ssh-ed25519 AAAA"] })),
+            (true, None)
+        );
+        assert_eq!(way(json!({ "sshHostKeys": null })), (false, None));
     }
 }

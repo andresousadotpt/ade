@@ -93,6 +93,7 @@ span.agent.agent-mark { color: inherit; background: currentColor; border-radius:
 .row.text table { border-collapse: collapse; }
 .row.text th, .row.text td { padding: 3px 10px; border: 1px solid var(--border); text-align: left; }
 .row.text .link { text-decoration: underline; text-decoration-color: var(--dim); }
+.row.text button.link { max-width: 100%; overflow-wrap: anywhere; color: var(--info); text-decoration-color: currentColor; cursor: pointer; }
 .row.text code { font: 12.5px/20px var(--mono); }
 .row.text :not(pre) > code { padding: 1px 4px; border-radius: 4px; background: var(--control); }
 .row.text pre, .output { margin: 5px 0; padding: 10px 12px; border-radius: 8px; background: var(--background); white-space: pre-wrap; }

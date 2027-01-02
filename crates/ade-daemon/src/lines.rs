@@ -44,6 +44,11 @@ impl Line {
         self.right.send_replace(right);
     }
 
+    /// What ends the rights of its last known sender.
+    pub fn right(&self) -> CancellationToken {
+        self.right.borrow().clone()
+    }
+
     /// Someone else needs its place. A WebSocket has to look at this by itself.
     pub async fn ended(&self) {
         self.end.cancelled().await;

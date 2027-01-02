@@ -2,8 +2,6 @@
 
 The right rail has six tools for the session that is open. Mockup 12, and 05, 11 and 31 for the dots. **Changes** and **Files** are in [sessions.md](sessions.md) and [chat.md](chat.md). Here are the others. **Computer** comes with the desktops of agents.
 
-Not built yet: **Browser**.
-
 | Tool | Key | Content |
 | --- | --- | --- |
 | Changes | `Option+D` | What the agent changed |
@@ -57,17 +55,32 @@ More questions go the same way. `409` with words for the user when the agent can
 
 A page that runs on the server of the session, such as `http://localhost:3000`.
 
-- The address takes `localhost`, names that end with `.localhost`, `127.0.0.1` and `[::1]`, with `http` or `https`. `3000` and `localhost:3000/orders` are enough. A link that leads anywhere else doesn't open here. The tool shows the address and **Open in your browser**, for `https`.
-- Without a page, the tool lists the ports that programs of this session listen on, and then others of the same user on that server.
-- A click on such a link in the chat opens it here.
-- Each session remembers its page until the app ends. The page itself is thrown away when the tool closes.
+- The address takes `localhost`, names that end with `.localhost`, `127.*` and `[::1]`, with `http` or `https`. `3000` and `localhost:3000/orders` are enough. `0.0.0.0` becomes `localhost`.
+- Anything else doesn't open here: the tool shows the address and, for `https`, **Open in your browser**. This is the same for what you type, for a link in the page, for a new window and for a redirect. A page can ask for this at any moment, so a click counts only when the message stood there for half a second.
+- Without a page, the tool lists the ports that programs of this session listen on, and then others of the same user on that server. ADE itself is not there.
+- A click on such a link in the chat opens it here. Other links in the chat can't be clicked.
+- Each session remembers its page until the app ends. The page itself is thrown away when the tool closes, and loads again when it opens.
 - **↗** opens the page in your own browser. It is only there for sessions on this computer, because your browser can't reach the others.
+- A certificate that nobody signed is fine for these names, because they lead to the server itself.
 
 ### How a page on another server gets here
 
-The page is in a part of Chromium of its own, with its own storage. For another server, all its requests go to a small proxy in the app, on `127.0.0.1` with a random password. The proxy sends what is for this computer's own names (`localhost`, `*.localhost`, `127.*`, `[::1]`) to the server of the session, and the rest to the web, from this computer. So `localhost` in the page is that server, and never this computer. A page of another server can't reach programs on this one.
+The page is in a part of Chromium of its own, with its own storage. For another server, all its requests go to a small proxy in the app, on `127.0.0.1` with a random password. The proxy sends what is for a computer's own names (`localhost`, `*.localhost`, `127.*`, `[::1]`, `0.0.0.0`) to the server of the session, and the rest to the web, from this computer. So `localhost` in the page is that server, and never this computer.
 
-On the server it is `GET /port/:port` with `Upgrade: ade-port`. After `101`, every byte goes to that port on `127.0.0.1`, or on `[::1]` when nobody answers there. It needs the token of the app or a pass, as every request. It is not there for phones or for `/far`, and not on a computer that runs no agents. The ports of ADE itself are refused, and there can be at most 64 at a time.
+A page of another server can't reach programs on this one. The proxy looks up each name of the web itself, and refuses what leads to this computer, also by its address in the network.
+
+On the server it is `GET /port/:port` with `Upgrade: ade-port`. After `101`, every byte goes to that port on `127.0.0.1`, or on `[::1]` when nobody answers there.
+
+| Status | When |
+| --- | --- |
+| `401` | Without the token of the app, or a pass |
+| `403` | The port is a door of ADE itself |
+| `404` | For phones and for `/far`, which don't have it. An older server doesn't either |
+| `409` | This computer runs no agents |
+| `426` | Without `Upgrade: ade-port` |
+| `502` | Nothing answers there within 5 seconds |
+
+There are at most 64 at a time. One more ends the one that was quiet for the longest time. All of an app end when the user takes back that it may use the server.
 
 This gives an app no new right: with a terminal, it can reach the same ports.
 
@@ -75,15 +88,16 @@ This gives an app no new right: with a terminal, it can reach the same ports.
 
 What is in the page comes from others.
 
-- It has its own process, a sandbox, no Node, no preload script, and no way to talk to ADE. The app makes it only for an address and a part of storage that the app itself gave out a moment before.
+- It has its own process, a sandbox, no Node, no preload script, and no way to talk to ADE. The app makes it only for an address of the server and with a part of storage that the app itself gave out, whatever the page of ADE asks for.
 - Its storage is in memory and belongs to one session. It ends with the app. Your sign-ins in other browsers are not there.
-- No camera, microphone, place, notifications, clipboard, USB or other rights. No downloads, no new windows and no dialogs that block. It can't go to `file:`, `app:` or other addresses, also not through a redirect.
-- Its title and its address are plain text. The address always shows where the page is, and the page can't change it to something else.
-- Keys belong to the page while it has the cursor, also those of ADE.
+- No camera, microphone, screen, place, notifications, clipboard, USB, full screen or other rights. No downloads, no new windows and no dialogs that block. It can't go to `file:`, `app:` or other addresses, also not through a redirect. It can't keep you from leaving.
+- Its address is plain text. The field always shows where the page is, and the page can't change it to something else.
+- It can't take the cursor from ADE. Once you click into it, keys belong to it, also those of ADE.
 
 ## What this doesn't protect against
 
-- A page can send what it has to the web, as in any browser.
+- A page can send what it has to the web, and ask other computers in your network, as in any browser.
+- A page can look like ADE inside of its own frame.
 - A page on this computer can send requests to other programs on this computer, as in any browser. ADE's own server answers only with its token.
 - The side chat reads the same files as the agent. What it read goes to the same company.
 - ADE can't stop an agent that doesn't ask. Its own settings say what those are.
@@ -92,5 +106,5 @@ What is in the page comes from others.
 
 1. The server: a tunnel needs a token, is refused for ADE's own ports and on the other doors, and carries bytes in both directions, also when one side ends first.
 2. The side chat: everything is refused, it has no tools, it hears only what is new, and it stops, settles and goes with its session.
-3. The app: a page is shown, a link to the web stays out, `localhost` of another server is that server, and nothing of `window.ade` is in the page. The dots, the names, the list and **+**.
+3. The app: a page is shown, everything that leads to the web stays out, `localhost` of another server is that server, a page there can't reach this computer, and nothing of `window.ade` or Node is in the page. It gets no rights, no window and not the cursor. The dots, the names, the list and **+**.
 4. A second agent looks for ways out of the page and around the side chat.

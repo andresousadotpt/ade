@@ -27,6 +27,18 @@ electron.contextBridge.exposeInMainWorld("ade", {
   openTailscale: (): Promise<boolean> => electron.ipcRenderer.invoke("ade:open-tailscale"),
   /** Opens an https page in the user's browser. False when the address is not allowed, or did not open. */
   openLink: (address: string): Promise<boolean> => electron.ipcRenderer.invoke("ade:open-link", address),
+  /** The part of storage for the page beside this session. Without it, no page can be made. */
+  pagePart: (sessionId: string): Promise<string> => electron.ipcRenderer.invoke("ade:page-part", String(sessionId)),
+  /** Opens a page of this computer in the user's browser. */
+  openPage: (address: string): Promise<boolean> => electron.ipcRenderer.invoke("ade:open-page", address),
+  /** Runs when a page beside the chat wants to go to an address that doesn't open there. Gives a way to stop listening. */
+  onPageLeaves(listener: (part: string, address: string) => void): () => void {
+    const heard = (_event: unknown, part: unknown, address: unknown) => {
+      if (typeof part === "string" && typeof address === "string") listener(part, address);
+    };
+    electron.ipcRenderer.on("ade:page-leaves", heard);
+    return () => void electron.ipcRenderer.off("ade:page-leaves", heard);
+  },
   /** Everything gets larger or smaller together, so sizes in pixels stay right. */
   setTextSize(size: unknown): void {
     const factor = TEXT_SIZES.get(size);

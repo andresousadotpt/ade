@@ -45,6 +45,7 @@ mod outside;
 mod phone_files;
 mod phone_http;
 mod phones;
+mod ports;
 mod problems;
 mod process;
 mod processes;
@@ -105,6 +106,7 @@ use crate::market::Market;
 use crate::mcp::Tools;
 use crate::phone_http::Door;
 use crate::phones::Phones;
+use crate::ports::Ports;
 use crate::problems::Problems;
 use crate::push::Push;
 use crate::schedules::Schedules;
@@ -279,6 +281,7 @@ pub struct App {
     meter: Meter,
     problems: Problems,
     copies_space: copies::Counted,
+    ports: Ports,
     /// None without a port for phones.
     phone_door: Option<Door>,
     token: String,
@@ -523,6 +526,16 @@ async fn serve(mut args: ServeArgs) -> Result<()> {
         meter: Meter::default(),
         problems: Problems::new(&args.data, &agents.worktrees, args.disk_test),
         copies_space: copies::Counted::default(),
+        ports: Ports::new(
+            [
+                Some(port),
+                machine_port,
+                phone_door.as_ref().map(|door| door.port),
+            ]
+            .into_iter()
+            .flatten()
+            .collect(),
+        ),
         phone_door,
         data: args.data,
         store,

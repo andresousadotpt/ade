@@ -118,6 +118,7 @@ fn routes() -> Router<Arc<App>> {
         .route("/phones/{id}/remove", post(remove_phone))
         .route("/about", get(about))
         .route("/processes", get(processes))
+        .route("/port/{port}", get(crate::ports::open))
         .merge(shared::app::routes())
         .merge(crate::links::app::routes())
         .merge(connected::routes())

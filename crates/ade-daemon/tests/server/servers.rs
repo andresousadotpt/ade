@@ -9,7 +9,7 @@ use crate::support::{Answer, Server, Socket, TOKEN, raw};
 const ORIGIN: &str = "app://ade";
 
 /// Two that share their settings. The app of the first one may use the second one.
-async fn two() -> [Machine; 2] {
+pub async fn two() -> [Machine; 2] {
     let all = ["This Mac", "hetzner-1"].map(Machine::new);
     let body = json!({ "invitation": all[0].invite(), "name": "hetzner-1", "control": true });
     all[1].server().post("/shared/join", &body);
@@ -22,13 +22,13 @@ fn ask(from: &Machine, to: &str) -> Answer {
     from.server().try_post(&path, &json!({}))
 }
 
-fn pass(from: &Machine, to: &Machine) -> String {
+pub fn pass(from: &Machine, to: &Machine) -> String {
     let answer = ask(from, &to.id());
     assert_eq!(answer.status, 200, "{}", answer.body);
     answer.json()["pass"].as_str().unwrap().to_owned()
 }
 
-fn allow(on: &Machine, machine: &str, allowed: bool) {
+pub fn allow(on: &Machine, machine: &str, allowed: bool) {
     let body = json!({ "machine": machine, "allowed": allowed });
     on.server().post("/shared/control", &body);
 }

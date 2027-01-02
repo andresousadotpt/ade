@@ -1,6 +1,7 @@
 import { marked, type Token, type Tokens } from "marked";
 import { memo, useRef, type ReactNode } from "react";
 import { BlockStream, chunks, codeText, type Block } from "./blocks.ts";
+import { pageLinks, pageOf } from "./page-address.ts";
 
 /** An unfinished block longer than this is shown as plain text until it ends. */
 const LONGEST_LIVE_BLOCK = 16_000;
@@ -94,9 +95,12 @@ function inline(tokens: Token[] | undefined): ReactNode[] {
         return <code key={key}>{t.text}</code>;
       case "br":
         return <br key={key} />;
-      case "link":
+      case "link": {
+        const page = pageOf(t.href);
+        if (page !== undefined) return <button key={key} type="button" className="link" data-testid="page-link" title={page} onClick={() => pageLinks.open!(page)}>{inline(t.tokens)}</button>;
         // Navigation is blocked, so this shows the address instead of pretending to be a link.
         return <span key={key} className="link" title={t.href}>{inline(t.tokens)}</span>;
+      }
       case "image":
         return <span key={key} className="link" title={t.href}>{t.text || t.href}</span>;
       default:

@@ -65,6 +65,7 @@ app  ========= HTTP and WebSocket with the pass ========================>  the d
 | `POST /shared/control` | `{machine, allowed}`. Whether the app of that machine may use this server |
 | `GET /about` | What this computer is, and how busy. See below |
 | `GET /processes` | What the agents use, and the ports where programs listen. See below |
+| `GET /port/:port` | A way to one of those ports, for the browser beside the chat. See [beside-the-chat.md](beside-the-chat.md) |
 
 `GET /shared` gets `control: boolean` for each machine. `POST /shared/join` gets `control: boolean`, for the machine that made the invitation.
 

@@ -16,6 +16,12 @@ export type Shell = {
   /** The name of the folder of a file, or nothing. */
   folderOf: (file: File) => string;
   openLink: (address: string) => Promise<boolean>;
+  /** The part of storage that the page beside this session is made with. */
+  pagePart: (sessionId: string) => Promise<string>;
+  /** Opens a page of this computer in the user's browser. */
+  openPage: (address: string) => Promise<boolean>;
+  /** Runs when a page beside the chat wants to go to an address that doesn't open there. Gives a way to stop. */
+  onPageLeaves: (listener: (part: string, address: string) => void) => () => void;
   /** Opens the app of Tailscale. Only on a Mac. */
   openTailscale: () => Promise<boolean>;
   setTextSize: (size: "small" | "normal" | "large") => void;

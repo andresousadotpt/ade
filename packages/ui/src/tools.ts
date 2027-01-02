@@ -2,7 +2,7 @@
 
 import { keptSetting } from "./kept-setting.ts";
 
-export type Tool = "changes" | "terminal" | "files" | "agents" | "side";
+export type Tool = "changes" | "terminal" | "files" | "agents" | "side" | "browser";
 /** These start nothing, so they can open by themselves after a restart. */
 const KEPT: readonly unknown[] = ["changes", "files", "agents"] satisfies Tool[];
 

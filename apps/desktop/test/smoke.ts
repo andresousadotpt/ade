@@ -12,7 +12,7 @@ type Stats = {
 };
 declare global {
   interface Window {
-    ade: { connection: () => Promise<{ url: string; token: string }>; openLink: (address: string) => Promise<boolean> };
+    ade: { connection: () => Promise<{ url: string; token: string }>; openLink: (address: string) => Promise<boolean>; pagePart: (sessionId: string) => Promise<string> };
     __adeBench: { stats: () => Stats; resetStats: () => void; scrollToIndex: (index: number) => void };
     seen: any;
   }
@@ -349,7 +349,7 @@ try {
     return { stayed: location.href === before, popup: popup === null, remote, node: typeof (window as any).require, keys: Object.keys(window.ade) };
   });
   check("no navigation, windows, remote requests or Node", safe.stayed && safe.popup && safe.remote === "blocked" && safe.node === "undefined", safe);
-  check("the page gets exactly these from the shell", safe.keys.sort().join() === "bench,connection,folderOf,leaveServer,notify,onOpenSession,openLink,openTailscale,pickFolder,server,setRole,setStep,setTextSize,setup,version", safe.keys);
+  check("the page gets exactly these from the shell", safe.keys.sort().join() === "bench,connection,folderOf,leaveServer,notify,onOpenSession,onPageLeaves,openLink,openPage,openTailscale,pagePart,pickFolder,server,setRole,setStep,setTextSize,setup,version", safe.keys);
 
   // Start again from the cache
   await sleep(2_200);

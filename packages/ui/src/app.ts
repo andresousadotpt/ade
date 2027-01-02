@@ -8,6 +8,8 @@ import type { App } from "./apps.ts";
 import type { Item, View } from "./issue-lists.ts";
 import { commandFor } from "./keys.ts";
 import { measureText, setMetrics } from "./metrics.ts";
+import { pageLinks } from "./page-address.ts";
+import { places } from "./page-places.ts";
 import { watchForNotices } from "./news.ts";
 import { nextWaiting } from "./session-list.ts";
 import { foldHelpers } from "./helper-words.ts";
@@ -83,6 +85,8 @@ export type Screen = {
   adding: AddStep | undefined;
   /** The file that is open in the files of each session. */
   files: Record<string, OpenFile>;
+  /** Another number for each link that opens in the browser beside the chat. */
+  pageTurn: number;
   /** Of all sessions and servers. Those that are not in front are hidden and keep running. */
   terminals: Shell[];
   /** The terminal in front, by what it belongs to. */
@@ -101,7 +105,7 @@ const LAST_SESSION = "ade:last-session";
 /** No page stands in front of the session. */
 const NO_PAGE = { settings: undefined, servers: undefined, market: undefined, issues: undefined, schedules: undefined, usage: undefined } as const;
 
-let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, settings: undefined, servers: undefined, market: undefined, marketServer: undefined, issues: undefined, schedules: undefined, usage: undefined, request: undefined, adding: undefined, files: {}, terminals: [], front: {} };
+let screen: Screen = { signIn: undefined, signedIn: undefined, sessionId: undefined, creating: false, list: true, tool: undefined, find: 0, settings: undefined, servers: undefined, market: undefined, marketServer: undefined, issues: undefined, schedules: undefined, usage: undefined, request: undefined, adding: undefined, files: {}, pageTurn: 0, terminals: [], front: {} };
 let nextScreen = screen;
 const screenListeners = new Set<() => void>();
 export const getScreen = (): Screen => screen;
@@ -242,7 +246,7 @@ export const closeNewSession = (): void => change({ creating: false });
  * Panels are not needed for the first screen, so they load when the page has nothing to do.
  * React's lazy() is no help: it holds a panel back for 300 ms when it appears for the first time.
  */
-export const panels: { SideChat?: ComponentType<{ sessionId: string }>; Agents?: ComponentType<{ sessionId: string }>; Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<SignInScreen>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId }>; Servers?: ComponentType<{ page: ServersPage }>; Market?: ComponentType<{ page: MarketPage }>; Issues?: ComponentType<{ page: IssuesPage }>; Schedules?: ComponentType<{ page: SchedulesPage }>; Usage?: ComponentType<{ page: UsagePage }>; Request?: ComponentType<RequestScreen & { close: () => void }>; FindBar?: ComponentType<{ sessionId: string; asked: number }>; FirstRun?: ComponentType<{ screen: FirstScreen }>; AddServer?: ComponentType<{ first: AddStep; close: () => void }> } = {};
+export const panels: { SideChat?: ComponentType<{ sessionId: string }>; Browser?: ComponentType<{ sessionId: string }>; Agents?: ComponentType<{ sessionId: string }>; Diff?: ComponentType<{ sessionId: string }>; Terminals?: ComponentType<{ sessionId: string | undefined; shown: boolean }>; SignIn?: ComponentType<SignInScreen>; Files?: ComponentType<{ sessionId: string }>; Settings?: ComponentType<{ page: PageId }>; Servers?: ComponentType<{ page: ServersPage }>; Market?: ComponentType<{ page: MarketPage }>; Issues?: ComponentType<{ page: IssuesPage }>; Schedules?: ComponentType<{ page: SchedulesPage }>; Usage?: ComponentType<{ page: UsagePage }>; Request?: ComponentType<RequestScreen & { close: () => void }>; FindBar?: ComponentType<{ sessionId: string; asked: number }>; FirstRun?: ComponentType<{ screen: FirstScreen }>; AddServer?: ComponentType<{ first: AddStep; close: () => void }> } = {};
 let loading: Promise<void> | undefined;
 export function loadPanels(): Promise<void> {
   loading ??= Promise.all([import("./agents.tsx"), import("./diff.tsx"), import("./terminals.tsx"), import("./sign-in.tsx"), import("./side-chat.tsx")]).then(([agents, diff, terminals, signIn, sideChat]) => {
@@ -264,6 +268,7 @@ function withPanels(open: () => void): void {
 const parts = {
   AddServer: async () => { panels.AddServer = (await import("./add-server.tsx")).AddServer; },
   FirstRun: async () => { panels.FirstRun = (await import("./first-run.tsx")).default; },
+  Browser: async () => { panels.Browser = (await import("./browser.tsx")).default; },
   Files: async () => { panels.Files = (await import("./files.tsx")).default; },
   FindBar: async () => { panels.FindBar = (await import("./find-bar.tsx")).FindBar; },
   Issues: async () => { panels.Issues = (await import("./issues.tsx")).default; },
@@ -294,6 +299,7 @@ function showTool(tool: Tool | undefined): void {
 /** A click on the open tool closes it. An empty terminal panel would be no use, so it starts with a shell. */
 export function toggleTool(tool: Tool): void {
   if (tool === "files") withPart("Files", () => flipTool(tool));
+  else if (tool === "browser") withPart("Browser", () => flipTool(tool));
   else withPanels(() => flipTool(tool));
 }
 function flipTool(tool: Tool): void {
@@ -316,6 +322,14 @@ export const openFile = (from: string, path: string, line?: number): void => wit
   if (nextScreen.sessionId !== sessionId) return;
   change({ files: { ...nextScreen.files, [sessionId]: { path, line } } });
   showTool("files");
+});
+/** Shows a page that runs on the server of the session on screen, beside its chat. */
+pageLinks.open = (address) => withPart("Browser", () => {
+  const { sessionId, pageTurn } = nextScreen;
+  if (sessionId === undefined || isCovered()) return;
+  places.set(sessionId, address);
+  change({ pageTurn: pageTurn + 1 });
+  showTool("browser");
 });
 /** False when none was open. The screen can still show one then, until the next frame. */
 export function closeFile(sessionId: string): boolean {

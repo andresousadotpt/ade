@@ -75,6 +75,7 @@ function Tools({ sessionId, tool, screen }: { sessionId: string; tool: Screen["t
       <RailButton testId="open-diff" name="Changes" icon="changes" on={tool === "changes"} keys={option("D")} click={() => toggleTool("changes")} />
       <RailButton testId="open-terminal" name="Terminal" icon="terminal" on={tool === "terminal"} keys={option("T")} dot={runs ? { tone: "info", words: "a program runs" } : undefined} click={() => toggleTool("terminal")} />
       <RailButton testId="open-files" name="Files" icon="file" on={tool === "files"} keys={option("F")} click={() => toggleTool("files")} />
+      <RailButton testId="open-browser" name="Browser" icon="web" on={tool === "browser"} keys={option("B")} click={() => toggleTool("browser")} />
       <RailButton testId="open-agents" name="Agents" icon="bot" on={tool === "agents"} keys={option("A")} dot={agents} click={() => toggleTool("agents")} />
       <RailButton testId="open-side" name="Side chat" icon="sessions" on={tool === "side"} keys={option("S")} dot={answers ? { tone: "info", words: "it answers" } : undefined} click={() => toggleTool("side")} />
       {probe && <button type="button" data-testid="open-flood" aria-label="Terminal that prints without end" data-tip="Flood" disabled={isFull(screen, screen.sessionId)} onClick={openFlood}>F</button>}

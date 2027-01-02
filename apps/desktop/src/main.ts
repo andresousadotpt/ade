@@ -6,6 +6,8 @@ import { dirname, extname, join, resolve, sep } from "node:path";
 import { Daemon, givenEndpoint, machinePort, phoneDoor, type Endpoint } from "./daemon.ts";
 import { mayOpen } from "./links.ts";
 import { Notices, readNotice } from "./notices.ts";
+import { mayShow } from "./page-address.ts";
+import { Pages } from "./pages.ts";
 import { isRole, isStep, SetupFile, type Setup } from "./role.ts";
 import { Ways } from "./ways.ts";
 
@@ -108,6 +110,19 @@ ipcMain.handle("ade:server", (event, machine: unknown) => {
 ipcMain.handle("ade:leave-server", (event, machine: unknown) => {
   checkSender(event);
   ways.close(String(machine));
+  pages.leave(String(machine));
+});
+
+const pages = new Pages(ways);
+/** Gives the part of storage that the page beside this session is made with. */
+ipcMain.handle("ade:page-part", (event, sessionId: unknown): Promise<string> => {
+  checkSender(event);
+  return pages.partOf(sessionId);
+});
+/** The same page in the user's browser. Only for a session on this computer, which the page of ADE takes care of. */
+ipcMain.handle("ade:open-page", async (event, address: unknown): Promise<boolean> => {
+  checkSender(event);
+  return mayShow(address) && shell.openExternal(address).then(() => true, () => false);
 });
 
 let picking = false;
@@ -165,10 +180,15 @@ ipcMain.handle("ade:notify", (event, value: unknown): void => {
 });
 
 app.on("web-contents-created", (_event, contents) => {
+  if (contents.getType() === "webview") {
+    return pages.watch(contents, (part, address) => contents.hostWebContents?.send("ade:page-leaves", part, address));
+  }
   contents.setWindowOpenHandler(() => ({ action: "deny" }));
   contents.on("will-navigate", (event) => event.preventDefault());
   contents.on("will-redirect", (event) => event.preventDefault());
-  contents.on("will-attach-webview", (event) => event.preventDefault());
+  contents.on("will-attach-webview", (event, preferences, params) => {
+    if (!contents.getURL().startsWith(`${ORIGIN}/`) || !pages.allows(preferences, params)) event.preventDefault();
+  });
 });
 
 async function serve(request: Request): Promise<Response> {
@@ -211,7 +231,8 @@ function openWindow(): void {
       contextIsolation: true,
       sandbox: true,
       nodeIntegration: false,
-      webviewTag: false,
+      // For the browser beside the chat. `will-attach-webview` decides what may be made.
+      webviewTag: true,
       spellcheck: false,
       // Chromium stops drawing a window that nobody can see.
       backgroundThrottling: quiet !== "hidden",

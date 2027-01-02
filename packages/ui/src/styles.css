@@ -224,6 +224,29 @@
 .side-field:focus-within { border-color: #444444; }
 .side-field textarea { flex: 1; min-width: 0; max-height: 200px; margin: 5px 0; padding: 0; border: 0; outline: 0; resize: none; field-sizing: content; font: inherit; line-height: 22px; color: inherit; background: none; }
 
+.browser { display: flex; flex-direction: column; }
+.browser > .panel-header { padding-left: 10px; }
+.browser .panel-header input { flex: 1; min-width: 0; padding: 4px 0; border: 0; outline: 0; font: inherit; color: var(--text); background: none; text-overflow: ellipsis; }
+/* What draws no background expects a white one. */
+.page { flex: 1; min-height: 0; background: #ffffff; }
+.page[hidden] { display: none; }
+.page-note, .page-leaves { flex: none; margin: 0; padding: 10px 16px; border-bottom: 1px solid var(--line); background: var(--surface); }
+.page-note { color: var(--error); }
+.page-leaves p { margin: 0; }
+.page-leaves code { display: block; max-height: 60px; margin: 4px 0 8px; font: 12.5px/20px var(--mono); overflow-y: auto; overflow-wrap: anywhere; color: var(--dim); }
+.page-leaves > div { display: flex; flex-wrap: wrap; gap: 4px; margin-left: -10px; }
+.page-leaves button[aria-disabled] { opacity: 0.4; }
+.page-gone { padding: 16px; }
+.page-gone p { margin: 0 0 12px; overflow-wrap: anywhere; }
+.page-places { flex: 1; min-height: 0; padding: 16px 8px; overflow-y: auto; }
+.page-places > p { margin: 0 8px; color: var(--dim); }
+.page-places h3 { margin: 20px 8px 4px; font-size: 13px; line-height: 20px; font-weight: 400; color: var(--dim); }
+.page-places ul { margin: 0; padding: 0; list-style: none; }
+.page-places li button { display: flex; align-items: center; gap: 10px; width: 100%; height: 36px; padding: 0 8px; border-radius: 8px; white-space: nowrap; }
+.page-places li button:hover { background: var(--raised); }
+.page-places .i { flex: none; color: var(--dim); }
+.page-places small { min-width: 0; overflow: hidden; font-size: 13px; text-overflow: ellipsis; color: var(--dim); }
+
 /* A command from a terminal belongs to no session, so it is over every page. Not over the composer and its cards. */
 .terminal-run { position: fixed; z-index: 30; top: 48px; right: 60px; width: min(440px, calc(100% - 120px)); margin: 0; box-shadow: 0 8px 24px rgb(0 0 0 / 40%); -webkit-app-region: no-drag; }
 

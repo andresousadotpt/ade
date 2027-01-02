@@ -1,4 +1,4 @@
-import type { Row, Server, Session } from "@ade/client";
+import type { Processes, Row, Server, Session } from "@ade/client";
 import { foldHelpers } from "./helper-words.ts";
 import { showHidden } from "./hidden-characters.ts";
 
@@ -42,4 +42,14 @@ export function quoteOf(rows: readonly (Row | undefined)[]): string | undefined 
   if (question?.type !== "user" || said?.type !== "text" || !said.done) return undefined;
   const quote = (text: string) => text.trim().split("\n").map((line) => `> ${line}`.trimEnd()).join("\n");
   return `From the side chat:\n\n${quote(`**${question.text.trim().replace(/\s*\n\s*/g, " ")}**`)}\n>\n${quote(said.text)}`;
+}
+
+type Port = Processes["ports"][number];
+/** Where programs listen that a page can be at: those that the agent of this session started, and the others. */
+export function placesIn(ports: readonly Port[], sessionId: string): { own: Port[]; others: Port[] } {
+  const ofSession = ({ session }: Port) => session === sessionId;
+  const open = ports.filter(({ own }) => !own);
+  // A program can listen in two ways on one port. What the agent started counts first.
+  const each = [...open.filter(ofSession), ...open.filter((port) => !ofSession(port))].filter(({ port }, i, all) => all.findIndex((other) => other.port === port) === i);
+  return { own: each.filter(ofSession), others: each.filter((port) => !ofSession(port)) };
 }

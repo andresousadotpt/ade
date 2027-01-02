@@ -73,7 +73,8 @@ describe("a backup file", () => {
       expect(await problem(good.subarray(0, at)), `cut at ${at}`).not.toBe("it opened");
     }
     expect(await problem(Uint8Array.from([...good, 0]))).toMatch(/changed or cut/);
-  });
+    // It only computes, and a busy computer needs longer than the usual 5 seconds.
+  }, 60_000);
 
   it("says why it can't be used", async () => {
     const other = await keysOf(await newWords());

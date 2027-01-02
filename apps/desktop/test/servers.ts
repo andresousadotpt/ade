@@ -282,6 +282,8 @@ try {
   await until("the menu says how each server is", async () => /^hetzner-11 session, \d+(\.\d)? GB memory freeReady$/.test((await choice("hetzner-1")) ?? ""));
   await shot(page, "7a-server-menu");
   await page.click(`${id("server-choice")}[data-value="${other}"]`);
+  // The picture goes to that server, too. Before the form knows the choice, it still looks ready.
+  await until("the form has the other server", async () => (await textOf(page, `${id("new-session-server")} .cut`)) === `Runs on ${other}`);
   await page.locator('.attached li[data-state="ready"]').waitFor();
   check("another server brings its own last folder", (await textOf(page, id("folder"))) === (other === "mac-mini" ? "homelab" : "acme-api"), await textOf(page, id("folder")));
   await shot(page, "7-new-session");
